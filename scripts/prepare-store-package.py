@@ -29,8 +29,8 @@ def prepare(commit, output):
     (output / 'release.json').write_text(json.dumps({
         'name': 'Sonora', 'packageName': 'com.sonora', 'versionName': version,
         'versionCode': code, 'sourceCommit': commit,
-        'website': 'https://kuberbassi.github.io/Sonora/',
-        'privacyPolicy': 'https://kuberbassi.github.io/Sonora/privacy/',
+        'website': 'https://sonora.kuberbassi.com/',
+        'privacyPolicy': 'https://sonora.kuberbassi.com/privacy/',
         'sourceCode': 'https://github.com/kuberbassi/Sonora',
         'releasePage': 'https://github.com/kuberbassi/Sonora/releases/latest',
         'fdroidStatus': 'Submission draft; source build and scanner review required',

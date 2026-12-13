@@ -39,7 +39,7 @@ export function mountUpdates(parent: HTMLElement): void {
           }
         } catch { /* Firefox and unpacked installs may not support this API. */ }
       }
-      const endpoint = 'https://kuberbassi.github.io/Sonora/player/downloads/extension.json';
+      const endpoint = 'https://sonora.kuberbassi.com/player/downloads/extension.json';
       const response = await fetch(endpoint, { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
       if (!response.ok) throw new Error('Update service is unavailable. Try again later.');
       const release = await response.json() as { version?: string; files?: { chrome?: string; firefox?: string } };

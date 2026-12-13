@@ -15,9 +15,9 @@ class RoomInviteTest {
     }
     @Test fun refusesUnrelatedHostsPathsAndPartialCodes() {
         assertNull(RoomCode.parse("https://evil.test/together/${code.raw}"))
-        assertNull(RoomCode.parse("https://kuberbassi.github.io.evil.test/Sonora/together/#code=${code.raw}"))
-        assertNull(RoomCode.parse("https://kuberbassi.github.io/Other/together/#code=${code.raw}"))
+        assertNull(RoomCode.parse("https://sonora.kuberbassi.com.evil.test/together/#code=${code.raw}"))
+        assertNull(RoomCode.parse("https://sonora.kuberbassi.com/other/together/#code=${code.raw}"))
         assertNull(RoomCode.parse("${code.appLink}AAAA"))
-        assertNull(RoomCode.parse("https://kuberbassi.github.io/Sonora/together/"))
+        assertNull(RoomCode.parse("https://sonora.kuberbassi.com/together/"))
     }
 }

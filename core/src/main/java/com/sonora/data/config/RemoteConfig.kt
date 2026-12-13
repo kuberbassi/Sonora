@@ -27,7 +27,7 @@ data class AppConfig(
     val banners: List<RemoteBanner> = emptyList(), val playlists: List<RemotePlaylist> = emptyList(),
     val sources: List<RemoteSource>? = null,
     val github: String = "https://github.com/kuberbassi/Sonora", val discord: String = "",
-    val web: String = "https://kuberbassi.github.io/Sonora/player/", val tv: String = "https://kuberbassi.github.io/Sonora/",
+    val web: String = "https://sonora.kuberbassi.com/player/", val tv: String = "https://sonora.kuberbassi.com/",
     val timeoutMs: Long = 8000, val retries: Int = 2, val communityPrompts: Boolean = true,
     /** The optional links the dashboard set (website, privacy, donate and social accounts), by key; unset ones are absent. */
     val extra: Map<String, String> = emptyMap(),

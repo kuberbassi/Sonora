@@ -61,7 +61,7 @@ object PairingLinks {
             return true
         }
         val own = uri.scheme == "sonora" && uri.host == "pair"
-        val site = uri.scheme == "https" && uri.host == "kuberbassi.github.io" && uri.path == "/Sonora/pair/"
+        val site = uri.scheme == "https" && uri.host == "sonora.kuberbassi.com" && uri.path == "/pair/"
         if (!own && !site) return false
         // Opened again from Recents, Android hands back the link the app was first opened
         // with: a code already dealt with (or run out), not a new scan.

@@ -20,7 +20,7 @@ describe('room code, as the Android app makes it', () => {
 
   it('reads a code in any form people paste it', () => {
     expect(RoomCode.parse('k7qx m2pa-9dte')).toBe(raw);
-    expect(RoomCode.parse(`https://kuberbassi.github.io/Sonora/together/#code=${raw}`)).toBe(raw);
+    expect(RoomCode.parse(`https://sonora.kuberbassi.com/together/#code=${raw}`)).toBe(raw);
     expect(RoomCode.parse(`sonora://together/${raw}`)).toBe(raw);
     expect(RoomCode.parse('K7QX-M2PA-9DT0')).toBeNull(); // 0 isn't in the alphabet
     expect(RoomCode.parse('https://example.com/K7QXM2PA9DTE')).toBeNull();

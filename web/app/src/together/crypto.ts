@@ -65,7 +65,7 @@ export class RoomCode {
   }
   /** The website's invite page, which opens the room in the app or here. */
   get link(): string {
-    return `https://kuberbassi.github.io/Sonora/together/#code=${this.raw}`;
+    return `https://sonora.kuberbassi.com/together/#code=${this.raw}`;
   }
 
   seal(plain: string) {

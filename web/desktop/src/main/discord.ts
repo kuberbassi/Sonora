@@ -25,7 +25,7 @@ const OP_HANDSHAKE = 0;
 const OP_FRAME = 1;
 const OP_CLOSE = 2;
 const RETRY_MS = 15_000;
-const SITE = 'https://kuberbassi.github.io/Sonora/';
+const SITE = 'https://sonora.kuberbassi.com/';
 const APP_NAME = 'Sonora';
 /** The app's mark, as the phone's card carries it. */
 export const LOGO_URL = 'https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/icon-512.png';

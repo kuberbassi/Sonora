@@ -15,7 +15,7 @@ function devExtensionId(): string {
 }
 
 export default defineConfig({
-  base: process.env.SONORA_WEB_BASE || '/Sonora/player/',
+  base: process.env.SONORA_WEB_BASE || '/player/',
   plugins: [react(), tailwindcss()],
   define: {
     DEV_EXTENSION_ID: JSON.stringify(devExtensionId()),

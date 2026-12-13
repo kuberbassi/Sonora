@@ -125,7 +125,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="kuberbassi.github.io" android:pathPrefix="/Sonora/pair/" />
+                <data android:scheme="https" android:host="sonora.kuberbassi.com" android:pathPrefix="/pair/" />
             </intent-filter>
             <!-- A watch's pairing code: sonora://watch/#<one-use key>. -->
             <intent-filter>
@@ -163,7 +163,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="kuberbassi.github.io" android:pathPrefix="/Sonora/together/" />
+                <data android:scheme="https" android:host="sonora.kuberbassi.com" android:pathPrefix="/together/" />
             </intent-filter>
             <!-- "Play … on Sonora" from the Assistant. -->
             <intent-filter>

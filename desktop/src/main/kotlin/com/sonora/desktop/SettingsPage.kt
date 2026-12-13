@@ -935,7 +935,7 @@ private fun AboutSection() {
             Triple("Sonora for Android", "Download", "${config.github.trimEnd('/')}/releases/latest") to (Glyph.Phone to Color(0xFF2FA84F)),
             Triple("Sonora on TV", null, config.tv) to (Glyph.Tv to Color(0xFF3478F6)),
             Triple("Web player", null, config.web) to (Glyph.Globe to Color(0xFF8E5BD8)),
-            Triple("Build an add-on", null, "https://kuberbassi.github.io/Sonora/addons/") to (Glyph.Wrench to Color(0xFFE5483A)),
+            Triple("Build an add-on", null, "https://sonora.kuberbassi.com/addons/") to (Glyph.Wrench to Color(0xFFE5483A)),
         ).plus(
             // The website, social accounts, donation page and privacy policy, each only when the dashboard sets it.
             listOfNotNull(config.website?.let { Triple("Website", null, it) to (Glyph.Globe to Color(0xFF2F7D6D)) }) +

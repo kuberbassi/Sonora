@@ -140,7 +140,7 @@ internal object Addons {
     // ---- The published catalog ---------------------------------------------------
 
     /** Where the website says the owner's server is; the catalog is only ever read from one of these. */
-    private const val CONFIG_URL = "https://kuberbassi.github.io/Sonora/usage-config.json"
+    private const val CONFIG_URL = "https://sonora.kuberbassi.com/usage-config.json"
     private val CATALOG_HOSTS = setOf("addon-sonora.rethinknow.in", "sonora-usage.create-a-new-site-with-sites.workers.dev")
     private const val REFRESH_MS = 15 * 60_000L
     @Volatile private var lastCheck = 0L

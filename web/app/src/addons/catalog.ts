@@ -2,7 +2,7 @@ import { currentConfig, refreshConfig } from '@/config/remote';
 import { endpoint, type Addon } from '@sonora/shared/addons';
 
 /** Where the site says the owner's server is; the catalog is only ever read from one of these. */
-const CONFIG_URL = 'https://kuberbassi.github.io/Sonora/usage-config.json';
+const CONFIG_URL = 'https://sonora.kuberbassi.com/usage-config.json';
 const CATALOG_HOSTS = ['addon-sonora.rethinknow.in', 'sonora-usage.create-a-new-site-with-sites.workers.dev'];
 /** As on Android: looked at on start and when Audio sources opens, at most this often. */
 const REFRESH_MS = 15 * 60_000;

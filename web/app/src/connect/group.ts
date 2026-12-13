@@ -1,7 +1,7 @@
 import { aesKey, gcmOpen, gcmSeal, toHex } from '@/together/crypto';
 
 const enc = new TextEncoder();
-export const WEB_PLAYER = 'https://kuberbassi.github.io/Sonora/player/';
+export const WEB_PLAYER = 'https://sonora.kuberbassi.com/player/';
 const ENCODED = /^[A-Za-z0-9_-]{43}$/;
 
 export const toBase64Url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

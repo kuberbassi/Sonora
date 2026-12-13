@@ -25,7 +25,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * lost acknowledgement never counts a day twice. Up to 30 days offline.
  */
 object Usage {
-    private const val CONFIG = "https://kuberbassi.github.io/Sonora/usage-config.json"
+    private const val CONFIG = "https://sonora.kuberbassi.com/usage-config.json"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private var prefs: SharedPreferences? = null

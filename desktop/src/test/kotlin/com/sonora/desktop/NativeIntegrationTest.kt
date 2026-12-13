@@ -20,7 +20,7 @@ class NativeIntegrationTest {
         assertEquals(DeepLinks.Target.Playlist("VLOLAK5uy_abc"), DeepLinks.parse("sonora://playlist/VLOLAK5uy_abc"))
         // A room, as the phone's invites write it, and the website's invite link.
         assertTrue(DeepLinks.parse("sonora://together/K7QX-M2PA-9DTE") is DeepLinks.Target.Room)
-        assertTrue(DeepLinks.parse("https://kuberbassi.github.io/Sonora/together#code=K7QXM2PA9DTE") is DeepLinks.Target.Room)
+        assertTrue(DeepLinks.parse("https://sonora.kuberbassi.com/together#code=K7QXM2PA9DTE") is DeepLinks.Target.Room)
         // Everything else: other schemes, malformed ids, paths that try for more.
         for (bad in listOf(
             "sonora://song/short", "sonora://song/dQw4w9WgXcQ/extra", "sonora://album/UCabc", "sonora://artist/MPREb_x",

@@ -24,7 +24,7 @@ export type OptionalLink = keyof typeof optionalLinks;
 export const socialLinks = ['x', 'instagram', 'youtube', 'telegram', 'reddit'] as const satisfies readonly OptionalLink[];
 export const defaults = (): AppConfig => ({ revision: 0, expiresAt: Infinity, data: {
   sections: sectionIds.map(id => ({ id, enabled: true, title: '' })), banners: [], playlists: [], sources: null,
-  links: { github: 'https://github.com/kuberbassi/Sonora', discord: 'https://discord.gg/aqGA9ekG2H', web: 'https://kuberbassi.github.io/Sonora/player/', tv: 'https://kuberbassi.github.io/Sonora/' },
+  links: { github: 'https://github.com/kuberbassi/Sonora', discord: 'https://discord.gg/aqGA9ekG2H', web: 'https://sonora.kuberbassi.com/player/', tv: 'https://sonora.kuberbassi.com/' },
   network: { timeoutMs: 8000, retries: 2 }, communityPrompts: true,
 } });
 function check(value: unknown): asserts value { if (!value) throw new Error('Invalid configuration'); }

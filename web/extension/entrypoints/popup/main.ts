@@ -20,7 +20,7 @@ import { isPlayerUrl, matchPatternsFor } from '../../lib/site';
 declare const __SITE_ORIGINS__: string[];
 
 const manifest = browser.runtime.getManifest();
-const PLAYER_URL = manifest.homepage_url ?? 'https://kuberbassi.github.io/Sonora/player/';
+const PLAYER_URL = manifest.homepage_url ?? 'https://sonora.kuberbassi.com/player/';
 /** Install-time host access; Firefox (and Chrome's "site access" setting) let the user withhold it. */
 const REQUIRED_HOSTS: string[] = (manifest as { host_permissions?: string[] }).host_permissions ?? [];
 /** discord.com is the Discord connect page's to ask for; it isn't listed with the add-ons. */

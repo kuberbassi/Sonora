@@ -132,7 +132,7 @@ test('discord: the activity, its timestamps and buttons', () => {
   assert.equal((activityOf(TRACK, { ...OPTIONS, activityName: 'My Music' }, true, now) as Record<string, any>).name, 'My Music');
   assert.deepEqual(
     a.buttons.map((b: { url: string }) => b.url),
-    ['https://music.youtube.com/watch?v=dQw4w9WgXcQ', 'https://kuberbassi.github.io/Sonora/'],
+    ['https://music.youtube.com/watch?v=dQw4w9WgXcQ', 'https://sonora.kuberbassi.com/'],
   );
   const custom = activityOf({ ...TRACK, playbackRate: 2 }, { ...OPTIONS, button1Text: 'Hear {song_name}', button2Text: 'https://example.com/me' }, false, now) as Record<string, any>;
   assert.equal(custom.type, undefined);

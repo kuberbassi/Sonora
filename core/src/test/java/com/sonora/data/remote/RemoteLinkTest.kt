@@ -210,7 +210,7 @@ class RemoteLinkTest {
     @Test fun eitherScannerKnowsTheOtherCode() {
         val signIn = com.sonora.data.account.PairingOffer.create("192.168.1.20", 40000)
         assertEquals(ScannedCode.SIGN_IN, ScannedCode.of(signIn.link))
-        assertEquals(ScannedCode.SIGN_IN, ScannedCode.of("https://kuberbassi.github.io/Sonora/pair/#abc"))
+        assertEquals(ScannedCode.SIGN_IN, ScannedCode.of("https://sonora.kuberbassi.com/pair/#abc"))
         assertEquals(ScannedCode.WEB_SIGN_IN, ScannedCode.of("sonora://pair/web#abc"))
         assertEquals(ScannedCode.REMOTE, ScannedCode.of(host.createInvite().link))
         assertEquals(ScannedCode.OTHER_SONORA, ScannedCode.of("sonora://together/ABCD"))

@@ -34,7 +34,7 @@ export default defineConfig({
     description: DISCORD_PRESENCE
       ? 'Connects the Sonora web player to YouTube Music, Spotify, lyric sources and Discord.'
       : 'Connects the Sonora web player to YouTube Music, Spotify and lyric sources.',
-    homepage_url: 'https://kuberbassi.github.io/Sonora/player/',
+    homepage_url: 'https://sonora.kuberbassi.com/player/',
     action: { default_title: 'Sonora' },
     // Extension pages run only their own scripts, embed nothing and can't be framed.
     content_security_policy: {

@@ -92,7 +92,7 @@ jobs:
           if ! gh api "repos/${{ github.repository }}/releases/tags/ios" > ios-release.json 2>/dev/null; then
             echo "No iOS build published yet"; rm -f ios-release.json; exit 0
           fi
-          base="https://kuberbassi.github.io/Sonora"
+          base="https://sonora.kuberbassi.com"
           jq --arg base "$base" '
             (.assets | map(select(.name == "Sonora-iOS.ipa")) + map(select(.name == "Sonora-iOS.ipa")) | first) as $ipa
             | if $ipa == null then empty else

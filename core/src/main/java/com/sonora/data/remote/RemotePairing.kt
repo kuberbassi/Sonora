@@ -203,7 +203,7 @@ enum class ScannedCode {
             return when {
                 t.startsWith("sonora://pair/web", ignoreCase = true) -> WEB_SIGN_IN
                 t.startsWith("sonora://pair", ignoreCase = true) -> SIGN_IN
-                t.startsWith("https://kuberbassi.github.io/Sonora/pair/", ignoreCase = true) -> SIGN_IN
+                t.startsWith("https://sonora.kuberbassi.com/pair/", ignoreCase = true) -> SIGN_IN
                 t.startsWith("sonora://remote", ignoreCase = true) -> REMOTE
                 t.startsWith("sonora://", ignoreCase = true) -> OTHER_SONORA
                 else -> NOT_SONORA

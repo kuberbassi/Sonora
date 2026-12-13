@@ -18,7 +18,7 @@ import { APP_ORIGIN } from './serve.ts';
  */
 
 /** The web player's origin, which Sonora's own services allow. */
-export const WEB_PLAYER_ORIGIN = 'https://kuberbassi.github.io';
+export const WEB_PLAYER_ORIGIN = 'https://sonora.kuberbassi.com';
 
 /** Sonora's own services (web/app/src/config/remote.ts, addons/catalog.ts). */
 export const OWN_SERVICE_HOSTS = [
@@ -78,7 +78,7 @@ export function installNetRules(session: Session): void {
     const headers = { ...details.requestHeaders };
     if (rule === 'own-service') {
       if (Object.keys(headers).some((k) => k.toLowerCase() === 'origin')) setHeader(headers, 'Origin', WEB_PLAYER_ORIGIN);
-      setHeader(headers, 'Referer', `${WEB_PLAYER_ORIGIN}/Sonora/player/`);
+      setHeader(headers, 'Referer', `${WEB_PLAYER_ORIGIN}/player/`);
       return callback({ requestHeaders: headers });
     }
     setHeader(headers, 'Origin', rule.origin);

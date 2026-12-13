@@ -35,7 +35,7 @@ class RoomCode private constructor(val raw: String) {
 
     /** A link that opens the room in Sonora. */
     val appLink: String get() = "sonora://together/$raw"
-    val link: String get() = "https://kuberbassi.github.io/Sonora/together/#code=$raw"
+    val link: String get() = "https://sonora.kuberbassi.com/together/#code=$raw"
 
     override fun equals(other: Any?) = other is RoomCode && other.raw == raw
     override fun hashCode() = raw.hashCode()
@@ -57,7 +57,7 @@ class RoomCode private constructor(val raw: String) {
             val uri = runCatching { java.net.URI(value) }.getOrNull()
             val candidate = when {
                 uri?.scheme.equals("sonora", ignoreCase = true) && uri?.host == "together" -> uri.path.trim('/')
-                uri?.scheme == "https" && uri.host == "kuberbassi.github.io" && uri.path.trimEnd('/') == "/Sonora/together" ->
+                uri?.scheme == "https" && uri.host == "sonora.kuberbassi.com" && uri.path.trimEnd('/') == "/together" ->
                     uri.fragment?.takeIf { it.startsWith("code=") }?.removePrefix("code=") ?: return null
                 uri?.scheme != null -> return null
                 else -> value
