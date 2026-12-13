@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
-  AudioWaveform,
+  ChevronDown,
   ChevronLeft,
   Compass,
   Heart,
@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { ArtistLinks } from "./ArtistLinks";
+import { SonoraMark } from "./SonoraMark";
 import type {
   AppConfig,
   BrowsePage,
@@ -107,7 +108,7 @@ function TrackRow({
           onToggleLike();
         }}
       >
-        <Heart size={15} fill={liked ? "currentColor" : "none"} />
+        <Heart size={16} fill={liked ? "currentColor" : "none"} />
       </button>
     </div>
   );
@@ -123,9 +124,13 @@ export const App: React.FC = () => {
   const [ytmSignedIn, setYtmSignedIn] = useState(false);
 
   const [tab, setTab] = useState<TabKey>("home");
+  const [homeChip, setHomeChip] = useState<"all" | "recents" | "playlists" | "liked" | "spotify">("all");
   const [historyStack, setHistoryStack] = useState<TabKey[]>(["home"]);
   const [accountOpen, setAccountOpen] = useState(false);
-  const [queueOpen, setQueueOpen] = useState(false);
+  const [paneOpen, setPaneOpen] = useState(false);
+  const [playerSheetOpen, setPlayerSheetOpen] = useState(false);
+  const [dockFolded, setDockFolded] = useState(false);
+  const lastScrollY = useRef(0);
 
   const [homePage, setHomePage] = useState<BrowsePage | null>(null);
   const [explorePage, setExplorePage] = useState<BrowsePage | null>(null);
@@ -152,6 +157,7 @@ export const App: React.FC = () => {
   const currentLiked = currentSong ? likedIds.has(currentSong.id) : false;
 
   const navigate = (next: TabKey) => {
+    setDockFolded(false);
     setTab(next);
     setHistoryStack((s) => [...s.slice(-19), next]);
   };
@@ -178,7 +184,6 @@ export const App: React.FC = () => {
     })();
   }, []);
 
-  // Apply live Theme, Pure Black AMOLED, Accent, and Glass tokens directly on :root
   useEffect(() => {
     if (!config) return;
     const root = document.documentElement;
@@ -189,10 +194,9 @@ export const App: React.FC = () => {
     root.setAttribute("data-glass", config.glass_style.toLowerCase());
     const hex = argbToHex(config.accent_argb);
     root.style.setProperty("--accent", hex);
-    root.style.setProperty("--accent-soft", `${hex}26`);
+    root.style.setProperty("--accent-soft", `${hex}28`);
   }, [config]);
 
-  // Sync taskbar thumbnail toolbar + tray state cleanly whenever song/play/like changes
   useEffect(() => {
     api
       .updatePlaybackMetadata({
@@ -208,7 +212,7 @@ export const App: React.FC = () => {
     const nextLiked = !likedIds.has(track.id);
     const updated = await api.toggleLike(track, nextLiked);
     setLikedIds(new Set(updated));
-    if (tab === "liked") {
+    if (tab === "liked" || homeChip === "liked") {
       setLikedTracks(await api.listLiked());
     }
   };
@@ -238,7 +242,6 @@ export const App: React.FC = () => {
     playFromList(queue, next);
   };
 
-  // Listen to Win32 Taskbar Thumbnail Toolbar + Tray menu events from Rust
   useEffect(() => {
     const unlistenPromise = listen<string>("sonora://media-action", (event) => {
       switch (event.payload) {
@@ -263,6 +266,7 @@ export const App: React.FC = () => {
 
   const openArtist = async (name: string, browseId?: string | null) => {
     navigate("artist");
+    setPlayerSheetOpen(false);
     setArtistView({ name, page: null });
     try {
       if (browseId && browseId.startsWith("UC")) {
@@ -300,212 +304,79 @@ export const App: React.FC = () => {
     setConfig(saved);
   };
 
+  const handleFeedScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const y = e.currentTarget.scrollTop;
+    const delta = y - lastScrollY.current;
+    if (y > 80 && delta > 14 && !dockFolded) {
+      setDockFolded(true);
+    } else if ((delta < -14 || y < 24) && dockFolded) {
+      setDockFolded(false);
+    }
+    lastScrollY.current = y;
+  };
+
   const appWindow = getCurrentWindow();
+  const dockTabs: { key: TabKey; label: string; icon: React.ReactNode }[] = [
+    { key: "home", label: "Home", icon: <Home size={16} /> },
+    { key: "explore", label: "Explore", icon: <Compass size={16} /> },
+    { key: "library", label: "Library", icon: <Library size={16} /> },
+    { key: "history", label: "History", icon: <History size={16} /> },
+    { key: "spotify", label: "Sync", icon: <RefreshCw size={16} /> },
+    { key: "settings", label: "Settings", icon: <Settings size={16} /> },
+  ];
 
   return (
-    <div className={`app-shell${queueOpen ? " queue-open" : ""}`}>
+    <div className="phone-shell">
       {config?.color_from_artwork && <div className="ambient-wash" />}
 
-      {/* Left Sidebar: Profile Icon sits in the top-left of the top strip */}
-      <aside className="sidebar">
-        <div className="sidebar-top-strip" data-tauri-drag-region>
-          <button
-            type="button"
-            className="avatar-btn"
-            title="Account"
-            onClick={() => setAccountOpen((o) => !o)}
-          >
-            <User size={16} />
-          </button>
-        </div>
-
-        <div className="brand-row" onClick={() => navigate("home")} style={{ cursor: "pointer" }}>
-          <div className="brand-badge">
-            <AudioWaveform size={15} />
-          </div>
-          <span className="brand-name">Sonora</span>
-        </div>
-
-        <form
-          className="sidebar-search"
-          onSubmit={(e) => {
-            e.preventDefault();
-            runSearch(searchQuery);
-          }}
-        >
-          <Search size={14} color="var(--text-muted)" />
-          <input
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search"
-          />
-        </form>
-
-        <nav className="nav-scroll">
-          <button type="button" className={`nav-row${tab === "home" ? " active" : ""}`} onClick={() => navigate("home")}>
-            <Home size={16} />
-            <span>Home</span>
-          </button>
-          <button type="button" className={`nav-row${tab === "explore" ? " active" : ""}`} onClick={() => navigate("explore")}>
-            <Compass size={16} />
-            <span>Explore</span>
-          </button>
-          <button type="button" className={`nav-row${tab === "library" ? " active" : ""}`} onClick={() => navigate("library")}>
-            <Library size={16} />
-            <span>Library</span>
-          </button>
-          <button type="button" className={`nav-row${tab === "search" ? " active" : ""}`} onClick={() => navigate("search")}>
-            <Search size={16} />
-            <span>Search</span>
-          </button>
-
-          <div className="nav-group-label">Your music</div>
-          <button type="button" className={`nav-row${tab === "history" ? " active" : ""}`} onClick={() => navigate("history")}>
-            <History size={16} />
-            <span>History</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-row${tab === "liked" ? " active" : ""}`}
-            onClick={async () => {
-              navigate("liked");
-              setLikedTracks(await api.listLiked());
-            }}
-          >
-            <Heart size={16} />
-            <span>Liked songs</span>
-          </button>
-          <button type="button" className={`nav-row${tab === "spotify" ? " active" : ""}`} onClick={() => navigate("spotify")}>
-            <RefreshCw size={16} />
-            <span>Spotify sync</span>
-          </button>
-
-          {playlists.length > 0 && <div className="nav-group-label">Playlists</div>}
-          {playlists.map((p) => (
+      <div className="main-stage">
+        {/* Top Floating Strip: Left Profile + Official S Mark | Right Switchable macOS/Windows Controls */}
+        <header className="floating-top-strip" data-tauri-drag-region>
+          <div className="top-left">
             <button
-              key={p.id}
               type="button"
-              className={`nav-row${tab === "playlist" && activePlaylist?.summary.id === p.id ? " active" : ""}`}
-              onClick={async () => {
-                const tracks = await api.getPlaylistTracks(p.id);
-                setActivePlaylist({ summary: p, tracks });
-                navigate("playlist");
-              }}
+              className="avatar-btn"
+              title="Account"
+              onClick={() => setAccountOpen((o) => !o)}
             >
-              <ListMusic size={15} />
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {p.name}
-              </span>
+              <User size={16} />
             </button>
-          ))}
-        </nav>
-
-        <div className="sidebar-footer">
-          <button type="button" className={`nav-row${tab === "settings" ? " active" : ""}`} onClick={() => navigate("settings")}>
-            <Settings size={16} />
-            <span>Settings</span>
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <main className="workspace">
-        <header className="topbar" data-tauri-drag-region>
-          <div className="transport">
             <button
               type="button"
-              className="icon-btn"
-              title="Back"
-              onClick={() => {
-                if (historyStack.length > 1) {
+              className="brand-pill"
+              onClick={() => navigate("home")}
+            >
+              <span className="brand-icon-tile">
+                <SonoraMark size={15} />
+              </span>
+              <span className="brand-word">Sonora</span>
+            </button>
+            {historyStack.length > 1 && (
+              <button
+                type="button"
+                className="glass-circle-btn"
+                title="Back"
+                onClick={() => {
                   const nextStack = historyStack.slice(0, -1);
                   setHistoryStack(nextStack);
                   setTab(nextStack[nextStack.length - 1]);
-                }
-              }}
-            >
-              <ChevronLeft size={18} />
-            </button>
-            <button type="button" className={`icon-btn${shuffled ? " lit" : ""}`} title="Shuffle" onClick={() => setShuffled((s) => !s)}>
-              <Shuffle size={15} />
-            </button>
-            <button type="button" className="icon-btn" title="Previous" onClick={() => stepQueue(-1)}>
-              <SkipBack size={17} />
-            </button>
-            <button type="button" className="play-btn" title={playing ? "Pause" : "Play"} onClick={() => setPlaying((p) => !p)}>
-              {playing ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />}
-            </button>
-            <button type="button" className="icon-btn" title="Next" onClick={() => stepQueue(1)}>
-              <SkipForward size={17} />
-            </button>
-            <button
-              type="button"
-              className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-              title={`Repeat: ${repeatMode}`}
-              onClick={() => setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))}
-            >
-              <Repeat size={15} />
-            </button>
-          </div>
-
-          <div className="lcd" data-tauri-drag-region>
-            {currentSong ? (
-              <>
-                {currentSong.thumbnail_url ? (
-                  <img className="lcd-cover" src={currentSong.thumbnail_url} alt="" />
-                ) : (
-                  <div className="lcd-cover" />
-                )}
-                <div className="lcd-meta">
-                  <div className="lcd-title">{currentSong.title}</div>
-                  <div className="lcd-sub">
-                    <ArtistLinks
-                      artist={currentSong.artist}
-                      artistId={currentSong.artist_id}
-                      onOpenArtist={openArtist}
-                    />
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className={`icon-btn${currentLiked ? " lit" : ""}`}
-                  title={currentLiked ? "Unlike" : "Like"}
-                  onClick={() => handleToggleLike(currentSong)}
-                >
-                  <Heart size={15} fill={currentLiked ? "currentColor" : "none"} />
-                </button>
-              </>
-            ) : (
-              <div className="lcd-empty">
-                <Music size={15} />
-              </div>
+                }}
+              >
+                <ChevronLeft size={16} />
+              </button>
             )}
           </div>
 
-          <div className="topbar-right">
-            <div className="volume-wrap">
-              <Volume2 size={15} color="var(--text-secondary)" />
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={volume}
-                onChange={(e) => setVolume(Number(e.target.value))}
-                className="volume-slider"
-                aria-label="Volume"
-              />
-            </div>
-
+          <div className="top-right">
             <button
               type="button"
-              className={`icon-btn${queueOpen ? " lit" : ""}`}
-              title="Up next"
-              onClick={() => setQueueOpen((q) => !q)}
+              className="glass-circle-btn"
+              title="Player pane"
+              onClick={() => setPaneOpen((o) => !o)}
             >
-              <ListMusic size={17} />
+              <ListMusic size={16} />
             </button>
 
-            {/* Right-aligned Window Controls: choice between horizontally-flipped macOS dots or Windows Glass */}
             {config?.window_controls === "MacOsTrafficLights" ? (
               <div className="mac-dots">
                 <button type="button" className="mac-dot zoom" title="Maximize" onClick={() => appWindow.toggleMaximize()}>
@@ -534,17 +405,43 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        <div className="page-scroll">
+        {/* Full-bleed Edge-to-Edge Phone Feed */}
+        <div className="feed-scroll" onScroll={handleFeedScroll}>
           {tab === "home" && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">Home</h1>
+              <div className="hero-header">
+                <h1 className="hero-title">Listen now</h1>
               </div>
 
-              {recent.length > 0 && (
+              <div className="chip-row">
+                {(
+                  [
+                    ["all", "All"],
+                    ["recents", "Recents"],
+                    ["liked", "Liked songs"],
+                    ["playlists", "Playlists"],
+                    ["spotify", "Spotify sync"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`chip${homeChip === id ? " active" : ""}`}
+                    onClick={async () => {
+                      setHomeChip(id);
+                      if (id === "liked") setLikedTracks(await api.listLiked());
+                      if (id === "spotify") navigate("spotify");
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {(homeChip === "all" || homeChip === "recents") && recent.length > 0 && (
                 <section className="section-block">
-                  <h2 className="section-heading">Recents</h2>
-                  <div className="track-list">
+                  <h2 className="section-heading">Quick picks</h2>
+                  <div className="quick-grid">
                     {recent.slice(0, 8).map((entry, idx) => (
                       <TrackRow
                         key={`${entry.track.id}-${idx}`}
@@ -565,59 +462,111 @@ export const App: React.FC = () => {
                 </section>
               )}
 
-              {homePage?.sections.map((sec, i) => (
-                <section className="section-block" key={`${sec.title}-${i}`}>
-                  <h2 className="section-heading">{sec.title || "Recommended"}</h2>
-                  <div className="card-grid">
-                    {sec.items.slice(0, 12).map((item, j) => (
+              {homeChip === "liked" && (
+                <section className="section-block">
+                  <h2 className="section-heading">Liked songs</h2>
+                  <div className="track-list">
+                    {likedTracks.map((t, idx) => (
+                      <TrackRow
+                        key={t.id}
+                        track={t}
+                        active={currentSong?.id === t.id}
+                        liked={likedIds.has(t.id)}
+                        onPlay={() => playFromList(likedTracks, idx)}
+                        onToggleLike={() => handleToggleLike(t)}
+                        onOpenArtist={openArtist}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {homeChip === "playlists" && (
+                <section className="section-block">
+                  <h2 className="section-heading">Your playlists</h2>
+                  <div className="shelf-row">
+                    {playlists.map((p) => (
                       <button
                         type="button"
-                        key={`${item.title}-${j}`}
-                        className="card"
-                        onClick={() => {
-                          if (item.video_id) {
-                            const t: Track = {
-                              id: item.video_id,
-                              title: item.title,
-                              artist: item.subtitle,
-                              thumbnail_url: item.thumbnail_url,
-                              is_explicit: item.is_explicit,
-                            };
-                            playFromList([t], 0);
-                          } else if (item.browse_id?.startsWith("UC")) {
-                            openArtist(item.title, item.browse_id);
-                          }
+                        key={p.id}
+                        className="shelf-card"
+                        onClick={async () => {
+                          const tracks = await api.getPlaylistTracks(p.id);
+                          setActivePlaylist({ summary: p, tracks });
+                          navigate("playlist");
                         }}
                       >
-                        {item.thumbnail_url ? (
-                          <img className="card-art" src={item.thumbnail_url} alt="" loading="lazy" />
+                        {p.cover_url ? (
+                          <img className="shelf-art" src={p.cover_url} alt="" loading="lazy" />
                         ) : (
-                          <div className="card-art" />
+                          <div className="shelf-art" />
                         )}
-                        <div className="card-title">{item.title}</div>
-                        <div className="card-sub">{item.subtitle}</div>
+                        <div className="shelf-title">{p.name}</div>
+                        <div className="shelf-sub">{p.track_count} songs</div>
                       </button>
                     ))}
                   </div>
                 </section>
-              ))}
+              )}
+
+              {homeChip === "all" &&
+                homePage?.sections.map((sec, i) => (
+                  <section className="section-block" key={`${sec.title}-${i}`}>
+                    <h2 className="section-heading">{sec.title || "For you"}</h2>
+                    <div className="shelf-row">
+                      {sec.items.map((item, j) => (
+                        <button
+                          type="button"
+                          key={`${item.title}-${j}`}
+                          className="shelf-card"
+                          onClick={() => {
+                            if (item.video_id) {
+                              playFromList(
+                                [
+                                  {
+                                    id: item.video_id,
+                                    title: item.title,
+                                    artist: item.subtitle,
+                                    thumbnail_url: item.thumbnail_url,
+                                    is_explicit: item.is_explicit,
+                                  },
+                                ],
+                                0
+                              );
+                            } else if (item.browse_id?.startsWith("UC")) {
+                              openArtist(item.title, item.browse_id);
+                            }
+                          }}
+                        >
+                          {item.thumbnail_url ? (
+                            <img className="shelf-art" src={item.thumbnail_url} alt="" loading="lazy" />
+                          ) : (
+                            <div className="shelf-art" />
+                          )}
+                          <div className="shelf-title">{item.title}</div>
+                          <div className="shelf-sub">{item.subtitle}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                ))}
             </>
           )}
 
           {tab === "explore" && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">Explore</h1>
+              <div className="hero-header">
+                <h1 className="hero-title">Explore</h1>
               </div>
               {explorePage?.sections.map((sec, i) => (
                 <section className="section-block" key={`${sec.title}-${i}`}>
                   <h2 className="section-heading">{sec.title || "Charts"}</h2>
-                  <div className="card-grid">
-                    {sec.items.slice(0, 12).map((item, j) => (
+                  <div className="shelf-row">
+                    {sec.items.map((item, j) => (
                       <button
                         type="button"
                         key={`${item.title}-${j}`}
-                        className="card"
+                        className="shelf-card"
                         onClick={() => {
                           if (item.browse_id?.startsWith("UC")) {
                             openArtist(item.title, item.browse_id);
@@ -638,12 +587,12 @@ export const App: React.FC = () => {
                         }}
                       >
                         {item.thumbnail_url ? (
-                          <img className="card-art" src={item.thumbnail_url} alt="" loading="lazy" />
+                          <img className="shelf-art" src={item.thumbnail_url} alt="" loading="lazy" />
                         ) : (
-                          <div className="card-art" />
+                          <div className="shelf-art" />
                         )}
-                        <div className="card-title">{item.title}</div>
-                        <div className="card-sub">{item.subtitle}</div>
+                        <div className="shelf-title">{item.title}</div>
+                        <div className="shelf-sub">{item.subtitle}</div>
                       </button>
                     ))}
                   </div>
@@ -654,8 +603,8 @@ export const App: React.FC = () => {
 
           {tab === "search" && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">Search</h1>
+              <div className="hero-header">
+                <h1 className="hero-title">Search</h1>
               </div>
               <form
                 onSubmit={(e) => {
@@ -669,6 +618,7 @@ export const App: React.FC = () => {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Songs, artists, albums"
+                  autoFocus
                 />
                 <button type="submit" className="pill-btn primary">
                   {searching ? "Searching" : "Search"}
@@ -692,8 +642,8 @@ export const App: React.FC = () => {
 
           {tab === "history" && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">History</h1>
+              <div className="hero-header">
+                <h1 className="hero-title">History</h1>
                 <button
                   type="button"
                   className="pill-btn"
@@ -741,8 +691,8 @@ export const App: React.FC = () => {
 
           {tab === "liked" && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">Liked songs</h1>
+              <div className="hero-header">
+                <h1 className="hero-title">Liked songs</h1>
               </div>
               <div className="track-list">
                 {likedTracks.map((t, idx) => (
@@ -762,26 +712,39 @@ export const App: React.FC = () => {
 
           {tab === "library" && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">Library</h1>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={async () => {
-                    const name = `Playlist ${playlists.length + 1}`;
-                    setPlaylists(await api.createPlaylist(name));
-                  }}
-                >
-                  <Plus size={14} />
-                  <span>New playlist</span>
-                </button>
+              <div className="hero-header">
+                <h1 className="hero-title">Library</h1>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={async () => {
+                      navigate("liked");
+                      setLikedTracks(await api.listLiked());
+                    }}
+                  >
+                    <Heart size={14} />
+                    <span>Liked</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn primary"
+                    onClick={async () => {
+                      const name = `Playlist ${playlists.length + 1}`;
+                      setPlaylists(await api.createPlaylist(name));
+                    }}
+                  >
+                    <Plus size={14} />
+                    <span>New playlist</span>
+                  </button>
+                </div>
               </div>
-              <div className="card-grid">
+              <div className="shelf-row" style={{ flexWrap: "wrap" }}>
                 {playlists.map((p) => (
                   <button
                     type="button"
                     key={p.id}
-                    className="card"
+                    className="shelf-card"
                     onClick={async () => {
                       const tracks = await api.getPlaylistTracks(p.id);
                       setActivePlaylist({ summary: p, tracks });
@@ -789,12 +752,12 @@ export const App: React.FC = () => {
                     }}
                   >
                     {p.cover_url ? (
-                      <img className="card-art" src={p.cover_url} alt="" />
+                      <img className="shelf-art" src={p.cover_url} alt="" />
                     ) : (
-                      <div className="card-art" />
+                      <div className="shelf-art" />
                     )}
-                    <div className="card-title">{p.name}</div>
-                    <div className="card-sub">{p.track_count} songs</div>
+                    <div className="shelf-title">{p.name}</div>
+                    <div className="shelf-sub">{p.track_count} songs</div>
                   </button>
                 ))}
               </div>
@@ -803,8 +766,8 @@ export const App: React.FC = () => {
 
           {tab === "playlist" && activePlaylist && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">{activePlaylist.summary.name}</h1>
+              <div className="hero-header">
+                <h1 className="hero-title">{activePlaylist.summary.name}</h1>
                 <button
                   type="button"
                   className="pill-btn primary"
@@ -832,8 +795,8 @@ export const App: React.FC = () => {
 
           {tab === "artist" && artistView && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">{artistView.name}</h1>
+              <div className="hero-header">
+                <h1 className="hero-title">{artistView.name}</h1>
               </div>
               <div className="track-list">
                 {artistView.page?.tracks.map((t, idx) => (
@@ -853,8 +816,8 @@ export const App: React.FC = () => {
 
           {tab === "spotify" && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">Spotify playlist sync</h1>
+              <div className="hero-header">
+                <h1 className="hero-title">Spotify playlist sync</h1>
               </div>
               <form
                 onSubmit={async (e) => {
@@ -903,7 +866,7 @@ export const App: React.FC = () => {
                     <div>
                       <div className="settings-title">No synced Spotify playlists</div>
                       <div className="settings-desc">
-                        Paste any public Spotify playlist URL above to keep it mirrored inside your library
+                        Paste any public Spotify playlist link above to keep it mirrored inside your library
                       </div>
                     </div>
                   </div>
@@ -951,8 +914,8 @@ export const App: React.FC = () => {
 
           {tab === "settings" && config && (
             <>
-              <div className="page-header">
-                <h1 className="page-title">Settings</h1>
+              <div className="hero-header">
+                <h1 className="hero-title">Settings</h1>
               </div>
 
               <div className="settings-group">
@@ -992,7 +955,7 @@ export const App: React.FC = () => {
                 <div className="settings-row">
                   <div>
                     <div className="settings-title">Accent color</div>
-                    <div className="settings-desc">Active indicators and progress controls</div>
+                    <div className="settings-desc">Active capsule, progress indicators, and highlights</div>
                   </div>
                   <div className="swatch-row">
                     {ACCENTS.map((argb) => (
@@ -1010,9 +973,7 @@ export const App: React.FC = () => {
                 <div className="settings-row">
                   <div>
                     <div className="settings-title">Window controls</div>
-                    <div className="settings-desc">
-                      Top-right controls beside the left profile icon
-                    </div>
+                    <div className="settings-desc">Top-right macOS dots or Windows Glass buttons</div>
                   </div>
                   <div className="seg-group">
                     <button
@@ -1035,7 +996,7 @@ export const App: React.FC = () => {
                 <div className="settings-row">
                   <div>
                     <div className="settings-title">Glass material</div>
-                    <div className="settings-desc">Backdrop translucency behind top bar</div>
+                    <div className="settings-desc">Translucent dock and top strip blur</div>
                   </div>
                   <div className="seg-group">
                     {(["Liquid", "Frosted", "Solid"] as const).map((g) => (
@@ -1062,7 +1023,7 @@ export const App: React.FC = () => {
                 <div className="settings-row">
                   <div>
                     <div className="settings-title">Third-party telemetry</div>
-                    <div className="settings-desc">Disabled by default for full privacy and low idle overhead</div>
+                    <div className="settings-desc">Disabled by default for low idle memory and privacy</div>
                   </div>
                   <span className="settings-desc">{config.endpoints.telemetry_enabled ? "On" : "Off"}</span>
                 </div>
@@ -1070,20 +1031,81 @@ export const App: React.FC = () => {
             </>
           )}
         </div>
-      </main>
+      </div>
 
-      {queueOpen && (
-        <aside className="queue-panel">
-          <div className="queue-head">
-            <span style={{ fontSize: 15, fontWeight: 600 }}>Up next</span>
-            <button type="button" className="icon-btn" onClick={() => setQueueOpen(false)}>
+      {/* Tablet/Desktop Phone-Style Floating Rounded Player Pane */}
+      {paneOpen && (
+        <aside className="player-pane">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>Now playing</span>
+            <button type="button" className="icon-btn" onClick={() => setPaneOpen(false)}>
               <X size={16} />
             </button>
           </div>
-          <div className="nav-scroll" style={{ paddingTop: 10 }}>
+
+          {currentSong ? (
+            <>
+              {currentSong.thumbnail_url ? (
+                <img className="pane-cover" src={currentSong.thumbnail_url} alt="" />
+              ) : (
+                <div className="pane-cover" />
+              )}
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 600 }}>{currentSong.title}</div>
+                <div style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 2 }}>
+                  <ArtistLinks
+                    artist={currentSong.artist}
+                    artistId={currentSong.artist_id}
+                    onOpenArtist={openArtist}
+                  />
+                </div>
+              </div>
+              <div className="pane-controls">
+                <button type="button" className={`icon-btn${shuffled ? " lit" : ""}`} onClick={() => setShuffled((s) => !s)}>
+                  <Shuffle size={16} />
+                </button>
+                <button type="button" className="icon-btn" onClick={() => stepQueue(-1)}>
+                  <SkipBack size={20} />
+                </button>
+                <button type="button" className="play-btn-lg" onClick={() => setPlaying((p) => !p)}>
+                  {playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" style={{ marginLeft: 2 }} />}
+                </button>
+                <button type="button" className="icon-btn" onClick={() => stepQueue(1)}>
+                  <SkipForward size={20} />
+                </button>
+                <button
+                  type="button"
+                  className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
+                  onClick={() => setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))}
+                >
+                  <Repeat size={16} />
+                </button>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Volume2 size={15} color="var(--text-secondary)" />
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={volume}
+                  onChange={(e) => setVolume(Number(e.target.value))}
+                  style={{ flex: 1, accentColor: "var(--accent)" }}
+                />
+              </div>
+            </>
+          ) : (
+            <div style={{ padding: "24px 0", textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
+              Pick a track to play
+            </div>
+          )}
+
+          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)", marginTop: 4 }}>
+            Up next
+          </div>
+          <div style={{ flex: 1, overflowY: "auto" }}>
             {queue.map((t, i) => (
               <TrackRow
-                key={`${t.id}-q-${i}`}
+                key={`${t.id}-pane-${i}`}
                 track={t}
                 active={i === queueIndex}
                 liked={likedIds.has(t.id)}
@@ -1096,7 +1118,128 @@ export const App: React.FC = () => {
         </aside>
       )}
 
-      {/* Left-anchored Account Popover under the left profile button */}
+      {/* Floating Phone-Style Bottom Glass Chrome: Now-Playing Mini Pill + Tab Dock + Search Orb */}
+      <div className={`bottom-chrome${dockFolded ? " folded" : ""}`}>
+        {currentSong ? (
+          <div className="mini-pill" onClick={() => setPlayerSheetOpen(true)}>
+            {currentSong.thumbnail_url ? (
+              <img className="mini-cover" src={currentSong.thumbnail_url} alt="" />
+            ) : (
+              <div className="mini-cover" />
+            )}
+            <div className="mini-meta">
+              <div className="mini-title">{currentSong.title}</div>
+              <div className="mini-artist">
+                <ArtistLinks
+                  artist={currentSong.artist}
+                  artistId={currentSong.artist_id}
+                  onOpenArtist={openArtist}
+                />
+              </div>
+            </div>
+            <div className="mini-actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className={`icon-btn${currentLiked ? " lit" : ""}`}
+                onClick={() => handleToggleLike(currentSong)}
+              >
+                <Heart size={16} fill={currentLiked ? "currentColor" : "none"} />
+              </button>
+              <button type="button" className="icon-btn" onClick={() => setPlaying((p) => !p)}>
+                {playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
+              </button>
+              <button type="button" className="icon-btn" onClick={() => stepQueue(1)}>
+                <SkipForward size={17} />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mini-pill" style={{ cursor: "default", justifyContent: "center" }}>
+            <Music size={15} color="var(--text-muted)" />
+            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Nothing playing</span>
+          </div>
+        )}
+
+        <div className="nav-dock-row">
+          <nav className="dock-pill">
+            {dockTabs.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className={`dock-tab${tab === item.key ? " active" : ""}`}
+                onClick={() => navigate(item.key)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </nav>
+
+          <button
+            type="button"
+            className={`search-orb${tab === "search" ? " active" : ""}`}
+            title="Search"
+            onClick={() => navigate("search")}
+          >
+            <Search size={19} />
+          </button>
+        </div>
+      </div>
+
+      {/* Fullscreen Immersive Phone Player Sheet */}
+      {playerSheetOpen && currentSong && (
+        <div className="player-sheet">
+          <div className="player-sheet-bg" />
+          <button
+            type="button"
+            className="glass-circle-btn"
+            style={{ position: "absolute", top: 20, left: 20 }}
+            onClick={() => setPlayerSheetOpen(false)}
+          >
+            <ChevronDown size={18} />
+          </button>
+          <div className="player-sheet-inner">
+            {currentSong.thumbnail_url ? (
+              <img className="player-sheet-cover" src={currentSong.thumbnail_url} alt="" />
+            ) : (
+              <div className="player-sheet-cover" />
+            )}
+            <div style={{ textAlign: "center", width: "100%" }}>
+              <div style={{ fontSize: 22, fontWeight: 600 }}>{currentSong.title}</div>
+              <div style={{ fontSize: 15, color: "var(--text-secondary)", marginTop: 4 }}>
+                <ArtistLinks
+                  artist={currentSong.artist}
+                  artistId={currentSong.artist_id}
+                  onOpenArtist={openArtist}
+                />
+              </div>
+            </div>
+            <div className="pane-controls">
+              <button type="button" className={`icon-btn${shuffled ? " lit" : ""}`} onClick={() => setShuffled((s) => !s)}>
+                <Shuffle size={18} />
+              </button>
+              <button type="button" className="icon-btn" onClick={() => stepQueue(-1)}>
+                <SkipBack size={24} />
+              </button>
+              <button type="button" className="play-btn-lg" onClick={() => setPlaying((p) => !p)}>
+                {playing ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />}
+              </button>
+              <button type="button" className="icon-btn" onClick={() => stepQueue(1)}>
+                <SkipForward size={24} />
+              </button>
+              <button
+                type="button"
+                className={`icon-btn${currentLiked ? " lit" : ""}`}
+                onClick={() => handleToggleLike(currentSong)}
+              >
+                <Heart size={18} fill={currentLiked ? "currentColor" : "none"} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Left-Anchored Account Popover */}
       {accountOpen && (
         <>
           <div className="popover-backdrop" onClick={() => setAccountOpen(false)} />
