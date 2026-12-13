@@ -1,7 +1,13 @@
+pub mod crypto;
+pub mod lyrics;
+pub mod social;
+pub mod stream;
+
+use crypto::sapisid_hash_header;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sonora_model::{ShelfItem, Track};
+use sonora_model::{SearchBundle, ShelfItem, Track};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -9,7 +15,7 @@ const YTM_BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?prett
 const YTM_SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const YTM_NEXT_URL: &str = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
 const DEFAULT_WEB_REMIX_VERSION: &str = "1.20260401.01.00";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
 
 #[derive(Debug, Error)]
 pub enum YtmError {
@@ -230,10 +236,15 @@ impl YtmClient {
             .post(url)
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", &self.client_version)
             .header("Content-Type", "application/json")
             .json(&body);
         if let Some(c) = cookie.filter(|s| !s.trim().is_empty()) {
             req = req.header("Cookie", c);
+            if let Some(auth) = sapisid_hash_header(c, "https://music.youtube.com") {
+                req = req.header("Authorization", auth).header("X-Goog-AuthUser", "0");
+            }
         }
         let resp = req.send().await?.error_for_status()?;
         Ok(resp.json::<Value>().await?)
@@ -261,6 +272,41 @@ impl YtmClient {
         });
         let raw = self.post_ytm(YTM_SEARCH_URL, payload, cookie).await?;
         Ok(parse_search_tracks(&raw, 544))
+    }
+
+    /// Searches across Songs, Albums, Artists, and Playlists in parallel.
+    pub async fn search_all(&self, query: &str, cookie: Option<&str>) -> YtmResult<SearchBundle> {
+        let songs_fut = self.search_songs(query, cookie);
+        let albums_fut = self.search_shelf(query, "EgWKAQIYAWoMEAMQBBAJEAoQBRAV", cookie);
+        let artists_fut = self.search_shelf(query, "EgWKAQIgAWoMEAMQBBAJEAoQBRAV", cookie);
+        let playlists_fut = self.search_shelf(query, "EgWKAQIoAWoMEAMQBBAJEAoQBRAV", cookie);
+        let (songs, albums, artists, playlists) =
+            tokio::join!(songs_fut, albums_fut, artists_fut, playlists_fut);
+        Ok(SearchBundle {
+            songs: songs.unwrap_or_default(),
+            albums: albums.unwrap_or_default(),
+            artists: artists.unwrap_or_default(),
+            playlists: playlists.unwrap_or_default(),
+        })
+    }
+
+    async fn search_shelf(
+        &self,
+        query: &str,
+        params: &str,
+        cookie: Option<&str>,
+    ) -> YtmResult<Vec<ShelfItem>> {
+        let payload = json!({
+            "context": self.base_context(),
+            "query": query,
+            "params": params
+        });
+        let raw = self.post_ytm(YTM_SEARCH_URL, payload, cookie).await?;
+        Ok(parse_search_shelf_items(&raw, 544))
+    }
+
+    pub fn http_client(&self) -> &Client {
+        &self.http
     }
 
     pub async fn next_up(
@@ -302,6 +348,12 @@ pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
     let title = root
         .pointer("/header/musicDetailHeaderRenderer/title")
         .or_else(|| root.pointer("/header/musicImmersiveHeaderRenderer/title"))
+        .or_else(|| root.pointer("/header/musicVisualHeaderRenderer/title"))
+        .or_else(|| {
+            root.pointer(
+                "/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer/title",
+            )
+        })
         .and_then(runs_text);
 
     let mut sections = Vec::new();
@@ -457,6 +509,35 @@ pub fn parse_search_tracks(root: &Value, cover_px: u32) -> Vec<Track> {
         }
     }
     tracks
+}
+
+pub fn parse_search_shelf_items(root: &Value, cover_px: u32) -> Vec<ShelfItem> {
+    let mut items = Vec::new();
+    let Some(tabs) = root
+        .pointer("/contents/tabbedSearchResultsRenderer/tabs")
+        .and_then(Value::as_array)
+    else {
+        return items;
+    };
+    for tab in tabs {
+        if let Some(contents) = tab
+            .pointer("/tabRenderer/content/sectionListRenderer/contents")
+            .and_then(Value::as_array)
+        {
+            for sec in contents {
+                if let Some(rows) = sec.pointer("/musicShelfRenderer/contents").and_then(Value::as_array) {
+                    for entry in rows {
+                        if let Some(row) = entry.get("musicResponsiveListItemRenderer") {
+                            if let Some(item) = parse_responsive_browse_item(row, cover_px) {
+                                items.push(item);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    items
 }
 
 pub fn parse_next_tracks(root: &Value, cover_px: u32) -> Vec<Track> {

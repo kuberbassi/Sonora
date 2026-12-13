@@ -32,6 +32,114 @@ export interface BrowsePage {
   tracks: Track[];
 }
 
+export interface SearchBundle {
+  songs: Track[];
+  albums: ShelfItem[];
+  artists: ShelfItem[];
+  playlists: ShelfItem[];
+}
+
+export interface LyricWord {
+  text: string;
+  start_ms: number;
+  end_ms: number;
+}
+
+export interface LyricLine {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  words: LyricWord[];
+  word_synced: boolean;
+}
+
+export interface LyricsBundle {
+  synced_lines: LyricLine[];
+  plain_lyrics?: string | null;
+  source: string;
+  instrumental: boolean;
+}
+
+export interface SkipSegment {
+  start_ms: number;
+  end_ms: number;
+  category: string;
+}
+
+export interface SongBio {
+  source: string;
+  summary: string;
+  url?: string | null;
+}
+
+export interface RadioStation {
+  id: string;
+  name: string;
+  country: string;
+  tags: string;
+  stream_url: string;
+  favicon?: string | null;
+  bitrate: number;
+}
+
+export interface DownloadedTrack {
+  track: Track;
+  file_path: string;
+  size_bytes: number;
+  format_label: string;
+  downloaded_at_ms: number;
+}
+
+export interface ReplayTrackCount {
+  track: Track;
+  play_count: number;
+  total_heard_ms: number;
+}
+
+export interface ReplayArtistCount {
+  artist: string;
+  artist_id?: string | null;
+  play_count: number;
+  thumbnail_url?: string | null;
+}
+
+export interface ReplayStats {
+  total_plays: number;
+  unique_tracks: number;
+  total_heard_ms: number;
+  top_tracks: ReplayTrackCount[];
+  top_artists: ReplayArtistCount[];
+}
+
+export interface StreamPlaybackInfo {
+  stream_url: string;
+  mime_type: string;
+  bitrate_kbps: number;
+  source_label: string;
+  lossless: boolean;
+  offline: boolean;
+}
+
+export interface IntegrationsStatus {
+  ytm_signed_in: boolean;
+  spotify_connected: boolean;
+  listenbrainz_user?: string | null;
+  lastfm_user?: string | null;
+  lastfm_has_keys: boolean;
+  discord_app_id_configured: boolean;
+}
+
+export interface LastFmTokenInit {
+  token: string;
+  auth_url: string;
+}
+
+export interface UpdateCheckResult {
+  tag_name: string;
+  html_url: string;
+  notes: string;
+}
+
 export type ThemeMode = "System" | "Light" | "Dark";
 export type WindowControlStyle = "WindowsGlass" | "MacOsTrafficLights";
 export type GlassStyle = "Liquid" | "Frosted" | "Solid";
@@ -64,6 +172,15 @@ export interface AppConfig {
   reduce_motion: boolean;
   yt_history_two_way_sync: boolean;
   spotify_auto_sync: boolean;
+  playback_speed: number;
+  crossfade_ms: number;
+  normalize_volume: boolean;
+  eq_preset: string;
+  eq_bands: number[];
+  discord_rpc_enabled: boolean;
+  discord_app_id?: string | null;
+  auto_play_radio: boolean;
+  sidebar_collapsed: boolean;
   endpoints: ServiceEndpoints;
 }
 
@@ -98,4 +215,5 @@ export interface BootstrapPayload {
   recent: PlayEntry[];
   spotify_syncs: SpotifySyncLink[];
   ytm_signed_in: boolean;
+  proxy_port: number;
 }

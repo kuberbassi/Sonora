@@ -84,6 +84,18 @@ impl Default for ServiceEndpoints {
     }
 }
 
+fn default_playback_speed() -> f32 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_eq_preset() -> String {
+    "Flat".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme_mode: ThemeMode,
@@ -95,6 +107,24 @@ pub struct AppConfig {
     pub reduce_motion: bool,
     pub yt_history_two_way_sync: bool,
     pub spotify_auto_sync: bool,
+    #[serde(default = "default_playback_speed")]
+    pub playback_speed: f32,
+    #[serde(default)]
+    pub crossfade_ms: u32,
+    #[serde(default = "default_true")]
+    pub normalize_volume: bool,
+    #[serde(default = "default_eq_preset")]
+    pub eq_preset: String,
+    #[serde(default)]
+    pub eq_bands: [f32; 10],
+    #[serde(default = "default_true")]
+    pub discord_rpc_enabled: bool,
+    #[serde(default)]
+    pub discord_app_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_play_radio: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
     pub endpoints: ServiceEndpoints,
 }
 
@@ -110,6 +140,15 @@ impl Default for AppConfig {
             reduce_motion: false,
             yt_history_two_way_sync: true,
             spotify_auto_sync: false,
+            playback_speed: 1.0,
+            crossfade_ms: 0,
+            normalize_volume: true,
+            eq_preset: "Flat".to_string(),
+            eq_bands: [0.0; 10],
+            discord_rpc_enabled: true,
+            discord_app_id: None,
+            auto_play_radio: true,
+            sidebar_collapsed: false,
             endpoints: ServiceEndpoints::default(),
         }
     }

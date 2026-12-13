@@ -1,32 +1,25 @@
+mod audio_proxy;
+mod discord_ipc;
+mod integrations;
+mod state;
 #[cfg(windows)]
 mod win32_taskbar;
 
+use audio_proxy::{StreamProxyState, spawn_stream_proxy};
+use discord_ipc::DiscordIpc;
 use serde::{Deserialize, Serialize};
 use sonora_config::AppConfig;
 use sonora_db::{PlayEntry, PlaylistSummary, SonoraDb, SpotifySyncLink};
 use sonora_model::Track;
 use sonora_ytm::{BrowsePage, YtmClient};
-use std::collections::HashSet;
+use state::{AppState, TrayItems, err_str, now_ms, sync_proxy_settings};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
-
-struct TrayItems {
-    now_playing: MenuItem<tauri::Wry>,
-    toggle: MenuItem<tauri::Wry>,
-}
-
-struct AppState {
-    db: Mutex<SonoraDb>,
-    config: RwLock<AppConfig>,
-    config_path: PathBuf,
-    ytm: YtmClient,
-    tray: Mutex<Option<TrayItems>>,
-}
 
 #[derive(Debug, Serialize)]
 struct BootstrapPayload {
@@ -36,6 +29,7 @@ struct BootstrapPayload {
     recent: Vec<PlayEntry>,
     spotify_syncs: Vec<SpotifySyncLink>,
     ytm_signed_in: bool,
+    proxy_port: u16,
 }
 
 #[derive(Debug, Serialize)]
@@ -67,17 +61,6 @@ fn data_dir() -> PathBuf {
     }
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-fn err_str(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-
 #[tauri::command]
 async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
     let config = state.config.read().await.clone();
@@ -97,6 +80,7 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, S
         recent,
         spotify_syncs,
         ytm_signed_in,
+        proxy_port: state.proxy_port,
     })
 }
 
@@ -104,6 +88,7 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, S
 async fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
     config.save(&state.config_path).map_err(err_str)?;
     *state.config.write().await = config.clone();
+    sync_proxy_settings(&state);
     Ok(config)
 }
 
@@ -111,6 +96,8 @@ async fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<Ap
 async fn set_ytm_cookie(state: State<'_, AppState>, cookie: String) -> Result<bool, String> {
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
     db.set_setting("ytm_cookie", cookie.trim()).map_err(err_str)?;
+    drop(db);
+    sync_proxy_settings(&state);
     Ok(!cookie.trim().is_empty())
 }
 
@@ -227,7 +214,7 @@ async fn sync_ytm_history(state: State<'_, AppState>) -> Result<HistorySyncResul
             .unwrap_or_default()
     };
     if cookie.trim().is_empty() {
-        return Err("Sign in or paste your YouTube Music cookie in Account Settings to sync history.".into());
+        return Err("Sign in with Google or paste your YouTube Music cookie in Account Settings to sync history.".into());
     }
     let remote = state.ytm.fetch_history(&cookie).await.map_err(err_str)?;
     let base_time = now_ms();
@@ -255,11 +242,10 @@ async fn sync_spotify_playlist(
         .map_err(err_str)?;
     let local_playlist_id = format!("sp-{}", sp.id);
 
-    // Match top batch of tracks cleanly against YouTube Music without stalling UI.
     let mut matched = Vec::new();
     let mut unmatched_count = 0usize;
     let mut seen = HashSet::new();
-    for item in sp.tracks.iter().take(35) {
+    for item in sp.tracks.iter().take(40) {
         let q = format!("{} {}", item.title, item.artist);
         match state.ytm.search_songs(&q, None).await {
             Ok(mut hits) if !hits.is_empty() => {
@@ -286,12 +272,9 @@ async fn sync_spotify_playlist(
 
     {
         let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.create_playlist(&local_playlist_id, &sp.title)
-            .map_err(err_str)?;
-        db.rename_playlist(&local_playlist_id, &sp.title)
-            .map_err(err_str)?;
-        db.replace_playlist_tracks(&local_playlist_id, &matched)
-            .map_err(err_str)?;
+        db.create_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
+        db.rename_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
+        db.replace_playlist_tracks(&local_playlist_id, &matched).map_err(err_str)?;
         db.upsert_spotify_sync(&link).map_err(err_str)?;
     }
 
@@ -354,17 +337,51 @@ async fn update_playback_metadata(
 pub fn run() {
     let dir = data_dir();
     let config_path = dir.join("config.json");
+    let downloads_dir = dir.join("downloads");
     let config = AppConfig::load_or_default(&config_path).unwrap_or_default();
     let db = SonoraDb::open(&dir.join("library.db")).expect("failed to open sonora library.db");
-    let ytm = YtmClient::new(None).expect("failed to initialize sonora-ytm HTTP client");
+    let ytm = Arc::new(YtmClient::new(None).expect("failed to initialize sonora-ytm HTTP client"));
+
+    let mut download_map = HashMap::new();
+    if let Ok(list) = db.list_downloads() {
+        for item in list {
+            let mime = if item.file_path.ends_with(".flac") {
+                "audio/flac"
+            } else if item.file_path.ends_with(".m4a") {
+                "audio/mp4"
+            } else {
+                "audio/webm"
+            };
+            download_map.insert(item.track.id, (PathBuf::from(item.file_path), mime.to_string()));
+        }
+    }
+    let cookie_init = db
+        .get_setting("ytm_cookie")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+
+    let proxy = StreamProxyState {
+        ytm: ytm.clone(),
+        cache: Arc::new(Mutex::new(HashMap::new())),
+        downloads: Arc::new(Mutex::new(download_map)),
+        cookie: Arc::new(Mutex::new(cookie_init)),
+        lossless_url: Arc::new(Mutex::new(config.endpoints.lossless_addon_url.clone())),
+        jiosaavn_enabled: Arc::new(Mutex::new(config.endpoints.jiosaavn_direct_enabled)),
+    };
+    let proxy_port = spawn_stream_proxy(proxy.clone()).unwrap_or(0);
 
     tauri::Builder::default()
         .manage(AppState {
             db: Mutex::new(db),
             config: RwLock::new(config),
             config_path,
+            downloads_dir,
             ytm,
+            proxy,
+            proxy_port,
             tray: Mutex::new(None),
+            discord: Mutex::new(DiscordIpc::default()),
         })
         .setup(|app| {
             let now_playing = MenuItem::with_id(app, "now", "Sonora — Ready", false, None::<&str>)?;
@@ -470,6 +487,34 @@ pub fn run() {
             sync_spotify_playlist,
             remove_spotify_sync,
             update_playback_metadata,
+            integrations::resolve_stream_info,
+            integrations::open_ytm_login,
+            integrations::sign_out_ytm,
+            integrations::open_spotify_login,
+            integrations::sign_out_spotify,
+            integrations::sync_spotify_account,
+            integrations::sync_due_spotify_playlists,
+            integrations::search_all,
+            integrations::fetch_lyrics,
+            integrations::fetch_sponsorblock,
+            integrations::fetch_song_bio,
+            integrations::fetch_radio_stations,
+            integrations::download_track,
+            integrations::list_downloads,
+            integrations::remove_download,
+            integrations::get_replay_stats,
+            integrations::get_integrations_status,
+            integrations::set_listenbrainz_token,
+            integrations::set_lastfm_keys,
+            integrations::start_lastfm_auth,
+            integrations::finish_lastfm_auth,
+            integrations::sign_out_lastfm,
+            integrations::scrobble_event,
+            integrations::update_discord_presence,
+            integrations::add_track_to_playlist,
+            integrations::remove_playlist_track,
+            integrations::rename_playlist,
+            integrations::check_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

@@ -1,0 +1,841 @@
+use crate::state::{AppState, err_str, now_ms, sync_proxy_settings};
+use serde::{Deserialize, Serialize};
+use sonora_db::{PlayEntry, PlaylistSummary, SpotifySyncLink};
+use sonora_model::{
+    DownloadedTrack, LyricsBundle, RadioStation, ReplayStats, SearchBundle, SkipSegment, SongBio,
+    Track,
+};
+use sonora_ytm::crypto::extract_sapisid;
+use sonora_ytm::social::LastFmTokenInit;
+use std::collections::HashSet;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tokio::io::AsyncWriteExt;
+
+#[derive(Debug, Serialize)]
+pub struct StreamPlaybackInfo {
+    pub stream_url: String,
+    pub mime_type: String,
+    pub bitrate_kbps: u32,
+    pub source_label: String,
+    pub lossless: bool,
+    pub offline: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct IntegrationsStatus {
+    pub ytm_signed_in: bool,
+    pub spotify_connected: bool,
+    pub listenbrainz_user: Option<String>,
+    pub lastfm_user: Option<String>,
+    pub lastfm_has_keys: bool,
+    pub discord_app_id_configured: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UpdateCheckResult {
+    pub tag_name: String,
+    pub html_url: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DiscordPresenceArgs {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub artwork_url: Option<String>,
+    pub playing: bool,
+    pub elapsed_ms: u64,
+    pub duration_ms: u64,
+    pub video_id: Option<String>,
+}
+
+fn bundled_lastfm_keys() -> Option<(String, String)> {
+    let k = option_env!("LASTFM_API_KEY").unwrap_or("").trim();
+    let s = option_env!("LASTFM_API_SECRET").unwrap_or("").trim();
+    (!k.is_empty() && !s.is_empty()).then(|| (k.to_string(), s.to_string()))
+}
+
+fn bundled_discord_app_id() -> Option<String> {
+    let id = option_env!("DISCORD_APP_ID").unwrap_or("").trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+fn effective_lastfm_keys(state: &AppState) -> Option<(String, String)> {
+    if let Ok(db) = state.db.lock() {
+        let k = db.get_setting("lastfm_key").ok().flatten().unwrap_or_default();
+        let s = db.get_setting("lastfm_secret").ok().flatten().unwrap_or_default();
+        if !k.trim().is_empty() && !s.trim().is_empty() {
+            return Some((k.trim().to_string(), s.trim().to_string()));
+        }
+    }
+    bundled_lastfm_keys()
+}
+
+#[tauri::command]
+pub async fn resolve_stream_info(
+    state: State<'_, AppState>,
+    video_id: String,
+    title: Option<String>,
+    artist: Option<String>,
+) -> Result<StreamPlaybackInfo, String> {
+    sync_proxy_settings(&state);
+
+    // Offline downloaded fast-path
+    let offline_item = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.get_download(&video_id).map_err(err_str)?
+    };
+    if let Some(dl) = offline_item {
+        let p = std::path::PathBuf::from(&dl.file_path);
+        if p.exists() {
+            let mime = if dl.file_path.ends_with(".flac") {
+                "audio/flac"
+            } else if dl.file_path.ends_with(".m4a") {
+                "audio/mp4"
+            } else {
+                "audio/webm"
+            };
+            if let Ok(mut map) = state.proxy.downloads.lock() {
+                map.insert(video_id.clone(), (p, mime.to_string()));
+            }
+            return Ok(StreamPlaybackInfo {
+                stream_url: format!("http://127.0.0.1:{}/stream/{}", state.proxy_port, video_id),
+                mime_type: mime.to_string(),
+                bitrate_kbps: 0,
+                source_label: format!("Offline · {}", dl.format_label),
+                lossless: mime == "audio/flac",
+                offline: true,
+            });
+        }
+    }
+
+    let resolved = match state.proxy.get_cached(&video_id) {
+        Some(s) => s,
+        None => {
+            let cookie = state
+                .db
+                .lock()
+                .ok()
+                .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+            let cfg = state.config.read().await.clone();
+            let hint = match (title.as_deref(), artist.as_deref()) {
+                (Some(t), Some(a)) if !t.is_empty() => Some((t, a)),
+                _ => None,
+            };
+            let s = state
+                .ytm
+                .resolve_stream(
+                    &video_id,
+                    cookie.as_deref(),
+                    cfg.endpoints.lossless_addon_url.as_deref(),
+                    cfg.endpoints.jiosaavn_direct_enabled,
+                    hint,
+                )
+                .await
+                .map_err(err_str)?;
+            state.proxy.put_cached(&video_id, s.clone());
+            s
+        }
+    };
+
+    let mut stream_url = format!("http://127.0.0.1:{}/stream/{}", state.proxy_port, video_id);
+    if let (Some(t), Some(a)) = (title.as_deref(), artist.as_deref()) {
+        let mut params = url::form_urlencoded::Serializer::new(String::new());
+        params.append_pair("title", t);
+        params.append_pair("artist", a);
+        stream_url.push('?');
+        stream_url.push_str(&params.finish());
+    }
+
+    Ok(StreamPlaybackInfo {
+        stream_url,
+        mime_type: resolved.mime_type,
+        bitrate_kbps: resolved.bitrate_kbps,
+        source_label: resolved.source_label,
+        lossless: resolved.lossless,
+        offline: false,
+    })
+}
+
+#[tauri::command]
+pub async fn open_ytm_login(app: AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("ytm-login") {
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let login_url: url::Url = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+        .parse()
+        .map_err(err_str)?;
+    let music_origin: url::Url = "https://music.youtube.com".parse().map_err(err_str)?;
+
+    let win = WebviewWindowBuilder::new(&app, "ytm-login", WebviewUrl::External(login_url))
+        .title("Sign in to YouTube Music — Sonora")
+        .inner_size(520.0, 720.0)
+        .center()
+        .build()
+        .map_err(err_str)?;
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..400 {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let Some(popup) = app_clone.get_webview_window("ytm-login") else {
+                break;
+            };
+            let current_host = popup
+                .url()
+                .ok()
+                .and_then(|u| u.host_str().map(ToString::to_string))
+                .unwrap_or_default();
+            if current_host == "music.youtube.com" {
+                if let Ok(cookies) = popup.cookies_for_url(music_origin.clone()) {
+                    let header = cookies
+                        .iter()
+                        .map(|c| format!("{}={}", c.name(), c.value()))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    if extract_sapisid(&header).is_some() {
+                        let st = app_clone.state::<AppState>();
+                        if let Ok(db) = st.db.lock() {
+                            let _ = db.set_setting("ytm_cookie", &header);
+                        }
+                        sync_proxy_settings(&st);
+                        let _ = popup.close();
+                        let _ = app_clone.emit("sonora://ytm-signed-in", true);
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = win;
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sign_out_ytm(state: State<'_, AppState>) -> Result<bool, String> {
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.set_setting("ytm_cookie", "").map_err(err_str)?;
+    drop(db);
+    sync_proxy_settings(&state);
+    Ok(false)
+}
+
+#[tauri::command]
+pub async fn open_spotify_login(app: AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("spotify-login") {
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let spotify_url: url::Url = "https://open.spotify.com/".parse().map_err(err_str)?;
+
+    let win = WebviewWindowBuilder::new(&app, "spotify-login", WebviewUrl::External(spotify_url.clone()))
+        .title("Connect Spotify — Sonora")
+        .inner_size(520.0, 720.0)
+        .center()
+        .build()
+        .map_err(err_str)?;
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..400 {
+            tokio::time::sleep(Duration::from_millis(650)).await;
+            let Some(popup) = app_clone.get_webview_window("spotify-login") else {
+                break;
+            };
+            if let Ok(cookies) = popup.cookies_for_url(spotify_url.clone()) {
+                if let Some(sp_dc) = cookies.iter().find(|c| c.name() == "sp_dc") {
+                    let val = sp_dc.value().trim().to_string();
+                    if !val.is_empty() {
+                        let st = app_clone.state::<AppState>();
+                        if let Ok(db) = st.db.lock() {
+                            let _ = db.set_setting("spotify_sp_dc", &val);
+                        }
+                        let _ = popup.close();
+                        let _ = app_clone.emit("sonora://spotify-connected", true);
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = win;
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sign_out_spotify(state: State<'_, AppState>) -> Result<bool, String> {
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.set_setting("spotify_sp_dc", "").map_err(err_str)?;
+    Ok(false)
+}
+
+#[tauri::command]
+pub async fn sync_spotify_account(
+    state: State<'_, AppState>,
+) -> Result<(Vec<PlaylistSummary>, Vec<SpotifySyncLink>), String> {
+    let sp_dc = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.get_setting("spotify_sp_dc")
+            .map_err(err_str)?
+            .unwrap_or_default()
+    };
+    if sp_dc.trim().is_empty() {
+        return Err("Connect your Spotify account first.".into());
+    }
+    let remote = state
+        .ytm
+        .fetch_spotify_user_playlists(&sp_dc)
+        .await
+        .map_err(err_str)?;
+
+    for sp in remote {
+        let local_playlist_id = format!("sp-{}", sp.id);
+        let mut matched = Vec::new();
+        let mut seen = HashSet::new();
+        for item in sp.tracks.iter().take(40) {
+            let q = format!("{} {}", item.title, item.artist);
+            if let Ok(mut hits) = state.ytm.search_songs(&q, None).await {
+                if !hits.is_empty() {
+                    let t = hits.remove(0);
+                    if seen.insert(t.id.clone()) {
+                        matched.push(t);
+                    }
+                }
+            }
+        }
+        let link = SpotifySyncLink {
+            id: format!("sync-{}", sp.id),
+            source_url: format!("https://open.spotify.com/playlist/{}", sp.id),
+            title: sp.title.clone(),
+            local_playlist_id: local_playlist_id.clone(),
+            auto_sync: true,
+            last_synced_at_ms: now_ms(),
+            track_count: matched.len() as i64,
+        };
+        let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.create_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
+        db.rename_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
+        db.replace_playlist_tracks(&local_playlist_id, &matched).map_err(err_str)?;
+        db.upsert_spotify_sync(&link).map_err(err_str)?;
+    }
+
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    Ok((
+        db.list_playlists().map_err(err_str)?,
+        db.list_spotify_syncs().map_err(err_str)?,
+    ))
+}
+
+#[tauri::command]
+pub async fn sync_due_spotify_playlists(
+    state: State<'_, AppState>,
+) -> Result<(Vec<PlaylistSummary>, Vec<SpotifySyncLink>), String> {
+    let links = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.list_spotify_syncs().map_err(err_str)?
+    };
+    let cutoff = now_ms() - 6 * 60 * 60 * 1000;
+    for link in links {
+        if !link.auto_sync || link.last_synced_at_ms > cutoff {
+            continue;
+        }
+        if let Ok(sp) = state.ytm.fetch_spotify_playlist(&link.source_url).await {
+            let mut matched = Vec::new();
+            let mut seen = HashSet::new();
+            for item in sp.tracks.iter().take(40) {
+                let q = format!("{} {}", item.title, item.artist);
+                if let Ok(mut hits) = state.ytm.search_songs(&q, None).await {
+                    if !hits.is_empty() {
+                        let t = hits.remove(0);
+                        if seen.insert(t.id.clone()) {
+                            matched.push(t);
+                        }
+                    }
+                }
+            }
+            let updated = SpotifySyncLink {
+                track_count: matched.len() as i64,
+                last_synced_at_ms: now_ms(),
+                title: sp.title.clone(),
+                ..link
+            };
+            let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+            db.rename_playlist(&updated.local_playlist_id, &updated.title).map_err(err_str)?;
+            db.replace_playlist_tracks(&updated.local_playlist_id, &matched).map_err(err_str)?;
+            db.upsert_spotify_sync(&updated).map_err(err_str)?;
+        }
+    }
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    Ok((
+        db.list_playlists().map_err(err_str)?,
+        db.list_spotify_syncs().map_err(err_str)?,
+    ))
+}
+
+#[tauri::command]
+pub async fn search_all(state: State<'_, AppState>, query: String) -> Result<SearchBundle, String> {
+    let cookie = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+    state
+        .ytm
+        .search_all(&query, cookie.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn fetch_lyrics(
+    state: State<'_, AppState>,
+    title: String,
+    artist: String,
+    album: Option<String>,
+    duration_s: Option<u64>,
+) -> Result<Option<LyricsBundle>, String> {
+    state
+        .ytm
+        .fetch_lyrics(&title, &artist, album.as_deref(), duration_s)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn fetch_sponsorblock(
+    state: State<'_, AppState>,
+    video_id: String,
+) -> Result<Vec<SkipSegment>, String> {
+    let cfg = state.config.read().await;
+    if !cfg.endpoints.sponsorblock_enabled {
+        return Ok(Vec::new());
+    }
+    drop(cfg);
+    state.ytm.fetch_sponsorblock(&video_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn fetch_song_bio(
+    state: State<'_, AppState>,
+    title: String,
+    artist: String,
+) -> Result<Option<SongBio>, String> {
+    let primary = sonora_model::split_artists(&artist)
+        .into_iter()
+        .next()
+        .unwrap_or(&artist);
+    if let Ok(Some(bio)) = state.ytm.fetch_wikipedia_bio(&format!("{title} song")).await {
+        return Ok(Some(bio));
+    }
+    state
+        .ytm
+        .fetch_wikipedia_bio(primary)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn fetch_radio_stations(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> Result<Vec<RadioStation>, String> {
+    state
+        .ytm
+        .fetch_radio_stations(query.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn download_track(
+    state: State<'_, AppState>,
+    track: Track,
+) -> Result<Vec<DownloadedTrack>, String> {
+    let cookie = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+    let cfg = state.config.read().await.clone();
+    let stream = state
+        .ytm
+        .resolve_stream(
+            &track.id,
+            cookie.as_deref(),
+            cfg.endpoints.lossless_addon_url.as_deref(),
+            cfg.endpoints.jiosaavn_direct_enabled,
+            Some((&track.title, &track.artist)),
+        )
+        .await
+        .map_err(err_str)?;
+
+    tokio::fs::create_dir_all(&state.downloads_dir)
+        .await
+        .map_err(err_str)?;
+    let ext = if stream.mime_type.contains("flac") {
+        "flac"
+    } else if stream.mime_type.contains("mp4") {
+        "m4a"
+    } else {
+        "webm"
+    };
+    let safe_id: String = track
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let dest = state.downloads_dir.join(format!("{safe_id}.{ext}"));
+
+    let mut resp = state
+        .ytm
+        .http_client()
+        .get(&stream.url)
+        .header("User-Agent", &stream.user_agent)
+        .send()
+        .await
+        .map_err(err_str)?
+        .error_for_status()
+        .map_err(err_str)?;
+
+    let mut file = tokio::fs::File::create(&dest).await.map_err(err_str)?;
+    let mut size_bytes = 0u64;
+    while let Some(chunk) = resp.chunk().await.map_err(err_str)? {
+        file.write_all(&chunk).await.map_err(err_str)?;
+        size_bytes += chunk.len() as u64;
+    }
+    file.flush().await.map_err(err_str)?;
+
+    let entry = DownloadedTrack {
+        track: track.clone(),
+        file_path: dest.to_string_lossy().to_string(),
+        size_bytes,
+        format_label: stream.source_label,
+        downloaded_at_ms: now_ms(),
+    };
+    if let Ok(mut map) = state.proxy.downloads.lock() {
+        map.insert(track.id.clone(), (dest, stream.mime_type));
+    }
+    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.upsert_download(&entry).map_err(err_str)?;
+    db.list_downloads().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadedTrack>, String> {
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.list_downloads().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn remove_download(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<DownloadedTrack>, String> {
+    let item = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let found = db.get_download(&id).map_err(err_str)?;
+        db.remove_download(&id).map_err(err_str)?;
+        found
+    };
+    if let Some(dl) = item {
+        let _ = tokio::fs::remove_file(&dl.file_path).await;
+    }
+    if let Ok(mut map) = state.proxy.downloads.lock() {
+        map.remove(&id);
+    }
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.list_downloads().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_replay_stats(
+    state: State<'_, AppState>,
+    days: i64,
+) -> Result<ReplayStats, String> {
+    let since_ms = if days <= 0 {
+        0
+    } else {
+        now_ms().saturating_sub(days * 86_400_000)
+    };
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.replay_stats(since_ms).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_integrations_status(
+    state: State<'_, AppState>,
+) -> Result<IntegrationsStatus, String> {
+    let cfg = state.config.read().await;
+    let has_discord = cfg
+        .discord_app_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || bundled_discord_app_id().is_some();
+    drop(cfg);
+
+    let has_keys = effective_lastfm_keys(&state).is_some();
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    let ytm_signed_in = db
+        .get_setting("ytm_cookie")
+        .map_err(err_str)?
+        .is_some_and(|s| !s.trim().is_empty());
+    let spotify_connected = db
+        .get_setting("spotify_sp_dc")
+        .map_err(err_str)?
+        .is_some_and(|s| !s.trim().is_empty());
+    let listenbrainz_user = db
+        .get_setting("listenbrainz_user")
+        .map_err(err_str)?
+        .filter(|s| !s.trim().is_empty());
+    let lastfm_user = db
+        .get_setting("lastfm_user")
+        .map_err(err_str)?
+        .filter(|s| !s.trim().is_empty());
+
+    Ok(IntegrationsStatus {
+        ytm_signed_in,
+        spotify_connected,
+        listenbrainz_user,
+        lastfm_user,
+        lastfm_has_keys: has_keys,
+        discord_app_id_configured: has_discord,
+    })
+}
+
+#[tauri::command]
+pub async fn set_listenbrainz_token(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<Option<String>, String> {
+    let clean = token.trim();
+    if clean.is_empty() {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.set_setting("listenbrainz_token", "").map_err(err_str)?;
+        db.set_setting("listenbrainz_user", "").map_err(err_str)?;
+        return Ok(None);
+    }
+    let user = state.ytm.listenbrainz_validate(clean).await.map_err(err_str)?;
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.set_setting("listenbrainz_token", clean).map_err(err_str)?;
+    db.set_setting("listenbrainz_user", &user).map_err(err_str)?;
+    Ok(Some(user))
+}
+
+#[tauri::command]
+pub async fn set_lastfm_keys(
+    state: State<'_, AppState>,
+    api_key: String,
+    secret: String,
+) -> Result<bool, String> {
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.set_setting("lastfm_key", api_key.trim()).map_err(err_str)?;
+    db.set_setting("lastfm_secret", secret.trim()).map_err(err_str)?;
+    Ok(!api_key.trim().is_empty() && !secret.trim().is_empty())
+}
+
+#[tauri::command]
+pub async fn start_lastfm_auth(state: State<'_, AppState>) -> Result<LastFmTokenInit, String> {
+    let (key, secret) = effective_lastfm_keys(&state)
+        .ok_or_else(|| "Enter your Last.fm API key and secret first.".to_string())?;
+    state
+        .ytm
+        .lastfm_start_auth(&key, &secret)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn finish_lastfm_auth(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<String, String> {
+    let (key, secret) = effective_lastfm_keys(&state)
+        .ok_or_else(|| "Missing Last.fm API key/secret.".to_string())?;
+    let sess = state
+        .ytm
+        .lastfm_finish_auth(&key, &secret, &token)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.set_setting("lastfm_session", &sess.session_key).map_err(err_str)?;
+    db.set_setting("lastfm_user", &sess.username).map_err(err_str)?;
+    Ok(sess.username)
+}
+
+#[tauri::command]
+pub async fn sign_out_lastfm(state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.set_setting("lastfm_session", "").map_err(err_str)?;
+    db.set_setting("lastfm_user", "").map_err(err_str)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn scrobble_event(
+    state: State<'_, AppState>,
+    track: Track,
+    scrobble: bool,
+    started_at_ms: Option<i64>,
+    duration_ms: Option<u64>,
+) -> Result<(), String> {
+    let (lb_token, lfm_sess) = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let lb = db
+            .get_setting("listenbrainz_token")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
+        let lfm = db
+            .get_setting("lastfm_session")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
+        (lb, lfm)
+    };
+
+    if let Some(tok) = lb_token {
+        let ts = scrobble.then(|| (started_at_ms.unwrap_or_else(now_ms) / 1000).max(0) as u64);
+        let _ = state
+            .ytm
+            .listenbrainz_submit(&tok, &track, ts, duration_ms)
+            .await;
+    }
+
+    if let (Some(sk), Some((key, secret))) = (lfm_sess, effective_lastfm_keys(&state)) {
+        let dur_s = duration_ms.map(|d| d / 1000);
+        if scrobble {
+            let ts = (started_at_ms.unwrap_or_else(now_ms) / 1000).max(0) as u64;
+            let _ = state
+                .ytm
+                .lastfm_scrobble(&key, &secret, &sk, &track, ts, dur_s)
+                .await;
+        } else {
+            let _ = state
+                .ytm
+                .lastfm_now_playing(&key, &secret, &sk, &track, dur_s)
+                .await;
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn update_discord_presence(
+    state: State<'_, AppState>,
+    args: DiscordPresenceArgs,
+) -> Result<(), String> {
+    let cfg = state.config.read().await;
+    if !cfg.discord_rpc_enabled {
+        if let Ok(mut ipc) = state.discord.lock() {
+            ipc.disconnect();
+        }
+        return Ok(());
+    }
+    let app_id = cfg
+        .discord_app_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(bundled_discord_app_id);
+    drop(cfg);
+
+    let Some(id) = app_id else {
+        return Ok(());
+    };
+    if let Ok(mut ipc) = state.discord.lock() {
+        ipc.update_presence(
+            &id,
+            args.title.as_deref(),
+            args.artist.as_deref(),
+            args.artwork_url.as_deref(),
+            args.playing,
+            args.elapsed_ms,
+            args.duration_ms,
+            args.video_id.as_deref(),
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn add_track_to_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    track: Track,
+) -> Result<Vec<PlaylistSummary>, String> {
+    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.add_to_playlist(&playlist_id, &track).map_err(err_str)?;
+    db.list_playlists().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn remove_playlist_track(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    position: usize,
+) -> Result<Vec<Track>, String> {
+    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.remove_from_playlist(&playlist_id, position).map_err(err_str)?;
+    db.list_playlist_tracks(&playlist_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn rename_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    name: String,
+) -> Result<Vec<PlaylistSummary>, String> {
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.rename_playlist(&playlist_id, name.trim()).map_err(err_str)?;
+    db.list_playlists().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn check_app_update(state: State<'_, AppState>) -> Result<Option<UpdateCheckResult>, String> {
+    let url = {
+        let cfg = state.config.read().await;
+        cfg.endpoints.update_check_url.clone()
+    };
+    let Some(endpoint) = url.filter(|u| u.starts_with("https://")) else {
+        return Ok(None);
+    };
+    let resp = state
+        .ytm
+        .http_client()
+        .get(&endpoint)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(err_str)?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let body: serde_json::Value = resp.json().await.map_err(err_str)?;
+    let tag_name = body
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("v0.0.1")
+        .to_string();
+    let html_url = body
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/kuberbassi/Sonora/releases")
+        .to_string();
+    let notes = body
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(Some(UpdateCheckResult {
+        tag_name,
+        html_url,
+        notes,
+    }))
+}
+
+#[allow(dead_code)]
+pub type _UnusedRecent = Vec<PlayEntry>;

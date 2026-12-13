@@ -1,7 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sonora_model::Track;
-use std::collections::HashSet;
+use sonora_model::{DownloadedTrack, ReplayArtistCount, ReplayStats, ReplayTrackCount, Track};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use thiserror::Error;
 
@@ -106,6 +106,13 @@ impl SonoraDb {
                 auto_sync INTEGER NOT NULL DEFAULT 1,
                 last_synced_at_ms INTEGER NOT NULL DEFAULT 0,
                 track_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS downloads(
+                id TEXT PRIMARY KEY,
+                file_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                format_label TEXT NOT NULL DEFAULT 'Audio',
+                downloaded_at_ms INTEGER NOT NULL DEFAULT 0
             );
             ",
         )?;
@@ -405,6 +412,142 @@ impl SonoraDb {
     pub fn remove_spotify_sync(&self, id: &str) -> DbResult<()> {
         self.conn.execute("DELETE FROM spotify_sync_links WHERE id = ?1", params![id])?;
         Ok(())
+    }
+
+    pub fn remove_from_playlist(&mut self, playlist_id: &str, position: usize) -> DbResult<()> {
+        let mut tracks = self.list_playlist_tracks(playlist_id)?;
+        if position < tracks.len() {
+            tracks.remove(position);
+            self.replace_playlist_tracks(playlist_id, &tracks)?;
+        }
+        Ok(())
+    }
+
+    pub fn upsert_download(&mut self, item: &DownloadedTrack) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        Self::upsert_song_on(&tx, &item.track)?;
+        tx.execute(
+            "INSERT INTO downloads(id, file_path, size_bytes, format_label, downloaded_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+               file_path = excluded.file_path,
+               size_bytes = excluded.size_bytes,
+               format_label = excluded.format_label,
+               downloaded_at_ms = excluded.downloaded_at_ms",
+            params![
+                item.track.id,
+                item.file_path,
+                item.size_bytes as i64,
+                item.format_label,
+                item.downloaded_at_ms
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_downloads(&self) -> DbResult<Vec<DownloadedTrack>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    d.file_path, d.size_bytes, d.format_label, d.downloaded_at_ms
+             FROM downloads d JOIN songs s ON d.id = s.id
+             ORDER BY d.downloaded_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(DownloadedTrack {
+                track: row_to_track(row)?,
+                file_path: row.get(8)?,
+                size_bytes: row.get::<_, i64>(9)?.max(0) as u64,
+                format_label: row.get(10)?,
+                downloaded_at_ms: row.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_download(&self, id: &str) -> DbResult<Option<DownloadedTrack>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                        d.file_path, d.size_bytes, d.format_label, d.downloaded_at_ms
+                 FROM downloads d JOIN songs s ON d.id = s.id
+                 WHERE d.id = ?1",
+                params![id],
+                |row| {
+                    Ok(DownloadedTrack {
+                        track: row_to_track(row)?,
+                        file_path: row.get(8)?,
+                        size_bytes: row.get::<_, i64>(9)?.max(0) as u64,
+                        format_label: row.get(10)?,
+                        downloaded_at_ms: row.get(11)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn remove_download(&self, id: &str) -> DbResult<()> {
+        self.conn.execute("DELETE FROM downloads WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn replay_stats(&self, since_ms: i64) -> DbResult<ReplayStats> {
+        let (total_plays_i, unique_tracks_i, total_heard_ms): (i64, i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COUNT(DISTINCT id), COALESCE(SUM(COALESCE(heard, 180000)), 0)
+             FROM plays WHERE at >= ?1",
+            params![since_ms],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    COUNT(*) AS cnt, COALESCE(SUM(COALESCE(p.heard, 180000)), 0) AS heard_sum
+             FROM plays p JOIN songs s ON p.id = s.id
+             WHERE p.at >= ?1
+             GROUP BY p.id
+             ORDER BY cnt DESC, heard_sum DESC
+             LIMIT 25",
+        )?;
+        let top_tracks: Vec<ReplayTrackCount> = stmt
+            .query_map(params![since_ms], |row| {
+                Ok(ReplayTrackCount {
+                    track: row_to_track(row)?,
+                    play_count: row.get::<_, i64>(8)?.max(0) as usize,
+                    total_heard_ms: row.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut artist_counts: HashMap<String, (Option<String>, usize, Option<String>)> = HashMap::new();
+        for item in &top_tracks {
+            for artist in sonora_model::split_artists(&item.track.artist) {
+                let key = artist.to_string();
+                let entry = artist_counts
+                    .entry(key)
+                    .or_insert_with(|| (item.track.artist_id.clone(), 0, item.track.thumbnail_url.clone()));
+                entry.1 += item.play_count;
+            }
+        }
+        let mut top_artists: Vec<ReplayArtistCount> = artist_counts
+            .into_iter()
+            .map(|(artist, (artist_id, play_count, thumbnail_url))| ReplayArtistCount {
+                artist,
+                artist_id,
+                play_count,
+                thumbnail_url,
+            })
+            .collect();
+        top_artists.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| a.artist.cmp(&b.artist)));
+        top_artists.truncate(12);
+
+        Ok(ReplayStats {
+            total_plays: total_plays_i.max(0) as usize,
+            unique_tracks: unique_tracks_i.max(0) as usize,
+            total_heard_ms,
+            top_tracks,
+            top_artists,
+        })
     }
 }
 

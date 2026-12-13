@@ -68,6 +68,91 @@ pub struct AudioQuality {
     pub lossless: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricsBundle {
+    pub synced_lines: Vec<LyricLine>,
+    pub plain_lyrics: Option<String>,
+    pub source: String,
+    pub instrumental: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedStream {
+    pub video_id: String,
+    pub url: String,
+    pub mime_type: String,
+    pub bitrate_kbps: u32,
+    pub user_agent: String,
+    pub source_label: String,
+    pub lossless: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchBundle {
+    pub songs: Vec<Track>,
+    pub albums: Vec<ShelfItem>,
+    pub artists: Vec<ShelfItem>,
+    pub playlists: Vec<ShelfItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkipSegment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadedTrack {
+    pub track: Track,
+    pub file_path: String,
+    pub size_bytes: u64,
+    pub format_label: String,
+    pub downloaded_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayTrackCount {
+    pub track: Track,
+    pub play_count: usize,
+    pub total_heard_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayArtistCount {
+    pub artist: String,
+    pub artist_id: Option<String>,
+    pub play_count: usize,
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayStats {
+    pub total_plays: usize,
+    pub unique_tracks: usize,
+    pub total_heard_ms: i64,
+    pub top_tracks: Vec<ReplayTrackCount>,
+    pub top_artists: Vec<ReplayArtistCount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadioStation {
+    pub id: String,
+    pub name: String,
+    pub country: String,
+    pub tags: String,
+    pub stream_url: String,
+    pub favicon: Option<String>,
+    pub bitrate: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SongBio {
+    pub source: String,
+    pub summary: String,
+    pub url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtistSegment<'a> {
     pub name: &'a str,
