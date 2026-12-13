@@ -152,4 +152,12 @@ export const api = {
     canRemove: boolean;
   }) => invoke<void>("show_track_context_menu", args),
   checkAppUpdate: () => invoke<UpdateCheckResult | null>("check_app_update"),
+  getArtistHeroArt: (artistName: string, browseId: string, titles: string[]) =>
+    invoke<{ hero_url: string; hero_aspect: number } | null>("get_artist_hero_art", {
+      artistName,
+      browseId,
+      titles,
+    }),
+  resolveFallbackCover: (title: string, artist: string) =>
+    invoke<string | null>("resolve_fallback_cover", { title, artist }),
 };

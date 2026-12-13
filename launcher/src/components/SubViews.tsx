@@ -480,7 +480,12 @@ export const SearchView: React.FC<{
                 className="shelf-card"
                 onClick={() => item.browse_id && onOpenBrowse(item.title, item.browse_id)}
               >
-                <CoverArt src={item.thumbnail_url} title={item.title} sizePx={480} />
+                <CoverArt
+                  src={item.thumbnail_url}
+                  fallbackArtist={item.subtitle}
+                  title={item.title}
+                  sizePx={480}
+                />
                 <div className="shelf-title">{item.title}</div>
                 <div className="shelf-sub">{item.subtitle}</div>
               </button>
@@ -497,7 +502,7 @@ export const SearchView: React.FC<{
               <button
                 key={`${item.browse_id ?? item.title}-${i}`}
                 type="button"
-                className="shelf-card"
+                className="shelf-card is-artist"
                 onClick={() => onOpenArtist(item.title, item.browse_id)}
               >
                 <CoverArt
@@ -526,7 +531,12 @@ export const SearchView: React.FC<{
                 className="shelf-card"
                 onClick={() => item.browse_id && onOpenBrowse(item.title, item.browse_id)}
               >
-                <CoverArt src={item.thumbnail_url} title={item.title} sizePx={480} />
+                <CoverArt
+                  src={item.thumbnail_url}
+                  fallbackArtist={item.subtitle}
+                  title={item.title}
+                  sizePx={480}
+                />
                 <div className="shelf-title">{item.title}</div>
                 <div className="shelf-sub">{item.subtitle}</div>
               </button>

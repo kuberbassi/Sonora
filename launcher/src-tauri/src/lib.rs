@@ -625,6 +625,8 @@ pub fn run() {
             integrations::cancel_phone_pairing,
             integrations::show_track_context_menu,
             integrations::prefetch_stream,
+            integrations::get_artist_hero_art,
+            integrations::resolve_fallback_cover,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

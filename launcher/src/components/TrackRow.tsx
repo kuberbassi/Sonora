@@ -55,6 +55,8 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
       )}
       <CoverArt
         src={track.thumbnail_url}
+        videoId={track.id}
+        fallbackArtist={track.artist}
         title={track.title}
         className="track-art"
         sizePx={180}

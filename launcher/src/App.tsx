@@ -122,7 +122,12 @@ export const App: React.FC = () => {
   const [homePage, setHomePage] = useState<BrowsePage | null>(null);
   const [explorePage, setExplorePage] = useState<BrowsePage | null>(null);
   const [browseDetail, setBrowseDetail] = useState<{ title: string; page: BrowsePage | null } | null>(null);
-  const [artistView, setArtistView] = useState<{ name: string; page: BrowsePage | null } | null>(null);
+  const [artistView, setArtistView] = useState<{
+    name: string;
+    browseId?: string | null;
+    page: BrowsePage | null;
+    heroUrl?: string | null;
+  } | null>(null);
   const [activePlaylist, setActivePlaylist] = useState<{ summary: PlaylistSummary; tracks: Track[] } | null>(null);
   const [playlistRenameDraft, setPlaylistRenameDraft] = useState<string | null>(null);
 
@@ -785,23 +790,41 @@ export const App: React.FC = () => {
   const openArtist = async (name: string, browseId?: string | null) => {
     navigate("artist");
     setFullscreenOpen(false);
-    setArtistView({ name, page: null });
+    setArtistView({ name, browseId: browseId ?? null, page: null, heroUrl: null });
     try {
-      if (browseId && browseId.startsWith("UC")) {
-        const page = await api.browseYtm(browseId);
-        setArtistView({ name: page.title || name, page });
+      let resolvedId = browseId && browseId.startsWith("UC") ? browseId : null;
+      let page: BrowsePage;
+      if (resolvedId) {
+        page = await api.browseYtm(resolvedId);
       } else {
         const hits = await api.searchSongs(name);
-        const hitBrowse = hits.find((h) => h.artist_id)?.artist_id;
+        const hitBrowse = hits.find((h) => h.artist_id)?.artist_id ?? null;
         if (hitBrowse) {
-          const page = await api.browseYtm(hitBrowse);
-          setArtistView({ name: page.title || name, page });
+          resolvedId = hitBrowse;
+          page = await api.browseYtm(hitBrowse);
         } else {
-          setArtistView({ name, page: { title: name, sections: [], tracks: hits } });
+          page = { title: name, sections: [], tracks: hits };
         }
       }
+      const displayName = page.title || name;
+      setArtistView({ name: displayName, browseId: resolvedId, page, heroUrl: null });
+
+      const titles = [
+        ...page.tracks.map((t) => t.title),
+        ...page.sections.flatMap((s) => s.items.map((it) => it.title)),
+      ].slice(0, 40);
+      api
+        .getArtistHeroArt(displayName, resolvedId || displayName, titles)
+        .then((hero) => {
+          if (hero?.hero_url) {
+            setArtistView((cur) =>
+              cur && cur.name === displayName ? { ...cur, heroUrl: hero.hero_url } : cur
+            );
+          }
+        })
+        .catch(() => {});
     } catch {
-      setArtistView({ name, page: { title: name, sections: [], tracks: [] } });
+      setArtistView({ name, browseId: browseId ?? null, page: { title: name, sections: [], tracks: [] }, heroUrl: null });
     }
   };
 
@@ -1359,12 +1382,12 @@ export const App: React.FC = () => {
                   homePage?.sections.map((sec, i) => (
                     <section className="section-block" key={`${sec.title}-${i}`}>
                       <h2 className="section-heading">{sec.title || "For you"}</h2>
-                      <div className="shelf-grid">
+                      <div className="shelf-carousel">
                         {sec.items.map((item, j) => (
                           <button
                             type="button"
                             key={`${item.title}-${j}`}
-                            className="shelf-card"
+                            className={`shelf-card${item.browse_id?.startsWith("UC") ? " is-artist" : ""}`}
                             onClick={() => {
                               if (item.browse_id?.startsWith("UC")) {
                                 openArtist(item.title, item.browse_id);
@@ -1388,6 +1411,8 @@ export const App: React.FC = () => {
                           >
                             <CoverArt
                               src={item.thumbnail_url}
+                              videoId={item.video_id}
+                              fallbackArtist={item.subtitle}
                               title={item.title}
                               round={Boolean(item.browse_id?.startsWith("UC"))}
                               artistFallback={Boolean(item.browse_id?.startsWith("UC"))}
@@ -1411,12 +1436,12 @@ export const App: React.FC = () => {
                 {explorePage?.sections.map((sec, i) => (
                   <section className="section-block" key={`${sec.title}-${i}`}>
                     <h2 className="section-heading">{sec.title || "Charts"}</h2>
-                    <div className="shelf-grid">
+                    <div className="shelf-carousel">
                       {sec.items.map((item, j) => (
                         <button
                           key={`${item.title}-${j}`}
                           type="button"
-                          className="shelf-card"
+                          className={`shelf-card${item.browse_id?.startsWith("UC") ? " is-artist" : ""}`}
                           onClick={() => {
                             if (item.browse_id?.startsWith("UC")) {
                               openArtist(item.title, item.browse_id);
@@ -1440,6 +1465,8 @@ export const App: React.FC = () => {
                         >
                           <CoverArt
                             src={item.thumbnail_url}
+                            videoId={item.video_id}
+                            fallbackArtist={item.subtitle}
                             title={item.title}
                             round={Boolean(item.browse_id?.startsWith("UC"))}
                             artistFallback={Boolean(item.browse_id?.startsWith("UC"))}
@@ -1873,152 +1900,203 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {tab === "artist" && artistView && (
-              <div className="view-enter">
-                <div className="artist-cinematic-hero">
-                  {(artistView.page?.thumbnail_url ?? artistView.page?.tracks[0]?.thumbnail_url) && (
-                    <img
-                      className="artist-cinematic-bg"
-                      src={
-                        upgradeThumbUrl(
-                          artistView.page?.thumbnail_url ??
-                            artistView.page?.tracks[0]?.thumbnail_url,
-                          1200
-                        )!
-                      }
-                      alt=""
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className="artist-cinematic-scrim" />
-                  <div className="artist-cinematic-content">
-                    <CoverArt
-                      src={
-                        artistView.page?.thumbnail_url ??
-                        artistView.page?.tracks[0]?.thumbnail_url
-                      }
-                      title={artistView.name}
-                      className="artist-portrait"
-                      round
-                      artistFallback
-                      sizePx={720}
-                    />
-                    <div className="artist-cinematic-meta">
-                      <span className="detail-kind">Artist</span>
-                      <h1 className="artist-display-title">{artistView.name}</h1>
-                      {artistView.page?.subtitle && (
-                        <p className="artist-bio-excerpt">
-                          {artistView.page.subtitle.slice(0, 180)}
-                        </p>
-                      )}
-                      {artistView.page && artistView.page.tracks.length > 0 && (
-                        <div className="detail-actions">
+            {tab === "artist" && artistView && (() => {
+              const pfpSrc =
+                artistView.page?.thumbnail_url ??
+                artistView.page?.tracks[0]?.thumbnail_url ??
+                artistView.heroUrl;
+              const bannerSrc = artistView.heroUrl ?? pfpSrc;
+              const releaseShelf = artistView.page?.sections.find((s) => {
+                const l = s.title.toLowerCase();
+                return l.includes("single") || l.includes("album") || l.includes("release");
+              });
+              const latestRelease = releaseShelf?.items[0] ?? null;
+              const songCols: Track[][] = [];
+              const allArtistTracks = artistView.page?.tracks ?? [];
+              for (let k = 0; k < allArtistTracks.length; k += 4) {
+                songCols.push(allArtistTracks.slice(k, k + 4));
+              }
+
+              return (
+                <div className="view-enter">
+                  {/* Full-width mobile-style centered Artist Hero */}
+                  <div className="artist-mobile-hero">
+                    {bannerSrc && (
+                      <img
+                        className="artist-mobile-banner"
+                        src={upgradeThumbUrl(bannerSrc, 1200) || bannerSrc}
+                        alt=""
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div className="artist-mobile-fade" />
+                    <div className="artist-mobile-center">
+                      <CoverArt
+                        src={pfpSrc}
+                        title={artistView.name}
+                        className="artist-center-pfp"
+                        round
+                        artistFallback
+                        sizePx={544}
+                      />
+                      <h1 className="artist-center-name">{artistView.name}</h1>
+
+                      {allArtistTracks.length > 0 && (
+                        <div className="artist-hero-bubbles">
                           <button
                             type="button"
-                            className="pill-btn primary"
-                            onClick={() => playFromList(artistView.page!.tracks, 0)}
-                          >
-                            <Play size={14} fill="currentColor" />
-                            <span>Play top songs</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="pill-btn"
+                            className="hero-bubble"
+                            title="Shuffle artist"
                             onClick={() => {
-                              const list = [...artistView.page!.tracks].sort(() => Math.random() - 0.5);
+                              const list = [...allArtistTracks].sort(() => Math.random() - 0.5);
                               playFromList(list, 0);
                             }}
                           >
-                            <Shuffle size={14} />
-                            <span>Shuffle</span>
+                            <Shuffle size={18} />
                           </button>
                           <button
                             type="button"
-                            className="pill-btn"
-                            onClick={() => startRadioFor(artistView.page!.tracks[0])}
+                            className="hero-bubble primary"
+                            title="Play top songs"
+                            onClick={() => playFromList(allArtistTracks, 0)}
                           >
-                            <Radio size={14} />
-                            <span>Artist radio</span>
+                            <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />
+                          </button>
+                          <button
+                            type="button"
+                            className="hero-bubble"
+                            title="Artist radio"
+                            onClick={() => startRadioFor(allArtistTracks[0])}
+                          >
+                            <Radio size={18} />
                           </button>
                         </div>
                       )}
                     </div>
                   </div>
-                </div>
 
-                {artistView.page && artistView.page.tracks.length > 0 && (
-                  <section className="section-block">
-                    <h2 className="section-heading">Top songs</h2>
-                    <div className="track-list">
-                      {artistView.page.tracks.map((t, idx) => (
-                        <TrackRow
-                          key={`${t.id}-${idx}`}
-                          index={idx}
-                          track={t}
-                          active={currentSong?.id === t.id}
-                          liked={likedIds.has(t.id)}
-                          downloaded={downloadedIds.has(t.id)}
-                          downloading={downloadingIds.has(t.id)}
-                          compact={compactRows}
-                          onPlay={() => playFromList(artistView.page!.tracks, idx)}
-                          onToggleLike={() => handleToggleLike(t)}
-                          onOpenArtist={openArtist}
-                          onOpenAlbum={openBrowse}
-                          onDownload={() => handleDownload(t)}
-                          onAddToPlaylist={() => setPlaylistPickerTrack(t)}
-                          onContextMenu={openTrackMenu}
+                  {/* Mobile Latest Release Glass Card */}
+                  {latestRelease && latestRelease.browse_id && (
+                    <section className="section-block">
+                      <button
+                        type="button"
+                        className="latest-release-card"
+                        onClick={() => openBrowse(latestRelease.title, latestRelease.browse_id!)}
+                      >
+                        <CoverArt
+                          src={latestRelease.thumbnail_url}
+                          fallbackArtist={artistView.name}
+                          title={latestRelease.title}
+                          className="latest-release-art"
+                          sizePx={320}
                         />
-                      ))}
-                    </div>
-                  </section>
-                )}
+                        <div className="latest-release-meta">
+                          {latestRelease.subtitle && (
+                            <div className="settings-desc">{latestRelease.subtitle}</div>
+                          )}
+                          <div className="latest-release-title">{latestRelease.title}</div>
+                          <div className="settings-desc">Latest release</div>
+                        </div>
+                      </button>
+                    </section>
+                  )}
 
-                {artistView.page?.sections.map((sec, i) => (
-                  <section className="section-block" key={`${sec.title}-${i}`}>
-                    <h2 className="section-heading">{sec.title || "Discography"}</h2>
-                    <div className="shelf-grid">
-                      {sec.items.map((item, j) => (
-                        <button
-                          key={`${item.title}-${j}`}
-                          type="button"
-                          className="shelf-card"
-                          onClick={() => {
-                            if (item.browse_id?.startsWith("UC")) {
-                              openArtist(item.title, item.browse_id);
-                            } else if (item.browse_id) {
-                              openBrowse(item.title, item.browse_id);
-                            } else if (item.video_id) {
-                              playFromList(
-                                [
-                                  {
-                                    id: item.video_id,
-                                    title: item.title,
-                                    artist: item.subtitle,
-                                    thumbnail_url: item.thumbnail_url,
-                                    is_explicit: item.is_explicit,
-                                  },
-                                ],
-                                0
+                  {/* Mobile 4-per-column Horizontal Top Songs */}
+                  {allArtistTracks.length > 0 && (
+                    <section className="section-block">
+                      <h2 className="section-heading">Top songs</h2>
+                      <div className="mobile-songs-columns">
+                        {songCols.map((col, ci) => (
+                          <div key={ci} className="mobile-song-col">
+                            {col.map((t, ri) => {
+                              const idx = ci * 4 + ri;
+                              return (
+                                <TrackRow
+                                  key={`${t.id}-${idx}`}
+                                  track={t}
+                                  active={currentSong?.id === t.id}
+                                  liked={likedIds.has(t.id)}
+                                  downloaded={downloadedIds.has(t.id)}
+                                  downloading={downloadingIds.has(t.id)}
+                                  compact={compactRows}
+                                  onPlay={() => playFromList(allArtistTracks, idx)}
+                                  onToggleLike={() => handleToggleLike(t)}
+                                  onOpenArtist={openArtist}
+                                  onOpenAlbum={openBrowse}
+                                  onDownload={() => handleDownload(t)}
+                                  onAddToPlaylist={() => setPlaylistPickerTrack(t)}
+                                  onContextMenu={openTrackMenu}
+                                />
                               );
-                            }
-                          }}
-                        >
-                          <CoverArt
-                            src={item.thumbnail_url}
-                            title={item.title}
-                            round={Boolean(item.browse_id?.startsWith("UC"))}
-                            artistFallback={Boolean(item.browse_id?.startsWith("UC"))}
-                            sizePx={480}
-                          />
-                          <div className="shelf-title">{item.title}</div>
-                          <div className="shelf-sub">{item.subtitle}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                ))}
-              </div>
-            )}
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Mobile Horizontal Shelves (Albums, Singles & EPs, Featured on, Related artists — NO Show More buttons) */}
+                  {artistView.page?.sections.map((sec, i) => (
+                    <section className="section-block" key={`${sec.title}-${i}`}>
+                      <h2 className="section-heading">{sec.title || "Discography"}</h2>
+                      <div className="shelf-carousel">
+                        {sec.items.map((item, j) => {
+                          const isArtistItem = Boolean(item.browse_id?.startsWith("UC"));
+                          return (
+                            <button
+                              key={`${item.title}-${j}`}
+                              type="button"
+                              className={`shelf-card${isArtistItem ? " is-artist" : ""}`}
+                              onClick={() => {
+                                if (isArtistItem) {
+                                  openArtist(item.title, item.browse_id);
+                                } else if (item.browse_id) {
+                                  openBrowse(item.title, item.browse_id);
+                                } else if (item.video_id) {
+                                  playFromList(
+                                    [
+                                      {
+                                        id: item.video_id,
+                                        title: item.title,
+                                        artist: item.subtitle,
+                                        thumbnail_url: item.thumbnail_url,
+                                        is_explicit: item.is_explicit,
+                                      },
+                                    ],
+                                    0
+                                  );
+                                }
+                              }}
+                            >
+                              <CoverArt
+                                src={item.thumbnail_url}
+                                videoId={item.video_id}
+                                fallbackArtist={artistView.name}
+                                title={item.title}
+                                round={isArtistItem}
+                                artistFallback={isArtistItem}
+                                sizePx={480}
+                              />
+                              <div className="shelf-title">{item.title}</div>
+                              <div className="shelf-sub">{item.subtitle}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ))}
+
+                  {artistView.page?.subtitle && (
+                    <section className="section-block">
+                      <h2 className="section-heading">About the artist</h2>
+                      <p className="settings-desc" style={{ maxWidth: 760, lineHeight: 1.65 }}>
+                        {artistView.page.subtitle}
+                      </p>
+                    </section>
+                  )}
+                </div>
+              );
+            })()}
 
             {tab === "spotify" && (
               <div className="view-enter">
@@ -2289,6 +2367,8 @@ export const App: React.FC = () => {
               >
                 <CoverArt
                   src={currentSong.thumbnail_url}
+                  videoId={currentSong.id}
+                  fallbackArtist={currentSong.artist}
                   title={currentSong.title}
                   className="dock-cover"
                   sizePx={240}

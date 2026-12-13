@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Disc3, User } from "lucide-react";
+import { api } from "../api";
 
 export function upgradeThumbUrl(raw?: string | null, px = 544): string | null {
   if (!raw || !raw.trim()) return null;
@@ -8,7 +9,12 @@ export function upgradeThumbUrl(raw?: string | null, px = 544): string | null {
     const eq = trimmed.lastIndexOf("=");
     if (eq > 0) {
       const suffix = trimmed.slice(eq + 1);
-      if (suffix.startsWith("w") || suffix.startsWith("s")) {
+      if (suffix.includes("-c-k-") || suffix.includes("-no-rj-mo")) {
+        const dash = suffix.indexOf("-");
+        if (dash > 0) {
+          return `${trimmed.slice(0, eq)}=s${px}${suffix.slice(dash)}`;
+        }
+      } else if (suffix.startsWith("w") || suffix.startsWith("s")) {
         const prefix = trimmed.slice(0, eq);
         return suffix.includes("-p-")
           ? `${prefix}=w${px}-h${px}-p-l90-rj`
@@ -30,6 +36,11 @@ export function upgradeThumbUrl(raw?: string | null, px = 544): string | null {
   return trimmed;
 }
 
+function ytFallbackFromId(videoId?: string | null): string | null {
+  if (!videoId || videoId.trim().length !== 11) return null;
+  return `https://i.ytimg.com/vi/${videoId.trim()}/hqdefault.jpg`;
+}
+
 function monogramFromTitle(title?: string | null): string {
   const clean = (title ?? "").trim();
   if (!clean) return "S";
@@ -42,6 +53,8 @@ function monogramFromTitle(title?: string | null): string {
 
 export const CoverArt: React.FC<{
   src?: string | null;
+  videoId?: string | null;
+  fallbackArtist?: string | null;
   collageUrls?: string[];
   title?: string | null;
   className?: string;
@@ -50,6 +63,8 @@ export const CoverArt: React.FC<{
   sizePx?: number;
 }> = ({
   src,
+  videoId,
+  fallbackArtist,
   collageUrls,
   title,
   className = "shelf-art",
@@ -61,14 +76,60 @@ export const CoverArt: React.FC<{
     .map((u) => upgradeThumbUrl(u, 320))
     .filter((u): u is string => Boolean(u));
 
-  const upgraded = upgradeThumbUrl(src, sizePx);
-  const [activeSrc, setActiveSrc] = useState<string | null>(upgraded);
+  const initialSrc = upgradeThumbUrl(src, sizePx) ?? ytFallbackFromId(videoId);
+  const [activeSrc, setActiveSrc] = useState<string | null>(initialSrc);
+  const [itunesTried, setItunesTried] = useState(false);
   const [failed, setFailed] = useState(false);
 
+  const tryNextOrItunes = (current: string | null) => {
+    if (current?.endsWith("/maxresdefault.jpg")) {
+      setActiveSrc(current.replace("/maxresdefault.jpg", "/sddefault.jpg"));
+      return;
+    }
+    if (current?.endsWith("/sddefault.jpg")) {
+      setActiveSrc(current.replace("/sddefault.jpg", "/hqdefault.jpg"));
+      return;
+    }
+    const rawTrimmed = src?.trim() || null;
+    if (rawTrimmed && current && rawTrimmed !== current && !current.includes("/hqdefault.jpg")) {
+      setActiveSrc(rawTrimmed);
+      return;
+    }
+    const yt = ytFallbackFromId(videoId);
+    if (yt && current !== yt && !current?.endsWith("/hqdefault.jpg")) {
+      setActiveSrc(yt);
+      return;
+    }
+    if (!itunesTried && title?.trim()) {
+      setItunesTried(true);
+      api
+        .resolveFallbackCover(title.trim(), fallbackArtist?.trim() || "")
+        .then((url) => {
+          if (url) setActiveSrc(url);
+          else setFailed(true);
+        })
+        .catch(() => setFailed(true));
+      return;
+    }
+    setFailed(true);
+  };
+
   useEffect(() => {
-    setActiveSrc(upgradeThumbUrl(src, sizePx));
+    const next = upgradeThumbUrl(src, sizePx) ?? ytFallbackFromId(videoId);
+    setActiveSrc(next);
+    setItunesTried(false);
     setFailed(false);
-  }, [src, sizePx]);
+    if (!next && title?.trim() && !artistFallback) {
+      setItunesTried(true);
+      api
+        .resolveFallbackCover(title.trim(), fallbackArtist?.trim() || "")
+        .then((url) => {
+          if (url) setActiveSrc(url);
+          else setFailed(true);
+        })
+        .catch(() => setFailed(true));
+    }
+  }, [src, videoId, title, fallbackArtist, artistFallback, sizePx]);
 
   const cls = `${className}${round ? " round" : ""}`;
 
@@ -90,15 +151,18 @@ export const CoverArt: React.FC<{
         src={activeSrc}
         alt=""
         loading="lazy"
-        onError={() => {
-          if (activeSrc.endsWith("/maxresdefault.jpg")) {
-            setActiveSrc(activeSrc.replace("/maxresdefault.jpg", "/sddefault.jpg"));
-          } else if (activeSrc.endsWith("/sddefault.jpg")) {
-            setActiveSrc(activeSrc.replace("/sddefault.jpg", "/hqdefault.jpg"));
-          } else {
-            setFailed(true);
+        onLoad={(e) => {
+          const img = e.currentTarget;
+          // YouTube returns a 120x90 grey/black stub on HTTP 404 when a higher res variant doesn't exist
+          if (
+            activeSrc.includes("i.ytimg.com") &&
+            img.naturalWidth <= 120 &&
+            img.naturalHeight <= 90
+          ) {
+            tryNextOrItunes(activeSrc);
           }
         }}
+        onError={() => tryNextOrItunes(activeSrc)}
       />
     );
   }

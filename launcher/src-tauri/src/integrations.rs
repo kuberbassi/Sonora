@@ -1010,5 +1010,27 @@ pub async fn cancel_phone_pairing(state: State<'_, AppState>) -> Result<(), Stri
     Ok(())
 }
 
+#[tauri::command]
+pub async fn get_artist_hero_art(
+    state: State<'_, AppState>,
+    artist_name: String,
+    browse_id: String,
+    titles: Vec<String>,
+) -> Result<Option<sonora_ytm::covers::AppleArtistHero>, String> {
+    Ok(state
+        .ytm
+        .fetch_apple_artist_hero(&artist_name, &browse_id, &titles)
+        .await)
+}
+
+#[tauri::command]
+pub async fn resolve_fallback_cover(
+    state: State<'_, AppState>,
+    title: String,
+    artist: String,
+) -> Result<Option<String>, String> {
+    Ok(state.ytm.resolve_itunes_cover(&title, &artist).await)
+}
+
 #[allow(dead_code)]
 pub type _UnusedRecent = Vec<PlayEntry>;

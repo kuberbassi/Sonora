@@ -1,3 +1,4 @@
+pub mod covers;
 pub mod crypto;
 pub mod lyrics;
 pub mod social;
@@ -8,7 +9,8 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sonora_model::{AccountProfile, SearchBundle, ShelfItem, Track};
-use std::sync::RwLock as StdRwLock;
+use std::collections::HashMap;
+use std::sync::{Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::RwLock;
@@ -77,7 +79,13 @@ pub fn upgrade_artwork_url(raw: &str, target_px: u32) -> String {
     if trimmed.contains("googleusercontent.com") || trimmed.contains("yt3.ggpht.com") {
         if let Some(eq_idx) = trimmed.rfind('=') {
             let suffix = &trimmed[eq_idx + 1..];
-            if suffix.starts_with('w') || suffix.starts_with('s') {
+            if suffix.contains("-c-k-") || suffix.contains("-no-rj-mo") {
+                if let Some(rest_idx) = suffix.find('-') {
+                    let prefix = &trimmed[..eq_idx];
+                    let tail = &suffix[rest_idx..];
+                    return format!("{prefix}=s{px}{tail}");
+                }
+            } else if suffix.starts_with('w') || suffix.starts_with('s') {
                 let prefix = &trimmed[..eq_idx];
                 return if suffix.contains("-p-") {
                     format!("{prefix}=w{px}-h{px}-p-l90-rj")
@@ -213,6 +221,8 @@ pub struct YtmClient {
     client_version: String,
     country_code: StdRwLock<String>,
     visitor_cache: RwLock<Option<(Instant, String)>>,
+    pub(crate) artist_hero_cache: StdMutex<HashMap<String, Option<covers::AppleArtistHero>>>,
+    pub(crate) track_cover_cache: StdMutex<HashMap<String, Option<String>>>,
 }
 
 impl YtmClient {
@@ -226,6 +236,8 @@ impl YtmClient {
             client_version: client_version.unwrap_or_else(|| DEFAULT_WEB_REMIX_VERSION.to_string()),
             country_code: StdRwLock::new("US".to_string()),
             visitor_cache: RwLock::new(None),
+            artist_hero_cache: StdMutex::new(HashMap::new()),
+            track_cover_cache: StdMutex::new(HashMap::new()),
         })
     }
 
@@ -719,7 +731,8 @@ pub fn parse_next_tracks(root: &Value, cover_px: u32) -> Vec<Track> {
             .map(extract_credits)
             .unwrap_or_default();
         let duration_text = item.get("lengthText").and_then(runs_text);
-        let thumbnail_url = extract_best_thumbnail(item.pointer("/thumbnail/thumbnails"), cover_px);
+        let thumbnail_url = extract_best_thumbnail(item.pointer("/thumbnail/thumbnails"), cover_px)
+            .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
         tracks.push(Track {
             id: video_id.to_string(),
             title,
@@ -836,7 +849,8 @@ fn parse_responsive_track(row: &Value, cover_px: u32) -> Option<Track> {
     let thumbnail_url = extract_best_thumbnail(
         row.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
         cover_px,
-    );
+    )
+    .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
     let is_explicit = row
         .pointer("/badges")
         .and_then(Value::as_array)
