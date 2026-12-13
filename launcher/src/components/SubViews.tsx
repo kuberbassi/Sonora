@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Disc3, Play, Radio as RadioIcon, Search, Sparkles } from "lucide-react";
+import { Disc3, Play, Radio as RadioIcon, Search } from "lucide-react";
 import { api } from "../api";
 import type {
   DownloadedTrack,
@@ -161,7 +161,7 @@ export const ReplayView: React.FC<{
                   className="pill-btn primary"
                   onClick={() => onPlayList(tracksOnly, 0)}
                 >
-                  <Sparkles size={14} />
+                  <Play size={14} fill="currentColor" />
                   <span>Play your Wrapped mix</span>
                 </button>
               </div>

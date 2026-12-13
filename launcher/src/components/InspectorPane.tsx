@@ -20,7 +20,6 @@ export const InspectorPane: React.FC<{
   positionMs: number;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
-  blurLyrics: boolean;
   bio: SongBio | null;
   streamInfo: StreamPlaybackInfo | null;
   autoPlayRadio: boolean;
@@ -33,6 +32,7 @@ export const InspectorPane: React.FC<{
   onSeekMs: (ms: number) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
   onOpenAlbum?: (title: string, id: string) => void;
+  onContextMenu?: (e: React.MouseEvent, track: Track) => void;
 }> = ({
   tab,
   onTabChange,
@@ -45,7 +45,6 @@ export const InspectorPane: React.FC<{
   positionMs,
   lyrics,
   lyricsLoading,
-  blurLyrics,
   bio,
   streamInfo,
   autoPlayRadio,
@@ -58,6 +57,7 @@ export const InspectorPane: React.FC<{
   onSeekMs,
   onOpenArtist,
   onOpenAlbum,
+  onContextMenu,
 }) => {
   return (
     <aside className="inspector-pane">
@@ -139,6 +139,12 @@ export const InspectorPane: React.FC<{
                     key={`${t.id}-q-${i}`}
                     className={`queue-row${isActive ? " active" : ""}`}
                     onClick={() => onSelectIndex(i)}
+                    onContextMenu={(e) => {
+                      if (onContextMenu) {
+                        e.preventDefault();
+                        onContextMenu(e, t);
+                      }
+                    }}
                   >
                     <CoverArt
                       src={t.thumbnail_url}
@@ -198,7 +204,6 @@ export const InspectorPane: React.FC<{
           engine={engine}
           playing={playing}
           fallbackMs={positionMs}
-          blurLines={blurLyrics}
           compact
           onSeekMs={onSeekMs}
         />

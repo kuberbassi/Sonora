@@ -24,6 +24,7 @@ pub struct AppState {
     pub tray: Mutex<Option<TrayItems>>,
     pub discord: Mutex<DiscordIpc>,
     pub pairing_cancel: Mutex<Option<watch::Sender<bool>>>,
+    pub ctx_track_json: Mutex<Option<String>>,
 }
 
 pub fn now_ms() -> i64 {

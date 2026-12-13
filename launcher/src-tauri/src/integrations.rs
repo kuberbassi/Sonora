@@ -99,11 +99,15 @@ pub async fn resolve_stream_info(
             if let Ok(mut map) = state.proxy.downloads.lock() {
                 map.insert(video_id.clone(), (p, mime.to_string()));
             }
+            let clean_fmt = dl
+                .format_label
+                .trim_start_matches("Lossless · ")
+                .trim_start_matches("Hi-Fi · ");
             return Ok(StreamPlaybackInfo {
                 stream_url: format!("http://127.0.0.1:{}/stream/{}", state.proxy_port, video_id),
                 mime_type: mime.to_string(),
                 bitrate_kbps: 0,
-                source_label: format!("Offline · {}", dl.format_label),
+                source_label: format!("Offline · {clean_fmt}"),
                 lossless: mime == "audio/flac",
                 offline: true,
             });
@@ -394,6 +398,7 @@ pub async fn search_all(state: State<'_, AppState>, query: String) -> Result<Sea
 #[tauri::command]
 pub async fn fetch_lyrics(
     state: State<'_, AppState>,
+    video_id: Option<String>,
     title: String,
     artist: String,
     album: Option<String>,
@@ -401,7 +406,7 @@ pub async fn fetch_lyrics(
 ) -> Result<Option<LyricsBundle>, String> {
     state
         .ytm
-        .fetch_lyrics(&title, &artist, album.as_deref(), duration_s)
+        .fetch_lyrics_with_id(video_id.as_deref(), &title, &artist, album.as_deref(), duration_s)
         .await
         .map_err(err_str)
 }
@@ -880,6 +885,67 @@ pub async fn get_spotify_mixes(state: State<'_, AppState>) -> Result<Vec<Spotify
 #[tauri::command]
 pub async fn start_phone_pairing(app: AppHandle) -> Result<PhonePairingOffer, String> {
     crate::phone_pairing::begin_pairing(app).await
+}
+
+#[tauri::command]
+pub async fn show_track_context_menu(
+    app: AppHandle,
+    track: Track,
+    liked: bool,
+    downloaded: bool,
+    can_remove: bool,
+) -> Result<(), String> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+    let Some(win) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let payload = serde_json::to_string(&track).map_err(err_str)?;
+    let st = app.state::<AppState>();
+    if let Ok(mut pending) = st.ctx_track_json.lock() {
+        *pending = Some(payload);
+    }
+
+    let play_now = MenuItemBuilder::with_id("ctx:play", "Play now").build(&app).map_err(err_str)?;
+    let play_next = MenuItemBuilder::with_id("ctx:next", "Play next").build(&app).map_err(err_str)?;
+    let add_queue = MenuItemBuilder::with_id("ctx:queue", "Add to queue").build(&app).map_err(err_str)?;
+    let radio = MenuItemBuilder::with_id("ctx:radio", "Start song radio").build(&app).map_err(err_str)?;
+    let artist = MenuItemBuilder::with_id("ctx:artist", "Go to artist").build(&app).map_err(err_str)?;
+    let add_pl = MenuItemBuilder::with_id("ctx:playlist", "Add to playlist...").build(&app).map_err(err_str)?;
+    let like_item = MenuItemBuilder::with_id(
+        "ctx:like",
+        if liked { "Remove from Liked songs" } else { "Add to Liked songs" },
+    )
+    .build(&app)
+    .map_err(err_str)?;
+    let dl_item = MenuItemBuilder::with_id(
+        "ctx:download",
+        if downloaded { "Downloaded offline" } else { "Download offline" },
+    )
+    .enabled(!downloaded)
+    .build(&app)
+    .map_err(err_str)?;
+    let copy = MenuItemBuilder::with_id("ctx:copy", "Copy YouTube Music link").build(&app).map_err(err_str)?;
+
+    let mut builder = MenuBuilder::new(&app)
+        .items(&[&play_now, &play_next, &add_queue, &radio])
+        .separator()
+        .items(&[&artist]);
+
+    if track.album_id.is_some() {
+        let album = MenuItemBuilder::with_id("ctx:album", "Go to album").build(&app).map_err(err_str)?;
+        builder = builder.item(&album);
+    }
+
+    builder = builder.items(&[&add_pl, &like_item, &dl_item]).separator().item(&copy);
+
+    if can_remove {
+        let rem = MenuItemBuilder::with_id("ctx:remove", "Remove").build(&app).map_err(err_str)?;
+        builder = builder.separator().item(&rem);
+    }
+
+    let menu = builder.build().map_err(err_str)?;
+    win.popup_menu(&menu).map_err(err_str)?;
+    Ok(())
 }
 
 #[tauri::command]

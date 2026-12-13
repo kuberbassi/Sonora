@@ -1,7 +1,29 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Mic2 } from "lucide-react";
 import type { SonoraAudioEngine } from "../audio/AudioEngine";
-import type { LyricsBundle } from "../types";
+import type { LyricWord, LyricsBundle } from "../types";
+
+/** Estimates word spans weighted by syllable length when provider supplies line-level timestamps only. */
+function interpolateLineWords(text: string, startMs: number, endMs: number): LyricWord[] {
+  const tokens = text.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+  const totalDur = Math.min(Math.max(endMs - startMs, 900), Math.max(1800, tokens.length * 620));
+  const weights = tokens.map((w) => Math.max(1.5, w.replace(/[^a-zA-Z0-9]/g, "").length || 2) + 1.2);
+  const sumW = weights.reduce((a, b) => a + b, 0);
+
+  let cursor = startMs;
+  return tokens.map((tok, i) => {
+    const share = (weights[i] / sumW) * totalDur;
+    const wStart = Math.round(cursor);
+    cursor += share;
+    const wEnd = i === tokens.length - 1 ? Math.round(startMs + totalDur) : Math.round(cursor);
+    return {
+      text: tok,
+      start_ms: wStart,
+      end_ms: Math.max(wStart + 60, wEnd),
+    };
+  });
+}
 
 export const BeautifulLyrics: React.FC<{
   lyrics: LyricsBundle | null;
@@ -9,30 +31,17 @@ export const BeautifulLyrics: React.FC<{
   engine: SonoraAudioEngine | null;
   playing: boolean;
   fallbackMs: number;
-  blurLines: boolean;
   compact?: boolean;
   onSeekMs: (ms: number) => void;
-}> = ({
-  lyrics,
-  loading,
-  engine,
-  playing,
-  fallbackMs,
-  blurLines,
-  compact = false,
-  onSeekMs,
-}) => {
+}> = ({ lyrics, loading, engine, playing, fallbackMs, compact = false, onSeekMs }) => {
   const [clockMs, setClockMs] = useState(fallbackMs);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef<HTMLButtonElement | null>(null);
   const manualScrollUntilRef = useRef<number>(0);
 
-  // Sync to fallbackMs on seek / pause
   useEffect(() => {
     setClockMs(fallbackMs);
   }, [fallbackMs]);
 
-  // 60/120Hz rAF karaoke clock isolated inside lyrics stage (zero global App re-renders)
   useEffect(() => {
     if (!playing || !engine) return;
     let raf = 0;
@@ -45,9 +54,24 @@ export const BeautifulLyrics: React.FC<{
   }, [playing, engine]);
 
   const synced = lyrics?.synced_lines ?? [];
+
+  const preparedLines = useMemo(
+    () =>
+      synced.map((line, i) => {
+        const nextStart = synced[i + 1]?.start_ms ?? line.end_ms;
+        const effectiveEnd = Math.max(line.start_ms + 300, Math.min(line.end_ms, nextStart));
+        const words =
+          line.word_synced && line.words && line.words.length > 0
+            ? line.words
+            : interpolateLineWords(line.text || "", line.start_ms, effectiveEnd);
+        return { line, words };
+      }),
+    [synced]
+  );
+
   let activeIdx = -1;
   for (let i = 0; i < synced.length; i++) {
-    if (clockMs + 60 >= synced[i].start_ms) {
+    if (clockMs + 50 >= synced[i].start_ms) {
       activeIdx = i;
     } else {
       break;
@@ -77,11 +101,14 @@ export const BeautifulLyrics: React.FC<{
     );
   }
 
-  if (synced.length === 0) {
+  if (preparedLines.length === 0) {
     if (lyrics?.plain_lyrics) {
       return (
-        <div className={compact ? "inspector-body" : "full-lyrics-scroll"}>
-          <pre className="lyrics-plain" style={compact ? undefined : { fontSize: 18, lineHeight: 1.8 }}>
+        <div className={compact ? "inspector-body lyrics-scroll" : "full-lyrics-scroll"}>
+          <pre
+            className="lyrics-plain"
+            style={compact ? undefined : { fontSize: 18, lineHeight: 1.85 }}
+          >
             {lyrics.plain_lyrics}
           </pre>
         </div>
@@ -97,22 +124,19 @@ export const BeautifulLyrics: React.FC<{
 
   return (
     <div
-      ref={scrollRef}
       className={compact ? "inspector-body lyrics-scroll" : "full-lyrics-scroll"}
       onWheel={() => {
         manualScrollUntilRef.current = Date.now() + 4000;
       }}
     >
       <div className={compact ? "lyrics-lines" : "full-lyrics-lines"}>
-        {synced.map((line, idx) => {
+        {preparedLines.map(({ line, words }, idx) => {
           const isActive = idx === activeIdx;
           const isPast = idx < activeIdx;
           const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : 0;
-          const depthClass =
-            !blurLines || dist <= 1 ? "" : dist === 2 ? " depth-near" : " depth-far";
+          // Depth blur is built in permanently for optical focus
+          const depthClass = dist <= 1 ? "" : dist === 2 ? " depth-near" : " depth-far";
           const baseClass = compact ? "lyric-line" : "full-lyric-line";
-
-          const hasWords = line.word_synced && line.words && line.words.length > 0;
 
           return (
             <button
@@ -125,9 +149,9 @@ export const BeautifulLyrics: React.FC<{
                 onSeekMs(line.start_ms);
               }}
             >
-              {hasWords && isActive ? (
+              {isActive && words.length > 0 ? (
                 <span className="karaoke-line">
-                  {line.words.map((w, wi) => {
+                  {words.map((w, wi) => {
                     const dur = Math.max(40, w.end_ms - w.start_ms);
                     const pct =
                       clockMs <= w.start_ms
@@ -135,24 +159,20 @@ export const BeautifulLyrics: React.FC<{
                         : clockMs >= w.end_ms
                         ? 100
                         : Math.round(((clockMs - w.start_ms) / dur) * 100);
-                    const sung = pct > 0;
                     const needsSpace =
-                      wi < line.words.length - 1 &&
+                      wi < words.length - 1 &&
                       !w.text.endsWith(" ") &&
-                      !line.words[wi + 1].text.startsWith(" ");
+                      !words[wi + 1].text.startsWith(" ");
                     return (
-                      <span
-                        key={`${w.start_ms}-${wi}`}
-                        className={`karaoke-word${sung ? " sung" : ""}`}
-                        style={
-                          {
-                            "--fill": `${pct}%`,
-                          } as React.CSSProperties
-                        }
-                      >
-                        {w.text}
+                      <React.Fragment key={`${w.start_ms}-${wi}`}>
+                        <span
+                          className={`karaoke-word${pct > 0 ? " sung" : ""}`}
+                          style={{ "--fill": `${pct}%` } as React.CSSProperties}
+                        >
+                          {w.text}
+                        </span>
                         {needsSpace ? " " : ""}
-                      </span>
+                      </React.Fragment>
                     );
                   })}
                 </span>

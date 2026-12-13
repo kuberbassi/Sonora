@@ -387,6 +387,20 @@ pub fn run() {
             tray: Mutex::new(None),
             discord: Mutex::new(DiscordIpc::default()),
             pairing_cancel: Mutex::new(None),
+            ctx_track_json: Mutex::new(None),
+        })
+        .on_menu_event(|app, event| {
+            let id = event.id.as_ref();
+            if let Some(action) = id.strip_prefix("ctx:") {
+                let st = app.state::<AppState>();
+                let track_json = st.ctx_track_json.lock().ok().and_then(|g| g.clone());
+                if let Some(tj) = track_json {
+                    let _ = app.emit(
+                        "sonora://ctx-action",
+                        serde_json::json!({ "action": action, "track_json": tj }),
+                    );
+                }
+            }
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
@@ -536,6 +550,7 @@ pub fn run() {
             integrations::get_spotify_mixes,
             integrations::start_phone_pairing,
             integrations::cancel_phone_pairing,
+            integrations::show_track_context_menu,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

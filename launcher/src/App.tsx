@@ -2,15 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
+  BarChart2,
   ChevronLeft,
   Compass,
-  Disc3,
   Download,
   Heart,
   History,
   Home,
   Library,
   ListMusic,
+  ListPlus,
   Maximize2,
   Mic2,
   Minus,
@@ -31,7 +32,6 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
-  Sparkles,
   Square,
   User,
   Volume2,
@@ -54,7 +54,6 @@ import { PhoneQrCard } from "./components/PhoneQrCard";
 import { SettingsView } from "./components/SettingsView";
 import { SpectrumCanvas } from "./components/SpectrumCanvas";
 import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
-import { TrackContextMenu, type TrackContextTarget } from "./components/TrackContextMenu";
 import { TrackRow } from "./components/TrackRow";
 import type {
   AccountProfile,
@@ -92,12 +91,9 @@ type TabKey =
   | "artist"
   | "browse";
 
-function argbToHex(argb: number): string {
-  return "#" + (argb & 0xffffff).toString(16).padStart(6, "0");
-}
-
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [proxyPort, setProxyPort] = useState<number>(0);
   const [integrations, setIntegrations] = useState<IntegrationsStatus | null>(null);
   const [profile, setProfile] = useState<AccountProfile | null>(null);
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
@@ -157,8 +153,9 @@ export const App: React.FC = () => {
   const [sleepEndAt, setSleepEndAt] = useState<number | null>(null);
   const [sleepRemainingMin, setSleepRemainingMin] = useState<number | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
-  const [contextMenuTarget, setContextMenuTarget] = useState<TrackContextTarget | null>(null);
+  const [newPlaylistDraft, setNewPlaylistDraft] = useState("");
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
+  const pendingRemoveRef = useRef<(() => void) | null>(null);
 
   const [spotifyUrlDraft, setSpotifyUrlDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -213,6 +210,7 @@ export const App: React.FC = () => {
       try {
         const boot = await api.bootstrap();
         setConfig(boot.config);
+        setProxyPort(boot.proxy_port);
         setPlaylists(boot.playlists);
         setLikedIds(new Set(boot.liked_ids));
         setRecent(boot.recent);
@@ -293,9 +291,13 @@ export const App: React.FC = () => {
     root.setAttribute("data-theme", themeAttr);
     root.setAttribute("data-glass", config.glass_style.toLowerCase());
     root.setAttribute("data-reduce-motion", config.reduce_motion ? "true" : "false");
-    const hex = config.color_from_artwork && ambientHex ? ambientHex : argbToHex(config.accent_argb);
-    root.style.setProperty("--accent", hex);
-    root.style.setProperty("--accent-soft", `${hex}26`);
+    if (config.color_from_artwork && ambientHex) {
+      root.style.setProperty("--accent", ambientHex);
+      root.style.setProperty("--accent-soft", `${ambientHex}26`);
+    } else {
+      root.style.removeProperty("--accent");
+      root.style.removeProperty("--accent-soft");
+    }
   }, [config, ambientHex]);
 
   // Extract artwork tint cleanly on song change
@@ -320,12 +322,14 @@ export const App: React.FC = () => {
     eng.setSpeed(config.playback_speed || 1.0);
     eng.setCrossfadeMs(config.crossfade_ms || 0);
     eng.setNormalization(config.normalize_volume, config.normalization_level || "Normal");
+    eng.setEqEnabled(config.eq_enabled ?? true);
     eng.setEqualizer(config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat);
   }, [
     config?.playback_speed,
     config?.crossfade_ms,
     config?.normalize_volume,
     config?.normalization_level,
+    config?.eq_enabled,
     config?.eq_bands,
   ]);
 
@@ -427,13 +431,17 @@ export const App: React.FC = () => {
           .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
           .catch(() => {});
       } catch (e) {
-        if (!cancelled) showToast(`Playback failed: ${String(e)}`);
+        const msg = String(e);
+        if (!cancelled && !msg.includes("AbortError")) {
+          showToast(`Playback failed: ${msg}`);
+        }
       }
     })();
 
     setLyricsLoading(true);
     api
       .fetchLyrics(
+        currentSong.id,
         currentSong.title,
         currentSong.artist,
         currentSong.album_name,
@@ -755,21 +763,89 @@ export const App: React.FC = () => {
   const openTrackMenu = useCallback(
     (e: React.MouseEvent, track: Track, onRemove?: () => void) => {
       e.stopPropagation();
-      setContextMenuTarget({
-        track,
-        x: e.clientX,
-        y: e.clientY,
-        onRemove,
-      });
+      pendingRemoveRef.current = onRemove ?? null;
+      api
+        .showTrackContextMenu({
+          track,
+          liked: likedIds.has(track.id),
+          downloaded: downloadedIds.has(track.id),
+          canRemove: Boolean(onRemove),
+        })
+        .catch(() => {});
     },
-    []
+    [likedIds, downloadedIds]
   );
+
+  useEffect(() => {
+    const unlistenCtx = listen<{ action: string; track_json: string }>(
+      "sonora://ctx-action",
+      (event) => {
+        try {
+          const t = JSON.parse(event.payload.track_json) as Track;
+          switch (event.payload.action) {
+            case "play":
+              playFromList([t], 0);
+              break;
+            case "next":
+              insertPlayNext(t);
+              break;
+            case "queue":
+              appendToQueue(t);
+              break;
+            case "radio":
+              startRadioFor(t);
+              break;
+            case "artist":
+              openArtist(t.artist.split(",")[0]?.trim() || t.artist, t.artist_id);
+              break;
+            case "album":
+              if (t.album_id) openBrowse(t.album_name || "Album", t.album_id);
+              break;
+            case "playlist":
+              setPlaylistPickerTrack(t);
+              break;
+            case "like":
+              handleToggleLike(t);
+              break;
+            case "download":
+              handleDownload(t);
+              break;
+            case "copy":
+              navigator.clipboard
+                ?.writeText(`https://music.youtube.com/watch?v=${t.id}`)
+                .then(() => showToast("Copied YouTube Music link"))
+                .catch(() => {});
+              break;
+            case "remove":
+              pendingRemoveRef.current?.();
+              break;
+          }
+        } catch {
+          // ignore malformed payload
+        }
+      }
+    );
+    return () => {
+      unlistenCtx.then((u) => u());
+    };
+  }, [
+    playFromList,
+    insertPlayNext,
+    appendToQueue,
+    startRadioFor,
+    handleToggleLike,
+    showToast,
+  ]);
 
   const playRadioStation = async (station: RadioStation) => {
     setActiveRadio(station);
     setPlaying(true);
+    const streamTarget =
+      proxyPort > 0
+        ? `http://127.0.0.1:${proxyPort}/radio?url=${encodeURIComponent(station.stream_url)}`
+        : station.stream_url;
     setStreamInfo({
-      stream_url: station.stream_url,
+      stream_url: streamTarget,
       mime_type: "audio/mpeg",
       bitrate_kbps: station.bitrate || 128,
       source_label: `Live Radio · ${station.bitrate || 128} kbps`,
@@ -777,7 +853,7 @@ export const App: React.FC = () => {
       offline: false,
     });
     try {
-      await engineRef.current?.loadAndPlay(station.stream_url, 1.0);
+      await engineRef.current?.loadAndPlay(streamTarget, 1.0);
     } catch (e) {
       showToast(`Station stream failed: ${String(e)}`);
     }
@@ -813,7 +889,7 @@ export const App: React.FC = () => {
     {
       heading: "Insights & sync",
       items: [
-        { key: "replay", label: "Wrapped", icon: <Sparkles size={16} strokeWidth={1.6} /> },
+        { key: "replay", label: "Wrapped", icon: <BarChart2 size={16} strokeWidth={1.6} /> },
         { key: "spotify", label: "Spotify sync", icon: <RefreshCw size={16} strokeWidth={1.6} /> },
         { key: "settings", label: "Settings", icon: <Settings size={16} strokeWidth={1.6} /> },
       ],
@@ -1997,7 +2073,6 @@ export const App: React.FC = () => {
             positionMs={currentSec * 1000}
             lyrics={lyrics}
             lyricsLoading={lyricsLoading}
-            blurLyrics={config?.lyrics_blur_lines ?? true}
             bio={bio}
             streamInfo={streamInfo}
             autoPlayRadio={config?.auto_play_radio ?? true}
@@ -2044,6 +2119,7 @@ export const App: React.FC = () => {
             onSeekMs={(ms) => engineRef.current?.seek(ms / 1000)}
             onOpenArtist={openArtist}
             onOpenAlbum={openBrowse}
+            onContextMenu={openTrackMenu}
           />
         )}
       </div>
@@ -2094,11 +2170,11 @@ export const App: React.FC = () => {
               </div>
               <button
                 type="button"
-                className={`icon-btn${currentLiked ? " lit" : ""}`}
-                onClick={() => handleToggleLike(currentSong)}
-                title={currentLiked ? "Unlike" : "Like"}
+                className="icon-btn"
+                onClick={() => setPlaylistPickerTrack(currentSong)}
+                title="Add to playlist"
               >
-                <Heart size={16} fill={currentLiked ? "currentColor" : "none"} />
+                <ListPlus size={15} />
               </button>
               <button
                 type="button"
@@ -2107,6 +2183,14 @@ export const App: React.FC = () => {
                 title="Download offline"
               >
                 <Download size={15} />
+              </button>
+              <button
+                type="button"
+                className={`icon-btn${currentLiked ? " lit" : ""}`}
+                onClick={() => handleToggleLike(currentSong)}
+                title={currentLiked ? "Unlike" : "Like"}
+              >
+                <Heart size={16} fill={currentLiked ? "currentColor" : "none"} />
               </button>
             </>
           ) : (
@@ -2273,6 +2357,7 @@ export const App: React.FC = () => {
           }
           onToggleLike={() => handleToggleLike(currentSong)}
           onDownload={() => handleDownload(currentSong)}
+          onAddToPlaylist={() => setPlaylistPickerTrack(currentSong)}
           onSeekSec={(sec) => engineRef.current?.seek(sec)}
           onVolumeChange={(v) => {
             setVolume(v);
@@ -2280,7 +2365,6 @@ export const App: React.FC = () => {
           }}
           onSelectQueueIndex={(idx) => playFromList(queue, idx)}
           onOpenArtist={openArtist}
-          onUpdateConfig={updateCfg}
         />
       )}
 
@@ -2432,65 +2516,103 @@ export const App: React.FC = () => {
         </>
       )}
 
-      {/* Add to Playlist Picker Modal */}
+      {/* Add to Playlist Picker Modal (Create new + pick existing) */}
       {playlistPickerTrack && (
         <>
-          <div className="popover-backdrop" onClick={() => setPlaylistPickerTrack(null)} />
+          <div
+            className="popover-backdrop"
+            onClick={() => {
+              setPlaylistPickerTrack(null);
+              setNewPlaylistDraft("");
+            }}
+          />
           <div className="floating-popover center-modal">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
               <span className="settings-title">Add to playlist</span>
-              <button type="button" className="icon-btn" onClick={() => setPlaylistPickerTrack(null)}>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  setPlaylistPickerTrack(null);
+                  setNewPlaylistDraft("");
+                }}
+              >
                 <X size={15} />
               </button>
             </div>
-            <p className="settings-desc" style={{ marginBottom: 12 }}>{playlistPickerTrack.title}</p>
+            <p className="settings-desc" style={{ marginBottom: 12 }}>
+              {playlistPickerTrack.title} · {playlistPickerTrack.artist}
+            </p>
+            <form
+              className="inline-form"
+              style={{ marginBottom: 12 }}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const name = newPlaylistDraft.trim();
+                if (!name) return;
+                const pls = await api.createPlaylist(name);
+                const created = pls.find((p) => p.name === name) ?? pls[pls.length - 1];
+                if (created) {
+                  const updated = await api.addTrackToPlaylist(created.id, playlistPickerTrack);
+                  setPlaylists(updated);
+                  showToast(`Created "${name}" & added song`);
+                } else {
+                  setPlaylists(pls);
+                }
+                setNewPlaylistDraft("");
+                setPlaylistPickerTrack(null);
+              }}
+            >
+              <input
+                className="field-input"
+                placeholder="New playlist name"
+                value={newPlaylistDraft}
+                onChange={(e) => setNewPlaylistDraft(e.target.value)}
+                autoFocus
+              />
+              <button type="submit" className="pill-btn primary">
+                <Plus size={14} />
+                <span>Create</span>
+              </button>
+            </form>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 260, overflowY: "auto" }}>
-              {playlists.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="nav-row"
-                  onClick={async () => {
-                    const updated = await api.addTrackToPlaylist(p.id, playlistPickerTrack);
-                    setPlaylists(updated);
-                    showToast(`Added to ${p.name}`);
-                    setPlaylistPickerTrack(null);
-                  }}
-                >
-                  <Disc3 size={15} />
-                  <span>{p.name}</span>
-                  <span style={{ marginLeft: "auto", color: "var(--text-muted)", fontSize: 12 }}>
-                    {p.track_count}
-                  </span>
-                </button>
-              ))}
+              {playlists.length === 0 ? (
+                <div className="settings-desc" style={{ padding: "8px 4px" }}>
+                  No playlists yet. Create one above to add this track.
+                </div>
+              ) : (
+                playlists.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="nav-row"
+                    style={{ height: 46 }}
+                    onClick={async () => {
+                      const updated = await api.addTrackToPlaylist(p.id, playlistPickerTrack);
+                      setPlaylists(updated);
+                      showToast(`Added to ${p.name}`);
+                      setPlaylistPickerTrack(null);
+                    }}
+                  >
+                    <CoverArt
+                      src={p.cover_url}
+                      collageUrls={p.collage_urls}
+                      title={p.name}
+                      className="queue-art"
+                      sizePx={120}
+                    />
+                    <span style={{ flex: 1, textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {p.name}
+                    </span>
+                    <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
+                      {p.track_count}
+                    </span>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </>
-      )}
-
-      {/* Spotify-style Track Context Menu */}
-      {contextMenuTarget && (
-        <TrackContextMenu
-          target={contextMenuTarget}
-          liked={likedIds.has(contextMenuTarget.track.id)}
-          downloaded={downloadedIds.has(contextMenuTarget.track.id)}
-          onClose={() => setContextMenuTarget(null)}
-          onPlayNext={insertPlayNext}
-          onAddToQueue={appendToQueue}
-          onStartRadio={startRadioFor}
-          onOpenArtist={openArtist}
-          onOpenAlbum={openBrowse}
-          onAddToPlaylist={(t) => setPlaylistPickerTrack(t)}
-          onToggleLike={handleToggleLike}
-          onDownload={handleDownload}
-          onCopyLink={(t) => {
-            navigator.clipboard
-              ?.writeText(`https://music.youtube.com/watch?v=${t.id}`)
-              .then(() => showToast("Copied YouTube Music link"))
-              .catch(() => {});
-          }}
-        />
       )}
 
       {toast && <div className="toast-pill">{toast}</div>}

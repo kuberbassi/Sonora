@@ -22,7 +22,7 @@ export interface TrackRowProps {
   onContextMenu?: (e: React.MouseEvent, track: Track, onRemove?: () => void) => void;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({
+export const TrackRow: React.FC<TrackRowProps> = React.memo(({
   track,
   index,
   active,
@@ -153,4 +153,4 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       </div>
     </div>
   );
-};
+});

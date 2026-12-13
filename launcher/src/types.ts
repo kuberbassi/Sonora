@@ -201,6 +201,7 @@ export interface AppConfig {
   normalize_volume: boolean;
   normalization_level: NormalizationLevel;
   audio_quality: AudioQuality;
+  eq_enabled: boolean;
   eq_preset: string;
   eq_bands: number[];
   discord_rpc_enabled: boolean;

@@ -283,21 +283,31 @@ fn make_icon_prev() -> HICON {
     })
 }
 
+fn heart_sdf(px: f32, py: f32) -> f32 {
+    // Exact geometric Inigo Quilez sdHeart centered in 32x32 icon box
+    let scale = 15.0_f32;
+    let x = (px - 16.0).abs() / scale;
+    let y = (24.5 - py) / scale;
+    let d = if x + y > 1.0 {
+        let dx = x - 0.25;
+        let dy = y - 0.75;
+        (dx * dx + dy * dy).sqrt() - std::f32::consts::FRAC_1_SQRT_2 * 0.5
+    } else {
+        let d1 = x * x + (y - 1.0) * (y - 1.0);
+        let m = 0.5 * (x + y).max(0.0);
+        let d2 = (x - m) * (x - m) + (y - m) * (y - m);
+        d1.min(d2).sqrt() * if x - y < 0.0 { -1.0 } else { 1.0 }
+    };
+    d * scale
+}
+
 fn make_icon_heart(filled: bool) -> HICON {
     create_argb_icon(32, |x, y| {
-        let nx = (x - 16.0) / 7.5;
-        let ny = -(y - 16.8) / 7.5;
-        let v = (nx * nx + ny * ny - 1.0).powi(3) - nx * nx * ny * ny * ny;
-        // Approximate signed distance from implicit gradient
-        let grad = ((6.0 * (nx * nx + ny * ny - 1.0).powi(2) * nx - 2.0 * nx * ny * ny * ny).powi(2)
-            + (6.0 * (nx * nx + ny * ny - 1.0).powi(2) * ny - 3.0 * nx * nx * ny * ny).powi(2))
-            .sqrt()
-            .max(0.25);
-        let d_px = (v / grad) * 7.5;
+        let d_px = heart_sdf(x, y);
         if filled {
-            cov(d_px, [229, 57, 53])
+            cov(d_px, [240, 72, 72])
         } else {
-            cov(d_px.abs() - 1.15, [242, 242, 242])
+            cov(d_px.abs() - 0.95, [245, 245, 245])
         }
     })
 }

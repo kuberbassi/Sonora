@@ -3,14 +3,13 @@ import {
   ChevronDown,
   Download,
   Heart,
+  ListPlus,
   Pause,
   Play,
   Repeat,
   Shuffle,
   SkipBack,
   SkipForward,
-  SlidersHorizontal,
-  Sparkles,
   Volume2,
 } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
@@ -18,7 +17,6 @@ import { SonoraAudioEngine, formatDuration } from "../audio/AudioEngine";
 import type { AppConfig, LyricsBundle, StreamPlaybackInfo, Track } from "../types";
 import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
-import { EqualizerPanel } from "./EqualizerPanel";
 import { SpectrumCanvas } from "./SpectrumCanvas";
 
 export const FullscreenPlayer: React.FC<{
@@ -45,11 +43,11 @@ export const FullscreenPlayer: React.FC<{
   onCycleRepeat: () => void;
   onToggleLike: () => void;
   onDownload: () => void;
+  onAddToPlaylist: () => void;
   onSeekSec: (sec: number) => void;
   onVolumeChange: (v: number) => void;
   onSelectQueueIndex: (idx: number) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
-  onUpdateConfig: (patch: Partial<AppConfig>) => void;
 }> = ({
   song,
   playing,
@@ -74,18 +72,17 @@ export const FullscreenPlayer: React.FC<{
   onCycleRepeat,
   onToggleLike,
   onDownload,
+  onAddToPlaylist,
   onSeekSec,
   onVolumeChange,
   onSelectQueueIndex,
   onOpenArtist,
-  onUpdateConfig,
 }) => {
-  const [rightTab, setRightTab] = useState<"lyrics" | "cinema" | "queue" | "eq">("lyrics");
+  const [rightTab, setRightTab] = useState<"lyrics" | "cinema" | "queue">("lyrics");
   const heroArt = upgradeThumbUrl(song.thumbnail_url, 800);
 
   return (
     <div className="player-sheet">
-      {/* Multi-layered Spicetify Beautiful-Lyrics Animated Cover Mesh */}
       <div className="player-sheet-backdrop" aria-hidden="true">
         {heroArt && (
           <>
@@ -114,7 +111,6 @@ export const FullscreenPlayer: React.FC<{
             className={`seg-btn${rightTab === "cinema" ? " active" : ""}`}
             onClick={() => setRightTab("cinema")}
           >
-            <Sparkles size={13} style={{ marginRight: 5 }} />
             Cinema
           </button>
           <button
@@ -124,24 +120,9 @@ export const FullscreenPlayer: React.FC<{
           >
             Up next
           </button>
-          <button
-            type="button"
-            className={`seg-btn${rightTab === "eq" ? " active" : ""}`}
-            onClick={() => setRightTab("eq")}
-          >
-            <SlidersHorizontal size={13} style={{ marginRight: 5 }} />
-            Equalizer
-          </button>
         </div>
 
-        <button
-          type="button"
-          className={`chip${config.lyrics_blur_lines ? " active" : ""}`}
-          onClick={() => onUpdateConfig({ lyrics_blur_lines: !config.lyrics_blur_lines })}
-          title="Optical depth blur on distant lyric lines"
-        >
-          Depth blur
-        </button>
+        <div style={{ width: 32 }} />
       </div>
 
       {rightTab === "cinema" ? (
@@ -153,7 +134,6 @@ export const FullscreenPlayer: React.FC<{
               engine={engine}
               playing={playing}
               fallbackMs={currentSec * 1000}
-              blurLines={config.lyrics_blur_lines}
               onSeekMs={(ms) => onSeekSec(ms / 1000)}
             />
           </div>
@@ -194,7 +174,6 @@ export const FullscreenPlayer: React.FC<{
         </div>
       ) : (
         <div className="player-sheet-grid">
-          {/* Left: Artwork, Track Info, Visualizer & Transport */}
           <div className="player-sheet-left">
             <CoverArt
               src={song.thumbnail_url}
@@ -312,6 +291,14 @@ export const FullscreenPlayer: React.FC<{
               <div style={{ display: "flex", gap: 6 }}>
                 <button
                   type="button"
+                  className="icon-btn"
+                  onClick={onAddToPlaylist}
+                  title="Add to playlist"
+                >
+                  <ListPlus size={17} />
+                </button>
+                <button
+                  type="button"
                   className={`icon-btn${downloaded ? " lit" : ""}`}
                   onClick={onDownload}
                   title={downloaded ? "Downloaded" : "Download offline"}
@@ -330,7 +317,6 @@ export const FullscreenPlayer: React.FC<{
             </div>
           </div>
 
-          {/* Right: Beautiful Lyrics / Up Next / Equalizer */}
           <div className="player-sheet-right">
             {rightTab === "lyrics" && (
               <BeautifulLyrics
@@ -339,7 +325,6 @@ export const FullscreenPlayer: React.FC<{
                 engine={engine}
                 playing={playing}
                 fallbackMs={currentSec * 1000}
-                blurLines={config.lyrics_blur_lines}
                 onSeekMs={(ms) => onSeekSec(ms / 1000)}
               />
             )}
@@ -365,12 +350,6 @@ export const FullscreenPlayer: React.FC<{
                     <span className="track-dur">{t.duration_text ?? ""}</span>
                   </div>
                 ))}
-              </div>
-            )}
-
-            {rightTab === "eq" && (
-              <div className="full-lyrics-scroll">
-                <EqualizerPanel config={config} onUpdateConfig={onUpdateConfig} />
               </div>
             )}
           </div>

@@ -11,21 +11,6 @@ import type {
 import { EqualizerPanel } from "./EqualizerPanel";
 import { PhoneQrCard } from "./PhoneQrCard";
 
-const ACCENTS = [
-  0xffe53935,
-  0xfff4511e,
-  0xff43a047,
-  0xff00897b,
-  0xff1e88e5,
-  0xff3949ab,
-  0xff8e24aa,
-  0xffd81b60,
-];
-
-function argbToHex(argb: number): string {
-  return "#" + (argb & 0xffffff).toString(16).padStart(6, "0");
-}
-
 export const SettingsView: React.FC<{
   config: AppConfig;
   integrations: IntegrationsStatus | null;
@@ -362,24 +347,6 @@ export const SettingsView: React.FC<{
 
         <div className="settings-row">
           <div>
-            <div className="settings-title">Accent color</div>
-            <div className="settings-desc">Selection, scrub bar, and active indicators</div>
-          </div>
-          <div className="swatch-row">
-            {ACCENTS.map((argb) => (
-              <button
-                key={argb}
-                type="button"
-                className={`swatch${config.accent_argb === argb ? " active" : ""}`}
-                style={{ background: argbToHex(argb) }}
-                onClick={() => onUpdateConfig({ accent_argb: argb })}
-              />
-            ))}
-          </div>
-        </div>
-
-        <div className="settings-row">
-          <div>
             <div className="settings-title">Window controls</div>
             <div className="settings-desc">Top-right macOS dots or Windows Glass buttons</div>
           </div>
@@ -431,20 +398,6 @@ export const SettingsView: React.FC<{
             onClick={() => onUpdateConfig({ compact_rows: !config.compact_rows })}
           >
             {config.compact_rows ? "On" : "Off"}
-          </button>
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Lyrics optical depth blur</div>
-            <div className="settings-desc">Subtle focus blur on inactive lines during karaoke playback</div>
-          </div>
-          <button
-            type="button"
-            className={`pill-btn${config.lyrics_blur_lines ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ lyrics_blur_lines: !config.lyrics_blur_lines })}
-          >
-            {config.lyrics_blur_lines ? "On" : "Off"}
           </button>
         </div>
 

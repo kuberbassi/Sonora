@@ -269,11 +269,10 @@ impl YtmClient {
             return Ok((None, reason));
         }
 
-        let picked = pick_best_audio_format(
+            let picked = pick_best_audio_format(
             video_id,
             &root,
             profile.user_agent,
-            format!("YouTube ({})", profile.name),
         );
         let msg = if picked.is_some() {
             "OK".to_string()
@@ -346,9 +345,9 @@ impl YtmClient {
                     bitrate_kbps: bitrate,
                     user_agent: crate::USER_AGENT.to_string(),
                     source_label: if lossless {
-                        format!("FLAC · {source}")
+                        "Lossless · FLAC".to_string()
                     } else {
-                        format!("Hi-Fi · {source}")
+                        format!("Hi-Fi · {bitrate} kbps")
                     },
                     lossless,
                 }));
@@ -397,7 +396,7 @@ impl YtmClient {
                 mime_type: "audio/mp4".to_string(),
                 bitrate_kbps: 320,
                 user_agent: crate::USER_AGENT.to_string(),
-                source_label: "AAC 320 kbps · JioSaavn".to_string(),
+                source_label: "Hi-Fi · AAC 320 kbps".to_string(),
                 lossless: false,
             }));
         }
@@ -409,7 +408,6 @@ pub fn pick_best_audio_format(
     video_id: &str,
     root: &Value,
     user_agent: &str,
-    source_label: String,
 ) -> Option<ResolvedStream> {
     let adaptive = root
         .pointer("/streamingData/adaptiveFormats")
@@ -458,7 +456,7 @@ pub fn pick_best_audio_format(
             mime_type,
             bitrate_kbps: kbps,
             user_agent: user_agent.to_string(),
-            source_label: format!("{codec_tag} {kbps} kbps · {source_label}"),
+            source_label: format!("{codec_tag} · {kbps} kbps"),
             lossless: false,
         }
     })
@@ -494,7 +492,7 @@ mod tests {
                 ]
             }
         });
-        let picked = pick_best_audio_format("vid1", &mock, "UA", "YouTube".into()).unwrap();
+        let picked = pick_best_audio_format("vid1", &mock, "UA").unwrap();
         assert_eq!(picked.url, "https://example.com/opus");
         assert_eq!(picked.mime_type, "audio/webm");
         assert_eq!(picked.bitrate_kbps, 162);

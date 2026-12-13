@@ -10,18 +10,19 @@ export const EqualizerPanel: React.FC<{
   config: AppConfig;
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
 }> = ({ config, onUpdateConfig }) => {
+  const eqEnabled = config.eq_enabled ?? true;
   const bands = config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat;
   const crossfadeSec = Math.round((config.crossfade_ms ?? 0) / 1000);
 
   const setPreset = (name: string) => {
     const preset = EQ_PRESETS[name] ?? EQ_PRESETS.Flat;
-    onUpdateConfig({ eq_preset: name, eq_bands: [...preset] });
+    onUpdateConfig({ eq_enabled: true, eq_preset: name, eq_bands: [...preset] });
   };
 
   const setBand = (index: number, db: number) => {
     const next = [...bands];
     next[index] = db;
-    onUpdateConfig({ eq_preset: "Custom", eq_bands: next });
+    onUpdateConfig({ eq_enabled: true, eq_preset: "Custom", eq_bands: next });
   };
 
   return (
@@ -29,23 +30,34 @@ export const EqualizerPanel: React.FC<{
       <div className="eq-header">
         <div>
           <div className="settings-title">10-band equalizer</div>
-          <div className="settings-desc">Shape output frequencies in real time</div>
+          <div className="settings-desc">
+            {eqEnabled ? "Shape output frequencies in real time" : "Equalizer bypassed (flat response)"}
+          </div>
         </div>
-        <div className="chip-row" style={{ marginBottom: 0 }}>
-          {Object.keys(EQ_PRESETS).map((name) => (
-            <button
-              key={name}
-              type="button"
-              className={`chip${config.eq_preset === name ? " active" : ""}`}
-              onClick={() => setPreset(name)}
-            >
-              {name}
-            </button>
-          ))}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`pill-btn${eqEnabled ? " primary" : ""}`}
+            onClick={() => onUpdateConfig({ eq_enabled: !eqEnabled })}
+          >
+            {eqEnabled ? "On" : "Off"}
+          </button>
+          <div className="chip-row" style={{ marginBottom: 0 }}>
+            {Object.keys(EQ_PRESETS).map((name) => (
+              <button
+                key={name}
+                type="button"
+                className={`chip${eqEnabled && config.eq_preset === name ? " active" : ""}`}
+                onClick={() => setPreset(name)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      <div className="eq-sliders">
+      <div className={`eq-sliders${!eqEnabled ? " disabled" : ""}`}>
         {EQ_FREQUENCIES.map((hz, i) => {
           const val = bands[i] ?? 0;
           return (
@@ -57,6 +69,7 @@ export const EqualizerPanel: React.FC<{
                 max={10}
                 step={0.5}
                 value={val}
+                disabled={!eqEnabled}
                 className="eq-range-vert"
                 onChange={(e) => setBand(i, Number(e.target.value))}
               />

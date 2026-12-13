@@ -49,8 +49,15 @@ export const api = {
       title: title ?? null,
       artist: artist ?? null,
     }),
-  fetchLyrics: (title: string, artist: string, album?: string | null, durationS?: number | null) =>
+  fetchLyrics: (
+    videoId: string,
+    title: string,
+    artist: string,
+    album?: string | null,
+    durationS?: number | null
+  ) =>
     invoke<LyricsBundle | null>("fetch_lyrics", {
+      videoId,
       title,
       artist,
       album: album ?? null,
@@ -132,5 +139,11 @@ export const api = {
     playing: boolean;
     liked: boolean;
   }) => invoke<void>("update_playback_metadata", { args }),
+  showTrackContextMenu: (args: {
+    track: Track;
+    liked: boolean;
+    downloaded: boolean;
+    canRemove: boolean;
+  }) => invoke<void>("show_track_context_menu", args),
   checkAppUpdate: () => invoke<UpdateCheckResult | null>("check_app_update"),
 };

@@ -1,12 +1,27 @@
 use crate::{YtmClient, YtmError, YtmResult};
 use serde_json::Value;
 use sonora_model::{LyricLine, LyricWord, LyricsBundle, SkipSegment, SongBio};
+use std::time::Duration;
+
+const LYRICS_TIMEOUT: Duration = Duration::from_secs(7);
 
 impl YtmClient {
-    /// Fetches word-synced karaoke lyrics first (BetterLyrics TTML / QQ Portato QRC),
-    /// then falls back to LRCLIB synced/plain lyrics.
+    /// Races word-synced karaoke providers (BetterLyrics TTML, LyricsPlus, Portato QRC, SimpMusic RichSync)
+    /// and line-synced fallback (LRCLIB) in parallel, returning the highest-fidelity timed result.
     pub async fn fetch_lyrics(
         &self,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        duration_s: Option<u64>,
+    ) -> YtmResult<Option<LyricsBundle>> {
+        self.fetch_lyrics_with_id(None, title, artist, album, duration_s)
+            .await
+    }
+
+    pub async fn fetch_lyrics_with_id(
+        &self,
+        video_id: Option<&str>,
         title: &str,
         artist: &str,
         album: Option<&str>,
@@ -16,52 +31,22 @@ impl YtmClient {
         let primary_artist = sonora_model::split_artists(artist)
             .into_iter()
             .next()
-            .unwrap_or(artist);
+            .unwrap_or(artist)
+            .trim()
+            .to_string();
 
-        // 1. Word-by-word syllable karaoke timing (BetterLyrics TTML & QQ Portato QRC)
-        if let Some(bundle) = self
-            .try_better_lyrics(&clean_title, primary_artist, duration_s)
-            .await
-        {
-            return Ok(Some(bundle));
-        }
+        let (bl, lp, sm, lrc) = tokio::join!(
+            self.try_better_lyrics(&clean_title, &primary_artist, duration_s),
+            self.try_lyrics_plus(&clean_title, &primary_artist, album, duration_s),
+            self.try_simpmusic(video_id, duration_s),
+            self.try_lrclib(&clean_title, &primary_artist, album, duration_s),
+        );
 
-        // 2. LRCLIB exact + search fallback (supports Enhanced LRC `<mm:ss.xx>` word tags too)
-        let mut params = vec![
-            ("track_name", clean_title.clone()),
-            ("artist_name", primary_artist.to_string()),
-        ];
-        if let Some(al) = album.filter(|s| !s.trim().is_empty()) {
-            params.push(("album_name", al.to_string()));
-        }
-        if let Some(d) = duration_s.filter(|&d| d > 0) {
-            params.push(("duration", d.to_string()));
-        }
-
-        if let Ok(url) = url::Url::parse_with_params("https://lrclib.net/api/get", &params) {
-            if let Ok(resp) = self.http.get(url).send().await {
-                if resp.status().is_success() {
-                    if let Ok(v) = resp.json::<Value>().await {
-                        if let Some(bundle) = parse_lrclib_entry(&v) {
-                            return Ok(Some(bundle));
-                        }
-                    }
-                }
-            }
-        }
-
-        let q = format!("{clean_title} {primary_artist}");
-        let search_url = url::Url::parse_with_params("https://lrclib.net/api/search", &[("q", q)])
-            .map_err(|e| YtmError::Parse(e.to_string()))?;
-        let resp = self.http.get(search_url).send().await?;
-        if !resp.status().is_success() {
-            return Ok(None);
-        }
-        let arr: Value = resp.json().await?;
-        if let Some(first) = arr.as_array().and_then(|a| a.iter().find_map(parse_lrclib_entry)) {
-            return Ok(Some(first));
-        }
-        Ok(None)
+        let best = [bl, lp, sm, lrc]
+            .into_iter()
+            .flatten()
+            .max_by_key(bundle_rank);
+        Ok(best)
     }
 
     async fn try_better_lyrics(
@@ -70,9 +55,10 @@ impl YtmClient {
         artist: &str,
         duration_s: Option<u64>,
     ) -> Option<LyricsBundle> {
+        let mut best: Option<LyricsBundle> = None;
         for (endpoint, source_name) in [
             ("https://lyrics-api.boidu.dev/getLyrics", "Better Lyrics"),
-            ("https://lyrics-api.boidu.dev/qq/getLyrics", "Better Lyrics · Karaoke"),
+            ("https://lyrics-api.boidu.dev/qq/getLyrics", "Better Lyrics"),
         ] {
             let mut params = vec![("s", title.to_string()), ("a", artist.to_string())];
             if let Some(d) = duration_s.filter(|&d| d > 0) {
@@ -84,6 +70,7 @@ impl YtmClient {
             let Ok(resp) = self
                 .http
                 .get(url)
+                .timeout(LYRICS_TIMEOUT)
                 .header("User-Agent", "Sonora (+https://github.com/kuberbassi/Sonora)")
                 .send()
                 .await
@@ -99,27 +86,157 @@ impl YtmClient {
             if let Some(ttml) = v.get("ttml").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 let lines = parse_ttml_lyrics(ttml);
                 if !lines.is_empty() {
-                    return Some(LyricsBundle {
+                    let cand = LyricsBundle {
                         synced_lines: lines,
                         plain_lyrics: None,
                         source: source_name.to_string(),
                         instrumental: false,
-                    });
+                    };
+                    if best.as_ref().is_none_or(|b| bundle_rank(&cand) > bundle_rank(b)) {
+                        best = Some(cand);
+                    }
+                    if best.as_ref().is_some_and(|b| bundle_rank(b) >= 3) {
+                        return best;
+                    }
                 }
             }
             if let Some(qrc) = v.get("lyrics").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 let lines = parse_qrc_lyrics(qrc);
                 if !lines.is_empty() {
-                    return Some(LyricsBundle {
+                    let cand = LyricsBundle {
                         synced_lines: lines,
                         plain_lyrics: None,
                         source: source_name.to_string(),
                         instrumental: false,
-                    });
+                    };
+                    if best.as_ref().is_none_or(|b| bundle_rank(&cand) > bundle_rank(b)) {
+                        best = Some(cand);
+                    }
                 }
             }
         }
+        best
+    }
+
+    async fn try_lyrics_plus(
+        &self,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        duration_s: Option<u64>,
+    ) -> Option<LyricsBundle> {
+        for server in [
+            "https://lyricsplus.binimum.org",
+            "https://lyricsplus.prjktla.my.id",
+        ] {
+            let mut params = vec![
+                ("title", title.to_string()),
+                ("artist", artist.to_string()),
+            ];
+            if let Some(d) = duration_s.filter(|&d| d > 0) {
+                params.push(("duration", d.to_string()));
+            }
+            if let Some(al) = album.filter(|s| !s.trim().is_empty()) {
+                params.push(("album", al.to_string()));
+            }
+            let Ok(url) = url::Url::parse_with_params(&format!("{server}/v2/lyrics/get"), &params)
+            else {
+                continue;
+            };
+            let Ok(resp) = self
+                .http
+                .get(url)
+                .timeout(LYRICS_TIMEOUT)
+                .header("User-Agent", "Sonora (+https://github.com/kuberbassi/Sonora)")
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(root) = resp.json::<Value>().await else {
+                continue;
+            };
+            if let Some(parsed) = parse_lyrics_plus(&root, duration_s) {
+                return Some(parsed);
+            }
+        }
         None
+    }
+
+    async fn try_simpmusic(
+        &self,
+        video_id: Option<&str>,
+        duration_s: Option<u64>,
+    ) -> Option<LyricsBundle> {
+        let vid = video_id.map(str::trim).filter(|s| s.len() == 11)?;
+        let url = format!("https://api-lyrics.simpmusic.org/v1/{vid}");
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(LYRICS_TIMEOUT)
+            .header("User-Agent", "SimpMusicLyrics/1.0")
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let root: Value = resp.json().await.ok()?;
+        parse_simpmusic(&root, vid, duration_s)
+    }
+
+    async fn try_lrclib(
+        &self,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        duration_s: Option<u64>,
+    ) -> Option<LyricsBundle> {
+        let mut params = vec![
+            ("track_name", title.to_string()),
+            ("artist_name", artist.to_string()),
+        ];
+        if let Some(al) = album.filter(|s| !s.trim().is_empty()) {
+            params.push(("album_name", al.to_string()));
+        }
+        if let Some(d) = duration_s.filter(|&d| d > 0) {
+            params.push(("duration", d.to_string()));
+        }
+
+        if let Ok(url) = url::Url::parse_with_params("https://lrclib.net/api/get", &params) {
+            if let Ok(resp) = self.http.get(url).timeout(LYRICS_TIMEOUT).send().await {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(bundle) = parse_lrclib_entry(&v) {
+                            return Some(bundle);
+                        }
+                    }
+                }
+            }
+        }
+
+        let q = format!("{title} {artist}");
+        let search_url =
+            url::Url::parse_with_params("https://lrclib.net/api/search", &[("q", q)]).ok()?;
+        let resp = self
+            .http
+            .get(search_url)
+            .timeout(LYRICS_TIMEOUT)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let arr: Value = resp.json().await.ok()?;
+        arr.as_array()?
+            .iter()
+            .filter_map(parse_lrclib_entry)
+            .max_by_key(bundle_rank)
     }
 
     pub async fn fetch_sponsorblock(&self, video_id: &str) -> YtmResult<Vec<SkipSegment>> {
@@ -185,12 +302,239 @@ impl YtmClient {
 
 fn clean_track_title(raw: &str) -> String {
     let mut base = raw.trim().to_string();
-    for marker in [" (Official", " [Official", " (Lyric", " [Lyric", " (Audio", " (Video"] {
-        if let Some(idx) = base.find(marker) {
+    for marker in [
+        " (Official",
+        " [Official",
+        " (Lyric",
+        " [Lyric",
+        " (Audio",
+        " (Video",
+        " (with ",
+        " (feat.",
+        " (ft.",
+        " [feat.",
+        " [From ",
+        " (From ",
+    ] {
+        let lower = base.to_lowercase();
+        let needle = marker.to_lowercase();
+        if let Some(idx) = lower.find(&needle) {
             base.truncate(idx);
         }
     }
     base.trim().to_string()
+}
+
+fn bundle_rank(b: &LyricsBundle) -> u8 {
+    if b.synced_lines.iter().any(|l| l.word_synced && l.words.len() >= 2) {
+        3
+    } else if !b.synced_lines.is_empty() {
+        2
+    } else if b.instrumental || b.plain_lyrics.is_some() {
+        1
+    } else {
+        0
+    }
+}
+
+fn parse_lyrics_plus(root: &Value, duration_s: Option<u64>) -> Option<LyricsBundle> {
+    let items = root.get("lyrics").and_then(Value::as_array)?;
+    if items.is_empty() {
+        return None;
+    }
+    if let (Some(expected_s), Some(total_ms)) = (
+        duration_s.filter(|&d| d > 0),
+        root.pointer("/metadata/totalDuration")
+            .and_then(Value::as_str)
+            .and_then(parse_flex_time),
+    ) {
+        if total_ms > 0 && (total_ms as i64 - (expected_s as i64) * 1000).abs() > 8000 {
+            return None;
+        }
+    }
+    let is_line_only = root
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.eq_ignore_ascii_case("Line"));
+
+    let mut lines = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let Some(start) = item.get("time").and_then(Value::as_u64) else {
+            continue;
+        };
+        let next_start = items.get(i + 1).and_then(|n| n.get("time")).and_then(Value::as_u64);
+        let dur = item.get("duration").and_then(Value::as_u64);
+        let end = dur
+            .map(|d| start + d)
+            .or(next_start)
+            .unwrap_or(start + 4000)
+            .max(start + 80);
+
+        let mut words = Vec::new();
+        if !is_line_only {
+            if let Some(syls) = item.get("syllabus").and_then(Value::as_array) {
+                for s in syls {
+                    if s.get("isBackground").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    let Some(txt) = s.get("text").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let ws = s.get("time").and_then(Value::as_u64).unwrap_or(start);
+                    let wd = s.get("duration").and_then(Value::as_u64).unwrap_or(160);
+                    if !txt.is_empty() {
+                        words.push(LyricWord {
+                            text: txt.to_string(),
+                            start_ms: ws,
+                            end_ms: ws + wd.max(40),
+                        });
+                    }
+                }
+            }
+        }
+
+        let text = if !words.is_empty() {
+            words.iter().map(|w| w.text.as_str()).collect::<String>().trim().to_string()
+        } else {
+            item.get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        if !text.is_empty() {
+            let word_synced = words.len() >= 2;
+            lines.push(LyricLine {
+                start_ms: start,
+                end_ms: end,
+                text,
+                words,
+                word_synced,
+            });
+        }
+    }
+    (!lines.is_empty()).then_some(LyricsBundle {
+        synced_lines: lines,
+        plain_lyrics: None,
+        source: "LyricsPlus".to_string(),
+        instrumental: false,
+    })
+}
+
+fn parse_simpmusic(root: &Value, video_id: &str, duration_s: Option<u64>) -> Option<LyricsBundle> {
+    let items = root.get("data").and_then(Value::as_array)?;
+    let mut best: Option<LyricsBundle> = None;
+    for entry in items {
+        if entry
+            .get("videoId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id != video_id)
+        {
+            continue;
+        }
+        if let (Some(expected_s), Some(secs)) = (
+            duration_s.filter(|&d| d > 0),
+            entry
+                .get("durationSeconds")
+                .or_else(|| entry.get("duration"))
+                .and_then(Value::as_f64)
+                .filter(|&s| s > 0.0),
+        ) {
+            if ((secs - expected_s as f64).abs()) > 8.0 {
+                continue;
+            }
+        }
+        if let Some(rich) = entry.get("richSyncLyrics").and_then(Value::as_str) {
+            if let Ok(arr) = serde_json::from_str::<Vec<Value>>(rich) {
+                let mut lines = Vec::new();
+                for item in arr {
+                    let Some(ts) = item.get("ts").and_then(Value::as_f64) else {
+                        continue;
+                    };
+                    let start_ms = (ts * 1000.0).round() as u64;
+                    let end_ms = item
+                        .get("te")
+                        .and_then(Value::as_f64)
+                        .map(|te| (te * 1000.0).round() as u64)
+                        .unwrap_or(start_ms + 3500);
+                    let mut words = Vec::new();
+                    if let Some(l) = item.get("l").and_then(Value::as_array) {
+                        for w in l {
+                            let wt = w.get("c").and_then(Value::as_str).unwrap_or("");
+                            let off = w.get("o").and_then(Value::as_f64).unwrap_or(0.0);
+                            if !wt.is_empty() {
+                                words.push(LyricWord {
+                                    text: wt.to_string(),
+                                    start_ms: start_ms + (off * 1000.0).round() as u64,
+                                    end_ms: end_ms,
+                                });
+                            }
+                        }
+                        for wi in 0..words.len() {
+                            if wi + 1 < words.len() {
+                                let nxt = words[wi + 1].start_ms;
+                                words[wi].end_ms = nxt.max(words[wi].start_ms + 40);
+                            }
+                        }
+                    }
+                    let txt = item
+                        .get("x")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_string();
+                    if !txt.is_empty() {
+                        lines.push(LyricLine {
+                            start_ms,
+                            end_ms,
+                            text: txt,
+                            word_synced: words.len() >= 2,
+                            words,
+                        });
+                    }
+                }
+                if !lines.is_empty() {
+                    let b = LyricsBundle {
+                        synced_lines: lines,
+                        plain_lyrics: None,
+                        source: "SimpMusic".to_string(),
+                        instrumental: false,
+                    };
+                    if best.as_ref().is_none_or(|cur| bundle_rank(&b) > bundle_rank(cur)) {
+                        best = Some(b);
+                    }
+                }
+            } else {
+                let lines = parse_lrc(rich);
+                if !lines.is_empty() {
+                    let b = LyricsBundle {
+                        synced_lines: lines,
+                        plain_lyrics: None,
+                        source: "SimpMusic".to_string(),
+                        instrumental: false,
+                    };
+                    if best.as_ref().is_none_or(|cur| bundle_rank(&b) > bundle_rank(cur)) {
+                        best = Some(b);
+                    }
+                }
+            }
+        }
+        if let Some(synced) = entry.get("syncedLyrics").and_then(Value::as_str) {
+            let lines = parse_lrc(synced);
+            if !lines.is_empty() {
+                let b = LyricsBundle {
+                    synced_lines: lines,
+                    plain_lyrics: None,
+                    source: "SimpMusic".to_string(),
+                    instrumental: false,
+                };
+                if best.as_ref().is_none_or(|cur| bundle_rank(&b) > bundle_rank(cur)) {
+                    best = Some(b);
+                }
+            }
+        }
+    }
+    best
 }
 
 /// Parses TTML `<p begin="..." end="..."><span begin="..." end="...">word</span></p>` into word-synced lines.

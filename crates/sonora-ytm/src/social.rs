@@ -647,50 +647,69 @@ impl YtmClient {
     }
 
     pub async fn fetch_radio_stations(&self, query: Option<&str>) -> YtmResult<Vec<RadioStation>> {
-        let url = match query.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(q) => url::Url::parse_with_params(
-                "https://de1.api.radio-browser.info/json/stations/search",
-                &[
-                    ("name", q),
-                    ("limit", "36"),
-                    ("order", "votes"),
-                    ("reverse", "true"),
-                    ("hidebroken", "true"),
-                ],
-            )
-            .map_err(|e| YtmError::Parse(e.to_string()))?,
-            None => url::Url::parse("https://de1.api.radio-browser.info/json/stations/topvote/36")
+        let hosts = [
+            "https://de1.api.radio-browser.info",
+            "https://fr1.api.radio-browser.info",
+            "https://at1.api.radio-browser.info",
+        ];
+        let mut last_err = None;
+        for host in hosts {
+            let url = match query.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(q) => url::Url::parse_with_params(
+                    &format!("{host}/json/stations/search"),
+                    &[
+                        ("name", q),
+                        ("limit", "36"),
+                        ("order", "votes"),
+                        ("reverse", "true"),
+                        ("hidebroken", "true"),
+                    ],
+                )
                 .map_err(|e| YtmError::Parse(e.to_string()))?,
-        };
-        let resp = self.http.get(url).send().await?.error_for_status()?;
-        let items: Value = resp.json().await?;
-        let mut out = Vec::new();
-        if let Some(arr) = items.as_array() {
-            for s in arr {
-                let Some(stream_url) = s
-                    .get("url_resolved")
-                    .or_else(|| s.get("url"))
-                    .and_then(Value::as_str)
-                    .filter(|u| u.starts_with("http"))
-                else {
-                    continue;
-                };
-                out.push(RadioStation {
-                    id: s.get("stationuuid").and_then(Value::as_str).unwrap_or(stream_url).to_string(),
-                    name: s.get("name").and_then(Value::as_str).unwrap_or("Radio").trim().to_string(),
-                    country: s.get("country").and_then(Value::as_str).unwrap_or("").to_string(),
-                    tags: s.get("tags").and_then(Value::as_str).unwrap_or("").to_string(),
-                    stream_url: stream_url.to_string(),
-                    favicon: s
-                        .get("favicon")
+                None => url::Url::parse(&format!("{host}/json/stations/topvote/36"))
+                    .map_err(|e| YtmError::Parse(e.to_string()))?,
+            };
+            let Ok(resp) = self.http.get(url).send().await else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                last_err = Some(YtmError::Parse(format!("Radio API HTTP {}", resp.status())));
+                continue;
+            }
+            let Ok(items) = resp.json::<Value>().await else {
+                continue;
+            };
+            let mut out = Vec::new();
+            if let Some(arr) = items.as_array() {
+                for s in arr {
+                    let Some(stream_url) = s
+                        .get("url_resolved")
+                        .or_else(|| s.get("url"))
                         .and_then(Value::as_str)
                         .filter(|u| u.starts_with("http"))
-                        .map(ToString::to_string),
-                    bitrate: s.get("bitrate").and_then(Value::as_u64).unwrap_or(128) as u32,
-                });
+                    else {
+                        continue;
+                    };
+                    out.push(RadioStation {
+                        id: s.get("stationuuid").and_then(Value::as_str).unwrap_or(stream_url).to_string(),
+                        name: s.get("name").and_then(Value::as_str).unwrap_or("Radio").trim().to_string(),
+                        country: s.get("country").and_then(Value::as_str).unwrap_or("").to_string(),
+                        tags: s.get("tags").and_then(Value::as_str).unwrap_or("").to_string(),
+                        stream_url: stream_url.to_string(),
+                        favicon: s
+                            .get("favicon")
+                            .and_then(Value::as_str)
+                            .filter(|u| u.starts_with("http"))
+                            .map(ToString::to_string),
+                        bitrate: s.get("bitrate").and_then(Value::as_u64).unwrap_or(128) as u32,
+                    });
+                }
+            }
+            if !out.is_empty() {
+                return Ok(out);
             }
         }
-        Ok(out)
+        Err(last_err.unwrap_or_else(|| YtmError::Parse("Radio directory unavailable".into())))
     }
 }
 

@@ -125,10 +125,15 @@ fn default_norm_level() -> String {
     "Normal".to_string()
 }
 
+fn default_accent_argb() -> u32 {
+    0xFFF4F4F6
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme_mode: ThemeMode,
     pub pure_black: bool,
+    #[serde(default = "default_accent_argb")]
     pub accent_argb: u32,
     pub color_from_artwork: bool,
     pub window_controls: WindowControlStyle,
@@ -146,6 +151,8 @@ pub struct AppConfig {
     pub normalization_level: String,
     #[serde(default = "default_audio_quality")]
     pub audio_quality: String,
+    #[serde(default = "default_true")]
+    pub eq_enabled: bool,
     #[serde(default = "default_eq_preset")]
     pub eq_preset: String,
     #[serde(default)]
@@ -174,7 +181,7 @@ impl Default for AppConfig {
         Self {
             theme_mode: ThemeMode::System,
             pure_black: true,
-            accent_argb: 0xFFE53935,
+            accent_argb: default_accent_argb(),
             color_from_artwork: true,
             window_controls: WindowControlStyle::WindowsGlass,
             glass_style: GlassStyle::Liquid,
@@ -186,6 +193,7 @@ impl Default for AppConfig {
             normalize_volume: true,
             normalization_level: "Normal".to_string(),
             audio_quality: "High".to_string(),
+            eq_enabled: true,
             eq_preset: "Flat".to_string(),
             eq_bands: [0.0; 10],
             discord_rpc_enabled: true,

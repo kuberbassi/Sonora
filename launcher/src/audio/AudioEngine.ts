@@ -14,10 +14,14 @@ export const EQ_PRESETS: Record<string, number[]> = {
 /**
  * WebAudio + HTMLAudio playback pipeline with 10-band Graphic EQ, Quiet/Normal/Loud
  * loudness normalization, real-time FFT spectrum analyser, smooth crossfade ramps,
- * variable playback speed, and high-precision karaoke clock.
+ * variable playback speed, and automatic direct-HTMLAudio fallback if WebAudio CORS blocks a stream.
  */
 export class SonoraAudioEngine {
-  private audio: HTMLAudioElement;
+  private primaryAudio: HTMLAudioElement;
+  private directAudio: HTMLAudioElement;
+  private usingDirect = false;
+  private switching = false;
+
   private ctx: AudioContext | null = null;
   private filters: BiquadFilterNode[] = [];
   private gainNode: GainNode | null = null;
@@ -27,6 +31,8 @@ export class SonoraAudioEngine {
   private sourceConnected = false;
 
   private volumeValue = 0.8;
+  private speedValue = 1.0;
+  private eqEnabled = true;
   private eqBands = Array(10).fill(0);
   private normalize = true;
   private normLevel: NormalizationLevel = "Normal";
@@ -39,24 +45,47 @@ export class SonoraAudioEngine {
     onPlayState: (playing: boolean) => void;
     onError: (msg: string) => void;
   }) {
-    this.audio = new Audio();
-    this.audio.crossOrigin = "anonymous";
-    this.audio.preload = "auto";
+    this.primaryAudio = new Audio();
+    this.primaryAudio.crossOrigin = "anonymous";
+    this.primaryAudio.preload = "auto";
 
-    this.audio.addEventListener("timeupdate", () => {
-      callbacks.onTimeUpdate(this.audio.currentTime || 0, this.audio.duration || 0);
-    });
-    this.audio.addEventListener("durationchange", () => {
-      callbacks.onTimeUpdate(this.audio.currentTime || 0, this.audio.duration || 0);
-    });
-    this.audio.addEventListener("ended", () => {
-      callbacks.onEnded();
-    });
-    this.audio.addEventListener("play", () => callbacks.onPlayState(true));
-    this.audio.addEventListener("pause", () => callbacks.onPlayState(false));
-    this.audio.addEventListener("error", () => {
-      callbacks.onError("Audio stream unavailable; retrying next source");
-    });
+    this.directAudio = new Audio();
+    this.directAudio.preload = "auto";
+
+    const attachEvents = (el: HTMLAudioElement, isDirect: boolean) => {
+      el.addEventListener("timeupdate", () => {
+        if (this.usingDirect !== isDirect || this.switching) return;
+        callbacks.onTimeUpdate(el.currentTime || 0, el.duration || 0);
+      });
+      el.addEventListener("durationchange", () => {
+        if (this.usingDirect !== isDirect || this.switching) return;
+        callbacks.onTimeUpdate(el.currentTime || 0, el.duration || 0);
+      });
+      el.addEventListener("ended", () => {
+        if (this.usingDirect !== isDirect || this.switching) return;
+        callbacks.onEnded();
+      });
+      el.addEventListener("play", () => {
+        if (this.usingDirect !== isDirect || this.switching) return;
+        callbacks.onPlayState(true);
+      });
+      el.addEventListener("pause", () => {
+        if (this.usingDirect !== isDirect || this.switching) return;
+        callbacks.onPlayState(false);
+      });
+      el.addEventListener("error", () => {
+        if (this.usingDirect !== isDirect || this.switching) return;
+        if (!el.getAttribute("src")) return;
+        callbacks.onError("Audio stream unavailable; retrying next source");
+      });
+    };
+
+    attachEvents(this.primaryAudio, false);
+    attachEvents(this.directAudio, true);
+  }
+
+  private get activeAudio(): HTMLAudioElement {
+    return this.usingDirect ? this.directAudio : this.primaryAudio;
   }
 
   private ensureGraph() {
@@ -67,7 +96,7 @@ export class SonoraAudioEngine {
     if (!AudioCtx) return;
 
     this.ctx = new AudioCtx();
-    const src = this.ctx.createMediaElementSource(this.audio);
+    const src = this.ctx.createMediaElementSource(this.primaryAudio);
 
     this.filters = EQ_FREQUENCIES.map((freq, idx) => {
       const f = this.ctx!.createBiquadFilter();
@@ -75,7 +104,7 @@ export class SonoraAudioEngine {
         idx === 0 ? "lowshelf" : idx === EQ_FREQUENCIES.length - 1 ? "highshelf" : "peaking";
       f.frequency.value = freq;
       f.Q.value = 1.2;
-      f.gain.value = this.eqBands[idx] ?? 0;
+      f.gain.value = this.eqEnabled ? this.eqBands[idx] ?? 0 : 0;
       return f;
     });
 
@@ -129,16 +158,26 @@ export class SonoraAudioEngine {
 
   async loadAndPlay(url: string, speed = 1.0) {
     this.clearFade();
+    this.speedValue = speed;
+    this.switching = true;
+
+    // Reset both elements cleanly without triggering spurious error events
+    this.primaryAudio.pause();
+    this.directAudio.pause();
+    this.directAudio.removeAttribute("src");
+    this.usingDirect = false;
+
     try {
       this.ensureGraph();
       if (this.ctx?.state === "suspended") {
         await this.ctx.resume();
       }
     } catch {
-      // Fallback to direct HTMLAudio output
+      // Fallback safely below if WebAudio fails
     }
-    this.audio.src = url;
-    this.audio.playbackRate = speed;
+
+    this.primaryAudio.src = url;
+    this.primaryAudio.playbackRate = speed;
 
     if (this.sourceConnected && this.gainNode && this.ctx && this.crossfadeMs >= 500) {
       const rampSec = Math.min(12, this.crossfadeMs / 1000);
@@ -146,63 +185,85 @@ export class SonoraAudioEngine {
       this.gainNode.gain.cancelScheduledValues(now);
       this.gainNode.gain.setValueAtTime(0.02 * this.volumeValue, now);
       this.gainNode.gain.linearRampToValueAtTime(this.volumeValue, now + rampSec * 0.65);
-      this.audio.volume = 1;
+      this.primaryAudio.volume = 1;
     } else {
-      this.audio.volume = this.sourceConnected ? 1 : this.volumeValue;
+      this.primaryAudio.volume = this.sourceConnected ? 1 : this.volumeValue;
       if (this.gainNode && this.ctx) {
         this.gainNode.gain.setValueAtTime(this.volumeValue, this.ctx.currentTime);
       }
     }
-    await this.audio.play();
+
+    this.switching = false;
+    try {
+      await this.primaryAudio.play();
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") {
+        throw err;
+      }
+      // Automatic direct HTMLAudio fallback (bypasses crossOrigin CORS taint if primary fails)
+      this.switching = true;
+      this.primaryAudio.pause();
+      this.primaryAudio.removeAttribute("src");
+      this.usingDirect = true;
+      this.directAudio.src = url;
+      this.directAudio.playbackRate = this.speedValue;
+      this.directAudio.volume = this.volumeValue;
+      this.switching = false;
+      await this.directAudio.play();
+    }
   }
 
   async play() {
     this.clearFade();
-    if (this.ctx?.state === "suspended") {
+    if (!this.usingDirect && this.ctx?.state === "suspended") {
       await this.ctx.resume();
     }
-    await this.audio.play();
+    await this.activeAudio.play();
   }
 
   pause() {
-    this.audio.pause();
+    this.activeAudio.pause();
   }
 
   seek(seconds: number) {
     if (!Number.isFinite(seconds) || seconds < 0) return;
-    if (Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
-      this.audio.currentTime = Math.min(seconds, this.audio.duration - 0.1);
+    const el = this.activeAudio;
+    if (Number.isFinite(el.duration) && el.duration > 0) {
+      el.currentTime = Math.min(seconds, el.duration - 0.1);
     } else {
-      this.audio.currentTime = seconds;
+      el.currentTime = seconds;
     }
   }
 
   getPreciseTimeMs(): number {
-    return (this.audio.currentTime || 0) * 1000;
+    return (this.activeAudio.currentTime || 0) * 1000;
   }
 
   isPlaying(): boolean {
-    return !this.audio.paused && !this.audio.ended;
+    const el = this.activeAudio;
+    return !el.paused && !el.ended;
   }
 
   readFrequencyBars(target: Uint8Array<ArrayBuffer>): boolean {
-    if (!this.analyser || this.audio.paused) return false;
+    if (this.usingDirect || !this.analyser || this.primaryAudio.paused) return false;
     this.analyser.getByteFrequencyData(target);
     return true;
   }
 
   setVolume(vol01: number) {
     this.volumeValue = Math.max(0, Math.min(1, vol01));
-    if (this.gainNode && this.ctx) {
+    if (this.gainNode && this.ctx && !this.usingDirect) {
       this.gainNode.gain.setTargetAtTime(this.volumeValue, this.ctx.currentTime, 0.02);
-      this.audio.volume = 1;
+      this.primaryAudio.volume = 1;
     } else {
-      this.audio.volume = this.volumeValue;
+      this.activeAudio.volume = this.volumeValue;
     }
   }
 
   setSpeed(rate: number) {
-    this.audio.playbackRate = Math.max(0.5, Math.min(2.0, rate));
+    this.speedValue = Math.max(0.5, Math.min(2.0, rate));
+    this.primaryAudio.playbackRate = this.speedValue;
+    this.directAudio.playbackRate = this.speedValue;
   }
 
   setCrossfadeMs(ms: number) {
@@ -213,7 +274,17 @@ export class SonoraAudioEngine {
     this.eqBands = bands.slice(0, 10);
     if (!this.ctx) return;
     this.filters.forEach((f, idx) => {
-      f.gain.setTargetAtTime(this.eqBands[idx] ?? 0, this.ctx!.currentTime, 0.03);
+      const targetGain = this.eqEnabled ? this.eqBands[idx] ?? 0 : 0;
+      f.gain.setTargetAtTime(targetGain, this.ctx!.currentTime, 0.03);
+    });
+  }
+
+  setEqEnabled(enabled: boolean) {
+    this.eqEnabled = enabled;
+    if (!this.ctx) return;
+    this.filters.forEach((f, idx) => {
+      const targetGain = enabled ? this.eqBands[idx] ?? 0 : 0;
+      f.gain.setTargetAtTime(targetGain, this.ctx!.currentTime, 0.03);
     });
   }
 
@@ -249,8 +320,10 @@ export class SonoraAudioEngine {
 
   destroy() {
     this.clearFade();
-    this.audio.pause();
-    this.audio.src = "";
+    this.primaryAudio.pause();
+    this.primaryAudio.removeAttribute("src");
+    this.directAudio.pause();
+    this.directAudio.removeAttribute("src");
     this.ctx?.close().catch(() => {});
   }
 }
