@@ -12,7 +12,9 @@ use windows::Win32::UI::Shell::{
     THUMBBUTTONFLAGS, THUMBBUTTONMASK, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_ENABLED,
     TaskbarList,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, HICON, ICONINFO, WM_COMMAND};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconIndirect, DestroyIcon, HICON, ICONINFO, WM_COMMAND,
+};
 
 const CMD_PREV: u32 = 41001;
 const CMD_TOGGLE: u32 = 41002;
@@ -35,7 +37,6 @@ static STATE: Mutex<Option<TaskbarState>> = Mutex::new(None);
 static APP_HANDLE: Mutex<Option<tauri::AppHandle<tauri::Wry>>> = Mutex::new(None);
 
 pub fn install<R: Runtime>(app: &AppHandle<R>) {
-    // Only attach for concrete Wry desktop runtime.
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
@@ -43,12 +44,6 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
         return;
     };
     let hwnd = HWND(raw_hwnd.0);
-
-    // Transmute concrete AppHandle into Wry handle when running desktop binary.
-    if let Ok(mut guard) = APP_HANDLE.lock() {
-        // Store via Main thread callback if Wry; otherwise emit via app handle in setup directly.
-        let _ = &mut *guard;
-    }
 
     let icon_prev = make_icon_prev().0 as isize;
     let icon_play = make_icon_play().0 as isize;
@@ -101,21 +96,13 @@ pub fn sync_buttons(playing: bool, liked: bool) {
         }
 
         let buttons = [
-            make_button(
-                CMD_PREV,
-                HICON(st.icon_prev as *mut _),
-                "Previous",
-            ),
+            make_button(CMD_PREV, HICON(st.icon_prev as *mut _), "Previous"),
             make_button(
                 CMD_TOGGLE,
                 HICON(if playing { st.icon_pause } else { st.icon_play } as *mut _),
                 if playing { "Pause" } else { "Play" },
             ),
-            make_button(
-                CMD_NEXT,
-                HICON(st.icon_next as *mut _),
-                "Next",
-            ),
+            make_button(CMD_NEXT, HICON(st.icon_next as *mut _), "Next"),
             make_button(
                 CMD_LIKE,
                 HICON(if liked { st.icon_heart_filled } else { st.icon_heart } as *mut _),
@@ -199,16 +186,18 @@ fn make_button(id: u32, hicon: HICON, tip: &str) -> THUMBBUTTON {
     }
 }
 
-fn create_argb_icon(size: i32, draw: impl Fn(i32, i32) -> Option<[u8; 4]>) -> HICON {
+fn create_argb_icon(size: i32, draw: impl Fn(f32, f32) -> Option<[u8; 4]>) -> HICON {
     let len = (size * size * 4) as usize;
     let mut pixels = vec![0u8; len];
     for y in 0..size {
         for x in 0..size {
-            if let Some([b, g, r, a]) = draw(x, y) {
+            if let Some([r, g, b, a]) = draw(x as f32 + 0.5, y as f32 + 0.5) {
                 let idx = ((y * size + x) * 4) as usize;
-                pixels[idx] = b;
-                pixels[idx + 1] = g;
-                pixels[idx + 2] = r;
+                // Pre-multiplied BGRA for crisp Windows alpha blending
+                let alpha = a as f32 / 255.0;
+                pixels[idx] = (b as f32 * alpha) as u8;
+                pixels[idx + 1] = (g as f32 * alpha) as u8;
+                pixels[idx + 2] = (r as f32 * alpha) as u8;
                 pixels[idx + 3] = a;
             }
         }
@@ -233,77 +222,82 @@ fn create_argb_icon(size: i32, draw: impl Fn(i32, i32) -> Option<[u8; 4]>) -> HI
     }
 }
 
-fn make_icon_play() -> HICON {
-    create_argb_icon(24, |x, y| {
-        if (7..=18).contains(&x) && (5..=19).contains(&y) {
-            let cy = (y - 12).abs();
-            let max_y = (18 - x) * 7 / 11;
-            if cy <= max_y {
-                return Some([245, 245, 245, 255]);
-            }
+fn cov(dist_px: f32, rgb: [u8; 3]) -> Option<[u8; 4]> {
+    let alpha = ((0.6 - dist_px) / 1.2).clamp(0.0, 1.0);
+    (alpha > 0.02).then_some([rgb[0], rgb[1], rgb[2], (alpha * 255.0) as u8])
+}
+
+fn tri_sdf(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    let edges = [(ax, ay, bx, by), (bx, by, cx, cy), (cx, cy, ax, ay)];
+    let mut inside = true;
+    let mut min_d = f32::MAX;
+    let sign = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    for (x1, y1, x2, y2) in edges {
+        let dx = x2 - x1;
+        let dy = y2 - y1;
+        let cross = dx * (py - y1) - dy * (px - x1);
+        if cross * sign < 0.0 {
+            inside = false;
         }
-        None
-    })
+        let l2 = dx * dx + dy * dy;
+        let t = (((px - x1) * dx + (py - y1) * dy) / l2).clamp(0.0, 1.0);
+        let qx = x1 + t * dx;
+        let qy = y1 + t * dy;
+        min_d = min_d.min(((px - qx).powi(2) + (py - qy).powi(2)).sqrt());
+    }
+    if inside { -min_d } else { min_d }
+}
+
+fn box_sdf(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let hx = (x1 - x0) * 0.5;
+    let hy = (y1 - y0) * 0.5;
+    let dx = (px - cx).abs() - hx;
+    let dy = (py - cy).abs() - hy;
+    dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0)
+}
+
+fn make_icon_play() -> HICON {
+    create_argb_icon(32, |x, y| cov(tri_sdf(x, y, 10.0, 7.0, 24.0, 16.0, 10.0, 25.0), [245, 245, 245]))
 }
 
 fn make_icon_pause() -> HICON {
-    create_argb_icon(24, |x, y| {
-        if (5..=19).contains(&y) && ((6..=9).contains(&x) || (14..=17).contains(&x)) {
-            Some([245, 245, 245, 255])
-        } else {
-            None
-        }
+    create_argb_icon(32, |x, y| {
+        let d = box_sdf(x, y, 8.5, 7.5, 13.0, 24.5).min(box_sdf(x, y, 19.0, 7.5, 23.5, 24.5));
+        cov(d, [245, 245, 245])
     })
 }
 
 fn make_icon_next() -> HICON {
-    create_argb_icon(24, |x, y| {
-        if (6..=18).contains(&y) {
-            if (16..=18).contains(&x) {
-                return Some([245, 245, 245, 255]);
-            }
-            if (6..=14).contains(&x) {
-                let cy = (y - 12).abs();
-                let max_y = (14 - x) * 6 / 8;
-                if cy <= max_y {
-                    return Some([245, 245, 245, 255]);
-                }
-            }
-        }
-        None
+    create_argb_icon(32, |x, y| {
+        let d = tri_sdf(x, y, 8.0, 8.0, 20.0, 16.0, 8.0, 24.0).min(box_sdf(x, y, 21.5, 8.0, 24.5, 24.0));
+        cov(d, [245, 245, 245])
     })
 }
 
 fn make_icon_prev() -> HICON {
-    create_argb_icon(24, |x, y| {
-        if (6..=18).contains(&y) {
-            if (6..=8).contains(&x) {
-                return Some([245, 245, 245, 255]);
-            }
-            if (10..=18).contains(&x) {
-                let cy = (y - 12).abs();
-                let max_y = (x - 10) * 6 / 8;
-                if cy <= max_y {
-                    return Some([245, 245, 245, 255]);
-                }
-            }
-        }
-        None
+    create_argb_icon(32, |x, y| {
+        let d = tri_sdf(x, y, 24.0, 8.0, 12.0, 16.0, 24.0, 24.0).min(box_sdf(x, y, 7.5, 8.0, 10.5, 24.0));
+        cov(d, [245, 245, 245])
     })
 }
 
 fn make_icon_heart(filled: bool) -> HICON {
-    create_argb_icon(24, |x, y| {
-        let nx = (x as f32 - 11.5) / 5.5;
-        let ny = -(y as f32 - 12.5) / 5.5;
+    create_argb_icon(32, |x, y| {
+        let nx = (x - 16.0) / 7.5;
+        let ny = -(y - 16.8) / 7.5;
         let v = (nx * nx + ny * ny - 1.0).powi(3) - nx * nx * ny * ny * ny;
+        // Approximate signed distance from implicit gradient
+        let grad = ((6.0 * (nx * nx + ny * ny - 1.0).powi(2) * nx - 2.0 * nx * ny * ny * ny).powi(2)
+            + (6.0 * (nx * nx + ny * ny - 1.0).powi(2) * ny - 3.0 * nx * nx * ny * ny).powi(2))
+            .sqrt()
+            .max(0.25);
+        let d_px = (v / grad) * 7.5;
         if filled {
-            if v <= 0.05 {
-                return Some([90, 62, 232, 255]);
-            }
-        } else if (-0.35..=0.08).contains(&v) {
-            return Some([240, 240, 240, 255]);
+            cov(d_px, [229, 57, 53])
+        } else {
+            cov(d_px.abs() - 1.15, [242, 242, 242])
         }
-        None
     })
 }

@@ -12,7 +12,6 @@
     if (!np || !hero) return;
     const SONGS = [
       { id: "weeknd", t: "Blinding Lights", a: "The Weeknd", alt: "The cover of After Hours by The Weeknd", c: ["#b3122a", "#d08a2e", "#5a1a2a"], at: 64, q: "Hi-Res Lossless · 24-bit/48 kHz", hr: 1 },
-      { id: "aerluc", t: "Tell Me Something I Don't Know", a: "aerluc", alt: "The cover of Tell Me Something I Don't Know by aerluc", c: ["#a9ba3d", "#cfd38b", "#23261c"], at: 58, q: "Lossless · 16-bit/44.1 kHz" },
       { id: "aujla", t: "Softly", a: "Karan Aujla", alt: "The cover of Making Memories by Karan Aujla", c: ["#7d5bd1", "#c8876a", "#2f2466"], at: 47, q: "Lossless · 16-bit/44.1 kHz" },
       { id: "rockstar", t: "Kun Faya Kun", a: "A.R. Rahman", alt: "The cover of the Rockstar soundtrack", c: ["#e2532f", "#f0a03a", "#8a1c22"], at: 92, q: "Hi-Res Lossless · 24-bit/48 kHz", hr: 1 },
       { id: "sza", t: "Kill Bill", a: "SZA", alt: "The cover of SOS by SZA", c: ["#1f6fb5", "#3fb0c8", "#0b3f86"], at: 31, q: "Lossless · 16-bit/44.1 kHz" },

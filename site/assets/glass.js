@@ -1,6 +1,4 @@
-/* Liquid glass for the top bar, ported from the AerTune
-   site (aertune.vercel.app), where the same engine runs
-   the add-on page's capsule. The capsule is a lens, not
+/* Liquid glass for the top bar. The capsule is a lens, not a frost.
    a frost. Two canvas maps are drawn from the capsule's
    own shape — a rounded-rect SDF — and one SVG backdrop
    filter spends them:

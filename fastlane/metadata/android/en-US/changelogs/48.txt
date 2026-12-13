@@ -1,7 +1,3 @@
-• Connect: hand songs between your phone, computer and watch, and control one from another.
-• Music videos in the player, full screen or picture-in-picture.
-• Up next and shuffle picked on your device from what you play.
-• Telegram music, Amazon Music imports, lyrics translation and lyric videos.
-• A Poster layout, a Material look, tablet layouts and eight new widgets.
-• A new desktop app for Windows, macOS and Linux, and the Wear OS app.
-• Sonora is now called Sonora in the app.
+• Sonora desktop reimagined on a Rust workspace core + TypeScript Tauri v2 launcher with phone-style floating Liquid Glass dock.
+• Official twin-crescent S branding across Windows desktop, Android adaptive icons, and web assets.
+• Native Win32 taskbar preview playback toolbar, custom tray integration, high-resolution artwork, clickable multi-artist credits, YT Music two-way history sync, and zero-key Spotify playlist syncing.

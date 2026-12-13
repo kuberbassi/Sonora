@@ -1,149 +1,89 @@
 <p align="center">
-  <img src="docs/banner.webp" alt="Sonora" width="100%">
+  <img src="docs/logo.svg" alt="Sonora" width="128" height="128">
 </p>
 
-<h3 align="center">All of YouTube Music. None of the noise.</h3>
+<h1 align="center">Sonora</h1>
 
 <p align="center">
-  Sonora is a free, open-source player built for one thing: the music. No ads. No account. No subscription.
+  Fast, low-overhead music player built on a Rust core, TypeScript desktop launcher, and Kotlin Android app.
 </p>
 
 <p align="center">
-  <a href="https://github.com/kuberbassi/Sonora/releases/latest"><img src="https://img.shields.io/github/v/release/kuberbassi/Sonora?label=latest%20release&color=8a7cff" alt="Latest release"></a>
-  <a href="https://github.com/kuberbassi/Sonora/releases"><img src="https://img.shields.io/github/downloads/kuberbassi/Sonora/total?label=downloads&color=8a7cff" alt="Downloads"></a>
+  <a href="https://github.com/kuberbassi/Sonora/releases/latest"><img src="https://img.shields.io/github/v/release/kuberbassi/Sonora?label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose">
+  <img src="https://img.shields.io/badge/Rust-Cargo%20%2B%20Tauri%20v2-orange" alt="Rust and Tauri v2">
+  <img src="https://img.shields.io/badge/Android-Kotlin%20Compose-green" alt="Android Kotlin Compose">
 </p>
 
-<p align="center">
-  <a href="https://trendshift.io/repositories/311235?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-311235" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/311235/daily?language=Kotlin" alt="kuberbassi%2FSonora | Trendshift" width="250" height="55"/></a>
-  <a href="https://trendshift.io/repositories/311235?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-311235" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/311235/weekly?language=Kotlin" alt="kuberbassi%2FSonora | Trendshift" width="250" height="55"/></a>
-  <a href="https://trendshift.io/repositories/311235?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-311235" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/311235" alt="kuberbassi%2FSonora | Trendshift" width="250" height="55"/></a>
-</p>
+---
 
-<p align="center">
-  <a href="https://rookieenough.github.io/Orion-Data/redirect.html?id=sonora&icon=https%3A%2F%2Fkuberbassi.github.io%2FSonora%2Ficon-512.png"><img src="https://raw.githubusercontent.com/RookieEnough/Orion-Store/refs/heads/main/assets/orion-badge.png" alt="Get it on Orion Store" height="52"></a>
-</p>
+## Platforms
 
-<p align="center">
-  <a href="https://github.com/kuberbassi/Sonora/releases/latest"><b>Download</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://kuberbassi.github.io/Sonora/">Website</a>
-  &nbsp;·&nbsp;
-  <a href="https://kuberbassi.github.io/Sonora/player/">Web player</a>
-  &nbsp;·&nbsp;
-  <a href="docs/features.md">Features</a>
-  &nbsp;·&nbsp;
-  <a href="https://discord.gg/aqGA9ekG2H">Discord</a>
-</p>
+- **Windows Desktop**: Native Rust workspace (`sonora-model`, `sonora-config`, `sonora-db`, `sonora-ytm`) paired with a lightweight TypeScript + Tauri v2 desktop launcher featuring a phone-inspired Liquid Glass floating dock, Win32 taskbar preview controls, custom system tray integration, high-resolution artwork, clickable multi-artist credits, two-way YT Music history sync, and zero-key public Spotify playlist syncing.
+- **Android**: Kotlin & Jetpack Compose universal APK (`:app`, `:core`, `:shared`).
 
-<h2 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/devices-dark.svg"><img src="docs/icons/devices-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Available on</h2>
+---
 
-<table align="center">
-  <tr>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/platform-android-dark.svg"><img src="docs/icons/platform-android-light.svg" width="48" height="48" alt=""></picture><br><b>Android</b></td>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/platform-androidtv-dark.svg"><img src="docs/icons/platform-androidtv-light.svg" width="48" height="48" alt=""></picture><br><b>Android TV</b></td>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/platform-windows-dark.svg"><img src="docs/icons/platform-windows-light.svg" width="48" height="48" alt=""></picture><br><b>Windows</b></td>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/platform-macos-dark.svg"><img src="docs/icons/platform-macos-light.svg" width="48" height="48" alt=""></picture><br><b>macOS</b></td>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/platform-linux-dark.svg"><img src="docs/icons/platform-linux-light.svg" width="48" height="48" alt=""></picture><br><b>Linux</b></td>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/platform-web-dark.svg"><img src="docs/icons/platform-web-light.svg" width="48" height="48" alt=""></picture><br><b>Web</b></td>
-  </tr>
-</table>
+## Architecture
 
-<h2 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/photo-library-dark.svg"><img src="docs/icons/photo-library-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Screenshots</h2>
+| Module | Stack | Role |
+|---|---|---|
+| `crates/sonora-model` | Rust | Domain models (`Track`, `LyricLine`, artist parsing) |
+| `crates/sonora-config` | Rust | Explicit local & self-hosted service configuration |
+| `crates/sonora-db` | Rust + SQLite | Persistent library, plays, playlists, and Spotify sync links (`~/.sonora/library.db`) |
+| `crates/sonora-ytm` | Rust | Direct Innertube (`WEB_REMIX`), 544px artwork upscaler, and public Spotify embed sync |
+| `launcher/` | Tauri v2 + TypeScript + React | Desktop UI shell, Win32 taskbar toolbar (`ITaskbarList3`), and system tray |
+| `app/`, `core/`, `shared/` | Kotlin + Jetpack Compose | Android application & shared core logic |
 
-<p align="center">
-  <img src="docs/cards/01-taste.webp" alt="Starts with your taste" width="32%">
-  <img src="docs/cards/02-mood.webp" alt="Made for your mood" width="32%">
-  <img src="docs/cards/03-color.webp" alt="Color from every cover" width="32%">
-<br>
-  <img src="docs/cards/04-lyrics.webp" alt="Every word, in time" width="32%">
-  <img src="docs/cards/05-radio.webp" alt="Radio from everywhere" width="32%">
-  <img src="docs/cards/06-together.webp" alt="Same song, same second" width="32%">
-</p>
+---
 
-## <picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/star-dark.svg"><img src="docs/icons/star-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Features
+## Building
 
-| Feature | What it does |
-|---|---|
-| **Crossfade & Automix** | Songs melt into each other with no gaps — and when your queue runs out, Automix keeps the music coming |
-| **Remix** | One tap makes any song slowed + reverb, nightcore, vaporwave, 8D, bass-boosted and more — or set your own speed, pitch and reverb |
-| **Lossless addons** | Plug in addons like AerTune and stream true lossless FLAC — the full sound, nothing compressed away |
-| **Bit-perfect USB DAC output** | Connect a USB DAC and the audio reaches it untouched, bit for bit, on Android 14 and newer |
-| **15-band EQ & AutoEq** | Shape the sound with a 15-band equalizer, or let AutoEq tune it for your exact headphones — more than 8,000 models built in |
-| **Word-by-word lyrics** | Lyrics that light up word by word as they are sung, from several sources — and they work offline |
-| **Listen Together** | Share one room code, and everyone hears the same song at the same second, wherever they are |
-| **Live radio** | More than 50,000 stations from every corner of the world, with your local ones first |
-| **Podcasts & audiobooks** | Long listens that remember exactly where you stopped and pick up right there |
-| **Song recognition** | Hear a song you love? One tap and Sonora names it |
-| **Seven player layouts** | Full-screen artwork, vinyl, cassette, a glowing halo and more — seven looks, all in smooth Liquid Glass |
-| **Your library, imported** | Bring your Spotify and YouTube playlists with you, scrobble to Last.fm and ListenBrainz, and connect your own Subsonic server |
-| **Phone as TV remote** | Your phone becomes the remote for Sonora on your TV |
+### Desktop (Windows)
 
-Everything else — offline downloads, local files, casting, Android Auto and more — is in the [full feature list](docs/features.md).
+Requirements: Rust (`cargo`), Node.js 22+, and WebView2 Runtime (built into Windows 11).
 
-<p align="center">
-  <img src="docs/wave-loop.webp" alt="" width="100%">
-</p>
-
-## <picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/download-dark.svg"><img src="docs/icons/download-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Download & install
-
-| Platform | Get it |
-|---|---|
-| **Android** | The APK from the [latest release](https://github.com/kuberbassi/Sonora/releases/latest). Android 8.0+; `arm64-v8a` fits most phones, `universal` runs on anything. |
-| **Android TV** | The TV APK from the [releases](https://github.com/kuberbassi/Sonora/releases), sign in by scanning a code with your phone. [Guide](docs/install.md#android-tv) |
-| **Windows · macOS · Linux** | Desktop builds, attached to the [latest release](https://github.com/kuberbassi/Sonora/releases/latest). |
-| **Web** | The [web player](https://kuberbassi.github.io/Sonora/player/), with a small companion extension. [Guide](docs/install.md#web-player-preview) |
-| **iOS** (early build) | Through SideStore or AltStore, with your own Apple ID. [Steps](docs/install.md#iphone-and-ipad) |
-
-Every release publishes SHA-256 checksums. The app checks for updates daily and lets you know when a new version is ready.
-
-## <picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/extension-dark.svg"><img src="docs/icons/extension-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Addons
-
-Sonora is extensible: connect an addon to add audio sources, including lossless, on your terms. [How addons work](docs/audio-addons.md)
-
-<a href="https://aertune.vercel.app" target="_blank" rel="noopener noreferrer"><b>AerTune</b></a> is the official addon — lossless audio for Sonora, free, with no account.
-
-## <picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/code-dark.svg"><img src="docs/icons/code-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Build it yourself
-
-```
-./gradlew assembleDebug        # app/build/outputs/apk/debug/
-./gradlew testDebugUnitTest    # unit tests
+```powershell
+cd launcher
+npm install
+npm run build
+cd ..
+cargo build -p sonora-launcher --release
+# Output: target/release/sonora-launcher.exe
 ```
 
-Requires JDK 17+ and Android SDK platform 37. Signing, CI and the project layout are covered in [docs/building.md](docs/building.md).
+For hot-reload development:
 
-## <picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/shield-dark.svg"><img src="docs/icons/shield-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Privacy
+```powershell
+cd launcher
+npm run tauri:dev
+```
 
-No ads, no account, no tracking of what you play. Anonymous usage counting sends a random installation ID, the app version and daily play totals, and can be turned off in Settings › About. [What is counted](docs/usage-counts.md) · [Privacy policy](https://kuberbassi.github.io/Sonora/privacy/)
+Run Rust workspace tests:
 
-<p align="center">
-  <img src="docs/wave-loop.webp" alt="" width="100%">
-</p>
+```powershell
+cargo test --workspace
+```
 
-## <picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/groups-dark.svg"><img src="docs/icons/groups-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Community
+### Android
 
-Support, requests and discussion are on [Discord](https://discord.gg/aqGA9ekG2H). Bugs and ideas are tracked in [Issues](https://github.com/kuberbassi/Sonora/issues).
+Requirements: JDK 17+ and Android SDK 37.
 
-## <picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/handshake-dark.svg"><img src="docs/icons/handshake-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Contributing
+```powershell
+./gradlew assembleDebug
+./gradlew :shared:jvmTest :core:testDebugUnitTest
+```
 
-- **Report a bug** — open an [issue](https://github.com/kuberbassi/Sonora/issues) with your device, app version and what happened.
-- **Write code** — fork, branch, run `./gradlew testDebugUnitTest`, and open a pull request. Start with [docs/building.md](docs/building.md).
-- **Translate** — Sonora ships in 36 languages; add yours via [docs/languages.md](docs/languages.md).
+---
 
-## <picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/gavel-dark.svg"><img src="docs/icons/gavel-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> Disclaimer & Legal Notice
+## Privacy & Independence
 
-Sonora is built by an independent community of contributors. It is not a Google or YouTube product, and it is not endorsed by or affiliated with Google LLC, YouTube or YouTube Music.
+- Zero third-party telemetry or hidden remote config polling (`telemetry_enabled = false`, `remote_config_url = None` in `sonora-config`).
+- Updates point strictly to `kuberbassi/Sonora`.
+- Optional integrations (lyrics providers, self-hosted audio addons, Last.fm, Discord RPC) stay explicitly user-controlled.
 
-- **Everything streams from its source.** Sonora keeps no music library of its own — nothing is hosted or stored by the project. Tracks play directly from their original sources, or from files you keep on your own device.
-- **Your account, your responsibility.** Using third-party services through Sonora must follow those services' terms and the copyright law where you live.
-- **Features can change.** Third-party platforms change over time, and no feature that depends on one is guaranteed to work forever.
-- **Free as in freedom.** Sonora is GPLv3 software: anyone may study, modify and share it, as long as shared copies stay under the same license and come with their source.
+---
 
-## <picture><source media="(prefers-color-scheme: dark)" srcset="docs/icons/license-dark.svg"><img src="docs/icons/license-light.svg" width="38" height="38" align="absmiddle" alt=""></picture> License
+## License
 
-Sonora is licensed under the **GNU General Public License v3.0 (GPLv3)**. See the [LICENSE](LICENSE) file for details.
-
-<p align="center">
-  <img src="docs/wave-loop.webp" alt="" width="100%">
-</p>
+Licensed under the **GNU General Public License v3.0 (GPLv3)**. See [LICENSE](LICENSE).
