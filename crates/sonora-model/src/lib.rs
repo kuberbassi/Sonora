@@ -1,0 +1,201 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: Option<String>,
+    pub album_name: Option<String>,
+    pub album_id: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub duration_text: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub is_explicit: bool,
+    pub queue_source: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShelfItem {
+    pub title: String,
+    pub subtitle: String,
+    pub thumbnail_url: Option<String>,
+    pub video_id: Option<String>,
+    pub browse_id: Option<String>,
+    pub is_explicit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricWord {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricLine {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub words: Vec<LyricWord>,
+    pub word_synced: bool,
+}
+
+impl LyricLine {
+    pub fn display_text(&self) -> String {
+        if self.words.is_empty() {
+            self.text.clone()
+        } else {
+            self.words.iter().map(|w| w.text.as_str()).collect()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepeatMode {
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioQuality {
+    pub source: String,
+    pub detail: String,
+    pub sample_rate_hz: u32,
+    pub bit_depth: Option<u8>,
+    pub lossless: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistSegment<'a> {
+    pub name: &'a str,
+    pub separator_after: &'a str,
+}
+
+/// Splits an artist attribution string on `", "` (plus trailing spaces) and `" & "` while
+/// preserving exact delimiters so the launcher UI can render inline clickable artist spans.
+pub fn split_artist_segments(artist: &str) -> Vec<ArtistSegment<'_>> {
+    if artist.trim().is_empty() {
+        return Vec::new();
+    }
+    let bytes = artist.as_bytes();
+    let mut result: Vec<ArtistSegment<'_>> = Vec::new();
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let sep_len = if bytes[i] == b',' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_whitespace() {
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            Some(end - i)
+        } else if i + 2 < bytes.len()
+            && bytes[i].is_ascii_whitespace()
+            && bytes[i + 1] == b'&'
+            && bytes[i + 2].is_ascii_whitespace()
+        {
+            let mut start = i;
+            while start > cursor && bytes[start - 1].is_ascii_whitespace() {
+                start -= 1;
+            }
+            let mut end = i + 2;
+            while end < bytes.len() && bytes[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            if start < i {
+                i = start;
+            }
+            Some(end - i)
+        } else {
+            None
+        };
+
+        if let Some(len) = sep_len {
+            let part = artist[cursor..i].trim();
+            let sep = &artist[i..i + len];
+            if !part.is_empty() {
+                result.push(ArtistSegment {
+                    name: part,
+                    separator_after: sep,
+                });
+            }
+            cursor = i + len;
+            i = cursor;
+        } else {
+            i += 1;
+        }
+    }
+
+    let tail = artist[cursor..].trim();
+    if !tail.is_empty() {
+        result.push(ArtistSegment {
+            name: tail,
+            separator_after: "",
+        });
+    } else if let Some(last) = result.last_mut() {
+        last.separator_after = "";
+    }
+    result
+}
+
+/// Returns distinct trimmed artist names in attribution order.
+pub fn split_artists(artist: &str) -> Vec<&str> {
+    let mut seen = HashSet::new();
+    split_artist_segments(artist)
+        .into_iter()
+        .map(|s| s.name)
+        .filter(|name| seen.insert(*name))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_single_multi_and_mixed_artists() {
+        assert!(split_artists("   ").is_empty());
+        assert_eq!(split_artists("Pritam"), vec!["Pritam"]);
+        assert_eq!(
+            split_artists("Unknown Brain, Chris Linton"),
+            vec!["Unknown Brain", "Chris Linton"]
+        );
+        assert_eq!(
+            split_artists("Pritam, Arijit Singh & Nikhita Gandhi"),
+            vec!["Pritam", "Arijit Singh", "Nikhita Gandhi"]
+        );
+        assert_eq!(
+            split_artists("Arijit Singh, Arijit Singh & Shreya Ghoshal"),
+            vec!["Arijit Singh", "Shreya Ghoshal"]
+        );
+
+        let segments = split_artist_segments("Unknown Brain, Chris Linton & K-391");
+        assert_eq!(
+            segments,
+            vec![
+                ArtistSegment { name: "Unknown Brain", separator_after: ", " },
+                ArtistSegment { name: "Chris Linton", separator_after: " & " },
+                ArtistSegment { name: "K-391", separator_after: "" },
+            ]
+        );
+    }
+
+    #[test]
+    fn preserves_word_synced_syllables() {
+        let line = LyricLine {
+            start_ms: 0,
+            end_ms: 3000,
+            text: "Beautiful night".to_string(),
+            words: vec![
+                LyricWord { text: "Beau".into(), start_ms: 0, end_ms: 500 },
+                LyricWord { text: "tiful ".into(), start_ms: 500, end_ms: 1500 },
+                LyricWord { text: "night".into(), start_ms: 1500, end_ms: 3000 },
+            ],
+            word_synced: true,
+        };
+        assert_eq!(line.display_text(), "Beautiful night");
+    }
+}
