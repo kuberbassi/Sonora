@@ -1,4 +1,4 @@
-import type { HttpRequest, HttpResponse } from '@opentune/shared/bridge';
+import type { HttpRequest, HttpResponse } from '@sonora/shared/bridge';
 
 import { lyricHeaders } from './hostPolicy';
 import { fetchWithDeadline, MB, serialise } from './http';
@@ -81,7 +81,7 @@ export async function lyricsFetch(request: HttpRequest): Promise<HttpResponse> {
     throw Object.assign(new Error(`lyrics.fetch doesn't serve ${url.origin}`), { code: 'forbidden' });
   }
   if (!(await browser.permissions.contains({ origins: [patternOf(url.origin)] }))) {
-    throw new LyricsPermissionError(`NepTune needs permission to reach ${url.host} for lyrics.`);
+    throw new LyricsPermissionError(`Sonora needs permission to reach ${url.host} for lyrics.`);
   }
   await installRules();
   const response = await fetchWithDeadline(url, {

@@ -76,18 +76,18 @@ function streamer(size: number) {
   } as unknown as TelegramFileReader;
   const released: number[] = [];
   const inUse = new InUse();
-  const s = new TelegramStreamer({ store, files, reader, inUse, artDir: '/nowhere', origin: 'app://neptune', released: (id) => released.push(id) });
+  const s = new TelegramStreamer({ store, files, reader, inUse, artDir: '/nowhere', origin: 'app://sonora', released: (id) => released.push(id) });
   return { s, content, reads, released, inUse };
 }
 
 test('telegram stream: a Range request answers just that part, read as it arrives', async () => {
   const { s, content, released, inUse } = streamer(2000);
-  const response = await s.handle(new Request('neptune-tg://media/song', { headers: { range: 'bytes=100-1099' } }));
+  const response = await s.handle(new Request('sonora-tg://media/song', { headers: { range: 'bytes=100-1099' } }));
   assert.equal(response.status, 206);
   assert.equal(response.headers.get('content-range'), 'bytes 100-1099/2000');
   assert.equal(response.headers.get('content-length'), '1000');
   assert.equal(response.headers.get('content-type'), 'audio/flac');
-  assert.equal(response.headers.get('access-control-allow-origin'), 'app://neptune');
+  assert.equal(response.headers.get('access-control-allow-origin'), 'app://sonora');
   assert.ok(inUse.isOpen('song'));
   const body = new Uint8Array(await response.arrayBuffer());
   assert.deepEqual(body, content.slice(100, 1100));
@@ -97,28 +97,28 @@ test('telegram stream: a Range request answers just that part, read as it arrive
 
 test('telegram stream: whole files, HEAD, a range past the end and unknown songs', async () => {
   const { s, content } = streamer(700);
-  const whole = await s.handle(new Request('neptune-tg://media/song'));
+  const whole = await s.handle(new Request('sonora-tg://media/song'));
   assert.equal(whole.status, 200);
   assert.equal(whole.headers.get('content-length'), '700');
   assert.deepEqual(new Uint8Array(await whole.arrayBuffer()), content);
 
-  const head = await s.handle(new Request('neptune-tg://media/song', { method: 'HEAD', headers: { range: 'bytes=0-9' } }));
+  const head = await s.handle(new Request('sonora-tg://media/song', { method: 'HEAD', headers: { range: 'bytes=0-9' } }));
   assert.equal(head.status, 206);
   assert.equal(head.headers.get('content-length'), '10');
 
-  const past = await s.handle(new Request('neptune-tg://media/song', { headers: { range: 'bytes=700-' } }));
+  const past = await s.handle(new Request('sonora-tg://media/song', { headers: { range: 'bytes=700-' } }));
   assert.equal(past.status, 416);
   assert.equal(past.headers.get('content-range'), 'bytes */700');
 
-  assert.equal((await s.handle(new Request('neptune-tg://media/nope'))).status, 404);
-  assert.equal((await s.handle(new Request('neptune-tg://media/..%2Fsecrets'))).status, 404);
-  assert.equal((await s.handle(new Request('neptune-tg://elsewhere/song'))).status, 404);
-  assert.equal((await s.handle(new Request('neptune-tg://media/song', { method: 'POST', body: 'x' }))).status, 405);
+  assert.equal((await s.handle(new Request('sonora-tg://media/nope'))).status, 404);
+  assert.equal((await s.handle(new Request('sonora-tg://media/..%2Fsecrets'))).status, 404);
+  assert.equal((await s.handle(new Request('sonora-tg://elsewhere/song'))).status, 404);
+  assert.equal((await s.handle(new Request('sonora-tg://media/song', { method: 'POST', body: 'x' }))).status, 405);
 });
 
 test('telegram stream: a request the player drops lets go of the file', async () => {
   const { s, released, inUse } = streamer(5000);
-  const response = await s.handle(new Request('neptune-tg://media/song', { headers: { range: 'bytes=0-' } }));
+  const response = await s.handle(new Request('sonora-tg://media/song', { headers: { range: 'bytes=0-' } }));
   const reader = response.body!.getReader();
   await reader.read();
   assert.ok(inUse.isOpen('song'));

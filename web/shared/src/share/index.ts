@@ -14,7 +14,7 @@ export const SHARE_KIND = 21422;
 /** How long a code is good for, as a TV's. */
 export const SHARE_TTL_MS = 120_000;
 
-const INFO = 'OpenTune share v1';
+const INFO = 'Sonora share v1';
 const enc = new TextEncoder();
 
 export function toBase64Url(bytes: Uint8Array): string {
@@ -29,14 +29,14 @@ export function fromBase64Url(text: string): Uint8Array {
   return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
 }
 
-/** The code the phone scans: `opentune://pair/web#base64url("w1|expires|publicKey|take")`. */
+/** The code the phone scans: `sonora://pair/web#base64url("w1|expires|publicKey|take")`. */
 export function shareLink(publicKey: string, expires: number, take: readonly string[]): string {
-  return `opentune://pair/web#${toBase64Url(enc.encode(`w1|${expires}|${publicKey}|${take.join(',')}`))}`;
+  return `sonora://pair/web#${toBase64Url(enc.encode(`w1|${expires}|${publicKey}|${take.join(',')}`))}`;
 }
 
 /** What the relays index the exchange by; a hash, so it says nothing about the key. */
 export async function shareTag(publicKey: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`opentune/share/${publicKey}`)));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`sonora/share/${publicKey}`)));
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
 }
 
@@ -58,7 +58,7 @@ export async function shareKey(privateKey: CryptoKey, theirs: Uint8Array, extens
   );
 }
 
-/** nonce (12) || ciphertext and tag, with "OpenTune share v1/<purpose>" as associated data. */
+/** nonce (12) || ciphertext and tag, with "Sonora share v1/<purpose>" as associated data. */
 export async function shareSeal(key: CryptoKey, plain: Uint8Array, purpose: string): Promise<Uint8Array> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const sealed = new Uint8Array(

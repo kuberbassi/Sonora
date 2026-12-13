@@ -1,4 +1,4 @@
-import { BRIDGE_PROTOCOL, BridgeCallError, type Bridge, type DetectedExtension } from '@opentune/shared/bridge';
+import { BRIDGE_PROTOCOL, BridgeCallError, type Bridge, type DetectedExtension } from '@sonora/shared/bridge';
 import { useQuery } from '@tanstack/react-query';
 import { config } from '@/config';
 import { queryClient } from '@/lib/queryClient';
@@ -61,7 +61,7 @@ function usable(probe: Probe): Probe {
   return {
     kind: 'refused',
     code: 'protocol',
-    message: `The NepTune extension (v${probe.extension.info.version}) speaks bridge protocol ${probe.extension.info.protocol}; this page speaks ${BRIDGE_PROTOCOL}.`,
+    message: `The Sonora extension (v${probe.extension.info.version}) speaks bridge protocol ${probe.extension.info.protocol}; this page speaks ${BRIDGE_PROTOCOL}.`,
   };
 }
 

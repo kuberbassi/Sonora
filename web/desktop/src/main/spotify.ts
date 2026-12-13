@@ -1,5 +1,5 @@
 import { BrowserWindow, session as sessions } from 'electron';
-import type { SpotifyAuthState } from '@opentune/shared/bridge';
+import type { SpotifyAuthState } from '@sonora/shared/bridge';
 import * as core from '../../../extension/lib/spotifyCore.ts';
 import { fetchWithDeadline } from '../../../extension/lib/http.ts';
 import { chromeAgent } from './proxy.ts';

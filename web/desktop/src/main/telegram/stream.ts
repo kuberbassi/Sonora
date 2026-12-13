@@ -7,15 +7,15 @@ import type { TelegramStore } from './store.ts';
 import { fileLength, type TgFile } from './types.ts';
 
 /**
- * The page plays Telegram songs from neptune-tg://media/<unique id>, a scheme the main process
+ * The page plays Telegram songs from sonora-tg://media/<unique id>, a scheme the main process
  * registers as privileged (standard, secure, streaming, CORS) and answers here; covers come
- * from neptune-tg://art/<unique id>. A request is answered with what TDLib has of the file, and
+ * from sonora-tg://art/<unique id>. A request is answered with what TDLib has of the file, and
  * a Range request (the media element's, for every seek) with that part, fetched from Telegram
  * as it's read: downloadFile from the offset asked, then readFilePart; a file already complete
  * is read from disk.
  */
 
-export const STREAM_SCHEME = 'neptune-tg';
+export const STREAM_SCHEME = 'sonora-tg';
 /** One read's most: about a second or two of lossless audio, half a TDLib part. */
 export const CHUNK = 512 * 1024;
 

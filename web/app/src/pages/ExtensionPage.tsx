@@ -1,7 +1,7 @@
 import { ChevronRight } from 'lucide-react';
 import { useState, type ComponentType } from 'react';
 import { SiDiscord, SiSpotify, SiYoutubemusic } from 'react-icons/si';
-import type { Capability } from '@opentune/shared/bridge';
+import type { Capability } from '@sonora/shared/bridge';
 import { PageHeader } from '@/components/PageHeader';
 import { useExtension, type ExtensionStatus } from '@/extension/useExtension';
 import { currentBrowser, downloadsFor, type Browser } from '@/extension/downloads';
@@ -58,7 +58,7 @@ export default function ExtensionPage() {
 
   return (
     <div className={settingsUi.centered}>
-      <PageHeader title="NepTune Extension" back={{ to: '/settings', label: 'Settings' }} />
+      <PageHeader title="Sonora Extension" back={{ to: '/settings', label: 'Settings' }} />
       <div className={settingsUi.body}>
         <section className={settingsUi.group} aria-live="polite">
           <div className={settingsUi.row}>

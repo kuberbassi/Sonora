@@ -17,24 +17,24 @@ it('pins the bootstrap key, retains signed state offline and expires safely with
   const { refreshConfig, currentConfig } = await import('./remote');
   await refreshConfig(true);
   expect(currentConfig().revision).toBe(1);
-  expect(mockFetch.mock.calls[0]?.[0]).toBe('https://addon-opentune.rethinknow.in/v1/app-config/key');
+  expect(mockFetch.mock.calls[0]?.[0]).toBe('https://addon-sonora.rethinknow.in/v1/app-config/key');
   mockFetch.mockRejectedValue(new Error('offline'));
   await refreshConfig(true);
   expect(currentConfig().revision).toBe(1);
-  expect(mockFetch.mock.calls.at(-1)?.[0]).toBe('https://addon-opentune.rethinknow.in/v1/app-config');
+  expect(mockFetch.mock.calls.at(-1)?.[0]).toBe('https://addon-sonora.rethinknow.in/v1/app-config');
   vi.mocked(Date.now).mockReturnValue(fixture.now + 8 * 86400000);
   await refreshConfig(true);
   expect(currentConfig().revision).toBe(0);
-  expect(JSON.parse(saved.get('opentune:remote-config')!).key).toBe(fixture.publicKey);
-  expect(JSON.parse(saved.get('opentune:remote-config')!).revision).toBe(1);
+  expect(JSON.parse(saved.get('sonora:remote-config')!).key).toBe(fixture.publicKey);
+  expect(JSON.parse(saved.get('sonora:remote-config')!).revision).toBe(1);
 });
 
 it('starts offline from the validated stored copy and rejects a tampered network document', async () => {
-  saved.set('opentune:remote-config', JSON.stringify({ key: fixture.publicKey, revision: 1, envelope: JSON.stringify(fixture.envelope) }));
+  saved.set('sonora:remote-config', JSON.stringify({ key: fixture.publicKey, revision: 1, envelope: JSON.stringify(fixture.envelope) }));
   mockFetch.mockResolvedValue(Response.json({ ...fixture.envelope, payload: fixture.envelope.payload + 'x' }));
   const { refreshConfig, currentConfig } = await import('./remote');
   await refreshConfig(true);
   expect(currentConfig().revision).toBe(1);
   expect(mockFetch).toHaveBeenCalledTimes(1);
-  expect(mockFetch.mock.calls[0]?.[0]).toBe('https://addon-opentune.rethinknow.in/v1/app-config');
+  expect(mockFetch.mock.calls[0]?.[0]).toBe('https://addon-sonora.rethinknow.in/v1/app-config');
 });

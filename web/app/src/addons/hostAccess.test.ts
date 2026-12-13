@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BridgeCallError } from '@opentune/shared/bridge';
+import { BridgeCallError } from '@sonora/shared/bridge';
 import { askHost } from './hostAccess';
 
 const SAAVN = 'https://www.jiosaavn.com';

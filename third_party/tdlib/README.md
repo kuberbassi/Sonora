@@ -41,7 +41,7 @@ relative path to its sources), so the output doesn't depend on where it was buil
 native methods on (`example/java/org/drinkless/tdlib/JsonClient.java` at the commit above,
 unchanged). `build-android.sh --check-java` fetches TDLib at the pin and compares it, and CI runs
 that check. The app speaks TDLib's JSON API through it with a small hand-written mapping
-(`app/src/main/java/com/opentune/telegram/TdJson.kt`) of the few calls and types it uses; there
+(`app/src/main/java/com/sonora/telegram/TdJson.kt`) of the few calls and types it uses; there
 are no other bindings.
 
 ### How this differs from TDLib's example scripts

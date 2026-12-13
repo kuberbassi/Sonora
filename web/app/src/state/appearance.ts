@@ -40,7 +40,7 @@ export function appearanceOf(value: unknown): Appearance {
     pageTone: ['auto', 'dark', 'light'].includes(v.pageTone ?? '') ? v.pageTone! : 'auto',
   };
 }
-const KEY = 'opentune:appearance';
+const KEY = 'sonora:appearance';
 function read(): Appearance {
   try { return appearanceOf(JSON.parse(localStorage.getItem(KEY) ?? '{}')); } catch { return { ...DEFAULT_APPEARANCE }; }
 }

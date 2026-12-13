@@ -1,4 +1,4 @@
-import type { TelegramCacheSettings, TelegramChat, TelegramInfo, TelegramLibrary, TelegramProblem, TelegramSong } from '@opentune/shared/bridge';
+import type { TelegramCacheSettings, TelegramChat, TelegramInfo, TelegramLibrary, TelegramProblem, TelegramSong } from '@sonora/shared/bridge';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { Track } from '@/data/music/types';
@@ -180,7 +180,7 @@ export function telegramProblemText(problem: TelegramProblem): string {
     case 'cant-store-keys':
       return 'Your keys couldn’t be saved securely on this computer, so nothing was kept.';
     case 'choose-storage':
-      return 'This computer has no keyring to seal your keys with. Choose below how NepTune keeps sign-ins, then try again.';
+      return 'This computer has no keyring to seal your keys with. Choose below how Sonora keeps sign-ins, then try again.';
     case 'other':
       return problem.message || 'Something went wrong.';
   }

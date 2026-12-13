@@ -7,7 +7,7 @@ async function read(address, media = false, redirect = 'follow') {
   const url = new URL(address);
   if (url.protocol !== 'https:' || blocked.has(url.host)) throw Error('HTTPS required or host cooling down');
   const r = await fetch(url, { redirect, signal: AbortSignal.timeout(12000), headers: {
-    'User-Agent': 'OpenTune-Source-Research/1.0 (+https://github.com/justshivv/Opentune)', ...(media ? { Range: 'bytes=0-65535' } : {}),
+    'User-Agent': 'Sonora-Source-Research/1.0 (+https://github.com/kuberbassi/Sonora)', ...(media ? { Range: 'bytes=0-65535' } : {}),
   } });
   if (r.status === 429) blocked.add(url.host);
   if (r.status >= 300 && r.status < 400 && redirect === 'manual') { await r.body?.cancel(); return { status: r.status, location: r.headers.get('Location') }; }
@@ -51,7 +51,7 @@ for (const query of ['295 Sidhu Moose Wala','Blinding Lights The Weeknd']) {
   } catch(e) {result.error=/^HTTP \d+$/.test(e.message)?e.message:'Network or non-FLAC response';}
 }
 const adapter = createAddon();
-report.opentuneAdapter = [];
+report.sonoraAdapter = [];
 for (const query of ['295 Sidhu Moose Wala', 'Blinding Lights The Weeknd']) {
   const r = await adapter(new Request('https://test.invalid/netease/search?q=' + encodeURIComponent(query)));
   const data = await r.json();
@@ -63,7 +63,7 @@ for (const query of ['295 Sidhu Moose Wala', 'Blinding Lights The Weeknd']) {
     if (stream.ok) result.measured = { codec: audio.codec, bitDepth: audio.bitDepth, sampleRate: audio.sampleRate, channels: audio.channels, duration: audio.duration };
     else result.error = audio.error;
   } else result.error = data.error || 'No matching recording';
-  report.opentuneAdapter.push(result);
+  report.sonoraAdapter.push(result);
 }
 await writeFile('lossless-bridge-report.json',JSON.stringify(report,null,2)+'\n');
 console.log(JSON.stringify(report,null,2));

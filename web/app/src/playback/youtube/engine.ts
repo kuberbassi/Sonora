@@ -220,7 +220,7 @@ export class YouTubeEngine {
 
   /**
    * A song from the listener's Telegram chats (the desktop app): one file the main process serves
-   * over neptune-tg:, Range requests and all, while TDLib downloads it. Played as a single file,
+   * over sonora-tg:, Range requests and all, while TDLib downloads it. Played as a single file,
    * the way an add-on's FLAC is, so seeking, the queue and Now Playing work as for any song.
    */
   private async loadTelegram(

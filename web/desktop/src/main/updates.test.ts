@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import type { DesktopUpdateState } from '@opentune/shared/bridge';
+import type { DesktopUpdateState } from '@sonora/shared/bridge';
 import { isNewer, LATEST_RELEASE, parseSums, pickAsset, signatureHolds, Updater, type Host, type InstallKind, type ReleaseAsset } from './updates.ts';
 
 const keys = generateKeyPairSync('ed25519');
@@ -31,23 +31,23 @@ test('versions compare by number, and a non-version is never newer', () => {
 test('picks this system’s installer, and nothing it can’t install itself', () => {
   const assets = [
     // The Kotlin app's files share some endings with this app's; they're never picked.
-    'NepTune-Classic-v1.2.0-linux-x86_64.AppImage',
-    'NepTune-Classic-v1.2.0-linux-amd64.deb',
-    'NepTune-1.2.0-win-x64.exe',
-    'NepTune-1.2.0-win-arm64.exe',
-    'NepTune-1.2.0-mac-arm64.dmg',
-    'NepTune-1.2.0-mac-x64.dmg',
-    'NepTune-1.2.0-linux-x86_64.AppImage',
-    'NepTune-1.2.0-linux-amd64.deb',
-    'NepTune-desktop-v1.2.0-SHA256SUMS.txt',
-    'NepTune-Classic-v1.2.0-windows-x64-setup.exe',
+    'Sonora-Classic-v1.2.0-linux-x86_64.AppImage',
+    'Sonora-Classic-v1.2.0-linux-amd64.deb',
+    'Sonora-1.2.0-win-x64.exe',
+    'Sonora-1.2.0-win-arm64.exe',
+    'Sonora-1.2.0-mac-arm64.dmg',
+    'Sonora-1.2.0-mac-x64.dmg',
+    'Sonora-1.2.0-linux-x86_64.AppImage',
+    'Sonora-1.2.0-linux-amd64.deb',
+    'Sonora-desktop-v1.2.0-SHA256SUMS.txt',
+    'Sonora-Classic-v1.2.0-windows-x64-setup.exe',
   ].map(asset);
   const at = (host: Partial<Host>) => pickAsset(assets, { platform: 'linux', arch: 'x64', execPath: '/usr/bin/x', ...host });
-  assert.deepEqual(at({ platform: 'win32', arch: 'arm64' })?.asset.name, 'NepTune-1.2.0-win-arm64.exe');
+  assert.deepEqual(at({ platform: 'win32', arch: 'arm64' })?.asset.name, 'Sonora-1.2.0-win-arm64.exe');
   assert.equal(at({ platform: 'win32' })?.kind, 'run');
   assert.deepEqual(at({ platform: 'darwin', arch: 'arm64' }), { asset: assets[4], kind: 'open' });
-  assert.deepEqual(at({ appImage: '/home/me/NepTune.AppImage' }), { asset: assets[6], kind: 'replace-appimage' });
-  assert.deepEqual(at({ execPath: '/opt/NepTune/neptune' }), { asset: assets[7], kind: 'open' });
+  assert.deepEqual(at({ appImage: '/home/me/Sonora.AppImage' }), { asset: assets[6], kind: 'replace-appimage' });
+  assert.deepEqual(at({ execPath: '/opt/Sonora/sonora' }), { asset: assets[7], kind: 'open' });
   // Run from an unpacked folder: no installer fits.
   assert.equal(at({}), null);
   assert.equal(at({ platform: 'freebsd' }), null);
@@ -56,9 +56,9 @@ test('picks this system’s installer, and nothing it can’t install itself', (
 test('reads sha256sum output, text and binary mode', () => {
   const a = 'a'.repeat(64);
   const b = 'B'.repeat(64);
-  const sums = parseSums(`${a}  NepTune-1.2.0-win-x64.exe\n${b} *NepTune-1.2.0-mac-x64.dmg\r\nnot a line\n`);
-  assert.equal(sums.get('NepTune-1.2.0-win-x64.exe'), a);
-  assert.equal(sums.get('NepTune-1.2.0-mac-x64.dmg'), 'b'.repeat(64));
+  const sums = parseSums(`${a}  Sonora-1.2.0-win-x64.exe\n${b} *Sonora-1.2.0-mac-x64.dmg\r\nnot a line\n`);
+  assert.equal(sums.get('Sonora-1.2.0-win-x64.exe'), a);
+  assert.equal(sums.get('Sonora-1.2.0-mac-x64.dmg'), 'b'.repeat(64));
   assert.equal(sums.size, 2);
 });
 
@@ -86,10 +86,10 @@ interface Fixture {
 
 function setUp(f: Fixture = {}) {
   const installer = f.installer ?? bytes('the installer');
-  const name = 'NepTune-1.3.0-win-x64.exe';
+  const name = 'Sonora-1.3.0-win-x64.exe';
   const tag = 'v1.3.0';
-  const sumsName = `NepTune-desktop-${tag}-SHA256SUMS.txt`;
-  const sums = bytes(`${sha(f.listed ?? installer)}  ${name}\n${'0'.repeat(64)}  NepTune-1.3.0-mac-x64.dmg\n`);
+  const sumsName = `Sonora-desktop-${tag}-SHA256SUMS.txt`;
+  const sums = bytes(`${sha(f.listed ?? installer)}  ${name}\n${'0'.repeat(64)}  Sonora-1.3.0-mac-x64.dmg\n`);
   const files = new Map<string, Uint8Array>([
     [name, installer],
     [sumsName, sums],
@@ -97,7 +97,7 @@ function setUp(f: Fixture = {}) {
   if (f.signWith !== null) files.set(`${sumsName}.sig`, bytes(signed(sums, f.signWith ?? keys.privateKey)));
   const release = {
     tag_name: tag,
-    html_url: `https://github.com/justshivv/Opentune/releases/tag/${tag}`,
+    html_url: `https://github.com/kuberbassi/Sonora/releases/tag/${tag}`,
     assets: [...files].map(([n, b]) => ({ name: n, browser_download_url: `https://github.com/dl/${n}`, size: b.length })),
   };
   const fetched: string[] = [];
@@ -111,10 +111,10 @@ function setUp(f: Fixture = {}) {
   const installs: { file: string; kind: InstallKind; content: string }[] = [];
   const states: DesktopUpdateState[] = [];
   let auto = true;
-  const downloadDir = mkdtempSync(join(tmpdir(), 'neptune-update-test-'));
+  const downloadDir = mkdtempSync(join(tmpdir(), 'sonora-update-test-'));
   const updater = new Updater({
     version: f.version ?? '1.2.0',
-    host: { platform: 'win32', arch: 'x64', execPath: 'C:\\NepTune\\NepTune.exe' },
+    host: { platform: 'win32', arch: 'x64', execPath: 'C:\\Sonora\\Sonora.exe' },
     publicKey: f.publicKey ?? PUBLIC,
     downloadDir,
     fetch: fakeFetch,

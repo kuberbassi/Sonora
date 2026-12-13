@@ -195,7 +195,7 @@ it('counts the song playing before it ends, and keeps it when the app closes', a
   window.dispatchEvent(new Event('pagehide'));
   expect(reco.ListenLog.records()[0]).toMatchObject({ videoId: 'a', listenedMs: 45_000, playedAt: 1_000_000 });
   // Written at once: the app may be gone before a delayed save.
-  expect(JSON.parse(localStorage.getItem('opentune:reco:listens')!)).toHaveLength(1);
+  expect(JSON.parse(localStorage.getItem('sonora:reco:listens')!)).toHaveLength(1);
   expect(listenUnderWay()).toBeNull();
   clock.mockRestore();
   stop();

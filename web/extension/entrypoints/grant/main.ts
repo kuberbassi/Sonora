@@ -1,4 +1,4 @@
-import { publicHttps } from '@opentune/shared/addons';
+import { publicHttps } from '@sonora/shared/addons';
 import { isReservedHost } from '../../lib/hostPolicy';
 import { LYRIC_ORIGINS } from '../../lib/lyricHosts';
 import '../popup/style.css';
@@ -33,10 +33,10 @@ const origins = [
 ].slice(0, 40);
 
 if (addons) {
-  document.title = 'NepTune: audio add-ons';
+  document.title = 'Sonora: audio add-ons';
   document.querySelector('h1')!.textContent = origins.length > 1 ? 'Allow audio add-ons' : 'Allow this audio add-on';
   document.getElementById('why')!.textContent =
-    'These add-ons don’t let web pages ask them directly, so the NepTune web player asks through the extension. Your browser will ask you to confirm.';
+    'These add-ons don’t let web pages ask them directly, so the Sonora web player asks through the extension. Your browser will ask you to confirm.';
 }
 
 const list = document.getElementById('hosts')!;
@@ -52,7 +52,7 @@ const patterns = origins.map((o) => `${o}/*`);
 
 if (!origins.length) {
   allow.hidden = true;
-  status.textContent = 'Nothing to allow here. Go back to NepTune and try again.';
+  status.textContent = 'Nothing to allow here. Go back to Sonora and try again.';
 } else {
   void browser.permissions.contains({ origins: patterns }).then((has) => {
     if (!has) return;
@@ -64,7 +64,7 @@ if (!origins.length) {
 allow.addEventListener('click', async () => {
   const granted = await browser.permissions.request({ origins: patterns }).catch(() => false);
   status.textContent = granted
-    ? 'Done. You can close this tab and go back to NepTune. You can remove access any time from the NepTune toolbar button.'
+    ? 'Done. You can close this tab and go back to Sonora. You can remove access any time from the Sonora toolbar button.'
     : 'Not allowed. Those sources stay off.';
   if (granted) {
     allow.hidden = true;

@@ -1,4 +1,4 @@
-package com.opentune.i18n
+package com.sonora.i18n
 
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -17,7 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * the app or losing the open page.
  */
 object Tr {
-    private const val PREFS_NAME = "opentune_desktop_i18n"
+    private const val PREFS_NAME = "sonora_desktop_i18n"
     private const val KEY_LANG = "language"
     private val RTL_LANGS = setOf("ar", "fa", "ur")
 

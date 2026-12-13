@@ -1,4 +1,4 @@
-import type { DesktopUpdateState } from '@opentune/shared/bridge';
+import type { DesktopUpdateState } from '@sonora/shared/bridge';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { toast } from '@/components/toastStore';
@@ -82,6 +82,6 @@ export function useUpdateAnnouncer(): void {
   useEffect(() => {
     if (!latest || told.current === latest) return;
     told.current = latest;
-    toast(`NepTune ${latest} is out. Update it from Settings, About.`);
+    toast(`Sonora ${latest} is out. Update it from Settings, About.`);
   }, [latest]);
 }

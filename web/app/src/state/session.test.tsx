@@ -25,11 +25,11 @@ it('keeps the queue across a reload and opens it paused where it was left', asyn
   const first = await import('./player');
   first.usePlayer.getState().addToQueue([track('song00000001', 'One'), track('song00000002', 'Two')]);
   vi.advanceTimersByTime(1500);
-  const saved = JSON.parse(localStorage.getItem('opentune:session')!);
+  const saved = JSON.parse(localStorage.getItem('sonora:session')!);
   expect(saved.queue.map((e: { track: Track }) => e.track.videoId)).toEqual(['song00000001', 'song00000002']);
 
   // A later visit: the place in the song came along too.
-  localStorage.setItem('opentune:session', JSON.stringify({ ...saved, positionSec: 83 }));
+  localStorage.setItem('sonora:session', JSON.stringify({ ...saved, positionSec: 83 }));
   vi.resetModules();
   const { usePlayer, resumePosition } = await import('./player');
   const state = usePlayer.getState();
@@ -41,7 +41,7 @@ it('keeps the queue across a reload and opens it paused where it was left', asyn
 });
 
 it('ignores a broken saved queue', async () => {
-  localStorage.setItem('opentune:session', '{"queue":"nope","index":3}');
+  localStorage.setItem('sonora:session', '{"queue":"nope","index":3}');
   const { usePlayer } = await import('./player');
   expect(usePlayer.getState().queue).toEqual([]);
   expect(usePlayer.getState().nowPlaying).toBeNull();
@@ -69,7 +69,7 @@ it('remembers recent searches, newest first, without repeats', async () => {
   add('Radiohead');
   expect(useRecentSearches.getState().recent).toEqual(['Radiohead', 'Bjork']);
   remove('Bjork');
-  expect(JSON.parse(localStorage.getItem('opentune:recent-searches')!)).toEqual(['Radiohead']);
+  expect(JSON.parse(localStorage.getItem('sonora:recent-searches')!)).toEqual(['Radiohead']);
 });
 
 it('queues a whole album after what is playing, credited to the album', async () => {
@@ -88,7 +88,7 @@ it('queues a whole album after what is playing, credited to the album', async ()
 
 it('starts the next song from zero, not where the restored one was left', async () => {
   localStorage.setItem(
-    'opentune:session',
+    'sonora:session',
     JSON.stringify({
       index: 0,
       positionSec: 40,

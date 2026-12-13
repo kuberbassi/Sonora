@@ -1,4 +1,4 @@
-import type { HttpResponse, YtFetchParams } from '@opentune/shared/bridge';
+import type { HttpResponse, YtFetchParams } from '@sonora/shared/bridge';
 import { fetchWithDeadline, fromBase64, MB, serialise } from '../../../extension/lib/http.ts';
 import {
   activeIdentity,

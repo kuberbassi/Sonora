@@ -1,4 +1,4 @@
-import type { TelegramChat, TelegramChatKind, TelegramInfo, TelegramSource } from '@opentune/shared/bridge';
+import type { TelegramChat, TelegramChatKind, TelegramInfo, TelegramSource } from '@sonora/shared/bridge';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Navigate } from 'react-router';
 import { renderSVG } from 'uqr';
@@ -21,7 +21,7 @@ import { settingsUi } from './settingsStyles';
 /**
  * Telegram in the desktop app's Settings (TelegramScreen on the phone): the listener's own API ID
  * and hash, signing in with a QR code or by phone, the chats music is read from, and the cache.
- * NepTune only reads: it never sends, marks anything read, or shows you online.
+ * Sonora only reads: it never sends, marks anything read, or shows you online.
  */
 
 /** As the main process checks them (web/desktop/src/main/telegram/auth.ts validId, validHash). */
@@ -48,7 +48,7 @@ export default function TelegramSettingsPage() {
   return (
     <div className={settingsUi.centered}>
       <PageHeader title="Telegram" back={{ to: '/settings', label: 'Settings' }} />
-      <div className={settingsUi.body}>{!has ? <p className={settingsUi.footer}>This version of NepTune doesn’t include Telegram.</p> : !info ? <PlainSkeleton /> : <Body info={info} />}</div>
+      <div className={settingsUi.body}>{!has ? <p className={settingsUi.footer}>This version of Sonora doesn’t include Telegram.</p> : !info ? <PlainSkeleton /> : <Body info={info} />}</div>
     </div>
   );
 }
@@ -167,7 +167,7 @@ function SignIn({ info }: { info: TelegramInfo }) {
               <span>{state.step === 'no-account' ? 'No Telegram account' : 'Finish in Telegram'}</span>
               <span className={settingsUi.rowDetail}>
                 {state.step === 'no-account'
-                  ? 'This number has no Telegram account. NepTune doesn’t make one: sign up in Telegram first.'
+                  ? 'This number has no Telegram account. Sonora doesn’t make one: sign up in Telegram first.'
                   : 'Telegram needs a step only its own apps can take. Sign in to Telegram there first, then come back.'}
               </span>
             </span>
@@ -244,7 +244,7 @@ function KeysForm({ busy }: { busy: boolean }) {
         <li>Copy its api_id and api_hash here.</li>
       </ol>
       <p className={settingsUi.footer}>
-        The keys are yours and stay on this computer, sealed by its keyring. NepTune only reads your chats: it never sends anything, never marks
+        The keys are yours and stay on this computer, sealed by its keyring. Sonora only reads your chats: it never sends anything, never marks
         anything read, and never shows you online.
       </p>
     </>
@@ -259,7 +259,7 @@ function QrStep({ link, busy }: { link: string; busy: boolean }) {
       <section className={settingsUi.group}>
         <div className="flex flex-col items-center gap-4 px-4 py-5">
           <div className="grid size-[208px] place-items-center rounded-[18px] bg-white p-3.5">
-            <div className="size-full [&>svg]:size-full" role="img" aria-label="QR code that signs NepTune in to Telegram" dangerouslySetInnerHTML={{ __html: qr }} />
+            <div className="size-full [&>svg]:size-full" role="img" aria-label="QR code that signs Sonora in to Telegram" dangerouslySetInnerHTML={{ __html: qr }} />
           </div>
           <p className="type-title-3-emphasized">Scan with Telegram</p>
           <p className="max-w-[44ch] text-center type-body text-secondary text-pretty">
@@ -412,7 +412,7 @@ function Sources({ info, onChoose }: { info: TelegramInfo; onChoose: () => void 
         <button className={settingsUi.inlineLink} onClick={() => act.mutate({ method: 'telegram.sync', full: true })} disabled={!!progress || !info.sources.length}>
           Read every chat again
         </button>{' '}
-        to drop songs deleted while NepTune was closed. Your songs are in <PrefetchLink to="/telegram" className={settingsUi.inlineLink}>Library › Telegram</PrefetchLink>.
+        to drop songs deleted while Sonora was closed. Your songs are in <PrefetchLink to="/telegram" className={settingsUi.inlineLink}>Library › Telegram</PrefetchLink>.
       </p>
     </>
   );
@@ -589,7 +589,7 @@ function VaultChoice({ info }: { info: TelegramInfo }) {
         <div className={settingsUi.row}>
           <span className={`${quietText} text-pretty`}>
             This computer has no keyring to seal your Telegram keys with. Keep them in a file only your user can read, or enter them again each time
-            NepTune starts?
+            Sonora starts?
           </span>
         </div>
         <div className={settingsUi.row}>

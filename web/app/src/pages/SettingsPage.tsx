@@ -205,10 +205,10 @@ function ExtensionCard() {
   // A phone browser can't install the extension: the app is the one thing to do next there.
   const phone = !present && isMobileBrowser();
   return (
-    <section className="ot-set-hero" aria-label="NepTune Extension">
+    <section className="ot-set-hero" aria-label="Sonora Extension">
       <LogoMark size={26} className="ot-set-mark" />
       <div className="ot-set-hero-text">
-        <p className="type-title-3-emphasized">{present ? 'Extension connected' : 'NepTune on the web'}</p>
+        <p className="type-title-3-emphasized">{present ? 'Extension connected' : 'Sonora on the web'}</p>
         <p className="type-body-tall text-secondary">
           {present
             ? `Version ${extension.extension.info.version} · YouTube Music: ${youtubeText(yt)}`
@@ -232,7 +232,7 @@ function ExtensionCard() {
 
 /**
  * Settings (SettingsSheet on the phone): sources and playback first, then
- * how it looks, the accounts it uses, Listen Together, and where OpenTune
+ * how it looks, the accounts it uses, Listen Together, and where Sonora
  * lives. One page, grouped rows, a list of the sections beside it.
  */
 export default function SettingsPage() {
@@ -349,7 +349,7 @@ export default function SettingsPage() {
                 <LinkRow
                   to="/extension"
                   icon={<Glyph Icon={MdOutlineExtension} color="#636366" />}
-                  title="NepTune Extension"
+                  title="Sonora Extension"
                   value={present ? `v${extension.extension.info.version}` : 'Not installed'}
                 />
               )}
@@ -360,7 +360,7 @@ export default function SettingsPage() {
                 label="Share listening activity to YouTube"
                 detail={
                   present && !extension.extension.info.capabilities.includes('yt.stats')
-                    ? 'Update the NepTune extension to share: this version can’t send plays to YouTube.'
+                    ? 'Update the Sonora extension to share: this version can’t send plays to YouTube.'
                     : 'Songs you play here go to your YouTube Music history and shape its recommendations.'
                 }
                 checked={shareHistory}
@@ -408,9 +408,9 @@ export default function SettingsPage() {
           <Section id="about" title="About">
             {isDesktop && <DesktopUpdateSection />}
             <section className={`${settingsUi.group}${isDesktop ? ' mt-5' : ''}`}>
-              <ExternalRow href={config.androidAppUrl} icon={<Glyph Icon={Smartphone} color="#2fa84f" />} title="NepTune for Android" value="Download" />
-              <ExternalRow href={links.tv} icon={<Glyph Icon={Tv} color="#3478f6" />} title="NepTune on TV" />
-              <ExternalRow href="https://justshivv.github.io/Opentune/addons/" icon={<Glyph Icon={Wrench} color="#e5483a" />} title="Build an add-on" />
+              <ExternalRow href={config.androidAppUrl} icon={<Glyph Icon={Smartphone} color="#2fa84f" />} title="Sonora for Android" value="Download" />
+              <ExternalRow href={links.tv} icon={<Glyph Icon={Tv} color="#3478f6" />} title="Sonora on TV" />
+              <ExternalRow href="https://kuberbassi.github.io/Sonora/addons/" icon={<Glyph Icon={Wrench} color="#e5483a" />} title="Build an add-on" />
               <ExternalRow href={links.github} icon={<Glyph Icon={SiGithub} color="#24292f" />} title="Source code" value="GitHub" />
               <ExternalRow href={links.discord} icon={<Glyph Icon={SiDiscord} color="#5865f2" />} title="Community" value="Discord" />
               {/* The website, social accounts, donation page and privacy policy, each only when the dashboard sets it. */}
@@ -421,7 +421,7 @@ export default function SettingsPage() {
               {links.donate && <ExternalRow href={links.donate} icon={<Glyph Icon={Heart} color="#e0457b" />} title="Donate" />}
               {links.privacy && <ExternalRow href={links.privacy} icon={<Glyph Icon={Lock} color="#55575e" />} title="Privacy policy" />}
             </section>
-            <p className={settingsUi.footer}>NepTune is free and open source. Report bugs, suggest features and share the add-ons you build.</p>
+            <p className={settingsUi.footer}>Sonora is free and open source. Report bugs, suggest features and share the add-ons you build.</p>
           </Section>
         </div>
       </div>

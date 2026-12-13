@@ -107,7 +107,7 @@ it('unlocks once everything is allowed, and stays out of the way next time', asy
   expect(locked).toBe(false);
   act(() => button('Start Listening')!.click());
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(localStorage.getItem('opentune:allow-gate-done')).toBe('1');
+  expect(localStorage.getItem('sonora:allow-gate-done')).toBe('1');
 
   // A later visit with everything still allowed never shows it.
   act(() => root?.unmount());
@@ -117,7 +117,7 @@ it('unlocks once everything is allowed, and stays out of the way next time', asy
 });
 
 it('comes back if a host is no longer allowed', async () => {
-  localStorage.setItem('opentune:allow-gate-done', '1');
+  localStorage.setItem('sonora:allow-gate-done', '1');
   state.extension = present;
   state.lyrics = 'needed';
   useAddons.setState({ locked: [] });
@@ -137,7 +137,7 @@ it('stays out of the way while an extension seen here before wakes, with a quiet
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1600);
     });
-    expect(document.querySelector('[data-extension-hint="connecting"]')?.textContent).toContain('Connecting to the NepTune extension');
+    expect(document.querySelector('[data-extension-hint="connecting"]')?.textContent).toContain('Connecting to the Sonora extension');
     // It answers: the note goes, and no popup ever showed.
     state.extension = present;
     state.lyrics = 'granted';
@@ -150,7 +150,7 @@ it('stays out of the way while an extension seen here before wakes, with a quiet
 });
 
 it('says the extension isn’t responding, rather than "install it", when one seen before stays silent', async () => {
-  localStorage.setItem('opentune:allow-gate-done', '1');
+  localStorage.setItem('sonora:allow-gate-done', '1');
   state.extension = { state: 'missing', seenBefore: true };
   await render();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -159,7 +159,7 @@ it('says the extension isn’t responding, rather than "install it", when one se
   expect(note?.textContent).toContain('isn’t responding');
   expect(button('Try Again')).toBeTruthy();
   // A slow extension doesn't undo the setup someone finished.
-  expect(localStorage.getItem('opentune:allow-gate-done')).toBe('1');
+  expect(localStorage.getItem('sonora:allow-gate-done')).toBe('1');
 });
 
 it('shows a first-time visitor the setup popup at once, while it looks', async () => {

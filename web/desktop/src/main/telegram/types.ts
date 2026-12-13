@@ -1,6 +1,6 @@
 /**
- * Telegram as NepTune reads it: the same model as the phone app's
- * (core/src/main/java/com/opentune/data/telegram/TelegramClient.kt), in TypeScript. Pure types.
+ * Telegram as Sonora reads it: the same model as the phone app's
+ * (core/src/main/java/com/sonora/data/telegram/TelegramClient.kt), in TypeScript. Pure types.
  */
 
 /** An error Telegram answered with: its code and its message (FLOOD_WAIT_X, PHONE_CODE_INVALID…). */
@@ -130,7 +130,7 @@ export interface TgStorageRequest {
 }
 
 /**
- * The few things NepTune asks of Telegram, and nothing else: sign in as the listener, list
+ * The few things Sonora asks of Telegram, and nothing else: sign in as the listener, list
  * their chats, read the music in the chats they pick, fetch parts of those files to play them,
  * and keep the files it fetched within a size. It never sends, edits or forwards a message,
  * never joins or leaves a chat, and never marks anything read: there is no call here that

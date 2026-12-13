@@ -33,7 +33,7 @@ export function AppearanceSettings() {
           checked={a.liquidGlass && liquidGlassSupported()}
           onChange={(liquidGlass) => a.update({ liquidGlass })}
         />
-        <Toggle label="Colors from artwork" detail="Let the playing song color NepTune." checked={a.artworkColors} onChange={(artworkColors) => a.update({ artworkColors })} />
+        <Toggle label="Colors from artwork" detail="Let the playing song color Sonora." checked={a.artworkColors} onChange={(artworkColors) => a.update({ artworkColors })} />
         <Segmented
           title="Page color"
           value={a.pageTone}

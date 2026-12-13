@@ -4,7 +4,7 @@ plugins {
 }
 
 /*
- * Code every OpenTune app runs unchanged: song and album models, lyrics
+ * Code every Sonora app runs unchanged: song and album models, lyrics
  * parsing, album matching, the Listen Together room crypto. No Android and no
  * UI. The phone, TV and watch get it through :core; the desktop depends on it
  * directly.

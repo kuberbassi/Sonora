@@ -31,7 +31,7 @@ describe('home dismissals', () => {
   it('is kept in this browser', () => {
     useHomeDismissals.getState().dismissBanner('launch');
     useHomeDismissals.getState().dismissPlaylists(['a']);
-    expect(savedOf(localStorage.getItem('opentune:home-dismissals'))).toEqual({ banners: ['launch'], playlists: ['a'] });
+    expect(savedOf(localStorage.getItem('sonora:home-dismissals'))).toEqual({ banners: ['launch'], playlists: ['a'] });
   });
 
   it('an unreadable saved value closes nothing', () => {

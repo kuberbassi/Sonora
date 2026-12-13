@@ -10,10 +10,10 @@
 export const BRIDGE_PROTOCOL = 1;
 
 /** Tags every window message so the relay ignores everything else on the page. */
-export const BRIDGE_CHANNEL = 'opentune-bridge';
+export const BRIDGE_CHANNEL = 'sonora-bridge';
 
 /** The long-lived port the extension pushes `BridgeEvent`s on. */
-export const EVENTS_PORT = 'opentune-events';
+export const EVENTS_PORT = 'sonora-events';
 
 /** What the installed extension can do; `ping` reports it. */
 export type Capability =
@@ -88,7 +88,7 @@ export interface YtAccount {
 export interface YtAuthState {
   /** The browser holds a YouTube session (a SAPISID cookie). */
   browserSignedIn: boolean;
-  /** The user lets OpenTune use it; "Disconnect" turns this off without signing out of Google. */
+  /** The user lets Sonora use it; "Disconnect" turns this off without signing out of Google. */
   connected: boolean;
   /** True when signed-in requests will be made: signed in, connected, and a channel chosen. */
   signedIn: boolean;
@@ -107,7 +107,7 @@ export interface YtAuthState {
   retryAfterMs?: number | null;
 }
 
-/** The browser's open.spotify.com session, as OpenTune may use it (prompt §7.1). Names only, never tokens. */
+/** The browser's open.spotify.com session, as Sonora may use it (prompt §7.1). Names only, never tokens. */
 export interface SpotifyAuthState {
   /** The browser holds a Spotify session (an `sp_dc` cookie). */
   browserSignedIn: boolean;
@@ -166,7 +166,7 @@ export interface DiscordPresenceOptions {
   status: 'online' | 'idle' | 'dnd' | 'invisible';
   /** Lead with the song title rather than the artist in member lists. */
   useDetails: boolean;
-  /** Replaces "OpenTune" after "Listening to"; empty keeps it. */
+  /** Replaces "Sonora" after "Listening to"; empty keeps it. */
   activityName: string;
   button1Text: string;
   button1Visible: boolean;
@@ -206,14 +206,14 @@ export interface VaultInfo {
 export interface LastFmState {
   /** Whether there's a Last.fm application to sign in with: this build's own, or the listener's key and secret. */
   canSignIn: boolean;
-  /** Whether this build carries NepTune's own Last.fm application. */
+  /** Whether this build carries Sonora's own Last.fm application. */
   buildHasKeys: boolean;
   /** The listener's own application's API key (not its secret), or empty. */
   ownKey: string;
   signedIn: boolean;
   user: string | null;
   scrobbling: boolean;
-  /** Waiting for the listener to allow NepTune on last.fm, in their browser. */
+  /** Waiting for the listener to allow Sonora on last.fm, in their browser. */
   waiting: boolean;
   /** Scrobbles kept until Last.fm takes them. */
   queued: number;
@@ -276,7 +276,7 @@ export type TelegramStep =
   | { step: 'password'; hint: string }
   /** Scan [link] (tg://login?token=…) as a QR code in Telegram on a phone that's signed in. */
   | { step: 'qr'; link: string }
-  /** The number has no Telegram account; NepTune doesn't make one. */
+  /** The number has no Telegram account; Sonora doesn't make one. */
   | { step: 'no-account' }
   /** Telegram wants a step only its own apps can take (an email address, a purchase). */
   | { step: 'finish-in-telegram' }
@@ -366,7 +366,7 @@ export interface TelegramSong {
   artist: string;
   album: string | null;
   durationSec: number | null;
-  /** neptune-tg://art/… when Telegram has a cover for it. */
+  /** sonora-tg://art/… when Telegram has a cover for it. */
   artworkUrl: string | null;
   /** When the first copy was posted, in Unix seconds. */
   addedAt: number;
@@ -509,7 +509,7 @@ export interface BridgeMethods {
   'lastfm.cancelSignIn': { params: Record<string, never>; result: LastFmState };
   'lastfm.signOut': { params: Record<string, never>; result: LastFmState };
   'lastfm.setScrobbling': { params: { enabled: boolean }; result: LastFmState };
-  /** The listener's own Last.fm application, for a build without NepTune's; empty strings forget it. */
+  /** The listener's own Last.fm application, for a build without Sonora's; empty strings forget it. */
   'lastfm.setKeys': { params: { apiKey: string; secret: string }; result: LastFmState };
   /** A song started playing. */
   'lastfm.nowPlaying': { params: { track: LastFmTrack }; result: Record<string, never> };

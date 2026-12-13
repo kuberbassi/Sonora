@@ -2,13 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 
 /**
- * The web player's files, served on app://neptune/ from the app's own folder. A custom
+ * The web player's files, served on app://sonora/ from the app's own folder. A custom
  * scheme rather than file://: it gets a real origin (storage, CORS and the bridge's sender
  * check all key on it), and nothing outside the folder can be named.
  */
 
 export const SCHEME = 'app';
-export const HOST = 'neptune';
+export const HOST = 'sonora';
 export const APP_ORIGIN = `${SCHEME}://${HOST}`;
 
 const TYPES: Record<string, string> = {
@@ -39,15 +39,15 @@ const TYPES: Record<string, string> = {
  * runs YouTube's own player script to read stream URLs (app/src/playback/youtube/innertube.ts),
  * as the web player does in a browser tab. Connections and media go wherever the player's
  * sources are (YouTube, lyric hosts, add-ons, relays), as on the web, and to the app's own
- * neptune-tg: scheme for Telegram songs and covers (telegram/stream.ts).
+ * sonora-tg: scheme for Telegram songs and covers (telegram/stream.ts).
  */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
-  "img-src 'self' data: blob: https: neptune-tg:",
-  "media-src 'self' data: blob: https: neptune-tg:",
+  "img-src 'self' data: blob: https: sonora-tg:",
+  "media-src 'self' data: blob: https: sonora-tg:",
   "connect-src 'self' data: blob: https: wss:",
   "worker-src 'self' blob:",
   "frame-src 'none'",

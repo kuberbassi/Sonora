@@ -33,7 +33,7 @@
   };
   var svg = mk('svg', { width: '0', height: '0', 'aria-hidden': 'true' });
   svg.style.position = 'absolute';
-  var filter = mk('filter', { id: 'neptune-lg', x: '0', y: '0', width: '100%', height: '100%', 'color-interpolation-filters': 'sRGB' });
+  var filter = mk('filter', { id: 'sonora-lg', x: '0', y: '0', width: '100%', height: '100%', 'color-interpolation-filters': 'sRGB' });
   var feDispMap = mk('feImage', { preserveAspectRatio: 'none', result: 'dispmap' });
   var feSpecMap = mk('feImage', { preserveAspectRatio: 'none', result: 'specmap' });
   filter.appendChild(feDispMap); filter.appendChild(feSpecMap);

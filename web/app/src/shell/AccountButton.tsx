@@ -51,7 +51,7 @@ function RetryAccount({ compact, why, refresh }: { compact: boolean; why: string
  * The sidebar's account control (report §1: avatar and name at the bottom,
  * opening the account menu; a red "Sign In" pill when signed out).
  *
- * There is no sign-in form (prompt §5.3): OpenTune uses the YouTube session
+ * There is no sign-in form (prompt §5.3): Sonora uses the YouTube session
  * this browser already has, through the extension. "Sign In" opens Google's
  * own sign-in; the extension notices the new session and this updates itself.
  */
@@ -198,7 +198,7 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
                   connect.mutate(false);
                 }}
               >
-                Disconnect from NepTune
+                Disconnect from Sonora
               </MenuItem>
             </>
           )}

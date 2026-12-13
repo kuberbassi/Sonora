@@ -1,5 +1,5 @@
 // Renders the extension's toolbar and store icons from the site's app icon
-// (web/app/public/favicon.svg), so both carry the same NepTune logo. WXT
+// (web/app/public/favicon.svg), so both carry the same Sonora logo. WXT
 // picks up public/icon/<size>.png on its own. The PNGs are committed; run this
 // again only when the logo changes:
 //

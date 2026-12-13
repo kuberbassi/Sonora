@@ -2,19 +2,19 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { join } from 'node:path';
-import type { DiscordNowPlaying, DiscordPresenceOptions, DiscordState } from '@opentune/shared/bridge';
+import type { DiscordNowPlaying, DiscordPresenceOptions, DiscordState } from '@sonora/shared/bridge';
 import { JsonStore } from './store.ts';
 
 /**
- * "Listening to NepTune" on the listener's Discord profile, through the Discord app running
+ * "Listening to Sonora" on the listener's Discord profile, through the Discord app running
  * on this computer (its local RPC socket), the way Discord means apps to do it. No account
  * token is involved, and it works only while the Discord app is open. As the Compose app
  * (desktop/.../DiscordPresence.kt).
  *
  * Discord heads the card with the registered name of the application whose id the handshake
- * gives, so it has to be NepTune's own: the build's (DISCORD_APP_ID) or one pasted in
+ * gives, so it has to be Sonora's own: the build's (DISCORD_APP_ID) or one pasted in
  * Settings. With neither, nothing is shown rather than a card carrying another app's name.
- * The card also names itself NepTune (or the name chosen in Settings), which a Discord that
+ * The card also names itself Sonora (or the name chosen in Settings), which a Discord that
  * takes an activity's own name shows instead of the registered one.
  */
 
@@ -25,10 +25,10 @@ const OP_HANDSHAKE = 0;
 const OP_FRAME = 1;
 const OP_CLOSE = 2;
 const RETRY_MS = 15_000;
-const SITE = 'https://justshivv.github.io/Opentune/';
-const APP_NAME = 'NepTune';
+const SITE = 'https://kuberbassi.github.io/Sonora/';
+const APP_NAME = 'Sonora';
 /** The app's mark, as the phone's card carries it. */
-export const LOGO_URL = 'https://raw.githubusercontent.com/justshivv/Opentune/main/site/icon-512.png';
+export const LOGO_URL = 'https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/icon-512.png';
 
 export const BUILD_APP_ID: string = typeof __DISCORD_APP_ID__ === 'string' && APP_ID.test(__DISCORD_APP_ID__) ? __DISCORD_APP_ID__ : '';
 
@@ -77,7 +77,7 @@ export function activityOf(track: DiscordNowPlaying, options: DiscordPresenceOpt
   if (options.button2Visible) {
     // A web address given as the second button's text is where the button goes.
     const text = options.button2Text.trim();
-    buttons.push({ label: label(resolve(text, track), 'Visit NepTune'), url: isLink(text) && text.length <= 512 ? text : SITE });
+    buttons.push({ label: label(resolve(text, track), 'Visit Sonora'), url: isLink(text) && text.length <= 512 ? text : SITE });
   }
   const image = cover(track.artworkUrl);
   const name = line(options.activityName.trim() || APP_NAME);

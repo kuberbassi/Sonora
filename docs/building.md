@@ -1,4 +1,4 @@
-# Building NepTune
+# Building Sonora
 
 Back to the [README](../README.md).
 
@@ -28,8 +28,8 @@ GitHub Actions builds, tests and lints every push (`.github/workflows/ci.yml`)
 and keeps the release APKs as an artifact. Pushing a tag such as `v0.2.0`
 builds signed APKs and publishes them as a GitHub release
 (`.github/workflows/release.yml`). Release signing uses the repository
-secrets `OPENTUNE_KEYSTORE_BASE64`, `OPENTUNE_KEYSTORE_PASSWORD`,
-`OPENTUNE_KEY_ALIAS` and `OPENTUNE_KEY_PASSWORD` when they're set, and the
+secrets `SONORA_KEYSTORE_BASE64`, `SONORA_KEYSTORE_PASSWORD`,
+`SONORA_KEY_ALIAS` and `SONORA_KEY_PASSWORD` when they're set, and the
 debug key otherwise. Set the secrets before the first release: the in-app
 updater can only install a release signed with the same key as the copy
 already on the phone, and a CI runner's debug key changes from run to run.
@@ -37,7 +37,7 @@ already on the phone, and a CI runner's debug key changes from run to run.
 ## Project layout
 
 ```
-app/src/main/java/com/opentune/
+app/src/main/java/com/sonora/
   data/innertube/   Innertube client and parser, StreamResolver (engine switch),
                     InnerTubeXResolver, PoToken WebView
   data/             account, downloads, library, history, lyrics, loudness, settings
@@ -45,13 +45,13 @@ app/src/main/java/com/opentune/
                     Crossfade, DSP
   ui/               Compose screens: home, explore, search, library, player, settings
 ios/
-  OpenTuneCore/     Swift package: YouTube Music client and parsers, LRCLIB lyrics,
+  SonoraCore/     Swift package: YouTube Music client and parsers, LRCLIB lyrics,
                     likes and history (Foundation only; `swift test` runs on Linux too)
-  OpenTune/         SwiftUI app: screens, AVPlayer playback, lock screen, AirPlay
+  Sonora/         SwiftUI app: screens, AVPlayer playback, lock screen, AirPlay
   project.yml       XcodeGen project (`xcodegen generate`, then open in Xcode)
 docs/               README banner, screenshots and the 40-second video
 ```
 
 The README's screenshots are drawn from the app's own screens by
-`ReadmeScreenshotTest`, which runs when `OPENTUNE_SHOT_ART` points at a
+`ReadmeScreenshotTest`, which runs when `SONORA_SHOT_ART` points at a
 folder of cover images (they aren't kept in the repository).

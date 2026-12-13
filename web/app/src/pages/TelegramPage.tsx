@@ -1,4 +1,4 @@
-import type { TelegramLibrary, TelegramSong } from '@opentune/shared/bridge';
+import type { TelegramLibrary, TelegramSong } from '@sonora/shared/bridge';
 import { Shuffle } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router';
@@ -41,7 +41,7 @@ export default function TelegramPage() {
 
   if (!isDesktop) return <Navigate to="/home" replace />;
   if (!isSection(section)) return <Navigate to="/telegram" replace />;
-  if (!has) return <EmptyState title="Telegram isn’t in this version of NepTune" />;
+  if (!has) return <EmptyState title="Telegram isn’t in this version of Sonora" />;
   if (!info) return <PlainSkeleton />;
   if (info.state.step !== 'ready') {
     return (
@@ -50,7 +50,7 @@ export default function TelegramPage() {
         <div className={stateStyles.state}>
           <p className={stateStyles.title}>Play music from your Telegram chats</p>
           <p className={stateStyles.detail}>
-            Sign in to Telegram, choose the chats with your music, and the songs in them appear here. NepTune only reads: it never sends anything or
+            Sign in to Telegram, choose the chats with your music, and the songs in them appear here. Sonora only reads: it never sends anything or
             marks anything read.
           </p>
           <PrefetchLink to="/settings/telegram" className={stateStyles.button}>
@@ -120,7 +120,7 @@ function Overview({ library, section, syncing, chats }: { library: TelegramLibra
         (syncing ? (
           <EmptyState title="Reading your chats…" detail="Songs appear here as they’re found." />
         ) : chats ? (
-          <EmptyState title="No songs yet" detail="None of the chats you chose has audio files NepTune can play." />
+          <EmptyState title="No songs yet" detail="None of the chats you chose has audio files Sonora can play." />
         ) : (
           <div className={stateStyles.state}>
             <p className={stateStyles.title}>Choose your chats</p>

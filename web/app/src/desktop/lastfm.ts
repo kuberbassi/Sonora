@@ -1,4 +1,4 @@
-import type { LastFmState } from '@opentune/shared/bridge';
+import type { LastFmState } from '@sonora/shared/bridge';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { getBridge } from '@/extension/bridge';
@@ -64,7 +64,7 @@ export function useLastFmAction() {
 /** One line for Settings. */
 export function lastFmText(state: LastFmState | null): string {
   if (!state) return 'Checking…';
-  if (state.waiting) return 'Waiting for you to allow NepTune on last.fm…';
+  if (state.waiting) return 'Waiting for you to allow Sonora on last.fm…';
   if (state.signedIn) return state.scrobbling ? `Scrobbling as ${state.user}` : `${state.user} · scrobbling off`;
   if (!state.canSignIn) return 'Needs a Last.fm API key';
   return 'Not signed in';

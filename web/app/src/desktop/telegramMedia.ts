@@ -1,8 +1,8 @@
-import type { TelegramSong } from '@opentune/shared/bridge';
+import type { TelegramSong } from '@sonora/shared/bridge';
 
 /**
  * Songs from the listener's Telegram chats, in the desktop app only. The main process serves each
- * file over its own neptune-tg: scheme (web/desktop/src/main/telegram/stream.ts), answering Range
+ * file over its own sonora-tg: scheme (web/desktop/src/main/telegram/stream.ts), answering Range
  * requests while the file downloads, so the player loads it like any other single audio file.
  * No React here: the player engine reads it.
  */
@@ -23,7 +23,7 @@ export function telegramMedia(videoId: string): { url: string; mime: string; for
   const unique = videoId.slice(TELEGRAM_PREFIX.length);
   const info = known.get(videoId);
   return {
-    url: `neptune-tg://media/${encodeURIComponent(unique)}`,
+    url: `sonora-tg://media/${encodeURIComponent(unique)}`,
     mime: info?.mime ?? 'audio/mpeg',
     format: info?.format ?? 'Audio',
   };

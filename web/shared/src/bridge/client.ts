@@ -24,7 +24,7 @@ import {
  *   on our origin relays `window.postMessage` ↔ `runtime.sendMessage`.
  */
 export interface Bridge {
-  /** `native`: the NepTune desktop app (Electron), whose own main process answers. */
+  /** `native`: the Sonora desktop app (Electron), whose own main process answers. */
   readonly transport: 'external' | 'relay' | 'native';
   call<M extends BridgeMethod>(method: M, params: ParamsOf<M>, options?: CallOptions): Promise<ResultOf<M>>;
   /**
@@ -262,7 +262,7 @@ export function relayBridge(target: Window = window): Bridge {
 // ---- Desktop app: the preload's channel to the main process -------------------------
 
 /**
- * What the NepTune desktop app's preload script puts on `window` (web/desktop/src/preload).
+ * What the Sonora desktop app's preload script puts on `window` (web/desktop/src/preload).
  * The main process answers the same envelopes the extension does, so the page needs nothing
  * else to tell the two apart.
  */
@@ -274,7 +274,7 @@ export interface NativeBridgeHost {
 }
 
 /** The global the desktop app's preload sets. */
-export const NATIVE_BRIDGE_GLOBAL = 'neptuneDesktop';
+export const NATIVE_BRIDGE_GLOBAL = 'sonoraDesktop';
 
 export function nativeBridgeHost(): NativeBridgeHost | null {
   const host = (globalThis as Record<string, unknown>)[NATIVE_BRIDGE_GLOBAL] as Partial<NativeBridgeHost> | undefined;

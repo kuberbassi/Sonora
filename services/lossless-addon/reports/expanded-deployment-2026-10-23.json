@@ -1,21 +1,21 @@
 {
   "checkedAt": "2026-10-23T21:56:51.642Z",
-  "base": "https://opentune-lossless-addon.create-a-new-site-with-sites.workers.dev",
+  "base": "https://sonora-lossless-addon.create-a-new-site-with-sites.workers.dev",
   "manifests": [
     {
       "source": "monochrome",
       "status": 200,
-      "url": "https://opentune-lossless-addon.create-a-new-site-with-sites.workers.dev/monochrome/manifest.json"
+      "url": "https://sonora-lossless-addon.create-a-new-site-with-sites.workers.dev/monochrome/manifest.json"
     },
     {
       "source": "archive",
       "status": 200,
-      "url": "https://opentune-lossless-addon.create-a-new-site-with-sites.workers.dev/archive/manifest.json"
+      "url": "https://sonora-lossless-addon.create-a-new-site-with-sites.workers.dev/archive/manifest.json"
     },
     {
       "source": "musopen",
       "status": 200,
-      "url": "https://opentune-lossless-addon.create-a-new-site-with-sites.workers.dev/musopen/manifest.json"
+      "url": "https://sonora-lossless-addon.create-a-new-site-with-sites.workers.dev/musopen/manifest.json"
     }
   ],
   "upstream": {

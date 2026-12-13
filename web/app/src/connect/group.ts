@@ -1,7 +1,7 @@
 import { aesKey, gcmOpen, gcmSeal, toHex } from '@/together/crypto';
 
 const enc = new TextEncoder();
-export const WEB_PLAYER = 'https://justshivv.github.io/Opentune/player/';
+export const WEB_PLAYER = 'https://kuberbassi.github.io/Sonora/player/';
 const ENCODED = /^[A-Za-z0-9_-]{43}$/;
 
 export const toBase64Url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -30,8 +30,8 @@ export class ConnectGroup {
 
   static async of(secret: Uint8Array): Promise<ConnectGroup> {
     if (secret.length !== 32) throw new Error('A group secret is 32 bytes');
-    const tag = toHex(await hkdf(secret, 'opentune/connect/tag', 16));
-    return new ConnectGroup(secret, tag, await aesKey(await hkdf(secret, 'opentune/connect/key', 32)));
+    const tag = toHex(await hkdf(secret, 'sonora/connect/tag', 16));
+    return new ConnectGroup(secret, tag, await aesKey(await hkdf(secret, 'sonora/connect/key', 32)));
   }
 
   static generate(): Promise<ConnectGroup> {
@@ -43,7 +43,7 @@ export class ConnectGroup {
     const value = text?.trim();
     if (!value) return null;
     let raw: string;
-    if (value.startsWith('opentune://connect/#')) raw = value.slice('opentune://connect/#'.length);
+    if (value.startsWith('sonora://connect/#')) raw = value.slice('sonora://connect/#'.length);
     else if (value.startsWith(WEB_PLAYER)) raw = /[?&#](?:join|connect)=([A-Za-z0-9_-]{43})/.exec(value)?.[1] ?? '';
     else if (value.includes('://')) return null;
     else raw = value;
@@ -59,7 +59,7 @@ export class ConnectGroup {
     return toBase64Url(this.secret);
   }
   get appLink(): string {
-    return `opentune://connect/#${this.encoded}`;
+    return `sonora://connect/#${this.encoded}`;
   }
   get webLink(): string {
     return `${WEB_PLAYER}#/settings/devices?join=${this.encoded}`;

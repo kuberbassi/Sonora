@@ -1,14 +1,14 @@
 {
-  "name": "@opentune/desktop",
-  "productName": "NepTune",
-  "description": "NepTune for Windows, macOS and Linux: the web player in its own window, with the extension's work done by the app itself.",
+  "name": "@sonora/desktop",
+  "productName": "Sonora",
+  "description": "Sonora for Windows, macOS and Linux: the web player in its own window, with the extension's work done by the app itself.",
   "version": "1.1.0",
   "private": true,
   "type": "module",
   "main": "dist/main/index.cjs",
-  "author": "NepTune",
+  "author": "Sonora",
   "license": "GPL-3.0-only",
-  "homepage": "https://github.com/justshivv/Opentune",
+  "homepage": "https://github.com/kuberbassi/Sonora",
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/build.mjs && electron .",
@@ -23,7 +23,7 @@
     "tdl": "8.1.0"
   },
   "devDependencies": {
-    "@opentune/shared": "workspace:*",
+    "@sonora/shared": "workspace:*",
     "@types/node": "^22.0.0",
     "electron": "45.4.1",
     "electron-builder": "26.18.1",
@@ -32,9 +32,9 @@
     "vite": "^8.3.4"
   },
   "build": {
-    "appId": "com.opentune.neptune",
-    "productName": "NepTune",
-    "copyright": "NepTune contributors, GPL-3.0",
+    "appId": "com.sonora.sonora",
+    "productName": "Sonora",
+    "copyright": "Sonora contributors, GPL-3.0",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -53,7 +53,7 @@
     "electronLanguages": [
       "en-US"
     ],
-    "artifactName": "NepTune-${version}-${os}-${arch}.${ext}",
+    "artifactName": "Sonora-${version}-${os}-${arch}.${ext}",
     "mac": {
       "category": "public.app-category.music",
       "icon": "build/icon.icns",
@@ -84,7 +84,7 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "shortcutName": "NepTune"
+      "shortcutName": "Sonora"
     },
     "linux": {
       "icon": "build/icon.png",
@@ -94,8 +94,8 @@
         "deb"
       ],
       "synopsis": "Music from YouTube Music, with lyrics and lossless add-ons",
-      "executableName": "neptune",
-      "maintainer": "NepTune <78946189+justshivv@users.noreply.github.com>"
+      "executableName": "sonora",
+      "maintainer": "Sonora <78946189+kuberbassi@users.noreply.github.com>"
     },
     "deb": {
       "depends": [

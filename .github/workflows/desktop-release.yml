@@ -4,8 +4,8 @@
 # by hand for a release that's already out: Actions > Desktop release > Run workflow, with its tag.
 #
 # Each file is named for the release and the system it's for, e.g.
-#   NepTune-Classic-v1.2.0-windows-x64-setup.exe   NepTune-Classic-v1.2.0-macos-arm64.dmg
-#   NepTune-Classic-v1.2.0-linux-x86_64.AppImage   NepTune-Classic-v1.2.0-linux-amd64.deb
+#   Sonora-Classic-v1.2.0-windows-x64-setup.exe   Sonora-Classic-v1.2.0-macos-arm64.dmg
+#   Sonora-Classic-v1.2.0-linux-x86_64.AppImage   Sonora-Classic-v1.2.0-linux-amd64.deb
 # Running again for the same tag replaces them.
 name: Desktop release
 

@@ -1,4 +1,4 @@
-import type { VaultInfo } from '@opentune/shared/bridge';
+import type { VaultInfo } from '@sonora/shared/bridge';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { getBridge } from '@/extension/bridge';
@@ -51,8 +51,8 @@ export function vaultText(info: VaultInfo | null): string | null {
     case 'plain':
       return 'No keyring: sign-ins are kept in a file only your user can read.';
     case 'session':
-      return 'No keyring: sign-ins last until NepTune quits.';
+      return 'No keyring: sign-ins last until Sonora quits.';
     case 'undecided':
-      return 'No keyring: sign-ins last until NepTune quits, until you choose below.';
+      return 'No keyring: sign-ins last until Sonora quits, until you choose below.';
   }
 }

@@ -1,7 +1,7 @@
 // The Material look's player buttons, which PlayerButtons.kt calls only while that look is on.
 // The desktop app has no Material look (see ExpressiveLook.kt), so this is never drawn; it is
 // here so the shared file builds, with the phone's signature.
-package com.opentune.ui.player
+package com.sonora.ui.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier

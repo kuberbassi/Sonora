@@ -1,4 +1,4 @@
-/* NepTune website. One stylesheet for the home, add-ons and privacy pages.
+/* Sonora website. One stylesheet for the home, add-ons and privacy pages.
    A dark room lit by whatever is playing: the hero's light comes from the cover in the
    player, as the app's own does. Type is Outfit, the app's typeface. Coral is kept for
    the main action on each screen. */
@@ -143,7 +143,7 @@ h3 { font-size: var(--step-1); font-weight: 650; line-height: 1.25; letter-spaci
 .glasslens { position: absolute; inset: 0; border-radius: inherit; z-index: 0;
   opacity: 0; transition: opacity 0.3s ease; }
 .nav.scrolled .glasslens { opacity: 1; }
-.nav.scrolled .nav-in.lg-on .glasslens { backdrop-filter: url(#neptune-lg); -webkit-backdrop-filter: url(#neptune-lg); }
+.nav.scrolled .nav-in.lg-on .glasslens { backdrop-filter: url(#sonora-lg); -webkit-backdrop-filter: url(#sonora-lg); }
 .nav-in::before { content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: 1;
   opacity: 0; transition: opacity 0.3s ease;
   background: rgb(7 7 8 / 0.5);

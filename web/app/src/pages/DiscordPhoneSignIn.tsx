@@ -9,7 +9,7 @@ const secondary = 'flex-none rounded-pill bg-quaternary px-4 py-2 type-body-emph
 
 /**
  * Discord from the phone: a code the phone scans, after which the phone, once you approve
- * there, hands this browser's OpenTune extension its Discord sign-in, sealed so that only
+ * there, hands this browser's Sonora extension its Discord sign-in, sealed so that only
  * the extension can open it. Shown only with an extension that can take it.
  */
 export function DiscordPhoneSignIn() {
@@ -39,7 +39,7 @@ export function DiscordPhoneSignIn() {
           {state === null && (
             <>
               <p className="type-body-emphasized text-primary">Use the Discord sign-in on your phone</p>
-              <p className="mt-1 type-callout text-secondary">If NepTune on your phone is signed in to Discord, scan a code with it and approve there. No discord.com tab needed.</p>
+              <p className="mt-1 type-callout text-secondary">If Sonora on your phone is signed in to Discord, scan a code with it and approve there. No discord.com tab needed.</p>
               <button className={`${primary} mt-3`} onClick={again}>Show the code</button>
             </>
           )}
@@ -58,7 +58,7 @@ export function DiscordPhoneSignIn() {
             <>
               <p className="type-body-emphasized text-primary">Scan this with your phone</p>
               <p className="mt-1 type-callout text-secondary">
-                With the phone’s camera, or in NepTune: Settings › Link a device › Computer › Open the camera. Approve on the phone. The code lasts two minutes.
+                With the phone’s camera, or in Sonora: Settings › Link a device › Computer › Open the camera. Approve on the phone. The code lasts two minutes.
               </p>
             </>
           )}

@@ -55,7 +55,7 @@ export function usePageTint(color: ArtworkColor | null) {
     const tint = toned(color, mode);
     page.style.setProperty('--page-tint', tint.background);
     page.dataset.tint = tint.dark ? 'dark' : 'light';
-    // A chosen tone also tones the blurred cover across the top (.ot-wash in opentune.css).
+    // A chosen tone also tones the blurred cover across the top (.ot-wash in sonora.css).
     if (mode !== 'auto') page.dataset.tone = mode;
     return () => {
       page.style.removeProperty('--page-tint');

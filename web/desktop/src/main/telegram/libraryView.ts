@@ -1,4 +1,4 @@
-import type { TelegramAlbum, TelegramArtist, TelegramLibrary, TelegramSong } from '@opentune/shared/bridge';
+import type { TelegramAlbum, TelegramArtist, TelegramLibrary, TelegramSong } from '@sonora/shared/bridge';
 import { contentTypeOf, extensionOf } from './formats.ts';
 import { UNKNOWN_ARTIST } from './metadata.ts';
 import { infoOf, SONG_PREFIX, type TgTrack } from './store.ts';
@@ -9,8 +9,8 @@ import { infoOf, SONG_PREFIX, type TgTrack } from './store.ts';
  * track order; an artist is everyone credited as album artist or artist.
  */
 
-/** The cover a song is shown with, served by the app's own neptune-tg: scheme (stream.ts). */
-export const artUrlOf = (t: TgTrack): string | null => (t.thumbArt ? `neptune-tg://art/${encodeURIComponent(t.uniqueId)}` : null);
+/** The cover a song is shown with, served by the app's own sonora-tg: scheme (stream.ts). */
+export const artUrlOf = (t: TgTrack): string | null => (t.thumbArt ? `sonora-tg://art/${encodeURIComponent(t.uniqueId)}` : null);
 
 export function songOf(t: TgTrack): TelegramSong {
   const info = infoOf(t);

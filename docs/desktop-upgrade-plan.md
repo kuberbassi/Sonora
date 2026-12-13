@@ -12,7 +12,7 @@ Estimates are in working days for one engineer who knows the codebase, and inclu
 - Plugins: AGP 8.10.1, Kotlin 2.4.10, Compose Multiplatform 1.12.2.
 - There is no Kotlin Multiplatform module. `:desktop` is a plain Kotlin/JVM module that compiles chosen files from `:core` and `:app` straight from their source folders. Two lists in `desktop/build.gradle.kts` name them: `sharedFromCore` (models, HTTP, InnerTube, settings, lyrics, Subsonic, account pairing, and more) and `sharedFromApp` (some UI). Android APIs those files touch are covered by hand-written stand-ins in `desktop/src/shim/java` (for example `android.content.Context` and a `SharedPreferences` backed by `.properties` files) and `desktop/src/shim/kotlin` (Downloads, LocalMusic, Podcasts, Together, StreamResolver and others, mostly empty or reduced).
 - This works, but it is fragile. A shared file that gains an Android import breaks the desktop build. Nothing stops a desktop-only change from drifting from the phone's copy of a shim.
-- Desktop sources: 52 files and about 19,500 lines in `desktop/src/main/kotlin/com/opentune/desktop`, plus 16 test files.
+- Desktop sources: 52 files and about 19,500 lines in `desktop/src/main/kotlin/com/sonora/desktop`, plus 16 test files.
 
 ### Desktop features that already exist
 
@@ -25,19 +25,19 @@ Estimates are in working days for one engineer who knows the codebase, and inclu
 | Gapless, crossfade, automix | none | The phone has crossfade and Automix (in `:core` PlaybackService). The desktop has neither. |
 | Tray | `Tray.kt` | AWT tray with play controls. |
 | Shortcuts | `Shortcuts.kt` | In-window keys only. No global media keys. |
-| Discord | `DiscordPresence.kt` | Local IPC to the Discord app with OpenTune's own application id. No token. This already matches the rules below. |
-| Last.fm | `LastFmDesktop.kt` | Desktop auth flow, session key in `~/.opentune/lastfm.json` with owner-only permissions where the OS supports POSIX permissions. Plaintext. |
+| Discord | `DiscordPresence.kt` | Local IPC to the Discord app with Sonora's own application id. No token. This already matches the rules below. |
+| Last.fm | `LastFmDesktop.kt` | Desktop auth flow, session key in `~/.sonora/lastfm.json` with owner-only permissions where the OS supports POSIX permissions. Plaintext. |
 | YouTube account | `Account.kt`, shared `AccountStore`, `SessionPairing` | Signed in by scanning a QR code with the phone. The cookie lands in the desktop's `SharedPreferences` stand-in, a `.properties` file. Plaintext. |
 | Library | `Library.kt` (SQLite via sqlite-jdbc), `AccountLibrary.kt`, `Playlists.kt` | Local likes, history and playlists, and the YouTube Music library. |
 | Lyrics | shared `LyricsRepository`, `LyricsPane.kt` | BetterLyrics, KuGou, LyricsPlus and others from `:core`. No LRCLIB. TTML is read with regular expressions, not an XML parser, so XXE cannot happen today, but the parsing is loose. |
 | Sources | `Addons.kt`, `JioSaavn.kt`, `SourcesPage.kt` | HTTP audio add-ons by manifest URL, a published list from `usage-config.json`, FLAC header check. Add-ons are data-only (JSON over HTTPS), not code. |
 | Listen Together | `ListenTogether.kt`, `RoomPlayer.kt`, shim `Together.kt` | Rooms over Nostr relays, same protocol as the phone. |
-| Diagnostics | `Main.kt` `CrashLog` | `~/.opentune/crash.log`, `desktop.log` with the previous run kept, a stall watchdog, `hs_err` file next to the app. |
+| Diagnostics | `Main.kt` `CrashLog` | `~/.sonora/crash.log`, `desktop.log` with the previous run kept, a stall watchdog, `hs_err` file next to the app. |
 | Packaging | `desktop/build.gradle.kts`, `.github/workflows/ci.yml`, `desktop-release.yml` | jpackage MSI, EXE, DMG, DEB, RPM, plus an AppImage and a Windows portable zip. Unsigned. No checksums published. |
 
 ### Missing on desktop
 
-Downloads and offline files, local music folders, SMTC on Windows, MPRIS on Linux, macOS Now Playing, global media keys, single instance, `opentune://` deep links, an update check (Settings only links to the release page), gapless, crossfade, Automix, scrobbling to ListenBrainz, WebDAV backup, listening stats, an SLF4J backend (the log shows the NOP warning), and a secret store.
+Downloads and offline files, local music folders, SMTC on Windows, MPRIS on Linux, macOS Now Playing, global media keys, single instance, `sonora://` deep links, an update check (Settings only links to the release page), gapless, crossfade, Automix, scrobbling to ListenBrainz, WebDAV backup, listening stats, an SLF4J backend (the log shows the NOP warning), and a secret store.
 
 ### JavaScript engines
 
@@ -47,10 +47,10 @@ Downloads and offline files, local music folders, SMTC on Windows, MPRIS on Linu
 
 The upgrade's rules forbid some things the repo already does, mostly in the phone app, web player and services. The desktop itself is clean on most of them. I won't change any of these without your answer, because several are features you asked for earlier.
 
-1. **Spotify `sp_dc` with TOTP minting.** `core/src/main/java/com/opentune/data/spotify/SpotifyWebPlayer.kt` and `web/extension/lib/spotify.ts` read the `sp_dc` cookie and mint web-player tokens with a TOTP secret table. The rules name this exact method. The desktop does not compile it. Options: remove it, replace it with Spotify's official Web API and PKCE sign-in (which gives playlists and library, but no Canvas), or keep it off the desktop only.
+1. **Spotify `sp_dc` with TOTP minting.** `core/src/main/java/com/sonora/data/spotify/SpotifyWebPlayer.kt` and `web/extension/lib/spotify.ts` read the `sp_dc` cookie and mint web-player tokens with a TOTP secret table. The rules name this exact method. The desktop does not compile it. Options: remove it, replace it with Spotify's official Web API and PKCE sign-in (which gives playlists and library, but no Canvas), or keep it off the desktop only.
 2. **Discord user-token gateway.** `core/.../discord/DiscordRpc.kt` and `DiscordLogin.kt` (phone), and `web/extension/lib/discord.ts`, connect to `gateway.discord.gg` with the account's own token. The phone-to-web sign-in sharing also passes that token. The rules forbid this. The desktop already uses IPC only. The phone has no Discord IPC to fall back to, so dropping the gateway removes Discord status on Android and the web player.
 3. **Monochrome add-on.** `services/lossless-addon` adapts `tracks.monochrome.st`, Monochrome's Track Streamer. Monochrome is a client for TIDAL's catalogue (see `docs/lossless-source-research.md`), and I can't confirm where the Track Streamer's files come from. If they come from TIDAL, it falls under the rule against "unofficial proxies for paid lossless catalogs". The Internet Archive and Musopen adapters are fine. Options: drop the Monochrome manifest from the published list and the desktop defaults, or leave it as a URL a user types in themselves (still a conflict, but not one we hand out). **Decided:** removed from the Android, desktop and web apps and the site; a saved Monochrome source is dropped when the apps load their sources. The adapter in `services/lossless-addon` is unchanged.
-4. **Usage counting is on by default.** `core/src/main/java/com/opentune/data/Usage.kt` sends an anonymous random install ID, gated by `countUsage`, which defaults to `true`. The rules want opt-in only. The desktop doesn't send usage at all yet. Turning the default off will make the README users badge drop, since new installs won't be counted until they agree.
+4. **Usage counting is on by default.** `core/src/main/java/com/sonora/data/Usage.kt` sends an anonymous random install ID, gated by `countUsage`, which defaults to `true`. The rules want opt-in only. The desktop doesn't send usage at all yet. Turning the default off will make the README users badge drop, since new installs won't be counted until they agree.
 5. **Plaintext secrets.** Last.fm session key, YouTube cookie, and the Discord token on the phone side are stored as plaintext files on desktop. Phase 1 moves them into the OS keystore. When no keystore is reachable (for example a Linux box without a Secret Service daemon), the rules say to ask the user. I plan a one-time prompt: "Keep signed in without a keyring (stored unencrypted in your home folder)" or "Sign in each time". Say if you want a different choice.
 
 Not conflicts, listed so you know I checked: no browser cookie-store decryption anywhere; no hard-coded API secrets in desktop code (the Discord application id is public and comes from CI); add-ons are JSON, not code.
@@ -102,8 +102,8 @@ Each phase is one PR into `fix/crossfade-automix` unless you want them against `
 - Windows SMTC through `SystemMediaTransportControls` over WinRT. That needs either a small C++/WinRT helper DLL or a JNA COM binding; I'd build the helper DLL in CI. Covers media keys, the Windows media flyout and lock screen. (3 days)
 - Linux MPRIS over D-Bus (same D-Bus library as the Secret Service backend). (1.5 days)
 - macOS `MPNowPlayingInfoCenter` and remote commands through a small Objective-C helper. (1.5 days)
-- Single instance: a lock file plus a loopback socket in `~/.opentune`. A second launch passes its arguments to the first and exits. (0.5 day)
-- `opentune://` deep links: registered by the MSI/EXE installer, the DMG's `Info.plist`, and a `.desktop` file for DEB/RPM/AppImage. Links are parsed against a fixed list of routes (song, album, artist, playlist, Listen Together room). (1.5 days)
+- Single instance: a lock file plus a loopback socket in `~/.sonora`. A second launch passes its arguments to the first and exits. (0.5 day)
+- `sonora://` deep links: registered by the MSI/EXE installer, the DMG's `Info.plist`, and a `.desktop` file for DEB/RPM/AppImage. Links are parsed against a fixed list of routes (song, album, artist, playlist, Listen Together room). (1.5 days)
 - Tray: keep the AWT tray, add the current song and a quit item. (0.5 day)
 
 #### Phase 3 as built
@@ -111,7 +111,7 @@ Each phase is one PR into `fix/crossfade-automix` unless you want them against `
 - Windows: SMTC in plain C (`otmedia_win.c`), built with MinGW. It has the song, artist and cover, play/pause/next/previous/stop, and a seekable timeline. Cross-compiled here, importing only system DLLs; it hasn't run on Windows yet.
 - macOS: Now Playing and remote commands (`otmedia_mac.m`), with cover art and seeking. Built only by CI; it hasn't run on a Mac yet.
 - Linux: MPRIS through dbus-java. Tested here against a real session bus with `gdbus`: properties, PlayPause, Next, and SetPosition, including ignoring a seek meant for another track. The packaged app's self-check connects to the bus. That check found the trimmed runtime missing `jdk.security.auth`, which D-Bus sign-in needs, and the module is now included.
-- Single instance with a token-checked loopback hand-off, and opentune:// links (song, album, artist, playlist, room). They're registered per user on Windows and Linux, and through `Info.plist` on macOS.
+- Single instance with a token-checked loopback hand-off, and sonora:// links (song, album, artist, playlist, room). They're registered per user on Windows and Linux, and through `Info.plist` on macOS.
 - The tray already had the song playing and Quit, so there was nothing to add.
 - Not done: macOS single instance relies on the same lock rather than LaunchServices' own, which normally keeps one copy of an app running anyway.
 

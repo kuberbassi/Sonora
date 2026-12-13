@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { LastFmState, LastFmTrack } from '@opentune/shared/bridge';
+import type { LastFmState, LastFmTrack } from '@sonora/shared/bridge';
 import { fetchWithDeadline, MB, readBounded } from '../../../extension/lib/http.ts';
 import type { SharedLastFm } from './pairing.ts';
 
@@ -27,7 +27,7 @@ declare const __LASTFM_API_KEY__: string;
 declare const __LASTFM_API_SECRET__: string;
 const LASTFM_KEY = /^[A-Za-z0-9]{16,64}$/;
 
-/** NepTune's own Last.fm application, when the build was given one (LASTFM_API_KEY and LASTFM_API_SECRET). */
+/** Sonora's own Last.fm application, when the build was given one (LASTFM_API_KEY and LASTFM_API_SECRET). */
 export function buildKeys(): { key: string; secret: string } | null {
   const key = typeof __LASTFM_API_KEY__ === 'string' ? __LASTFM_API_KEY__ : '';
   const secret = typeof __LASTFM_API_SECRET__ === 'string' ? __LASTFM_API_SECRET__ : '';
@@ -180,7 +180,7 @@ export class LastFm {
 
   /**
    * Opens Last.fm's approval page in the browser and waits, in the background, for the
-   * listener to allow NepTune there; the outcome follows as a state change.
+   * listener to allow Sonora there; the outcome follows as a state change.
    */
   signIn(): LastFmState {
     const keys = this.loginKeys();
@@ -321,7 +321,7 @@ export class LastFm {
   private async revoked(error: unknown): Promise<void> {
     if (error instanceof LastFmError && error.lastFmCode === 9) {
       await this.signOut();
-      this.problem = 'Last.fm signed NepTune out. Sign in again to keep scrobbling.';
+      this.problem = 'Last.fm signed Sonora out. Sign in again to keep scrobbling.';
       this.announce();
     }
   }

@@ -3,20 +3,20 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import type { DiscordNowPlaying, DiscordPresenceOptions } from '@opentune/shared/bridge';
+import type { DiscordNowPlaying, DiscordPresenceOptions } from '@sonora/shared/bridge';
 import { activityOf, cover, line, LOGO_URL } from './discord.ts';
 import { DESKTOP_LYRIC_ORIGINS, extraLyricHeaders, isDesktopLyricOrigin, NO_GRANTS, withGranted, withRevoked } from './grants.ts';
 import { ruleFor } from './netRules.ts';
 import { resolveInside, serve } from './serve.ts';
 import { parseCookie } from './youtube.ts';
 
-test('network rules: InnerTube, media and scripts as YouTube; NepTune services; the rest untouched', () => {
+test('network rules: InnerTube, media and scripts as YouTube; Sonora services; the rest untouched', () => {
   assert.deepEqual(ruleFor('https://music.youtube.com/youtubei/v1/browse'), { origin: 'https://music.youtube.com', xOrigin: true });
   assert.deepEqual(ruleFor('https://www.youtube.com/youtubei/v1/player'), { origin: 'https://www.youtube.com', xOrigin: true });
   assert.equal(ruleFor('https://www.youtube.com/s/player/abc/base.js'), 'cors-only');
   assert.deepEqual(ruleFor('https://rr1---sn-x.googlevideo.com/videoplayback?c=WEB_REMIX'), { origin: 'https://www.youtube.com', xOrigin: false });
   assert.deepEqual(ruleFor('https://rr1---sn-x.googlevideo.com/videoplayback?c=VISIONOS&x=1'), { origin: null, xOrigin: false });
-  assert.equal(ruleFor('https://addon-opentune.rethinknow.in/manifest.json'), 'own-service');
+  assert.equal(ruleFor('https://addon-sonora.rethinknow.in/manifest.json'), 'own-service');
   assert.equal(ruleFor('https://www.youtube.com/api/jnn/v1/Create'), null);
   assert.equal(ruleFor('http://music.youtube.com/youtubei/v1/browse'), null);
   assert.equal(ruleFor('https://evil.example/youtubei/'), null);
@@ -25,7 +25,7 @@ test('network rules: InnerTube, media and scripts as YouTube; NepTune services; 
 });
 
 test('serving: paths stay inside the app folder', () => {
-  const root = join(tmpdir(), 'neptune-root');
+  const root = join(tmpdir(), 'sonora-root');
   assert.equal(resolveInside(root, '/assets/app.js'), join(root, 'assets', 'app.js'));
   assert.equal(resolveInside(root, '/'), join(root, 'index.html'));
   // Above the root of an absolute path is the root itself: still inside.
@@ -39,20 +39,20 @@ test('serving: paths stay inside the app folder', () => {
 });
 
 test('serving: files with their type and the CSP, and the page for an app route', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'neptune-serve-'));
+  const root = await mkdtemp(join(tmpdir(), 'sonora-serve-'));
   try {
     await mkdir(join(root, 'assets'));
     await writeFile(join(root, 'index.html'), '<!doctype html>');
     await writeFile(join(root, 'assets', 'app.js'), 'export {}');
-    const js = await serve(root, new Request('app://neptune/assets/app.js'));
+    const js = await serve(root, new Request('app://sonora/assets/app.js'));
     assert.equal(js.status, 200);
     assert.match(js.headers.get('content-type') ?? '', /javascript/);
     assert.equal(js.headers.get('x-content-type-options'), 'nosniff');
-    const route = await serve(root, new Request('app://neptune/settings/discord'));
+    const route = await serve(root, new Request('app://sonora/settings/discord'));
     assert.equal(route.status, 200);
     assert.equal(await route.text(), '<!doctype html>');
     assert.ok(route.headers.get('content-security-policy'));
-    const missing = await serve(root, new Request('app://neptune/assets/missing.js'));
+    const missing = await serve(root, new Request('app://sonora/assets/missing.js'));
     assert.equal(missing.status, 404);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -121,18 +121,18 @@ test('discord: the activity, its timestamps and buttons', () => {
   assert.equal(a.type, 2);
   assert.equal(a.details, 'Song');
   assert.deepEqual(a.timestamps, { start: now - 30_000, end: now - 30_000 + 200_000 });
-  assert.equal(a.name, 'NepTune');
+  assert.equal(a.name, 'Sonora');
   assert.equal(a.assets.large_image, 'https://lh3.googleusercontent.com/abc=w512-h512');
   // The app's mark on the cover's corner, and alone when there's no cover.
   assert.equal(a.assets.small_image, LOGO_URL);
-  assert.equal(a.assets.small_text, 'NepTune');
+  assert.equal(a.assets.small_text, 'Sonora');
   const bare = activityOf({ ...TRACK, artworkUrl: null }, OPTIONS, true, now) as Record<string, any>;
   assert.equal(bare.assets.large_image, LOGO_URL);
   assert.equal(bare.assets.small_image, undefined);
   assert.equal((activityOf(TRACK, { ...OPTIONS, activityName: 'My Music' }, true, now) as Record<string, any>).name, 'My Music');
   assert.deepEqual(
     a.buttons.map((b: { url: string }) => b.url),
-    ['https://music.youtube.com/watch?v=dQw4w9WgXcQ', 'https://justshivv.github.io/Opentune/'],
+    ['https://music.youtube.com/watch?v=dQw4w9WgXcQ', 'https://kuberbassi.github.io/Sonora/'],
   );
   const custom = activityOf({ ...TRACK, playbackRate: 2 }, { ...OPTIONS, button1Text: 'Hear {song_name}', button2Text: 'https://example.com/me' }, false, now) as Record<string, any>;
   assert.equal(custom.type, undefined);
@@ -140,7 +140,7 @@ test('discord: the activity, its timestamps and buttons', () => {
   assert.equal(custom.details, 'Song [2.00x]');
   assert.equal(custom.timestamps.start, now - 15_000);
   assert.equal(custom.buttons[0].label, 'Hear Song');
-  assert.deepEqual(custom.buttons[1], { label: 'Visit NepTune', url: 'https://example.com/me' });
+  assert.deepEqual(custom.buttons[1], { label: 'Visit Sonora', url: 'https://example.com/me' });
 });
 
 test('discord: lines fit Discord’s limits, covers stay https', () => {

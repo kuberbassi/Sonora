@@ -1,4 +1,4 @@
-import type { TelegramCacheSettings } from '@opentune/shared/bridge';
+import type { TelegramCacheSettings } from '@sonora/shared/bridge';
 import type { TelegramStore } from './store.ts';
 import type { TelegramClient, TgStorageRequest } from './types.ts';
 

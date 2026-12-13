@@ -52,18 +52,18 @@ export default function AudioAddonsPage() {
   return <div className={settingsUi.centered}>
     <PageHeader title="Audio sources" back={{ to: '/settings', label: 'Settings' }} />
     <div className={settingsUi.body}>
-      <p className="mx-4 mb-5 max-w-[64ch] type-body-reduced text-secondary text-pretty">Your sources, in your order. NepTune looks for the same recording on each and plays the highest measured FLAC quality; equal quality keeps your order. Sources marked “Added by admin” are published by NepTune, and you can turn them off or move them like your own.</p>
+      <p className="mx-4 mb-5 max-w-[64ch] type-body-reduced text-secondary text-pretty">Your sources, in your order. Sonora looks for the same recording on each and plays the highest measured FLAC quality; equal quality keeps your order. Sources marked “Added by admin” are published by Sonora, and you can turn them off or move them like your own.</p>
       {[...new Set(sources.filter(source => isVerifiedAddon(source.url)).map(source => new URL(source.url).origin))].map(origin => <AddonVerification key={origin} origin={origin} />)}
       {waiting.length > 0 && <div className="ot-access mb-5" role="status">
         <p><strong>{waiting.length === 1 ? `${waiting[0]!.name} needs your OK` : `${waiting.length} sources need your OK`}</strong>
-          {isDesktop ? ` NepTune asks you once per host before it reaches ${waiting.length === 1 ? 'it' : 'them'}.` : <>{waiting.length === 1 ? ' It' : ' They'} don’t let web pages ask {waiting.length === 1 ? 'it' : 'them'} directly, so the web player goes through the extension, which asks you once per host.</>}</p>
+          {isDesktop ? ` Sonora asks you once per host before it reaches ${waiting.length === 1 ? 'it' : 'them'}.` : <>{waiting.length === 1 ? ' It' : ' They'} don’t let web pages ask {waiting.length === 1 ? 'it' : 'them'} directly, so the web player goes through the extension, which asks you once per host.</>}</p>
         <button type="button" className="ot-allow" onClick={() => void allowSources(waiting).then(allowed('Press Allow in the extension tab that opened, then come back here.')).catch(e => setNotice(message(e, 'Permission unavailable')))}>{waiting.length === 1 ? 'Allow' : 'Allow all'}</button>
       </div>}
 
       <h2 className={settingsUi.sectionHeader}>Lossless add-ons</h2>
       <section className={settingsUi.group} aria-label="Source priority">
         <SourceList />
-        {sources.length === 0 && <p className="border-b-[0.5px] border-divider px-4 py-[13px] type-body-tall text-secondary">No add-ons yet. Add one by its URL below, or wait for the ones NepTune publishes.</p>}
+        {sources.length === 0 && <p className="border-b-[0.5px] border-divider px-4 py-[13px] type-body-tall text-secondary">No add-ons yet. Add one by its URL below, or wait for the ones Sonora publishes.</p>}
         <div className={settingsUi.integration}>
           <span className={settingsUi.integrationIcon} style={{ backgroundColor: '#fff', color: '#ff0033' }}><SiYoutubemusic size={15} /></span>
           <span className={settingsUi.rowText}>
@@ -87,7 +87,7 @@ export default function AudioAddonsPage() {
         <div className={`${settingsUi.integrationPlain} !grid-cols-[minmax(0,1fr)_auto]`}>
           <span className={settingsUi.rowText}>
             <span>Access to JioSaavn</span>
-            <span className={settingsUi.rowDetail}>{saavnAccess === true ? (isDesktop ? 'NepTune can read its catalog.' : 'The extension can read its catalog.') : <>Its catalog is read through {isDesktop ? 'NepTune' : 'the extension'}: allow <code className="font-mono">www.jiosaavn.com</code> once.</>}</span>
+            <span className={settingsUi.rowDetail}>{saavnAccess === true ? (isDesktop ? 'Sonora can read its catalog.' : 'The extension can read its catalog.') : <>Its catalog is read through {isDesktop ? 'Sonora' : 'the extension'}: allow <code className="font-mono">www.jiosaavn.com</code> once.</>}</span>
           </span>
           {saavnAccess === true ? <span className={settingsUi.value}>Allowed</span>
             : saavnAccess === false ? <button type="button" className={settingsUi.inlineButton} onClick={() => void allowSource(JIOSAAVN_ORIGIN).then(allowed('Approve JioSaavn in the extension tab that opened.')).catch(e => setNotice(message(e, 'Permission unavailable')))}>Allow</button>
@@ -111,8 +111,8 @@ export default function AudioAddonsPage() {
       </form>
       <p className={settingsUi.footer}>The web player plays direct FLAC from servers that allow it. Sources that need a verified lossless output are skipped, because a browser can’t confirm that route, and segmented add-on playback is in the Android app only.</p>
       <p className="mx-4 mt-4">
-        <a href="https://justshivv.github.io/Opentune/addons/" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 type-body-emphasized text-key transition-opacity hover:opacity-75">
-          Build a NepTune add-on <ArrowUpRight size={14} />
+        <a href="https://kuberbassi.github.io/Sonora/addons/" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 type-body-emphasized text-key transition-opacity hover:opacity-75">
+          Build a Sonora add-on <ArrowUpRight size={14} />
         </a>
       </p>
     </div>

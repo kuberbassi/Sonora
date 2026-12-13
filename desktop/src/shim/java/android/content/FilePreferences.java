@@ -13,7 +13,7 @@ import java.util.Properties;
 /**
  * [SharedPreferences] kept in a properties file, written whole on every change.
  * A [secret] one holds a sign-in and goes through the desktop's vault, which
- * seals it with a key the system keeps (com.opentune.desktop.SecretVault).
+ * seals it with a key the system keeps (com.sonora.desktop.SecretVault).
  */
 final class FilePreferences implements SharedPreferences {
     private final File file;
@@ -28,7 +28,7 @@ final class FilePreferences implements SharedPreferences {
         this.file = file;
         this.secret = secret;
         if (secret) {
-            String text = com.opentune.desktop.SecretVault.INSTANCE.read(file);
+            String text = com.sonora.desktop.SecretVault.INSTANCE.read(file);
             if (text != null) {
                 try {
                     values.load(new java.io.StringReader(text));
@@ -126,7 +126,7 @@ final class FilePreferences implements SharedPreferences {
             java.io.StringWriter text = new java.io.StringWriter();
             try {
                 values.store(text, null);
-                com.opentune.desktop.SecretVault.INSTANCE.write(file, text.toString());
+                com.sonora.desktop.SecretVault.INSTANCE.write(file, text.toString());
                 return true;
             } catch (Exception e) {
                 return false;

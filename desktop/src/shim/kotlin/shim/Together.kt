@@ -3,11 +3,11 @@
 // protocol (RoomSession and the rest, compiled as they are) speaks to phones and the web
 // player alike. Voice notes and talk, which need the phone's microphone and codecs, are
 // left out: they show in the chat as a line to hear on a phone.
-package com.opentune.data.together
+package com.sonora.data.together
 
 import android.content.Context
 import androidx.core.content.edit
-import com.opentune.data.model.Song
+import com.sonora.data.model.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

@@ -1,10 +1,10 @@
 /**
  * Messages between the popup and the background that aren't part of the
- * page bridge (@opentune/shared/bridge): only the extension's own pages may
+ * page bridge (@sonora/shared/bridge): only the extension's own pages may
  * send them, and the page never sees them.
  */
 
-export const POPUP_CHANNEL = 'neptune-popup';
+export const POPUP_CHANNEL = 'sonora-popup';
 
 /** Which of these player tabs have reached the extension this session, and which hold a port now. */
 export interface PlayersRequest {

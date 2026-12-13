@@ -19,7 +19,7 @@ export function originOfPattern(pattern: string): string | null {
 
 /**
  * Whether [pattern]'s host covers [origin]. Paths are ignored, as browsers
- * ignore them for host access (Chrome reports `…/Opentune/player/*` back as
+ * ignore them for host access (Chrome reports `…/Sonora/player/*` back as
  * `…/*`), and so are ports.
  */
 export function patternCovers(pattern: string, origin: string): boolean {

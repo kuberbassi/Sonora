@@ -3,8 +3,8 @@ import { defineConfig } from 'wxt';
 import { LYRIC_ORIGINS, patternOf } from './lib/lyricHosts';
 import { matchPatternsFor, SITE_ORIGINS } from './site.config';
 
-/** OPENTUNE_STORE_BUILD=1 for a Chrome Web Store upload. */
-const STORE_BUILD = process.env.OPENTUNE_STORE_BUILD === '1';
+/** SONORA_STORE_BUILD=1 for a Chrome Web Store upload. */
+const STORE_BUILD = process.env.SONORA_STORE_BUILD === '1';
 
 /**
  * Discord presence is user-token automation (prompt §7.3), so it is a build
@@ -13,7 +13,7 @@ const STORE_BUILD = process.env.OPENTUNE_STORE_BUILD === '1';
  */
 const DISCORD_PRESENCE = process.env.DISCORD_PRESENCE ? process.env.DISCORD_PRESENCE === '1' : !STORE_BUILD;
 const DISCORD_ORIGINS = ['https://discord.com/*'];
-/** NepTune's own Discord application, for cover images and buttons; empty leaves both to plain links. */
+/** Sonora's own Discord application, for cover images and buttons; empty leaves both to plain links. */
 const DISCORD_APP_ID = (process.env.DISCORD_APP_ID ?? '').trim();
 if (DISCORD_APP_ID && !/^[0-9]{17,20}$/.test(DISCORD_APP_ID)) throw new Error('DISCORD_APP_ID must be a Discord application id');
 
@@ -30,12 +30,12 @@ export default defineConfig({
     },
   }),
   manifest: ({ browser }) => ({
-    name: 'NepTune',
+    name: 'Sonora',
     description: DISCORD_PRESENCE
-      ? 'Connects the NepTune web player to YouTube Music, Spotify, lyric sources and Discord.'
-      : 'Connects the NepTune web player to YouTube Music, Spotify and lyric sources.',
-    homepage_url: 'https://justshivv.github.io/Opentune/player/',
-    action: { default_title: 'NepTune' },
+      ? 'Connects the Sonora web player to YouTube Music, Spotify, lyric sources and Discord.'
+      : 'Connects the Sonora web player to YouTube Music, Spotify and lyric sources.',
+    homepage_url: 'https://kuberbassi.github.io/Sonora/player/',
+    action: { default_title: 'Sonora' },
     // Extension pages run only their own scripts, embed nothing and can't be framed.
     content_security_policy: {
       extension_pages: "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
@@ -68,7 +68,7 @@ export default defineConfig({
       ? {
           browser_specific_settings: {
             gecko: {
-              id: 'web-extension@opentune.app',
+              id: 'web-extension@sonora.app',
               strict_min_version: '128.0',
               data_collection_permissions: { required: ['none'] },
             },

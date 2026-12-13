@@ -8,7 +8,7 @@ export type Invitation = 'star' | 'discord';
 
 // The links themselves come from the dashboard's configuration (runtime.links), so a change there is followed.
 
-const KEY = 'opentune:invitations';
+const KEY = 'sonora:invitations';
 const DAY = 86_400_000;
 const GAP = 30 * DAY;
 const APART = 14 * DAY;

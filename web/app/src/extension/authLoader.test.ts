@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { BridgeCallError, type YtAuthState } from '@opentune/shared/bridge';
+import { BridgeCallError, type YtAuthState } from '@sonora/shared/bridge';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createAuthLoader, noteLastKnown, readLastKnown } from './authLoader';
 
@@ -119,5 +119,5 @@ it('keeps the last account’s name and picture through a failed read, and forge
   expect(readLastKnown()).toBeNull();
   // Nothing but the name and picture is kept.
   noteLastKnown(signedIn);
-  expect(Object.keys(JSON.parse(localStorage.getItem('neptune:yt-account')!))).toEqual(['name', 'avatarUrl']);
+  expect(Object.keys(JSON.parse(localStorage.getItem('sonora:yt-account')!))).toEqual(['name', 'avatarUrl']);
 });

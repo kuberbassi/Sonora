@@ -7,18 +7,18 @@ function callback(search) {
   const nodes = {message: {}, open: {hidden: true}};
   let cleared = false;
   vm.runInNewContext(script, {
-    URLSearchParams, location: {search, pathname: '/Opentune/spotify/callback/'},
+    URLSearchParams, location: {search, pathname: '/Sonora/spotify/callback/'},
     history: {replaceState() { cleared = true; }},
     document: {getElementById(id) { return nodes[id]; }}
   });
   assert.ok(cleared);
   return nodes;
 }
-test('hands off a code only to OpenTune and clears browser history', () => {
+test('hands off a code only to Sonora and clears browser history', () => {
   const nodes = callback('?state=' + 'a'.repeat(43) + '&code=one%26two');
   assert.equal(nodes.open.hidden, false);
   const uri = new URL(nodes.open.href);
-  assert.equal(uri.protocol, 'opentune:');
+  assert.equal(uri.protocol, 'sonora:');
   assert.equal(uri.hostname, 'spotify-callback');
   assert.equal(uri.searchParams.get('code'), 'one&two');
 });

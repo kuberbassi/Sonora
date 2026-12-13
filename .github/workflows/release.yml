@@ -4,10 +4,10 @@
 # main, and the release follows.
 #
 # Publishing requires the official signing secrets:
-#   OPENTUNE_KEYSTORE_BASE64   the keystore file, base64-encoded
-#   OPENTUNE_KEYSTORE_PASSWORD
-#   OPENTUNE_KEY_ALIAS
-#   OPENTUNE_KEY_PASSWORD
+#   SONORA_KEYSTORE_BASE64   the keystore file, base64-encoded
+#   SONORA_KEYSTORE_PASSWORD
+#   SONORA_KEY_ALIAS
+#   SONORA_KEY_PASSWORD
 # Missing signing material stops the release; debug-signed APKs are never published.
 name: Release
 
@@ -77,12 +77,12 @@ jobs:
       - name: Keystore
         if: steps.version.outputs.skip != 'true'
         env:
-          KEYSTORE_BASE64: ${{ secrets.OPENTUNE_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.SONORA_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           test -n "$KEYSTORE_BASE64" || { echo '::error::Official release signing key is required.'; exit 1; }
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          echo "OPENTUNE_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "SONORA_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
 
       - name: Build
         if: steps.version.outputs.skip != 'true'
@@ -90,9 +90,9 @@ jobs:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
           DISCORD_APP_ID: ${{ vars.DISCORD_APP_ID || secrets.DISCORD_APP_ID }}
-          OPENTUNE_KEYSTORE_PASSWORD: ${{ secrets.OPENTUNE_KEYSTORE_PASSWORD }}
-          OPENTUNE_KEY_ALIAS: ${{ secrets.OPENTUNE_KEY_ALIAS }}
-          OPENTUNE_KEY_PASSWORD: ${{ secrets.OPENTUNE_KEY_PASSWORD }}
+          SONORA_KEYSTORE_PASSWORD: ${{ secrets.SONORA_KEYSTORE_PASSWORD }}
+          SONORA_KEY_ALIAS: ${{ secrets.SONORA_KEY_ALIAS }}
+          SONORA_KEY_PASSWORD: ${{ secrets.SONORA_KEY_PASSWORD }}
         run: ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true" testDebugUnitTest assembleRelease
 
       - name: Verify official APK signing identity and version

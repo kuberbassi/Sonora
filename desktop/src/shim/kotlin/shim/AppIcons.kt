@@ -1,7 +1,7 @@
 // The phone's icons as the shared dock and side rail call them. On the phone they are
 // Material Symbols vector drawables in res/drawable (see app's ui/theme/AppIcons.kt),
 // which the desktop has no Android resources to load, so the same Material icons stand in.
-package com.opentune.ui.theme
+package com.sonora.ui.theme
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft

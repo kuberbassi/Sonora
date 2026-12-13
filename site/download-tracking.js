@@ -13,12 +13,12 @@
     if(!api || navigator.globalPrivacyControl || navigator.doNotTrack==='1') return;
     const link=event.target.closest('a[href]'); if(!link) return;
     const url=new URL(link.href);
-    const match=url.pathname.match(/^\/justshivv\/Opentune\/releases\/download\/v(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]{1,32})?)\/[^/]+\.apk$/);
+    const match=url.pathname.match(/^\/kuberbassi\/Sonora\/releases\/download\/v(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]{1,32})?)\/[^/]+\.apk$/);
     if(url.origin!=='https://github.com' || !match) return;
     let browserId;
     try {
-      browserId=localStorage.getItem('opentune-download-id');
-      if(!browserId) { browserId=crypto.randomUUID(); localStorage.setItem('opentune-download-id',browserId); }
+      browserId=localStorage.getItem('sonora-download-id');
+      if(!browserId) { browserId=crypto.randomUUID(); localStorage.setItem('sonora-download-id',browserId); }
     } catch { return; } // Don't mint a new ID on every click when storage is blocked.
     const release=match[1]; if(seen.has(release)) return;
     fetch(api+'/v1/download',{method:'POST',headers:{'Content-Type':'application/json'},

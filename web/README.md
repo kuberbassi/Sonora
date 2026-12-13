@@ -1,10 +1,10 @@
-# NepTune web preview
+# Sonora web preview
 
 This extends an existing GPL-3.0 React player and WXT browser extension, named with its commit in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). It reuses that implementation rather than rebuilding the web app. Upstream design/research notes are preserved under `docs/` with their original attribution.
 
-NepTune changes include branding, GitHub/Discord community links, URL audio add-ons, measured direct-FLAC validation, background quality upgrades, a separate extension identity, and GitHub Pages routing under `/Opentune/player/`. Chrome and Firefox extensions use the same protocol. Google/Spotify session cookies remain inside the extension; the player receives metadata and request results.
+Sonora changes include branding, GitHub/Discord community links, URL audio add-ons, measured direct-FLAC validation, background quality upgrades, a separate extension identity, and GitHub Pages routing under `/Sonora/player/`. Chrome and Firefox extensions use the same protocol. Google/Spotify session cookies remain inside the extension; the player receives metadata and request results.
 
-NepTune was called OpenTune. Names a person sees say NepTune; names that existing installs, links and the other apps depend on keep the old spelling: the `@opentune/*` package names, `opentune:*` storage keys, the `opentune://` links, the `/Opentune/player/` path and repository URLs, `OPENTUNE_*` variables, the extension's id and download file names, and the "OpenTune Connect" playlist the phone app looks for.
+Sonora was called Sonora. Names a person sees say Sonora; names that existing installs, links and the other apps depend on keep the old spelling: the `@sonora/*` package names, `sonora:*` storage keys, the `sonora://` links, the `/Sonora/player/` path and repository URLs, `SONORA_*` variables, the extension's id and download file names, and the "Sonora Connect" playlist the phone app looks for.
 
 ## Build
 
@@ -15,13 +15,13 @@ cd web
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm test
-pnpm --filter @opentune/extension icons
+pnpm --filter @sonora/extension icons
 pnpm build:site
 ```
 
-The test command downloads checksum-verified JSON fixtures from the pinned upstream commit if absent. There are no production API calls during those tests. `app/dist/` contains the site and packaged extensions under `downloads/`. The preview workflow uploads it as an artifact. GitHub Pages builds and publishes it at https://justshivv.github.io/Opentune/player/ on updates to main.
+The test command downloads checksum-verified JSON fixtures from the pinned upstream commit if absent. There are no production API calls during those tests. `app/dist/` contains the site and packaged extensions under `downloads/`. The preview workflow uploads it as an artifact. GitHub Pages builds and publishes it at https://kuberbassi.github.io/Sonora/player/ on updates to main.
 
-For development run `pnpm dev` and `pnpm dev:ext`. The app uses a hash router so refreshing a nested route works on GitHub Pages. The production base is `/Opentune/player/`; set `OPENTUNE_WEB_BASE=/` for another root deployment and adjust extension allowed origins/paths deliberately.
+For development run `pnpm dev` and `pnpm dev:ext`. The app uses a hash router so refreshing a nested route works on GitHub Pages. The production base is `/Sonora/player/`; set `SONORA_WEB_BASE=/` for another root deployment and adjust extension allowed origins/paths deliberately.
 
 ## Audio add-ons
 
@@ -31,7 +31,7 @@ This browser preview supports **direct FLAC with CORS-enabled media**. Android a
 
 ## Known platform limits
 
-- Browser playback requires the NepTune extension. It is not yet published to browser stores; install a preview package in developer mode. Firefox release installation requires Mozilla signing; temporary loading is suitable for testing.
+- Browser playback requires the Sonora extension. It is not yet published to browser stores; install a preview package in developer mode. Firefox release installation requires Mozilla signing; temporary loading is suitable for testing.
 - Native phone-to-TV QR sign-in is implemented in the Android app, using encrypted local-network pairing. It is not a web OAuth substitute and is not available in the JavaFX desktop or Wear UI.
 - Android uses Nostr rooms; the inherited browser room protocol is different. Browser rooms require a separately configured compatible server. No upstream public server is silently selected, and cross-platform room interoperability is not claimed.
 - Discord community links work normally. Upstream optional Discord account automation is disabled by default at build time.

@@ -29,7 +29,7 @@ describe('lyricHeaders', () => {
 });
 
 describe('sortGrants', () => {
-  const required = ['https://*.youtube.com/*', 'https://justshivv.github.io/Opentune/player/*'];
+  const required = ['https://*.youtube.com/*', 'https://kuberbassi.github.io/Sonora/player/*'];
 
   it('sorts granted hosts into lyric sources and add-ons', () => {
     const granted = [
@@ -52,7 +52,7 @@ describe('sortGrants', () => {
   });
 
   it('leaves out install-time hosts as the browser reports them back (path dropped, subdomains)', () => {
-    const reported = ['https://justshivv.github.io/*', 'https://music.youtube.com/*', 'http://localhost/*', 'https://lrclib.net/*'];
+    const reported = ['https://kuberbassi.github.io/*', 'https://music.youtube.com/*', 'http://localhost/*', 'https://lrclib.net/*'];
     const grants = sortGrants(reported, [...required, 'http://localhost/*'], LYRIC_ORIGINS);
     assert.deepEqual(grants, { lyrics: ['https://lrclib.net'], addons: [] });
   });
@@ -62,8 +62,8 @@ describe('sortGrants', () => {
     assert.equal(patternCovers('https://*.youtube.com/*', 'https://s.youtube.com'), true);
     assert.equal(patternCovers('https://*.youtube.com/*', 'https://notyoutube.com'), false);
     assert.equal(patternCovers('https://*.youtube.com/*', 'http://music.youtube.com'), false);
-    assert.equal(patternCovers('https://justshivv.github.io/Opentune/player/*', 'https://justshivv.github.io'), true);
-    assert.equal(patternCovers('https://justshivv.github.io/Opentune/player/*', 'https://someone.github.io'), false);
+    assert.equal(patternCovers('https://kuberbassi.github.io/Sonora/player/*', 'https://kuberbassi.github.io'), true);
+    assert.equal(patternCovers('https://kuberbassi.github.io/Sonora/player/*', 'https://someone.github.io'), false);
     assert.equal(patternCovers('http://localhost/*', 'http://localhost:5173'), true);
     assert.equal(patternCovers('<all_urls>', 'https://a.example'), false);
   });

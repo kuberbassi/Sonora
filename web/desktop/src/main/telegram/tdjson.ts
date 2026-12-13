@@ -15,7 +15,7 @@ import {
 
 /**
  * TDLib's JSON interface, as far as the read-only Telegram client goes (the phone app's
- * app/src/main/java/com/opentune/telegram/TdJson.kt): the requests it sends, as TDLib names
+ * app/src/main/java/com/sonora/telegram/TdJson.kt): the requests it sends, as TDLib names
  * them in td_api.tl for TDLib 1.8.70, and the objects and updates it reads back. Only the
  * calls in READ_ONLY_METHODS are ever sent; the transport refuses anything else.
  *
@@ -69,12 +69,12 @@ export const EXECUTE_METHODS: readonly string[] = ['setLogVerbosityLevel', 'setL
 
 export class ForbiddenTdlibCall extends Error {
   constructor(method: string) {
-    super(`The Telegram client doesn't call ${method}: NepTune only reads from Telegram`);
+    super(`The Telegram client doesn't call ${method}: Sonora only reads from Telegram`);
     this.name = 'ForbiddenTdlibCall';
   }
 }
 
-/** Throws unless [request] is a read-only call NepTune makes. */
+/** Throws unless [request] is a read-only call Sonora makes. */
 export function assertReadOnly(request: TdObject): void {
   const method = typeOf(request);
   if (!method || !READ_ONLY_METHODS.includes(method)) throw new ForbiddenTdlibCall(method ?? '(nothing)');

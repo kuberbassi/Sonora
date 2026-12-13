@@ -10,7 +10,7 @@ import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici';
 
 /** Electron's user agent without the app's and Electron's own tokens: the Chrome it runs. */
 export function chromeAgent(agent: string): string {
-  return agent.replace(/\s(?:Electron|NepTune|neptune|@opentune\/desktop)\/\S+/g, '').trim();
+  return agent.replace(/\s(?:Electron|Sonora|sonora|@sonora\/desktop)\/\S+/g, '').trim();
 }
 
 /** Where a URL should go: straight there, or through an HTTP(S) proxy at this address. */

@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { TelegramCacheSettings, TelegramChat, TelegramInfo, TelegramLibrary, TelegramSyncOutcome, TelegramSyncProgress } from '@opentune/shared/bridge';
+import type { TelegramCacheSettings, TelegramChat, TelegramInfo, TelegramLibrary, TelegramSyncOutcome, TelegramSyncProgress } from '@sonora/shared/bridge';
 import { InUse, MB, TelegramCache } from './cache.ts';
 import { BACKGROUND, TelegramFileReader, TelegramFiles } from './files.ts';
 import { libraryOf } from './libraryView.ts';
@@ -256,7 +256,7 @@ export class Telegram {
 
   // ---- Playback ----
 
-  /** The neptune-tg: scheme's answers (stream.ts); 503 while Telegram isn't signed in. */
+  /** The sonora-tg: scheme's answers (stream.ts); 503 while Telegram isn't signed in. */
   handle(request: Request): Promise<Response> {
     if (!this.streamer) return Promise.resolve(new Response('Telegram isn’t signed in', { status: 503, headers: { 'access-control-allow-origin': this.origin } }));
     return this.streamer.handle(request);

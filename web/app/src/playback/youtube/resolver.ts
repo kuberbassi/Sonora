@@ -116,8 +116,8 @@ export function excludeClient(videoId: string, client: PlayerClientName, why: st
   entries.set(client, Date.now() + EXCLUDE_MS);
 }
 
-/** Debug override (Debug page): localStorage "opentune:debug:clients" = "YTMUSIC,WEB". */
-export const DEBUG_CLIENTS_KEY = 'opentune:debug:clients';
+/** Debug override (Debug page): localStorage "sonora:debug:clients" = "YTMUSIC,WEB". */
+export const DEBUG_CLIENTS_KEY = 'sonora:debug:clients';
 
 function clientOrder(): readonly PlayerClientName[] {
   const forced = localStorage.getItem(DEBUG_CLIENTS_KEY)

@@ -1,4 +1,4 @@
-import { BridgeCallError, type YtAuthState } from '@opentune/shared/bridge';
+import { BridgeCallError, type YtAuthState } from '@sonora/shared/bridge';
 
 /**
  * Loading the YouTube account from the extension, one load at a time. Every
@@ -76,7 +76,7 @@ export function createAuthLoader({ read, onResult, delays = AUTH_RETRY_DELAYS_MS
 
 // ---- Last known account -----------------------------------------------------------
 
-const LAST_KEY = 'neptune:yt-account';
+const LAST_KEY = 'sonora:yt-account';
 
 /** What the sidebar shows while the account loads: a name and a picture, nothing else. */
 export interface LastKnownAccount {

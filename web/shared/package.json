@@ -1,5 +1,5 @@
 {
-  "name": "@opentune/shared",
+  "name": "@sonora/shared",
   "private": true,
   "type": "module",
   "exports": {

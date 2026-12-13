@@ -3,9 +3,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { generateKeyPairSync } from 'node:crypto';
 const base = new URL(process.env.ADDON_URL);
 assert.equal(base.protocol, 'https:');
-assert.match(base.hostname, /^opentune-lossless-addon\.[a-z0-9-]+\.workers\.dev$/);
+assert.match(base.hostname, /^sonora-lossless-addon\.[a-z0-9-]+\.workers\.dev$/);
 async function get(path) {
-  const response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(20000), headers: { Origin: 'https://justshivv.github.io' } });
+  const response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(20000), headers: { Origin: 'https://kuberbassi.github.io' } });
   const body = await response.json();
   return { response, body };
 }
@@ -36,7 +36,7 @@ report.security.fakeEnrollment = fake.status;
 report.security.challengeReplay = replay.status;
 const browserKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'jwk' });
 const pairingResponse = await fetch(new URL('/auth/web/start', base), { method: 'POST',
-  headers: { 'Content-Type': 'application/json', Origin: 'https://justshivv.github.io' }, body: JSON.stringify({ key: browserKey }), signal: AbortSignal.timeout(20000) });
+  headers: { 'Content-Type': 'application/json', Origin: 'https://kuberbassi.github.io' }, body: JSON.stringify({ key: browserKey }), signal: AbortSignal.timeout(20000) });
 assert.equal(pairingResponse.status, 200);
 const pairing = await pairingResponse.json();
 assert.match(pairing.id, /^[A-Za-z0-9_-]{43}$/);
@@ -47,7 +47,7 @@ assert.equal((await pendingResponse.json()).session, null);
 report.security.browserWaitsForApproval = true;
 for (const source of ['monochrome', 'archive', 'musopen', 'netease']) {
   const { response, body } = await get(`/${source}/manifest.json`);
-  assert.equal(response.status, 200); assert.equal(body.id, `org.opentune.${source}`);
+  assert.equal(response.status, 200); assert.equal(body.id, `org.sonora.${source}`);
   assert.deepEqual(body.resources, ['search', 'stream']); assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
   report.manifests.push({ source, status: response.status, url: `${base.origin}/${source}/manifest.json` });
 }
@@ -57,7 +57,7 @@ if (paused) {
     for (const route of ['search?q=295&quality=best', 'stream/untrusted-id?quality=best']) {
       const r = await fetch(new URL(`/${source}/${route}`, base), { signal: AbortSignal.timeout(20000) });
       assert.equal(r.status, 503, `${source}/${route}: a paused add-on must turn requests away`);
-      assert.equal(r.headers.get('X-OpenTune-Paused'), '1');
+      assert.equal(r.headers.get('X-Sonora-Paused'), '1');
       await r.body?.cancel();
     }
   }
@@ -69,9 +69,9 @@ if (policy.body.mode === 'strict') {
   report.security.unsignedAccess = [];
   for (const source of ['monochrome', 'archive', 'musopen', 'netease']) {
     for (const route of ['search?q=295&quality=best', 'stream/untrusted-id?quality=best']) {
-      for (const agent of ['BitChord/v1.8.1', 'OpenTune/verified-addon-v1']) {
+      for (const agent of ['BitChord/v1.8.1', 'Sonora/verified-addon-v1']) {
         const r = await fetch(new URL(`/${source}/${route}`, base), { signal: AbortSignal.timeout(20000), headers: {
-          'User-Agent': agent, Origin: 'https://justshivv.github.io', Authorization: 'Bearer ' + 'a'.repeat(43),
+          'User-Agent': agent, Origin: 'https://kuberbassi.github.io', Authorization: 'Bearer ' + 'a'.repeat(43),
         } });
         assert.equal(r.status, 401, `${source}/${route}: app names and copied bearer values must not authorize access`);
         await r.body?.cancel();

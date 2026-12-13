@@ -1,4 +1,4 @@
-import type { LastFmTrack } from '@opentune/shared/bridge';
+import type { LastFmTrack } from '@sonora/shared/bridge';
 
 /**
  * When a song counts as listened to, for Last.fm (LastFmDesktop.start in the Compose app):

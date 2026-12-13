@@ -1,4 +1,4 @@
-import { BridgeCallError } from '@opentune/shared/bridge';
+import { BridgeCallError } from '@sonora/shared/bridge';
 import { getBridge } from '@/extension/bridge';
 
 /**
@@ -72,7 +72,7 @@ export function onGranted(listener: () => void): () => void {
 
 /**
  * Asks the extension which refused hosts it may reach now. The grant happens
- * on the extension's own page in another tab, so this runs when OpenTune's
+ * on the extension's own page in another tab, so this runs when Sonora's
  * tab comes back.
  */
 export async function recheckGrants(): Promise<void> {

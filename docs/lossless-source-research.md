@@ -4,11 +4,11 @@
 
 The [README](https://github.com/monochrome-music/monochrome#self-hosting) warns that its official HiFi API accepts only approved instances. That does **not** describe every current playback path. The current [Track Streamer client](https://github.com/monochrome-music/monochrome/blob/main/js/tracks-api.js) declares `https://tracks.monochrome.st`, searches `/search/tracks?q=...&limit=20`, and forms `/track/<id>` media URLs. [MusicAPI](https://github.com/monochrome-music/monochrome/blob/main/js/music-api.js) integrates that provider alongside Tidal and Apple catalogue functions.
 
-The new OpenTune adapter implements that public Track Streamer interface independently. It does not copy Monochrome source or reuse its restricted HiFi authentication, Turnstile tokens, domain identity or user cookies. An access refusal remains an error. Being able to search does not establish that a recording can be played, that downloads are unrestricted, or that an operator offers a service guarantee.
+The new Sonora adapter implements that public Track Streamer interface independently. It does not copy Monochrome source or reuse its restricted HiFi authentication, Turnstile tokens, domain identity or user cookies. An access refusal remains an error. Being able to search does not establish that a recording can be played, that downloads are unrestricted, or that an operator offers a service guarantee.
 
 A [third-party Spotube adapter](https://github.com/kipavy/spotube-plugin-lossless-sources) reports successful Monochrome FLAC tests, but its [machine-readable status](https://github.com/kipavy/spotube-plugin-lossless-sources/blob/main/sources.json) was more recent than that prose during this investigation: the 2026-10-23T13:25:46Z snapshot had **zero playable sources**, with Monochrome search succeeding but audio returning **429**. This is third-party evidence, not our own playback verification. It is why we do not publish a blanket “working free lossless catalogue” claim.
 
-Our own [GitHub Actions probe](https://github.com/justshivv/Opentune/actions/runs/40010168839) at **2026-10-23T19:17:07Z** subsequently succeeded for both Monochrome samples:
+Our own [GitHub Actions probe](https://github.com/kuberbassi/Sonora/actions/runs/40010168839) at **2026-10-23T19:17:07Z** subsequently succeeded for both Monochrome samples:
 
 | Recording | Search | Audio/header | Measured format |
 | --- | --- | --- | --- |
@@ -22,9 +22,9 @@ Our probe checks Wo Noor by AP Dhillon and Old Skool by Prem Dhillon, then reads
 
 ## Additional probes at 21:15 UTC
 
-The additional [Actions probe](https://github.com/justshivv/Opentune/actions/runs/40025364162) tested public endpoints without accounts or forged client identities:
+The additional [Actions probe](https://github.com/kuberbassi/Sonora/actions/runs/40025364162) tested public endpoints without accounts or forged client identities:
 
-| Candidate | Observed result | Use in OpenTune |
+| Candidate | Observed result | Use in Sonora |
 | --- | --- | --- |
 | Monochrome Track Streamer — Blinding Lights / The Weeknd | Search and stream HTTP 200; native FLAC **24-bit / 44.1 kHz**, stereo | Existing adapter already returns this higher-bit-depth file without a new source |
 | Lossless Bridge | HTTP 429 | Rate limited; cannot claim current playback availability |
@@ -41,7 +41,7 @@ The official [2L high-resolution test bench](https://www.2l.no/hires/) currently
 
 The [metadata API](https://archive.org/developers/md-read.html) exposes item and file metadata; the [audio guide](https://archivesupport.zendesk.com/hc/en-us/articles/360016549992-Audio-and-Music-Items-A-Basic-Guide) documents FLAC among its lossless formats. The adapter searches audio items containing FLAC, retains their recording identity, and resolves the original download URL. Many recordings are live or independent; this is not the same coverage as a commercial studio catalogue. Permission and download restrictions vary by recording.
 
-The adapter omits ambiguous filenames without track metadata. OpenTune's strict recording matcher remains responsible for deciding whether a result matches the requested song. It must not silently substitute a live performance for a studio recording just because both have the same name.
+The adapter omits ambiguous filenames without track metadata. Sonora's strict recording matcher remains responsible for deciding whether a result matches the requested song. It must not silently substitute a live performance for a studio recording just because both have the same name.
 
 ## Legacy HiFi APIs
 
@@ -58,23 +58,23 @@ The initial local live check could not connect to the execution environment's ne
 
 ## Expanded discovery at 21:49 UTC
 
-[Our source discovery run](https://github.com/justshivv/Opentune/actions/runs/40029489197) tested additional public endpoints. Exact results are in `services/lossless-addon/reports/discovery-2026-10-23.json`.
+[Our source discovery run](https://github.com/kuberbassi/Sonora/actions/runs/40029489197) tested additional public endpoints. Exact results are in `services/lossless-addon/reports/discovery-2026-10-23.json`.
 
 | Source | Direct observation | Resulting integration |
 | --- | --- | --- |
-| [Acedreamer community add-on](https://github.com/acedreamer/bitchord-monochrome-addon) | Native FLAC, 24-bit/44.1 kHz stereo, HTTP 206 | Already a compatible public add-on: import `https://bitchord-monochrome-addon.onrender.com/manifest.json`; no OpenTune verification |
+| [Acedreamer community add-on](https://github.com/acedreamer/bitchord-monochrome-addon) | Native FLAC, 24-bit/44.1 kHz stereo, HTTP 206 | Already a compatible public add-on: import `https://bitchord-monochrome-addon.onrender.com/manifest.json`; no Sonora verification |
 | [Musopen Kickstarter collection](https://archive.org/details/musopen-dvd-in-lossless-flac-format) | 32 FLAC files; sampled Goldberg Variations — Aria Da Capo is 16-bit/44.1 kHz stereo, HTTP 206 | New `/musopen/manifest.json` adapter, same security policy as our other first-party sources |
 | DAB public endpoints | Main endpoint HTTP 403; alternate could not complete | Not integrated as a working source |
 | Squid Qobuz | Request could not complete | Not integrated as a working source |
 | Lucida | Anonymous search webpage HTTP 200; no audio verified | Not advertised as working audio |
 | [Free To Use API](https://freetouse.com/api) | Public track response advertised MP3 only | Not a verified lossless source |
 
-Acedreamer serves the same Monochrome/HiFi network, so it must not be counted as an independent catalogue. Its public add-on worked with our transparent OpenTune research User-Agent. No impersonated client headers were needed. We used its published HTTP interface and did not copy its implementation.
+Acedreamer serves the same Monochrome/HiFi network, so it must not be counted as an independent catalogue. Its public add-on worked with our transparent Sonora research User-Agent. No impersonated client headers were needed. We used its published HTTP interface and did not copy its implementation.
 
 The latest third-party [status snapshot](https://github.com/kipavy/spotube-plugin-lossless-sources/blob/main/sources.json), timestamp 18:20:41 UTC, lists Monochrome as its only playable source among 22 candidates. That improves on the earlier rate-limited snapshot but still does not verify another independent broad catalogue. The measured 24-bit/44.1 kHz result has greater bit depth than CD; we did not establish 96/192 kHz availability or prove original mastering provenance.
 
 Other projects investigated do not provide anonymous free catalogues: [divyanshxyz/bitchord-addon](https://github.com/divyanshxyz/bitchord-addon) primarily serves a user's existing FLAC/Navidrome library, while [R1Blmmakan/music_addon](https://github.com/R1Blmmakan/music_addon) requires provider account credentials. The [Lucida client](https://github.com/Jude-A/lucidadl) contains a separate job and browser-session workflow; a successful search page is insufficient evidence for an adapter. We did not bundle unverified backends or turn lossy audio into nominal FLAC.
 
-All measurements are bounded FLAC-header checks, not full decoding/listening tests. Public source availability, CORS and quotas can change. None of these third-party add-ons inherit OpenTune's first-party verification requirement.
+All measurements are bounded FLAC-header checks, not full decoding/listening tests. Public source availability, CORS and quotas can change. None of these third-party add-ons inherit Sonora's first-party verification requirement.
 
-The deployed Musopen adapter passed its own catalogue-to-resolution check at 21:56 UTC: one matching Aria Da Capo result and HTTP 200 native FLAC 16-bit/44.1 kHz. All three deployed manifests returned HTTP 200. Reports: `expanded-sources-2026-10-23.json`, `discovery-expanded-2026-10-23.json` and `expanded-deployment-2026-10-23.json` in `services/lossless-addon/reports`, from [the expanded probe](https://github.com/justshivv/Opentune/actions/runs/40030304908) and [deployment](https://github.com/justshivv/Opentune/actions/runs/40030304919). The general Archive query also resolved a recording by FAAFO; that is a different artist and is not evidence of a matching Grateful Dead recording. The Musopen item metadata declares the Public Domain Mark 1.0.
+The deployed Musopen adapter passed its own catalogue-to-resolution check at 21:56 UTC: one matching Aria Da Capo result and HTTP 200 native FLAC 16-bit/44.1 kHz. All three deployed manifests returned HTTP 200. Reports: `expanded-sources-2026-10-23.json`, `discovery-expanded-2026-10-23.json` and `expanded-deployment-2026-10-23.json` in `services/lossless-addon/reports`, from [the expanded probe](https://github.com/kuberbassi/Sonora/actions/runs/40030304908) and [deployment](https://github.com/kuberbassi/Sonora/actions/runs/40030304919). The general Archive query also resolved a recording by FAAFO; that is a different artist and is not evidence of a matching Grateful Dead recording. The Musopen item metadata declares the Public Domain Mark 1.0.

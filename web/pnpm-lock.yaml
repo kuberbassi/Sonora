@@ -177,7 +177,7 @@ importers:
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
-      '@opentune/shared':
+      '@sonora/shared':
         specifier: workspace:*
         version: link:../shared
       '@tanstack/react-query':
@@ -266,7 +266,7 @@ importers:
         specifier: 8.1.0
         version: 8.1.0(supports-color@7.2.0)
     devDependencies:
-      '@opentune/shared':
+      '@sonora/shared':
         specifier: workspace:*
         version: link:../shared
       '@types/node':
@@ -290,7 +290,7 @@ importers:
 
   extension:
     dependencies:
-      '@opentune/shared':
+      '@sonora/shared':
         specifier: workspace:*
         version: link:../shared
     devDependencies:

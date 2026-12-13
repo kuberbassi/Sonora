@@ -18,9 +18,9 @@ export function NeedsExtension({ what = 'YouTube Music' }: { what?: string }) {
   if (isMobileBrowser()) {
     return (
       <div className={stateStyles.state}>
-        <p className={stateStyles.title}>Browse {what} in the NepTune app</p>
+        <p className={stateStyles.title}>Browse {what} in the Sonora app</p>
         <p className={stateStyles.detail}>
-          This page reaches YouTube Music through the NepTune extension, which phone browsers can’t run. The Android app has everything.
+          This page reaches YouTube Music through the Sonora extension, which phone browsers can’t run. The Android app has everything.
         </p>
         <a href={config.androidAppUrl} target="_blank" rel="noreferrer" className={stateStyles.button}>
           Get the App
@@ -30,7 +30,7 @@ export function NeedsExtension({ what = 'YouTube Music' }: { what?: string }) {
   }
   return (
     <div className={stateStyles.state}>
-      <p className={stateStyles.title}>Browse {what} with the NepTune extension</p>
+      <p className={stateStyles.title}>Browse {what} with the Sonora extension</p>
       <p className={stateStyles.detail}>
         The extension lets this page reach YouTube Music from your own browser. Addons and lyrics work without it.
       </p>

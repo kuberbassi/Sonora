@@ -1,12 +1,12 @@
 /**
  * What the engine learns is kept in this browser's localStorage only, under
- * `opentune:reco:*`. Storage can be full, blocked or missing (a private
+ * `sonora:reco:*`. Storage can be full, blocked or missing (a private
  * window, a test): then it's kept for this visit only.
  */
 
 export function readStored(key: string): unknown {
   try {
-    const raw = localStorage.getItem(`opentune:reco:${key}`);
+    const raw = localStorage.getItem(`sonora:reco:${key}`);
     return raw == null ? null : (JSON.parse(raw) as unknown);
   } catch {
     return null;
@@ -15,7 +15,7 @@ export function readStored(key: string): unknown {
 
 export function writeStored(key: string, value: unknown): void {
   try {
-    localStorage.setItem(`opentune:reco:${key}`, JSON.stringify(value));
+    localStorage.setItem(`sonora:reco:${key}`, JSON.stringify(value));
   } catch {
     /* Kept for this visit only. */
   }

@@ -2,7 +2,7 @@
 // .glass-pill[data-liquid] rules): what's behind is bent strongly at the rim, as through a thick
 // rounded slab, only lightly blurred, its colours lifted, under a thin film with light across the
 // top and a rim lit brightest at the top left. See [liquidGlass].
-package com.opentune.ui.components
+package com.sonora.ui.components
 
 import androidx.compose.foundation.border
 import androidx.compose.material3.MaterialTheme

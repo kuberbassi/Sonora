@@ -122,9 +122,9 @@ describe('TrackMatcher', () => {
   });
 
   it('resolves a collision only by a unique fullest credit', () => {
-    const target = { title: 'Ek Dil Ek Jaan', artist: 'Shivam Pathak', durationSec: 220 };
-    const full = song('Ek Dil Ek Jaan', 'Shivam Pathak, Shashwat Singh', '3:40', 'Padmaavat');
-    const short = song('Ek Dil Ek Jaan', 'Shivam Pathak', '3:41', 'Romance');
+    const target = { title: 'Ek Dil Ek Jaan', artist: 'Kuber Pathak', durationSec: 220 };
+    const full = song('Ek Dil Ek Jaan', 'Kuber Pathak, Shashwat Singh', '3:40', 'Padmaavat');
+    const short = song('Ek Dil Ek Jaan', 'Kuber Pathak', '3:41', 'Romance');
     expect(uniquelyMostCreditedCloseMatch([short, full], target)).toBe(full);
   });
 

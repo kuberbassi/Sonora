@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { TelegramCacheSettings } from '@opentune/shared/bridge';
+import type { TelegramCacheSettings } from '@sonora/shared/bridge';
 import { fromTelegram, merge, type TrackInfo } from './metadata.ts';
 import { fileLength, type TgChat, type TgChatKind, type TgMessage } from './types.ts';
 

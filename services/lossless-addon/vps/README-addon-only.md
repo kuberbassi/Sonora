@@ -1,8 +1,8 @@
-# OpenTune lossless add-on, add-on only
+# Sonora lossless add-on, add-on only
 
 The add-on and nothing else: no owner dashboard (`/control/`), no usage dashboard,
 and no app-configuration endpoint (`/v1/app-config`). It is Node.js behind Caddy for
-HTTPS, with device sign-ins kept in a SQLite file in `/var/lib/opentune-addon`.
+HTTPS, with device sign-ins kept in a SQLite file in `/var/lib/sonora-addon`.
 
 ## Before installing
 
@@ -12,13 +12,13 @@ Point your domain at the server with an `A` record (on Cloudflare, set it to
 ## Install
 
 ```sh
-tar -xzf opentune-addon-only.tar.gz      # or: unzip opentune-addon-only.zip
-cd opentune-addon
+tar -xzf sonora-addon-only.tar.gz      # or: unzip sonora-addon-only.zip
+cd sonora-addon
 sudo DOMAIN=addon.example.com bash install.sh
 ```
 
 It installs Node.js and Caddy if they're missing, puts the add-on in
-`/opt/opentune-addon`, runs it as the `opentune-addon` service and gets the HTTPS
+`/opt/sonora-addon`, runs it as the `sonora-addon` service and gets the HTTPS
 certificate. At the end it checks the manifest and prints the address.
 
 Run it again from a newer package to update; settings and sign-ins stay. Run over an
@@ -26,7 +26,7 @@ earlier full install, it removes that install's dashboards and turns usage off.
 
 ## Settings
 
-`/etc/opentune-addon.env`; after a change, `sudo systemctl restart opentune-addon`.
+`/etc/sonora-addon.env`; after a change, `sudo systemctl restart sonora-addon`.
 
 - `PUBLIC_HOST`: the domain apps use (set by `DOMAIN=` at install).
 - `PAUSED=true` turns every search and stream away and tells apps to stay away for six hours.
@@ -37,8 +37,8 @@ earlier full install, it removes that install's dashboards and turns usage off.
 ## Day to day
 
 ```sh
-journalctl -u opentune-addon -f
-systemctl status opentune-addon
+journalctl -u sonora-addon -f
+systemctl status sonora-addon
 ```
 
 ## Manifests

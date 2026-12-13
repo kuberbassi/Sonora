@@ -10,7 +10,7 @@ import { lazy, type ComponentType } from 'react';
  * reloading in a loop.
  */
 
-const KEY = 'opentune:stale-build-reload';
+const KEY = 'sonora:stale-build-reload';
 /** A reload within this long of the last one is a loop, not a new deploy. */
 const WINDOW_MS = 60_000;
 

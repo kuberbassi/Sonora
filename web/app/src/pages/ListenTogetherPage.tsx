@@ -87,7 +87,7 @@ function Room({ view }: { view: RoomView }) {
   const autoplay = usePlayer((s) => s.autoplay);
   const [copied, setCopied] = useState<'code' | 'link' | null>(null);
   const copy = (what: 'code' | 'link') => {
-    const text = what === 'code' ? pretty(view.code) : `https://justshivv.github.io/Opentune/together/#code=${view.code}`;
+    const text = what === 'code' ? pretty(view.code) : `https://kuberbassi.github.io/Sonora/together/#code=${view.code}`;
     void navigator.clipboard.writeText(text).then(() => { setCopied(what); setTimeout(() => setCopied(null), 1500); }, () => undefined);
   };
   const ended = view.phase === 'ended';

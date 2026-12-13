@@ -46,9 +46,9 @@ export class PlayMail {
   ) {}
 
   static async of(secret: Uint8Array): Promise<PlayMail> {
-    const signing = await hkdf(secret, 'opentune/plays/sign', 32);
-    const key = await aesKey(await hkdf(secret, 'opentune/plays/key', 32));
-    const salt = await hkdf(secret, 'opentune/plays/d', 32);
+    const signing = await hkdf(secret, 'sonora/plays/sign', 32);
+    const key = await aesKey(await hkdf(secret, 'sonora/plays/key', 32));
+    const salt = await hkdf(secret, 'sonora/plays/d', 32);
     return new PlayMail(signing, key, salt, publicKeyOf(signing));
   }
 
@@ -57,7 +57,7 @@ export class PlayMail {
     const ikm = new Uint8Array(this.salt.length + name.length);
     ikm.set(this.salt);
     ikm.set(name, this.salt.length);
-    return toHex(await hkdf(ikm, 'opentune/plays/tag', 16));
+    return toHex(await hkdf(ikm, 'sonora/plays/tag', 16));
   }
 
   filter(): Record<string, unknown> {

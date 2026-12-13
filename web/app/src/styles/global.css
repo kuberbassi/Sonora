@@ -11,7 +11,7 @@
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' layer(utilities);
 @import './tokens.css' layer(base);
-@import './opentune.css';
+@import './sonora.css';
 @import './motion.css';
 
 /* Tailwind's hover: is (hover: hover)-gated; the design's hovers aren't. */
@@ -365,7 +365,7 @@
   }
 
   /* No key-colour focus box for the mouse or touch: the user asked for it to go. Keyboard
-     use gets a quiet ring instead (opentune.css, [data-keyboard]), so focus can still be seen. */
+     use gets a quiet ring instead (sonora.css, [data-keyboard]), so focus can still be seen. */
   :focus,
   :focus-visible {
     outline: none;

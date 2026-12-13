@@ -19,7 +19,7 @@ import { fromPhone, isEmpty, withSources, type PhoneSettings, type WebSettings }
  * group and messages as the Android app's Connect.
  */
 
-const STORE_KEY = 'opentune:connect';
+const STORE_KEY = 'sonora:connect';
 const MAX_FORMER = 3;
 const SOURCE = { title: 'From your devices', type: 'queue' as const };
 
@@ -577,7 +577,7 @@ export function moveQueuedRemote(from: number, to: number, track: CTrack): void 
   const target = controllingOf(useConnect.getState().view);
   if (!target) return;
   session?.moveOn(target.id, from, to, track, () =>
-    toast(`${target.name || 'The other device'} couldn’t reorder its Up Next. Updating NepTune there adds it.`),
+    toast(`${target.name || 'The other device'} couldn’t reorder its Up Next. Updating Sonora there adds it.`),
   );
 }
 /** Seeks the device playing elsewhere to [ms]. */

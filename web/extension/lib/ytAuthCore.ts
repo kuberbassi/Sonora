@@ -1,4 +1,4 @@
-import type { YtAccount, YtAuthState, YtChannel } from '@opentune/shared/bridge';
+import type { YtAccount, YtAuthState, YtChannel } from '@sonora/shared/bridge';
 import {
   freshness,
   HttpStatusError,
@@ -402,15 +402,15 @@ async function readAccounts(previous: Accounts | null): Promise<Accounts> {
   let problem: string | null = null;
   if (!merged.list.length) {
     if (!merged.complete) {
-      problem = `YouTube didn't answer in time (${merged.failedWhy}). NepTune will try again`;
+      problem = `YouTube didn't answer in time (${merged.failedWhy}). Sonora will try again`;
     } else {
       const outcome = outcomes[Number(webIndex ?? 0)] ?? outcomes[0];
       const why = outcome && outcome.kind !== 'account' ? outcome.why : 'no signed-in Google account found';
       problem = web.loggedIn === false ? env().cookiesNotSent : why;
     }
-    console.warn(`NepTune: no YouTube account found: ${problem}`);
+    console.warn(`Sonora: no YouTube account found: ${problem}`);
   } else if (!merged.complete) {
-    console.warn(`NepTune: some YouTube logins didn't answer: ${merged.failedWhy}`);
+    console.warn(`Sonora: some YouTube logins didn't answer: ${merged.failedWhy}`);
   }
   return { list: merged.list, webIndex, problem, complete: merged.complete, retryAfterMs: merged.retryAfterMs };
 }

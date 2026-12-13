@@ -35,7 +35,7 @@ public final class FfmpegLibrary {
 
   private static final String TAG = "FfmpegLibrary";
 
-  /** The decoders in OpenTune's FFmpeg build: Dolby Digital and Dolby Digital Plus (and Atmos's bed). */
+  /** The decoders in Sonora's FFmpeg build: Dolby Digital and Dolby Digital Plus (and Atmos's bed). */
   private static final java.util.Set<String> BUILT_DECODERS =
       new java.util.HashSet<>(java.util.Arrays.asList("ac3", "eac3"));
 
@@ -102,7 +102,7 @@ public final class FfmpegLibrary {
    */
   public static boolean supportsFormat(String mimeType) {
     @Nullable String codecName = getCodecName(mimeType);
-    // OpenTune builds FFmpeg with the Dolby decoders only (third_party/ffmpeg-dolby): anything
+    // Sonora builds FFmpeg with the Dolby decoders only (third_party/ffmpeg-dolby): anything
     // else is the platform's to decode, and asking FFmpeg about it would only log a warning.
     if (codecName == null || !BUILT_DECODERS.contains(codecName)) {
       return false;

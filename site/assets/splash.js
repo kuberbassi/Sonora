@@ -11,8 +11,8 @@
   // Once per session: a return visit in the same session skips the opening.
   var seen = false;
   try {
-    seen = !!window.sessionStorage.getItem('neptune-splash');
-    if (!seen) window.sessionStorage.setItem('neptune-splash', '1');
+    seen = !!window.sessionStorage.getItem('sonora-splash');
+    if (!seen) window.sessionStorage.setItem('sonora-splash', '1');
   } catch (e) { /* storage unavailable: play the opening as before */ }
   if (seen) { splash.remove(); return; }
   // The page stays put until the opening is over.
@@ -75,7 +75,7 @@
     if (!splash.isConnected) return;
     // The entrance choreography starts mid-dive, while the
     // window is still opening onto the page.
-    window.dispatchEvent(new CustomEvent('neptune:dive'));
+    window.dispatchEvent(new CustomEvent('sonora:dive'));
     var canvas = document.createElement('canvas');
     canvas.id = 'splashCanvas';
     canvas.setAttribute('aria-hidden', 'true');

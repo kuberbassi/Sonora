@@ -32,7 +32,7 @@ export function DesktopUpdateSection() {
           <span className={settingsUi.integrationIcon} style={{ backgroundColor: '#3478f6' }}>
             <Download size={15} />
           </span>
-          <span className={settingsUi.integrationName}>NepTune {state.current}</span>
+          <span className={settingsUi.integrationName}>Sonora {state.current}</span>
           <span className={settingsUi.value}>
             <span role="status">{updateText(state)}</span>
             {button && (
@@ -54,14 +54,14 @@ export function DesktopUpdateSection() {
         )}
         <Toggle
           label="Check for updates automatically"
-          detail="When NepTune starts and every six hours. It asks GitHub for the newest release and sends nothing about you."
+          detail="When Sonora starts and every six hours. It asks GitHub for the newest release and sends nothing about you."
           checked={state.auto}
           onChange={(enabled) => act.mutate({ method: 'desktop.setAutoUpdate', enabled })}
         />
       </section>
       <p className={settingsUi.footer}>
         {note ? `${note} ` : ''}
-        Updates install only after their signature and checksum match the key built into NepTune.
+        Updates install only after their signature and checksum match the key built into Sonora.
       </p>
     </>
   );

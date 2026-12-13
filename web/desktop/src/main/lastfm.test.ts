@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import type { LastFmState } from '@opentune/shared/bridge';
+import type { LastFmState } from '@sonora/shared/bridge';
 import { isListen, LastFm, NO_LASTFM, primaryArtist, signature, type LastFmFile } from './lastfm.ts';
 
 test('last.fm: the sorted parameters signed with the secret (as the Compose app and the phone)', () => {

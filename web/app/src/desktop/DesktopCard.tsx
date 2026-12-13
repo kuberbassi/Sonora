@@ -21,10 +21,10 @@ export function DesktopCard() {
   const account = yt.state !== 'ready' ? 'Checking…' : !signedIn ? 'Not signed in' : (name ?? 'Couldn’t load your account');
 
   return (
-    <section className="ot-set-hero" aria-label="NepTune for desktop">
+    <section className="ot-set-hero" aria-label="Sonora for desktop">
       <LogoMark size={26} className="ot-set-mark" />
       <div className="ot-set-hero-text">
-        <p className="type-title-3-emphasized">NepTune for desktop</p>
+        <p className="type-title-3-emphasized">Sonora for desktop</p>
         <p className="type-body-tall text-secondary">
           {version ? `Version ${version} · ` : ''}YouTube Music: {account}
         </p>
@@ -42,7 +42,7 @@ export function DesktopCard() {
       {vault?.mode === 'undecided' && (
         <div className="flex basis-full flex-wrap items-center gap-2 border-t-[0.5px] border-divider pt-3">
           <p className="min-w-56 flex-1 type-callout text-secondary text-pretty">
-            This computer has no keyring to seal your sign-in with. Keep it in a file only your user can read, or sign in again each time NepTune starts?
+            This computer has no keyring to seal your sign-in with. Keep it in a file only your user can read, or sign in again each time Sonora starts?
           </p>
           <button type="button" className="ot-set-hero-button ot-quiet" onClick={() => choose.mutate('session')} disabled={choose.isPending}>
             Sign in each time

@@ -28,7 +28,7 @@ export function AddonVerification({ origin }: { origin: string }) {
     {pair && <div className="mt-3 space-y-3">
       <p>Confirmation code: <strong className="font-mono tracking-widest">{pair.code}</strong></p>
       <p className="text-secondary">Open this link on your verified Android or TV device. Approve only when the app shows this same code and website.</p>
-      <a className={button} href={pair.link}>Open NepTune</a>{' '}
+      <a className={button} href={pair.link}>Open Sonora</a>{' '}
       <button className={button} onClick={() => void navigator.clipboard.writeText(pair.link).then(() => setMessage('Approval link copied. Open it on your verified device.')).catch(() => setMessage('Copy the approval link below.'))}>Copy approval link</button>
       <input aria-label="Browser approval link" readOnly value={pair.link} className="block w-full bg-quinary p-2 rounded-lg" onFocus={e => e.currentTarget.select()} />
       <button className={button} onClick={() => { setPair(null); setMessage('Request cancelled locally. It expires automatically in five minutes.'); }}>Cancel</button>

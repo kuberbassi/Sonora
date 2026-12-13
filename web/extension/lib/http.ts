@@ -1,4 +1,4 @@
-import type { HttpResponse } from '@opentune/shared/bridge';
+import type { HttpResponse } from '@sonora/shared/bridge';
 
 /**
  * Fetch helpers for the requests the extension makes for the page: a

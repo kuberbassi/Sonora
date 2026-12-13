@@ -73,9 +73,9 @@ test('addresses: the home interface first, VPNs and containers last', () => {
 
 test('the link carries host, port, expiry and key', () => {
   const link = linkOf({ host: '192.168.1.20', port: 4242, expires: 1700000000000, key: Buffer.alloc(32, 1), take: [], also: ['10.0.0.5'] });
-  assert.match(link, /^opentune:\/\/pair\/\?also=10\.0\.0\.5#/);
+  assert.match(link, /^sonora:\/\/pair\/\?also=10\.0\.0\.5#/);
   const asking = linkOf({ host: '192.168.1.20', port: 4242, expires: 1700000000000, key: Buffer.alloc(32, 1), take: ['lastfm'], also: ['10.0.0.5'] });
-  assert.match(asking, /^opentune:\/\/pair\/\?take=lastfm&also=10\.0\.0\.5#/);
+  assert.match(asking, /^sonora:\/\/pair\/\?take=lastfm&also=10\.0\.0\.5#/);
   const payload = Buffer.from(link.split('#')[1]!, 'base64url').toString('utf8').split('|');
   assert.deepEqual(payload.slice(0, 4), ['1', '192.168.1.20', '4242', '1700000000000']);
   assert.equal(Buffer.from(payload[4]!, 'base64url').length, 32);

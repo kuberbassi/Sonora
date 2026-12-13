@@ -1,15 +1,15 @@
-# Installing NepTune
+# Installing Sonora
 
-How to get NepTune onto each kind of device. Back to the [README](../README.md).
+How to get Sonora onto each kind of device. Back to the [README](../README.md).
 
 ## Android phones and tablets
 
-1. Open the [latest release](https://github.com/justshivv/Opentune/releases/latest)
+1. Open the [latest release](https://github.com/kuberbassi/Sonora/releases/latest)
    and download the APK for your phone. `arm64-v8a` fits almost every phone
    from the last several years; `universal` runs on anything.
 2. Open the file and allow your browser or file manager to install apps
    when Android asks.
-3. That's it. NepTune checks this repository for new releases once a day
+3. That's it. Sonora checks this repository for new releases once a day
    and can update itself from Settings.
 
 Each release lists SHA-256 checksums of its APKs in `SHA256SUMS.txt`.
@@ -17,7 +17,7 @@ Each release lists SHA-256 checksums of its APKs in `SHA256SUMS.txt`.
 ## iPhone and iPad
 
 **Requires iOS/iPadOS 16 or newer. An Android APK cannot be installed on an iPhone.**
-NepTune's native iOS build is an `.ipa`. It is not currently on the App Store or TestFlight.
+Sonora's native iOS build is an `.ipa`. It is not currently on the App Store or TestFlight.
 
 **Recommended: SideStore, or classic AltStore (not AltStore PAL)**
 
@@ -29,24 +29,24 @@ NepTune's native iOS build is an `.ipa`. It is not currently on the App Store or
    **Sources → Add source (+)** and paste this exact URL:
 
    ```text
-   https://justshivv.github.io/Opentune/ios/source.json
+   https://kuberbassi.github.io/Sonora/ios/source.json
    ```
 
-3. Open the new NepTune source, choose **NepTune**, and tap **Install**. Let the
+3. Open the new Sonora source, choose **Sonora**, and tap **Install**. Let the
    installer sign the app with your Apple ID. Enter Apple credentials only into the
-   installer you chose, never into a NepTune issue, chat or website form.
+   installer you chose, never into a Sonora issue, chat or website form.
 4. If iOS asks, enable **Settings → Privacy & Security → Developer Mode**, restart,
    and confirm. If it reports an untrusted developer, open **Settings → General →
    VPN & Device Management**, select your developer profile and choose **Trust**.
    These prompts depend on the installer and iOS version.
-5. Open NepTune from the Home Screen. Keep the same installer/source for updates.
+5. Open Sonora from the Home Screen. Keep the same installer/source for updates.
    With a free Apple ID the app normally needs re-signing every **7 days**:
    enable the installer's refresh setup and check its expiry date. Background refresh
    is not guaranteed, so refresh manually in the installer before expiry if needed.
 
 **Alternative: install the IPA with a computer**
 
-1. Download [NepTune-iOS.ipa](https://github.com/justshivv/Opentune/releases/download/ios/NepTune-iOS.ipa)
+1. Download [Sonora-iOS.ipa](https://github.com/kuberbassi/Sonora/releases/download/ios/Sonora-iOS.ipa)
    and install [Sideloadly](https://sideloadly.io) on your PC or Mac.
 2. Connect and unlock your iPhone/iPad, tap **Trust this computer**, choose that device
    in Sideloadly, select the IPA, then follow its signing/install instructions.
@@ -64,7 +64,7 @@ NepTune's native iOS build is an `.ipa`. It is not currently on the App Store or
 - **Signing/device limit error**: free Apple accounts have signing and active-app limits.
   Follow your installer's guidance to deactivate another app or wait for a signing slot.
 
-Without sideloading, you can also open the [web player](https://justshivv.github.io/Opentune/player/)
+Without sideloading, you can also open the [web player](https://kuberbassi.github.io/Sonora/player/)
 from Safari and choose **Share → Add to Home Screen**. This installs the web app,
 not the native IPA. Safari on iOS cannot run our Chrome/Firefox session extension,
 so extension-dependent playback and account features are unavailable there.
@@ -80,16 +80,16 @@ lyrics from LRCLIB only.
 
 ## Android TV
 
-NepTune for TV is a separate app, made for the remote and a screen across
-the room. Install `NepTune-TV-<version>.apk` from the
-[releases](https://github.com/justshivv/Opentune/releases) page; it shows
+Sonora for TV is a separate app, made for the remote and a screen across
+the room. Install `Sonora-TV-<version>.apk` from the
+[releases](https://github.com/kuberbassi/Sonora/releases) page; it shows
 up in the TV's row of apps. The phone APK doesn't run as a TV app.
 
 Typing a password with a remote is no fun, so you sign the TV in from
 your phone instead:
 
 1. On the TV, open Settings → Account and choose Sign in.
-2. Scan the QR code with a phone that has NepTune (Settings → Link a
+2. Scan the QR code with a phone that has Sonora (Settings → Link a
    device → TV), on the same Wi-Fi, and approve sharing your YouTube
    Music session. The code expires after two minutes.
 
@@ -112,7 +112,7 @@ load a preview package in developer mode. Your library stays in that
 browser.
 
 Open it at
-[justshivv.github.io/Opentune/player](https://justshivv.github.io/Opentune/player/).
+[kuberbassi.github.io/Sonora/player](https://kuberbassi.github.io/Sonora/player/).
 
 It's a preview, so not everything from the Android app is there. Audio
 add-ons work for direct FLAC over CORS-enabled media, and the audio stays

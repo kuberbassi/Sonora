@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-const KEY = 'opentune:recent-searches';
+const KEY = 'sonora:recent-searches';
 const LIMIT = 8;
 
 function read(): string[] {

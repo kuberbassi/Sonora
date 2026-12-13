@@ -1,7 +1,7 @@
-// The parts of the phone's com.opentune.ui.components that the shared interface
+// The parts of the phone's com.sonora.ui.components that the shared interface
 // files reach for and that lean on Android: glass, haptics. See Downloads.kt for
 // why these files sit here rather than under their packages' folders.
-package com.opentune.ui.components
+package com.sonora.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,8 +17,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
-import com.opentune.data.settings.AppSettings
-import com.opentune.data.settings.GlassStyle
+import com.sonora.data.settings.AppSettings
+import com.sonora.data.settings.GlassStyle
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -49,7 +49,7 @@ fun Modifier.glass(shape: Shape, tint: Color = MaterialTheme.colorScheme.surface
     val haze = LocalHazeState.current
     val edge = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     val dark = MaterialTheme.colorScheme.surface.luminance() <= 0.5f
-    val softRender = com.opentune.desktop.WindowsFrame.drawingWith?.startsWith("SOFTWARE") == true
+    val softRender = com.sonora.desktop.WindowsFrame.drawingWith?.startsWith("SOFTWARE") == true
     if (haze != null && !ui.reduceBlur && !softRender && ui.glassStyle == GlassStyle.WEB && shape != androidx.compose.ui.graphics.RectangleShape) {
         val film = if (tint.alpha < 1f) tint.copy(alpha = minOf(tint.alpha, 0.55f)) else tint.copy(alpha = if (dark) 0.42f else 0.5f)
         return this.liquidGlass(haze, shape, film).clip(shape)

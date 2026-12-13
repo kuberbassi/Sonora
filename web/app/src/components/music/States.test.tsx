@@ -36,14 +36,14 @@ function render() {
 it('invites a computer to install the extension', () => {
   platform.mobile = false;
   const host = render();
-  expect(host.textContent).toContain('Browse your library with the NepTune extension');
+  expect(host.textContent).toContain('Browse your library with the Sonora extension');
   expect(host.querySelector('a')?.getAttribute('href')).toBe('/extension');
 });
 
 it('sends a phone, which can’t run the extension, to the app instead', () => {
   platform.mobile = true;
   const host = render();
-  expect(host.textContent).toContain('Browse your library in the NepTune app');
+  expect(host.textContent).toContain('Browse your library in the Sonora app');
   expect(host.textContent).not.toContain('Get the Extension');
   expect(host.querySelector('a')?.getAttribute('href')).toBe(config.androidAppUrl);
 });

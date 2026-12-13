@@ -10,14 +10,14 @@ import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 const sha = v => createHash('sha256').update(v).digest('hex');
 
 async function start(extra = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'opentune-addon-'));
+  const dir = mkdtempSync(join(tmpdir(), 'sonora-addon-'));
   const port = 20000 + Math.floor(Math.random() * 20000);
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', new URL('./server.mjs', import.meta.url).pathname], {
     env: { ...process.env, PORT: String(port), DATA_DIR: dir, PUBLIC_HOST: 'addon.example', APP_CERT_SHA256: 'a'.repeat(64), ...extra },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve, reject) => {
-    child.stdout.on('data', d => { if (String(d).includes('OpenTune add-on on')) resolve(); });
+    child.stdout.on('data', d => { if (String(d).includes('Sonora add-on on')) resolve(); });
     child.on('exit', code => reject(new Error('server exited ' + code)));
   });
   return { base: `http://127.0.0.1:${port}`, dir, stop: () => { child.kill(); rmSync(dir, { recursive: true, force: true }); } };
@@ -40,8 +40,8 @@ test('the VPS server answers like the Worker: public manifests, signed searches,
     // Empty query: answered without asking the source, so no network is needed.
     const path = '/archive/search?quality=best';
     const time = String(Date.now()), nonce = randomBytes(24).toString('base64url');
-    const signature = sign('sha256', Buffer.from(['OpenTune-Addon-v1', session, time, nonce, 'GET', path, sha('')].join('\n')), keys.privateKey).toString('base64url');
-    const headers = { Authorization: 'Bearer ' + session, 'X-OpenTune-Time': time, 'X-OpenTune-Nonce': nonce, 'X-OpenTune-Signature': signature };
+    const signature = sign('sha256', Buffer.from(['Sonora-Addon-v1', session, time, nonce, 'GET', path, sha('')].join('\n')), keys.privateKey).toString('base64url');
+    const headers = { Authorization: 'Bearer ' + session, 'X-Sonora-Time': time, 'X-Sonora-Nonce': nonce, 'X-Sonora-Signature': signature };
     const first = await fetch(server.base + path, { headers });
     assert.equal(first.status, 200);
     assert.deepEqual(await first.json(), { tracks: [] });
@@ -54,7 +54,7 @@ test('the VPS server can be paused from its settings', async () => {
   try {
     const r = await fetch(server.base + '/netease/search?q=x');
     assert.equal(r.status, 503);
-    assert.equal(r.headers.get('x-opentune-paused'), '1');
+    assert.equal(r.headers.get('x-sonora-paused'), '1');
     assert.equal((await fetch(server.base + '/netease/manifest.json')).status, 200);
   } finally { server.stop(); }
 });
@@ -70,11 +70,11 @@ test('callers cannot pick the address they are limited by', async () => {
 
 test('without the dashboards it runs the add-on alone: manifests answer, /control/ and /v1/app-config do not', async () => {
   const { mkdtempSync, copyFileSync, rmSync } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'opentune-addon-only-'));
+  const dir = mkdtempSync(join(tmpdir(), 'sonora-addon-only-'));
   for (const f of ['server.mjs', 'worker.mjs', 'cache.mjs', 'pool.mjs', 'auth.mjs', 'security.mjs', 'attestation.mjs']) {
     copyFileSync(new URL('./' + f, import.meta.url).pathname, join(dir, f));
   }
-  const data = mkdtempSync(join(tmpdir(), 'opentune-addon-only-data-'));
+  const data = mkdtempSync(join(tmpdir(), 'sonora-addon-only-data-'));
   const port = 20000 + Math.floor(Math.random() * 20000);
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(dir, 'server.mjs')], {
     env: { ...process.env, PORT: String(port), DATA_DIR: data, PUBLIC_HOST: 'addon.example', APP_CERT_SHA256: 'a'.repeat(64), USAGE_ENABLED: 'false' },
@@ -82,7 +82,7 @@ test('without the dashboards it runs the add-on alone: manifests answer, /contro
   });
   try {
     await new Promise((resolve, reject) => {
-      child.stdout.on('data', d => { if (String(d).includes('OpenTune add-on on')) resolve(); });
+      child.stdout.on('data', d => { if (String(d).includes('Sonora add-on on')) resolve(); });
       child.on('exit', code => reject(new Error('server exited ' + code)));
     });
     const base = `http://127.0.0.1:${port}`;

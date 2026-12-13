@@ -1,4 +1,4 @@
-// The OpenTune lossless add-on on an ordinary server, for a VPS rather than
+// The Sonora lossless add-on on an ordinary server, for a VPS rather than
 // Cloudflare. worker.mjs runs unchanged; this file stands in for what
 // Cloudflare gave it: the Durable Object that keeps device sessions (here a
 // SQLite file), the request limiter (here in memory) and the HTTP server.
@@ -15,7 +15,7 @@ import { createPool, memoryCache } from './pool.mjs';
 
 const env = {
   VERIFICATION_MODE: process.env.VERIFICATION_MODE || 'strict',
-  WEB_ORIGINS: process.env.WEB_ORIGINS || 'https://justshivv.github.io',
+  WEB_ORIGINS: process.env.WEB_ORIGINS || 'https://kuberbassi.github.io',
   APP_CERT_SHA256: process.env.APP_CERT_SHA256 || '',
   PAUSED: process.env.PAUSED || 'false',
 };
@@ -159,7 +159,7 @@ const server = http.createServer(async (req, res) => {
 server.requestTimeout = 60_000;
 server.headersTimeout = 15_000;
 server.listen(PORT, HOST, () => {
-  console.log(`OpenTune add-on on http://${HOST}:${server.address().port} for https://${PUBLIC_HOST}` +
+  console.log(`Sonora add-on on http://${HOST}:${server.address().port} for https://${PUBLIC_HOST}` +
     ` (verification ${env.VERIFICATION_MODE}${env.PAUSED === 'true' ? ', paused' : ''})`);
   if (!/^[a-f0-9]{64}$/.test(env.APP_CERT_SHA256)) console.warn('APP_CERT_SHA256 is not set: no device can sign in.');
 });

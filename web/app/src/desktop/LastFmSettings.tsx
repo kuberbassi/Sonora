@@ -5,7 +5,7 @@ import { lastFmText, useLastFm, useLastFmAction } from './lastfm';
 
 /**
  * Last.fm in the desktop app's Settings: sign in through last.fm in the browser (or have the
- * phone hand its sign-in over), scrobbling on or off, and, for a build without NepTune's own
+ * phone hand its sign-in over), scrobbling on or off, and, for a build without Sonora's own
  * Last.fm application, the listener's own API key and secret.
  */
 
@@ -103,6 +103,6 @@ export function LastFmDetails() {
 
 export function lastFmFooter(buildHasKeys: boolean): string {
   return buildHasKeys
-    ? 'Sign in on last.fm in your browser, or tick Last.fm on your phone when you sign this computer in. NepTune never sees your password.'
-    : 'This build has no Last.fm application of its own: make one at last.fm/api/account/create and add its key and secret above, or tick Last.fm on your phone when you sign this computer in. NepTune never sees your password.';
+    ? 'Sign in on last.fm in your browser, or tick Last.fm on your phone when you sign this computer in. Sonora never sees your password.'
+    : 'This build has no Last.fm application of its own: make one at last.fm/api/account/create and add its key and secret above, or tick Last.fm on your phone when you sign this computer in. Sonora never sees your password.';
 }

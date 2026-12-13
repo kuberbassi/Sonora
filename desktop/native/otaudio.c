@@ -7,7 +7,7 @@
  * them out on the audio thread and plays silence when the ring runs dry. So no
  * Java code ever runs on the audio thread.
  *
- * Called from Kotlin through JNA (desktop/src/main/kotlin/com/opentune/desktop/NativeAudio.kt).
+ * Called from Kotlin through JNA (desktop/src/main/kotlin/com/sonora/desktop/NativeAudio.kt).
  * Everything here is plain C with no Java headers, so one file builds on every system.
  */
 #define MA_NO_DECODING

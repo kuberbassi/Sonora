@@ -1,6 +1,6 @@
 // The phone library's book of artist credits, as the shared listening history uses it
 // (see Downloads.kt in this folder).
-package com.opentune.data.library
+package com.sonora.data.library
 
 /** The desktop keeps no such book: a play's own credit is the one recorded. */
 object LibraryStore {

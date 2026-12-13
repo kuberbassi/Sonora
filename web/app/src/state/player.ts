@@ -1,4 +1,4 @@
-import type { DetectedExtension } from '@opentune/shared/bridge';
+import type { DetectedExtension } from '@sonora/shared/bridge';
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
@@ -98,7 +98,7 @@ interface PlayerState extends Settings {
 
 // ---- Settings, kept across visits ---------------------------------------------------
 
-const SETTINGS_KEY = 'opentune:player';
+const SETTINGS_KEY = 'sonora:player';
 const DEFAULT_SETTINGS: Settings = { shuffle: false, repeat: 'off', autoplay: true, volume: 1, muted: false, crossfadeSec: 0, normalize: true };
 
 function loadSettings(): Settings {
@@ -288,7 +288,7 @@ let canonical: Map<string, number> | null = null;
 
 // ---- The queue, kept across reloads --------------------------------------------------
 
-const SESSION_KEY = 'opentune:session';
+const SESSION_KEY = 'sonora:session';
 /** Where the restored track was left, until it is played again. */
 let resumeSec = 0;
 /** The restored track's place, for the seek line before anything has loaded; while one loads, where it starts. */
@@ -643,7 +643,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
       index: at,
       nowPlaying: { ...hintOf(entry.track), title: entry.track.title || 'Can’t play this here yet' },
       status: 'error',
-      error: 'YouTube playback needs the NepTune extension.',
+      error: 'YouTube playback needs the Sonora extension.',
     });
     return;
   }

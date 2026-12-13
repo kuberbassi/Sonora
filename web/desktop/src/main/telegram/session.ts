@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { TelegramInfo, TelegramProblem, TelegramStep } from '@opentune/shared/bridge';
+import type { TelegramInfo, TelegramProblem, TelegramStep } from '@sonora/shared/bridge';
 import { normalizeCode, normalizePhone, problemOf, stepOf, validHash, validId } from './auth.ts';
 import type { TelegramClient, TgAuth, TgConnection } from './types.ts';
 

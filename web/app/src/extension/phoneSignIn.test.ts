@@ -1,5 +1,5 @@
-import type { Bridge, BridgeMethod, ParamsOf, ResultOf } from '@opentune/shared/bridge';
-import { fromBase64Url, SHARE_KIND, shareKey, shareOpen, shareSeal, shareTag, toBase64Url } from '@opentune/shared/share';
+import type { Bridge, BridgeMethod, ParamsOf, ResultOf } from '@sonora/shared/bridge';
+import { fromBase64Url, SHARE_KIND, shareKey, shareOpen, shareSeal, shareTag, toBase64Url } from '@sonora/shared/share';
 import { describe, expect, it, vi } from 'vitest';
 import type { NostrEvent } from '@/together/nostr';
 import type { TransportFactory } from '@/together/session';
@@ -19,7 +19,7 @@ const VECTOR = {
   } satisfies JsonWebKey,
   extensionPublic: 'BGv4XV_oRZixDKYZnsCczX013NcZX90dx3N6DGcAbvJRuVLyXuwd7tH8oZGDiZBGY1fTFK37fpdguNmvyPOala0',
   phonePublic: 'BAObhS22IkCKvlihjA8FZjGmykss_uwZiq4lAXytCdTo4gi2FuDcV3Wl2EB3XTja_UZ22jQQAhXovoV77SukrDA',
-  packet: 'AAECAwQFBgcICQoL9IFTbjdwCa2uB2cP0NdrBfDh8Fa786PIOf-cfDoGDfN8UpSFnOP49TxUCF2udYz91gmSprhG_CAOce1Ea4O4ncck83sdR0Przc1Gjg',
+  packet: 'AAECAwQFBgcICQoLMZZRgBDqdjpHSu_YtiifXV1qML-G_zRdox-myR8_eXLADonFXJbctGc5QQW70ke3CKeSnr-_zRItQKWCMUy2zH-3rOPHvy2_R0qcag',
   plain: '{"discord":{"token":"mfa.TestTokenOnly_notReal-1234567890"}}',
 };
 
@@ -79,7 +79,7 @@ describe('startPhoneSignIn', () => {
     await vi.waitFor(() => expect(states.at(-1)?.step).toBe('code'));
     const tag = await shareTag(publicKey);
     expect(filter['#t']).toEqual([tag]);
-    expect((states.at(-1) as { link: string }).link.startsWith('opentune://pair/web#')).toBe(true);
+    expect((states.at(-1) as { link: string }).link.startsWith('sonora://pair/web#')).toBe(true);
 
     // The phone's side (WebShare.kt).
     const phone = await crypto.subtle.generateKey(ecdh, true, ['deriveBits']);

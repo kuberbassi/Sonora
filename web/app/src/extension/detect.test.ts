@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { BridgeCallError, type DetectedExtension } from '@opentune/shared/bridge';
+import { BridgeCallError, type DetectedExtension } from '@sonora/shared/bridge';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { findExtension, KNOWN_BUDGET_MS, NEW_VISITOR_BUDGET_MS, readSeen, rememberSeen, type Ping } from './detect';
 
@@ -75,6 +75,6 @@ it('remembers the extension it saw, and counts a finished setup from before as s
   expect(readSeen()).toMatchObject({ version: '0.2.1', browser: 'firefox' });
 
   localStorage.clear();
-  localStorage.setItem('opentune:allow-gate-done', '1');
+  localStorage.setItem('sonora:allow-gate-done', '1');
   expect(readSeen()).not.toBeNull();
 });

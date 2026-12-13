@@ -188,8 +188,8 @@ export function AppShell() {
   if (mobile) {
     banner = (
       <Banner
-        title="NepTune is better in the app."
-        detail="Phone browsers can’t run the NepTune extension. The Android app has everything."
+        title="Sonora is better in the app."
+        detail="Phone browsers can’t run the Sonora extension. The Android app has everything."
         action={
           <a className={bannerButtonClass} href={config.androidAppUrl} target="_blank" rel="noreferrer">
             Get the App
@@ -200,7 +200,7 @@ export function AppShell() {
   } else if (extension.state === 'missing' && !bannerDismissed && !locked) {
     banner = (
       <Banner
-        title="Play YouTube Music with the NepTune extension."
+        title="Play YouTube Music with the Sonora extension."
         detail="Playback, YouTube Music sign-in, Spotify and Discord need the extension. Addons and lyrics work without it."
         action={
           <PrefetchLink className={bannerButtonClass} to="/extension">
@@ -221,7 +221,7 @@ export function AppShell() {
         detail={
           discord
             ? 'Talk to other listeners, swap add-ons, report bugs and hear about new features first.'
-            : 'NepTune is free and open source. A star on GitHub helps more listeners find it.'
+            : 'Sonora is free and open source. A star on GitHub helps more listeners find it.'
         }
         action={
           <span className="flex items-center gap-3">

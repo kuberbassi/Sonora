@@ -1,5 +1,5 @@
 {
-  "name": "@opentune/extension",
+  "name": "@sonora/extension",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,7 +15,7 @@
     "icons": "node scripts/gen-icons.mjs"
   },
   "dependencies": {
-    "@opentune/shared": "workspace:*"
+    "@sonora/shared": "workspace:*"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

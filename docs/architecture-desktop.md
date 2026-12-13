@@ -26,7 +26,7 @@ The files are in `jvmMain`, not `commonMain`, because they still use `java.util.
 
 ## Desktop app layout
 
-All under `desktop/src/main/kotlin/com/opentune/desktop/`.
+All under `desktop/src/main/kotlin/com/sonora/desktop/`.
 
 | Area | Files |
 |---|---|
@@ -60,16 +60,16 @@ add-on FLAC with "Bit-perfect lossless" on ─► FlacEngine (jflac) ─► Nati
 - **Crossfade** (Settings → Playback): the fade is scheduled on the frame where it should begin, and the next song shows in the app when it starts coming in. Equal-power curves.
 - **Loudness**: YouTube's `loudnessDb` from the player response, applied as the voice's gain, with the phone's formula and levels. A soft limiter above 0.95 keeps boosts from clipping. Below it, samples pass unchanged.
 - **Bit-perfect lossless** (off by default): an add-on's FLAC skips the bus. The bus gives the device up, and the FLAC opens it at the file's rate and depth: exclusive on WASAPI and ALSA, shared elsewhere. No EQ, crossfade or levelling applies to it, and it isn't made ready ahead, so there's a short gap into and out of it.
-- **Tests** run on miniaudio's silent backend (`-Dopentune.audio=null`), which plays in real time to nothing. `CaptureDevice` stands in for the bus's device where a test needs to look at the samples.
+- **Tests** run on miniaudio's silent backend (`-Dsonora.audio=null`), which plays in real time to nothing. `CaptureDevice` stands in for the bus's device where a test needs to look at the samples.
 
 ### The system around it
 
 - **Media controls** (`MediaControls.kt`) follow the player and drive one backend per system:
   - Windows: `desktop/native/otmedia_win.c`, System Media Transport Controls for the app's window (the media flyout, the lock screen, the keyboard's media keys), with cover art and a seekable timeline. The WinRT interfaces are called through their vtables by slot. Slot numbers and interface ids come from Windows' metadata as Wine's `windows.media.idl` records it, and the two event handlers' ids are the computed parameterized-interface ids.
   - macOS: `desktop/native/otmedia_mac.m`, `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter`.
-  - Linux: `Mpris.kt`, MPRIS on the session bus as `org.mpris.MediaPlayer2.opentune`, through dbus-java. It's what GNOME, KDE, other panels and playerctl read.
-- **One instance** (`SingleInstance.kt`): the first start locks `~/.opentune/instance.lock` and listens on the loopback address. A second start hands its arguments to the first, with the token from `instance.json`, and quits.
-- **opentune:// links** (`DeepLinks.kt`): `song/<id>`, `album/<MPREb_…>`, `artist/<UC…>`, `playlist/<PL…>` and `together/<code>`. Each id is checked against its pattern. The app registers itself for the scheme per user, pointing at wherever it runs from: HKCU on Windows, a `.desktop` entry plus `xdg-mime` on Linux. On macOS the `Info.plist` claims the scheme and links arrive as Apple Events.
+  - Linux: `Mpris.kt`, MPRIS on the session bus as `org.mpris.MediaPlayer2.sonora`, through dbus-java. It's what GNOME, KDE, other panels and playerctl read.
+- **One instance** (`SingleInstance.kt`): the first start locks `~/.sonora/instance.lock` and listens on the loopback address. A second start hands its arguments to the first, with the token from `instance.json`, and quits.
+- **sonora:// links** (`DeepLinks.kt`): `song/<id>`, `album/<MPREb_…>`, `artist/<UC…>`, `playlist/<PL…>` and `together/<code>`. Each id is checked against its pattern. The app registers itself for the scheme per user, pointing at wherever it runs from: HKCU on Windows, a `.desktop` entry plus `xdg-mime` on Linux. On macOS the `Info.plist` claims the scheme and links arrive as Apple Events.
 - **Tray**: the song playing, play/pause, next, previous, show and quit.
 
 ### What starts, in order
@@ -86,7 +86,7 @@ add-on FLAC with "Bit-perfect lossless" on ─► FlacEngine (jflac) ─► Nati
 
 ### Files on disk
 
-Everything is under `~/.opentune/`:
+Everything is under `~/.sonora/`:
 
 | File | What | Sealed by the vault |
 |---|---|---|
@@ -105,4 +105,4 @@ Everything is under `~/.opentune/`:
 
 `compose.desktop.application.nativeDistributions` in `desktop/build.gradle.kts` makes the MSI, EXE, DMG, DEB and RPM with jpackage. CI wraps the app image into an AppImage (`desktop/packaging/appimage.sh`) and a Windows portable zip.
 
-`.github/workflows/desktop-release.yml` builds them for a release, names them for its tag, signs them where the signing secrets are set, writes a `.sha256` beside each file, and attaches them all to the release. A last job collects the checksums into `NepTune-Classic-<tag>-desktop-SHA256SUMS.txt`. The signing secrets are listed in [security.md](security.md).
+`.github/workflows/desktop-release.yml` builds them for a release, names them for its tag, signs them where the signing secrets are set, writes a `.sha256` beside each file, and attaches them all to the release. A last job collects the checksums into `Sonora-Classic-<tag>-desktop-SHA256SUMS.txt`. The signing secrets are listed in [security.md](security.md).

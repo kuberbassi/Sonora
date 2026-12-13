@@ -30,10 +30,10 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: pnpm typecheck && pnpm test
         working-directory: web
-      - run: pnpm --filter @opentune/extension icons && pnpm build:site
+      - run: pnpm --filter @sonora/extension icons && pnpm build:site
         working-directory: web
       - uses: actions/upload-artifact@v4
         with:
-          name: opentune-web-preview
+          name: sonora-web-preview
           path: web/app/dist
           if-no-files-found: error

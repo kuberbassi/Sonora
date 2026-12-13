@@ -18,6 +18,6 @@ test('proxy: the first usable entry of the system’s answer', () => {
 
 test('user agent: Electron’s and the app’s tokens taken out', () => {
   const electron =
-    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) NepTune/1.1.0 Chrome/142.0.7444.59 Electron/45.4.1 Safari/537.36';
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Sonora/1.1.0 Chrome/142.0.7444.59 Electron/45.4.1 Safari/537.36';
   assert.equal(chromeAgent(electron), 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.7444.59 Safari/537.36');
 });

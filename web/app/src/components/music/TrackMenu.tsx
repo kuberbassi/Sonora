@@ -35,7 +35,7 @@ const SIGN_IN_URL = 'https://accounts.google.com/ServiceLogin?service=youtube&co
 function accountBlocker(auth: YtAuthStatus, what: string): string | null {
   if (auth.state === 'ready' && auth.auth.signedIn) return null;
   if (auth.state === 'checking') return 'Connecting to your account…';
-  if (auth.state === 'unavailable') return 'Needs the NepTune extension';
+  if (auth.state === 'unavailable') return 'Needs the Sonora extension';
   if (auth.state === 'error' || (auth.auth.browserSignedIn && auth.auth.connected)) return 'Your account didn’t load. Retry from the sidebar.';
   return `Sign in to ${what}`;
 }
