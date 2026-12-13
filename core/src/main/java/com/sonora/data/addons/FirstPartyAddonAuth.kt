@@ -42,7 +42,7 @@ object FirstPartyAddonAuth {
     /** The add-on on Sonora's own server (services/lossless-addon/vps); browsers pair through it. */
     const val ORIGIN = "https://addon-sonora.rethinknow.in"
     /** The same add-on as a Cloudflare Worker, where it ran first. */
-    const val WORKER_ORIGIN = "https://sonora-lossless-addon.create-a-new-site-with-sites.workers.dev"
+    const val WORKER_ORIGIN = "https://sonora-lossless-addon.kuber-bassi.workers.dev"
     /** AerTune, the project's own lossless source; it verifies devices the same way. */
     const val AERTUNE_ORIGIN = "https://aertune.aerluc.workers.dev"
     val ORIGINS = listOf(ORIGIN, WORKER_ORIGIN, AERTUNE_ORIGIN)

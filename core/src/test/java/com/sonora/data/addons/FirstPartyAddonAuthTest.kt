@@ -29,7 +29,7 @@ class FirstPartyAddonAuthTest {
             assertFalse(origin, FirstPartyAddonAuth.protects("$origin/netease/manifest.json".toHttpUrl()))
         }
         assertTrue(FirstPartyAddonAuth.protects("https://addon-sonora.rethinknow.in/archive/stream/x".toHttpUrl()))
-        assertTrue(FirstPartyAddonAuth.protects("https://sonora-lossless-addon.create-a-new-site-with-sites.workers.dev/archive/stream/x".toHttpUrl()))
+        assertTrue(FirstPartyAddonAuth.protects("https://sonora-lossless-addon.kuber-bassi.workers.dev/archive/stream/x".toHttpUrl()))
         assertFalse(FirstPartyAddonAuth.protects("https://other.rethinknow.in/archive/stream/x".toHttpUrl()))
     }
 }

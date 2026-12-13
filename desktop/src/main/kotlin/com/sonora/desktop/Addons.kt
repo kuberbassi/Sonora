@@ -90,7 +90,7 @@ internal object Addons {
      * [load] runs while this object is still being set up.)
      */
     fun retired(url: String): Boolean = url.toHttpUrlOrNull()?.let {
-        it.isHttps && it.host in setOf("addon-sonora.rethinknow.in", "sonora-lossless-addon.create-a-new-site-with-sites.workers.dev") &&
+        it.isHttps && it.host in setOf("addon-sonora.rethinknow.in", "sonora-lossless-addon.kuber-bassi.workers.dev") &&
             it.encodedPath in setOf("/monochrome/manifest.json", "/manifest.json")
     } == true
 

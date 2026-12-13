@@ -10,7 +10,7 @@ const REFRESH_MS = 15 * 60_000;
 export type Published = { id: string; name: string; url: string; enabled?: boolean };
 
 /** Sonora's own servers. Their /monochrome/ manifest, and the root one that aliases it, are no longer offered. */
-const OWN_HOSTS = ['addon-sonora.rethinknow.in', 'sonora-lossless-addon.create-a-new-site-with-sites.workers.dev'];
+const OWN_HOSTS = ['addon-sonora.rethinknow.in', 'sonora-lossless-addon.kuber-bassi.workers.dev'];
 
 /** A Monochrome source saved before it was removed: dropped from the list, so songs play from the others. */
 export function isRetiredSource(url: string): boolean {

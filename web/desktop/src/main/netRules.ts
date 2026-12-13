@@ -24,7 +24,7 @@ export const WEB_PLAYER_ORIGIN = 'https://kuberbassi.github.io';
 export const OWN_SERVICE_HOSTS = [
   'addon-sonora.rethinknow.in',
   'sonora-usage.create-a-new-site-with-sites.workers.dev',
-  'sonora-lossless-addon.create-a-new-site-with-sites.workers.dev',
+  'sonora-lossless-addon.kuber-bassi.workers.dev',
 ];
 
 interface Impersonation {

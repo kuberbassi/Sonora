@@ -78,7 +78,7 @@ class SourcesTest {
     @Test fun theRetiredMonochromeSourcesAreDroppedAndOthersStay() {
         assertTrue(Addons.retired("https://addon-sonora.rethinknow.in/monochrome/manifest.json"))
         assertTrue(Addons.retired("https://addon-sonora.rethinknow.in/manifest.json"))
-        assertTrue(Addons.retired("https://sonora-lossless-addon.create-a-new-site-with-sites.workers.dev/monochrome/manifest.json"))
+        assertTrue(Addons.retired("https://sonora-lossless-addon.kuber-bassi.workers.dev/monochrome/manifest.json"))
         assertFalse(Addons.retired("https://addon-sonora.rethinknow.in/archive/manifest.json"))
         assertFalse(Addons.retired("https://other.example/monochrome/manifest.json"))
         val saved = Addons.Source("admin:mono", "Monochrome", "https://addon-sonora.rethinknow.in/monochrome/manifest.json", admin = true)

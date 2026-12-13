@@ -5,7 +5,7 @@ describe('published sources', () => {
   const mine = { id: 'm1', name: 'Mine', url: 'https://mine.example/manifest.json', enabled: true };
   it('drops the retired Monochrome sources and keeps the rest of Sonora’s and the listener’s own', () => {
     for (const url of ['https://addon-sonora.rethinknow.in/monochrome/manifest.json', 'https://addon-sonora.rethinknow.in/manifest.json',
-      'https://sonora-lossless-addon.create-a-new-site-with-sites.workers.dev/monochrome/manifest.json']) expect(isRetiredSource(url)).toBe(true);
+      'https://sonora-lossless-addon.kuber-bassi.workers.dev/monochrome/manifest.json']) expect(isRetiredSource(url)).toBe(true);
     for (const url of ['https://addon-sonora.rethinknow.in/archive/manifest.json', 'https://other.example/monochrome/manifest.json', 'not a url'])
       expect(isRetiredSource(url)).toBe(false);
     const saved = { id: 'admin:mono', name: 'Monochrome', url: 'https://addon-sonora.rethinknow.in/monochrome/manifest.json', enabled: true, admin: true };
