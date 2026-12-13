@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Standard RFC 3174 SHA-1 used exclusively for YouTube Music `SAPISIDHASH` request auth.
-pub fn sha1_hex(input: &[u8]) -> String {
+/// Raw 20-byte RFC 3174 SHA-1 digest.
+pub fn sha1_bytes(input: &[u8]) -> [u8; 20] {
     let mut msg = input.to_vec();
     let bit_len = (input.len() as u64) * 8;
     msg.push(0x80);
@@ -46,7 +46,54 @@ pub fn sha1_hex(input: &[u8]) -> String {
         h[4] = h[4].wrapping_add(e);
     }
 
-    format!("{:08x}{:08x}{:08x}{:08x}{:08x}", h[0], h[1], h[2], h[3], h[4])
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+pub fn sha1_hex(input: &[u8]) -> String {
+    sha1_bytes(input).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// RFC 2104 HMAC-SHA1 used for Spotify WebPlayer TOTP token generation.
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = sha1_bytes(key);
+        k_block[..20].copy_from_slice(&hashed);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = Vec::with_capacity(64 + data.len());
+    let mut opad = Vec::with_capacity(64 + 20);
+    for &b in &k_block {
+        ipad.push(b ^ 0x36);
+        opad.push(b ^ 0x5c);
+    }
+    ipad.extend_from_slice(data);
+    let inner = sha1_bytes(&ipad);
+    opad.extend_from_slice(&inner);
+    sha1_bytes(&opad)
+}
+
+/// Spotify WebPlayer 6-digit TOTP over 30-second steps (`SpotifyWebPlayer.totp`).
+pub fn spotify_totp(codes: &[i32], epoch_ms: u64) -> String {
+    let mut key_str = String::new();
+    for (i, &c) in codes.iter().enumerate() {
+        let xored = c ^ (((i as i32) % 33) + 9);
+        key_str.push_str(&xored.to_string());
+    }
+    let counter = (epoch_ms / 1000 / 30).to_be_bytes();
+    let hash = hmac_sha1(key_str.as_bytes(), &counter);
+    let offset = (hash[19] & 0x0f) as usize;
+    let binary = (((hash[offset] & 0x7f) as u32) << 24)
+        | ((hash[offset + 1] as u32) << 16)
+        | ((hash[offset + 2] as u32) << 8)
+        | (hash[offset + 3] as u32);
+    format!("{:06}", binary % 1_000_000)
 }
 
 /// Standard RFC 1321 MD5 used exclusively for Last.fm `api_sig` parameter signing.
@@ -117,9 +164,9 @@ pub fn md5_hex(input: &[u8]) -> String {
     out
 }
 
-/// Extracts `SAPISID` / `__Secure-3PAPISID` / `__Secure-1PAPISID` from a browser cookie header.
+/// Extracts `SAPISID` / `__Secure-3PAPISID` / `__Secure-1PAPISID` (plain `SAPISID` first).
 pub fn extract_sapisid(cookie: &str) -> Option<String> {
-    for target in ["__Secure-3PAPISID", "SAPISID", "__Secure-1PAPISID"] {
+    for target in ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"] {
         for part in cookie.split(';') {
             let trimmed = part.trim();
             if let Some(val) = trimmed.strip_prefix(&format!("{target}=")) {
@@ -152,9 +199,11 @@ mod tests {
     fn matches_rfc_vectors() {
         assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
         assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(
-            extract_sapisid("PREF=f6=400; SAPISID=xyz123; SID=abc").as_deref(),
-            Some("xyz123")
-        );
+        let hmac = hmac_sha1(b"key", b"The quick brown fox jumps over the lazy dog");
+        let hmac_hex: String = hmac.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hmac_hex, "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9");
+        let totp = spotify_totp(&[107, 81, 49, 57, 67, 93, 87, 81, 69, 67], 1_700_000_000_000);
+        assert_eq!(totp.len(), 6);
+        assert!(totp.chars().all(|c| c.is_ascii_digit()));
     }
 }

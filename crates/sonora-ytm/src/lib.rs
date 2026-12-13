@@ -7,13 +7,15 @@ use crypto::sapisid_hash_header;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sonora_model::{SearchBundle, ShelfItem, Track};
+use sonora_model::{AccountProfile, SearchBundle, ShelfItem, Track};
 use std::time::Duration;
 use thiserror::Error;
 
 const YTM_BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
 const YTM_SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const YTM_NEXT_URL: &str = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
+const YTM_ACCOUNT_MENU_URL: &str =
+    "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false";
 const DEFAULT_WEB_REMIX_VERSION: &str = "1.20260401.01.00";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
 
@@ -38,6 +40,8 @@ pub struct ShelfSection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowsePage {
     pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub thumbnail_url: Option<String>,
     pub sections: Vec<ShelfSection>,
     pub tracks: Vec<Track>,
 }
@@ -264,6 +268,19 @@ impl YtmClient {
         Ok(page.tracks)
     }
 
+    pub async fn fetch_account_profile(&self, cookie: &str) -> YtmResult<Option<AccountProfile>> {
+        if cookie.trim().is_empty() {
+            return Ok(None);
+        }
+        let payload = json!({
+            "context": self.base_context(),
+            "deviceTheme": "DEVICE_THEME_SUPPORTED",
+            "userInterfaceTheme": "USER_INTERFACE_THEME_DARK"
+        });
+        let raw = self.post_ytm(YTM_ACCOUNT_MENU_URL, payload, Some(cookie)).await?;
+        Ok(parse_account_profile(&raw))
+    }
+
     pub async fn search_songs(&self, query: &str, cookie: Option<&str>) -> YtmResult<Vec<Track>> {
         let payload = json!({
             "context": self.base_context(),
@@ -344,17 +361,87 @@ impl YtmClient {
     }
 }
 
+pub fn parse_account_profile(root: &Value) -> Option<AccountProfile> {
+    fn find_header(node: &Value) -> Option<&Value> {
+        match node {
+            Value::Object(map) => {
+                if let Some(hdr) = map.get("activeAccountHeaderRenderer") {
+                    return Some(hdr);
+                }
+                map.values().find_map(find_header)
+            }
+            Value::Array(arr) => arr.iter().find_map(find_header),
+            _ => None,
+        }
+    }
+
+    let hdr = find_header(root)?;
+    let name = hdr
+        .get("accountName")
+        .and_then(runs_text)
+        .filter(|s| !s.trim().is_empty())?;
+    let handle = hdr
+        .get("channelHandle")
+        .and_then(runs_text)
+        .or_else(|| hdr.get("email").and_then(runs_text))
+        .unwrap_or_default();
+    let avatar_url = extract_best_thumbnail(hdr.pointer("/accountPhoto/thumbnails"), 256);
+    Some(AccountProfile {
+        name,
+        handle,
+        avatar_url,
+    })
+}
+
 pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
+    let responsive_hdr = root.pointer(
+        "/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer",
+    );
     let title = root
         .pointer("/header/musicDetailHeaderRenderer/title")
         .or_else(|| root.pointer("/header/musicImmersiveHeaderRenderer/title"))
         .or_else(|| root.pointer("/header/musicVisualHeaderRenderer/title"))
-        .or_else(|| {
-            root.pointer(
-                "/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer/title",
+        .or_else(|| responsive_hdr.and_then(|h| h.get("title")))
+        .and_then(runs_text);
+
+    let subtitle = root
+        .pointer("/header/musicDetailHeaderRenderer/subtitle")
+        .or_else(|| root.pointer("/header/musicDetailHeaderRenderer/description"))
+        .or_else(|| root.pointer("/header/musicImmersiveHeaderRenderer/description"))
+        .or_else(|| responsive_hdr.and_then(|h| h.get("subtitle")))
+        .or_else(|| responsive_hdr.and_then(|h| h.get("straplineTextOne")))
+        .and_then(runs_text);
+
+    let header_thumb = extract_best_thumbnail(
+        root.pointer("/header/musicDetailHeaderRenderer/thumbnail/croppedSquareThumbnailRenderer/thumbnail/thumbnails"),
+        cover_px.max(720),
+    )
+    .or_else(|| {
+        extract_best_thumbnail(
+            root.pointer("/header/musicImmersiveHeaderRenderer/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
+            cover_px.max(720),
+        )
+    })
+    .or_else(|| {
+        extract_best_thumbnail(
+            root.pointer("/header/musicVisualHeaderRenderer/foregroundThumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
+            cover_px.max(720),
+        )
+    })
+    .or_else(|| {
+        extract_best_thumbnail(
+            root.pointer("/header/musicVisualHeaderRenderer/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
+            cover_px.max(720),
+        )
+    })
+    .or_else(|| {
+        responsive_hdr.and_then(|h| {
+            extract_best_thumbnail(
+                h.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
+                cover_px.max(720),
             )
         })
-        .and_then(runs_text);
+    });
 
     let mut sections = Vec::new();
     let mut tracks = Vec::new();
@@ -381,8 +468,22 @@ pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
         }
     }
 
+    let thumbnail_url = header_thumb.or_else(|| {
+        tracks
+            .iter()
+            .find_map(|t| t.thumbnail_url.clone())
+            .or_else(|| {
+                sections
+                    .iter()
+                    .flat_map(|s| s.items.iter())
+                    .find_map(|i| i.thumbnail_url.clone())
+            })
+    });
+
     BrowsePage {
         title,
+        subtitle,
+        thumbnail_url,
         sections,
         tracks,
     }

@@ -1457,3 +1457,510 @@ button {
   font-weight: 500;
   animation: viewEnter 160ms var(--ease);
 }
+
+/* Avatar, CoverArt Collage & Monogram */
+.avatar-photo {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  object-fit: cover;
+}
+
+.account-avatar-lg {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 1px solid var(--glass-border);
+  flex-shrink: 0;
+}
+
+.cover-collage {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  overflow: hidden;
+  gap: 1px;
+  background: var(--bg);
+}
+
+.collage-tile {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cover-monogram {
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at 30% 25%, var(--accent-soft), var(--surface-raised));
+  color: var(--text-secondary);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.about-cover {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1px solid var(--hairline);
+}
+
+.track-row.compact {
+  height: 44px;
+}
+
+.track-row.compact .track-art {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+}
+
+/* Blurred Detail Hero Banner (Artist / Album / Playlist) */
+.detail-banner {
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  padding: 24px;
+  margin-bottom: 24px;
+  background: var(--surface);
+}
+
+.detail-banner-blur {
+  position: absolute;
+  inset: -40px;
+  width: calc(100% + 80px);
+  height: calc(100% + 80px);
+  object-fit: cover;
+  filter: blur(52px) saturate(1.4);
+  opacity: 0.28;
+  pointer-events: none;
+}
+
+.detail-banner-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.1) 0%, var(--bg) 100%);
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.detail-banner .detail-hero {
+  position: relative;
+  z-index: 2;
+  margin-bottom: 0;
+}
+
+/* Spicetify Beautiful Lyrics + Word-Level Karaoke + Animated Cover Mesh */
+.player-sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+@keyframes orbDriftA {
+  0%, 100% { transform: translate3d(-6%, -4%, 0) scale(1.12); }
+  50% { transform: translate3d(8%, 6%, 0) scale(1.24); }
+}
+
+@keyframes orbDriftB {
+  0%, 100% { transform: translate3d(8%, 6%, 0) scale(1.18); }
+  50% { transform: translate3d(-8%, -6%, 0) scale(1.08); }
+}
+
+.backdrop-orb {
+  position: absolute;
+  width: 68vw;
+  height: 68vw;
+  object-fit: cover;
+  border-radius: 999px;
+  filter: blur(96px) saturate(1.55);
+  opacity: 0.3;
+  will-change: transform;
+}
+
+.orb-a {
+  top: -18%;
+  left: -12%;
+  animation: orbDriftA 22s var(--ease) infinite;
+}
+
+.orb-b {
+  bottom: -24%;
+  right: -10%;
+  animation: orbDriftB 26s var(--ease) infinite;
+}
+
+.backdrop-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 30% 40%, transparent 0%, rgba(0, 0, 0, 0.56) 76%);
+}
+
+:root[data-theme="light"] .backdrop-scrim {
+  background: radial-gradient(circle at 30% 40%, rgba(255, 255, 255, 0.35) 0%, rgba(246, 246, 248, 0.85) 78%);
+}
+
+.lyric-line,
+.full-lyric-line {
+  transform-origin: left center;
+  transition:
+    color 180ms var(--ease),
+    transform 220ms var(--ease),
+    filter 220ms var(--ease),
+    opacity 220ms var(--ease);
+}
+
+.lyric-line.past,
+.full-lyric-line.past {
+  opacity: 0.52;
+}
+
+.lyric-line.depth-near,
+.full-lyric-line.depth-near {
+  filter: blur(0.9px);
+  opacity: 0.5;
+}
+
+.lyric-line.depth-far,
+.full-lyric-line.depth-far {
+  filter: blur(2px);
+  opacity: 0.32;
+}
+
+.full-lyric-line.active {
+  transform: scale(1.03);
+}
+
+.karaoke-line {
+  display: inline;
+}
+
+.karaoke-word {
+  display: inline-block;
+  color: rgba(255, 255, 255, 0.36);
+  background-image: linear-gradient(90deg, var(--text) var(--fill, 0%), rgba(255, 255, 255, 0.36) var(--fill, 0%));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  transition: transform 140ms var(--ease);
+}
+
+:root[data-theme="light"] .karaoke-word {
+  color: rgba(17, 17, 19, 0.32);
+  background-image: linear-gradient(90deg, var(--text) var(--fill, 0%), rgba(17, 17, 19, 0.32) var(--fill, 0%));
+}
+
+.karaoke-word.sung {
+  transform: translateY(-1px);
+}
+
+.lyrics-source-caption {
+  margin-top: 24px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.cinema-stage {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  max-width: 820px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cinema-lyrics-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.cinema-stage .full-lyric-line {
+  text-align: center;
+  transform-origin: center center;
+  font-size: 32px;
+}
+
+.cinema-mini-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+}
+
+.spectrum-canvas,
+.dock-spectrum {
+  display: block;
+}
+
+/* Sonora Wrapped */
+.wrapped-hero {
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  padding: 24px;
+  margin-bottom: 20px;
+}
+
+.wrapped-hero-blur {
+  position: absolute;
+  inset: -40px;
+  width: calc(100% + 80px);
+  height: calc(100% + 80px);
+  object-fit: cover;
+  filter: blur(60px) saturate(1.5);
+  opacity: 0.32;
+  pointer-events: none;
+}
+
+.wrapped-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, var(--surface) 0%, transparent 100%);
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.wrapped-hero-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+.wrapped-headline {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 4px 0 6px;
+}
+
+.wrapped-artist-pill {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px 10px 10px;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+}
+
+.wrapped-artist-avatar {
+  width: 60px;
+  height: 60px;
+  border-radius: 999px;
+  object-fit: cover;
+}
+
+.wrapped-podium {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.podium-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  text-align: left;
+  transition: background-color 140ms var(--ease);
+}
+
+.podium-row:hover {
+  background: var(--surface-raised);
+}
+
+.podium-rank {
+  width: 24px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+  text-align: center;
+}
+
+.podium-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.podium-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.podium-bar-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  overflow: hidden;
+}
+
+.podium-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* Phone QR Pairing Card */
+.qr-pair-card {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface-raised);
+  border: 1px solid var(--hairline);
+}
+
+.qr-pair-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.qr-pair-body {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.qr-svg-frame {
+  width: 124px;
+  height: 124px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.qr-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.qr-pair-meta {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qr-pair-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qr-skeleton,
+.qr-pair-error {
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+}
+
+/* Spotify-style Right-Click Context Menu */
+.ctx-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+}
+
+.ctx-menu {
+  position: fixed;
+  z-index: 70;
+  width: 224px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  animation: viewEnter 120ms var(--ease);
+}
+
+.ctx-header {
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--hairline);
+  margin-bottom: 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+.ctx-title {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-item {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  text-align: left;
+  transition: background-color 100ms var(--ease), color 100ms var(--ease);
+}
+
+.ctx-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.ctx-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ctx-item.danger:hover {
+  color: #f87171;
+}
+
+.ctx-sep {
+  height: 1px;
+  background: var(--hairline);
+  margin: 4px 6px;
+}

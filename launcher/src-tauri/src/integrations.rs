@@ -2,8 +2,8 @@ use crate::state::{AppState, err_str, now_ms, sync_proxy_settings};
 use serde::{Deserialize, Serialize};
 use sonora_db::{PlayEntry, PlaylistSummary, SpotifySyncLink};
 use sonora_model::{
-    DownloadedTrack, LyricsBundle, RadioStation, ReplayStats, SearchBundle, SkipSegment, SongBio,
-    Track,
+    AccountProfile, DownloadedTrack, LyricsBundle, PhonePairingOffer, RadioStation, ReplayStats,
+    SearchBundle, SkipSegment, SongBio, SpotifyMix, Track,
 };
 use sonora_ytm::crypto::extract_sapisid;
 use sonora_ytm::social::LastFmTokenInit;
@@ -125,10 +125,11 @@ pub async fn resolve_stream_info(
             };
             let s = state
                 .ytm
-                .resolve_stream(
+                .resolve_stream_with_quality(
                     &video_id,
                     cookie.as_deref(),
                     cfg.endpoints.lossless_addon_url.as_deref(),
+                    cfg.audio_quality.eq_ignore_ascii_case("lossless"),
                     cfg.endpoints.jiosaavn_direct_enabled,
                     hint,
                 )
@@ -463,10 +464,11 @@ pub async fn download_track(
     let cfg = state.config.read().await.clone();
     let stream = state
         .ytm
-        .resolve_stream(
+        .resolve_stream_with_quality(
             &track.id,
             cookie.as_deref(),
             cfg.endpoints.lossless_addon_url.as_deref(),
+            cfg.audio_quality.eq_ignore_ascii_case("lossless"),
             cfg.endpoints.jiosaavn_direct_enabled,
             Some((&track.title, &track.artist)),
         )
@@ -835,6 +837,59 @@ pub async fn check_app_update(state: State<'_, AppState>) -> Result<Option<Updat
         html_url,
         notes,
     }))
+}
+
+#[tauri::command]
+pub async fn get_account_profile(
+    state: State<'_, AppState>,
+) -> Result<Option<AccountProfile>, String> {
+    let cookie = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.get_setting("ytm_cookie")
+            .map_err(err_str)?
+            .unwrap_or_default()
+    };
+    if cookie.trim().is_empty() {
+        return Ok(None);
+    }
+    state
+        .ytm
+        .fetch_account_profile(&cookie)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_spotify_mixes(state: State<'_, AppState>) -> Result<Vec<SpotifyMix>, String> {
+    let sp_dc = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.get_setting("spotify_sp_dc")
+            .map_err(err_str)?
+            .unwrap_or_default()
+    };
+    if sp_dc.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    state
+        .ytm
+        .fetch_spotify_personal_mixes(&sp_dc)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn start_phone_pairing(app: AppHandle) -> Result<PhonePairingOffer, String> {
+    crate::phone_pairing::begin_pairing(app).await
+}
+
+#[tauri::command]
+pub async fn cancel_phone_pairing(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut guard) = state.pairing_cancel.lock() {
+        if let Some(tx) = guard.take() {
+            let _ = tx.send(true);
+        }
+    }
+    Ok(())
 }
 
 #[allow(dead_code)]

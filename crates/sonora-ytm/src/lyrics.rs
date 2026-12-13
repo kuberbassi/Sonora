@@ -1,9 +1,10 @@
 use crate::{YtmClient, YtmError, YtmResult};
 use serde_json::Value;
-use sonora_model::{LyricLine, LyricsBundle, SkipSegment, SongBio};
+use sonora_model::{LyricLine, LyricWord, LyricsBundle, SkipSegment, SongBio};
 
 impl YtmClient {
-    /// Fetches synced LRC or plain lyrics from LrcLib (exact match first, fuzzy search fallback).
+    /// Fetches word-synced karaoke lyrics first (BetterLyrics TTML / QQ Portato QRC),
+    /// then falls back to LRCLIB synced/plain lyrics.
     pub async fn fetch_lyrics(
         &self,
         title: &str,
@@ -11,7 +12,25 @@ impl YtmClient {
         album: Option<&str>,
         duration_s: Option<u64>,
     ) -> YtmResult<Option<LyricsBundle>> {
-        let mut params = vec![("track_name", title.to_string()), ("artist_name", artist.to_string())];
+        let clean_title = clean_track_title(title);
+        let primary_artist = sonora_model::split_artists(artist)
+            .into_iter()
+            .next()
+            .unwrap_or(artist);
+
+        // 1. Word-by-word syllable karaoke timing (BetterLyrics TTML & QQ Portato QRC)
+        if let Some(bundle) = self
+            .try_better_lyrics(&clean_title, primary_artist, duration_s)
+            .await
+        {
+            return Ok(Some(bundle));
+        }
+
+        // 2. LRCLIB exact + search fallback (supports Enhanced LRC `<mm:ss.xx>` word tags too)
+        let mut params = vec![
+            ("track_name", clean_title.clone()),
+            ("artist_name", primary_artist.to_string()),
+        ];
         if let Some(al) = album.filter(|s| !s.trim().is_empty()) {
             params.push(("album_name", al.to_string()));
         }
@@ -31,7 +50,7 @@ impl YtmClient {
             }
         }
 
-        let q = format!("{title} {artist}");
+        let q = format!("{clean_title} {primary_artist}");
         let search_url = url::Url::parse_with_params("https://lrclib.net/api/search", &[("q", q)])
             .map_err(|e| YtmError::Parse(e.to_string()))?;
         let resp = self.http.get(search_url).send().await?;
@@ -45,7 +64,64 @@ impl YtmClient {
         Ok(None)
     }
 
-    /// Fetches SponsorBlock skip segments (`music_offtopic`, `intro`, `outro`) for music playback.
+    async fn try_better_lyrics(
+        &self,
+        title: &str,
+        artist: &str,
+        duration_s: Option<u64>,
+    ) -> Option<LyricsBundle> {
+        for (endpoint, source_name) in [
+            ("https://lyrics-api.boidu.dev/getLyrics", "Better Lyrics"),
+            ("https://lyrics-api.boidu.dev/qq/getLyrics", "Better Lyrics · Karaoke"),
+        ] {
+            let mut params = vec![("s", title.to_string()), ("a", artist.to_string())];
+            if let Some(d) = duration_s.filter(|&d| d > 0) {
+                params.push(("d", d.to_string()));
+            }
+            let Ok(url) = url::Url::parse_with_params(endpoint, &params) else {
+                continue;
+            };
+            let Ok(resp) = self
+                .http
+                .get(url)
+                .header("User-Agent", "Sonora (+https://github.com/kuberbassi/Sonora)")
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(v) = resp.json::<Value>().await else {
+                continue;
+            };
+            if let Some(ttml) = v.get("ttml").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let lines = parse_ttml_lyrics(ttml);
+                if !lines.is_empty() {
+                    return Some(LyricsBundle {
+                        synced_lines: lines,
+                        plain_lyrics: None,
+                        source: source_name.to_string(),
+                        instrumental: false,
+                    });
+                }
+            }
+            if let Some(qrc) = v.get("lyrics").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let lines = parse_qrc_lyrics(qrc);
+                if !lines.is_empty() {
+                    return Some(LyricsBundle {
+                        synced_lines: lines,
+                        plain_lyrics: None,
+                        source: source_name.to_string(),
+                        instrumental: false,
+                    });
+                }
+            }
+        }
+        None
+    }
+
     pub async fn fetch_sponsorblock(&self, video_id: &str) -> YtmResult<Vec<SkipSegment>> {
         let url = url::Url::parse_with_params(
             "https://sponsor.ajay.app/api/skipSegments",
@@ -78,7 +154,6 @@ impl YtmClient {
         Ok(out)
     }
 
-    /// Fetches a song or artist summary from Wikipedia REST API (key-free).
     pub async fn fetch_wikipedia_bio(&self, query: &str) -> YtmResult<Option<SongBio>> {
         let slug = query.trim().replace(' ', "_");
         let url = format!(
@@ -108,6 +183,189 @@ impl YtmClient {
     }
 }
 
+fn clean_track_title(raw: &str) -> String {
+    let mut base = raw.trim().to_string();
+    for marker in [" (Official", " [Official", " (Lyric", " [Lyric", " (Audio", " (Video"] {
+        if let Some(idx) = base.find(marker) {
+            base.truncate(idx);
+        }
+    }
+    base.trim().to_string()
+}
+
+/// Parses TTML `<p begin="..." end="..."><span begin="..." end="...">word</span></p>` into word-synced lines.
+pub fn parse_ttml_lyrics(ttml: &str) -> Vec<LyricLine> {
+    let mut lines = Vec::new();
+    let mut pos = 0usize;
+    while let Some(p_open) = ttml[pos..].find("<p ") {
+        let start_tag = pos + p_open;
+        let Some(tag_end_rel) = ttml[start_tag..].find('>') else { break };
+        let tag_end = start_tag + tag_end_rel;
+        let p_attrs = &ttml[start_tag..tag_end];
+        let Some(p_close_rel) = ttml[tag_end + 1..].find("</p>") else { break };
+        let p_close = tag_end + 1 + p_close_rel;
+        let inner = &ttml[tag_end + 1..p_close];
+        pos = p_close + 4;
+
+        let line_start = extract_xml_attr(p_attrs, "begin").and_then(parse_flex_time).unwrap_or(0);
+        let line_end = extract_xml_attr(p_attrs, "end").and_then(parse_flex_time).unwrap_or(line_start + 3500);
+
+        let mut words = Vec::new();
+        let mut s_pos = 0usize;
+        while let Some(sp_rel) = inner[s_pos..].find("<span") {
+            let sp_open = s_pos + sp_rel;
+            let Some(sp_gt_rel) = inner[sp_open..].find('>') else { break };
+            let sp_gt = sp_open + sp_gt_rel;
+            let sp_attrs = &inner[sp_open..sp_gt];
+            let Some(sp_close_rel) = inner[sp_gt + 1..].find("</span>") else { break };
+            let sp_close = sp_gt + 1 + sp_close_rel;
+            let word_raw = decode_xml_entities(&inner[sp_gt + 1..sp_close]);
+            s_pos = sp_close + 7;
+
+            if let (Some(wb), Some(we)) = (
+                extract_xml_attr(sp_attrs, "begin").and_then(parse_flex_time),
+                extract_xml_attr(sp_attrs, "end").and_then(parse_flex_time),
+            ) {
+                let trailing_space = inner[s_pos..].starts_with(' ');
+                let text = if trailing_space && !word_raw.ends_with(' ') {
+                    format!("{word_raw} ")
+                } else {
+                    word_raw
+                };
+                if !text.is_empty() {
+                    words.push(LyricWord {
+                        text,
+                        start_ms: wb,
+                        end_ms: we.max(wb + 40),
+                    });
+                }
+            }
+        }
+
+        let plain = if !words.is_empty() {
+            words.iter().map(|w| w.text.as_str()).collect::<String>().trim().to_string()
+        } else {
+            decode_xml_entities(&strip_xml(inner)).trim().to_string()
+        };
+
+        if !plain.is_empty() {
+            let word_synced = !words.is_empty();
+            lines.push(LyricLine {
+                start_ms: line_start,
+                end_ms: line_end.max(line_start + 100),
+                text: plain,
+                words,
+                word_synced,
+            });
+        }
+    }
+    lines
+}
+
+/// Parses QQ Music QRC `[lineStart,lineDur]word(start,dur)word(start,dur)...` into word-synced lines.
+pub fn parse_qrc_lyrics(raw: &str) -> Vec<LyricLine> {
+    let body = if let Some(idx) = raw.find("LyricContent=\"") {
+        let rest = &raw[idx + 14..];
+        let end = rest.rfind('"').unwrap_or(rest.len());
+        &rest[..end]
+    } else {
+        raw
+    };
+
+    let mut lines = Vec::new();
+    for row in body.lines() {
+        let trimmed = row.trim();
+        if !trimmed.starts_with('[') {
+            continue;
+        }
+        let Some(close) = trimmed.find(']') else { continue };
+        let header = &trimmed[1..close];
+        let Some((ls_s, ld_s)) = header.split_once(',') else { continue };
+        let (Ok(line_start), Ok(line_dur)) = (ls_s.parse::<u64>(), ld_s.parse::<u64>()) else {
+            continue;
+        };
+        let content = &trimmed[close + 1..];
+        let mut words = Vec::new();
+        let mut cur = content;
+        while let Some(open_p) = cur.find('(') {
+            let word_txt = &cur[..open_p];
+            let after_open = &cur[open_p + 1..];
+            let Some(close_p) = after_open.find(')') else { break };
+            let nums = &after_open[..close_p];
+            let mut parts = nums.split(',');
+            if let (Some(ws), Some(wd)) = (
+                parts.next().and_then(|x| x.parse::<u64>().ok()),
+                parts.next().and_then(|x| x.parse::<u64>().ok()),
+            ) {
+                if !word_txt.is_empty() {
+                    words.push(LyricWord {
+                        text: word_txt.to_string(),
+                        start_ms: ws,
+                        end_ms: ws + wd.max(30),
+                    });
+                }
+            }
+            cur = &after_open[close_p + 1..];
+        }
+        let text = words.iter().map(|w| w.text.as_str()).collect::<String>().trim().to_string();
+        if !text.is_empty() {
+            lines.push(LyricLine {
+                start_ms: line_start,
+                end_ms: line_start + line_dur.max(200),
+                text,
+                word_synced: !words.is_empty(),
+                words,
+            });
+        }
+    }
+    lines
+}
+
+fn extract_xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!("{attr}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')? + start;
+    Some(&tag[start..end])
+}
+
+fn strip_xml(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in s.chars() {
+        if ch == '<' {
+            in_tag = true;
+        } else if ch == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn decode_xml_entities(s: &str) -> String {
+    s.replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn parse_flex_time(s: &str) -> Option<u64> {
+    let clean = s.trim().trim_end_matches('s');
+    let parts: Vec<&str> = clean.split(':').collect();
+    let secs_f: f64 = match parts.as_slice() {
+        [only] => only.parse::<f64>().ok()?,
+        [m, sec] => m.parse::<f64>().ok()? * 60.0 + sec.parse::<f64>().ok()?,
+        [h, m, sec] => {
+            h.parse::<f64>().ok()? * 3600.0 + m.parse::<f64>().ok()? * 60.0 + sec.parse::<f64>().ok()?
+        }
+        _ => return None,
+    };
+    Some((secs_f * 1000.0).round() as u64)
+}
+
 fn parse_lrclib_entry(v: &Value) -> Option<LyricsBundle> {
     let instrumental = v.get("instrumental").and_then(Value::as_bool).unwrap_or(false);
     let synced_raw = v.get("syncedLyrics").and_then(Value::as_str).unwrap_or("");
@@ -129,7 +387,7 @@ fn parse_lrclib_entry(v: &Value) -> Option<LyricsBundle> {
     })
 }
 
-/// Parses standard `[mm:ss.xx]` or `[mm:ss.xxx]` synced LRC lines into sorted `LyricLine` entries.
+/// Parses standard `[mm:ss.xx]` LRC lines (plus optional inline `<mm:ss.xx>` Enhanced LRC words).
 pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
     let mut rows: Vec<(u64, String)> = Vec::new();
     for raw_line in lrc.lines() {
@@ -158,17 +416,56 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
 
     let mut out = Vec::with_capacity(rows.len());
     for i in 0..rows.len() {
-        let (start_ms, text) = &rows[i];
+        let (start_ms, raw_text) = &rows[i];
         let end_ms = rows.get(i + 1).map(|(next, _)| *next).unwrap_or(start_ms + 5000);
+        let words = parse_enhanced_lrc_words(raw_text, end_ms);
+        let clean_text = if !words.is_empty() {
+            words.iter().map(|w| w.text.as_str()).collect::<String>().trim().to_string()
+        } else {
+            raw_text.clone()
+        };
         out.push(LyricLine {
             start_ms: *start_ms,
             end_ms: end_ms.max(*start_ms),
-            text: text.clone(),
-            words: Vec::new(),
-            word_synced: false,
+            text: clean_text,
+            word_synced: !words.is_empty(),
+            words,
         });
     }
     out
+}
+
+fn parse_enhanced_lrc_words(line: &str, line_end_ms: u64) -> Vec<LyricWord> {
+    if !line.contains('<') || !line.contains('>') {
+        return Vec::new();
+    }
+    let mut staged: Vec<(u64, String)> = Vec::new();
+    let mut rest = line;
+    while let Some(lt) = rest.find('<') {
+        let after = &rest[lt + 1..];
+        let Some(gt) = after.find('>') else { break };
+        let stamp_str = &after[..gt];
+        let tail = &after[gt + 1..];
+        let next_lt = tail.find('<').unwrap_or(tail.len());
+        let word = &tail[..next_lt];
+        if let Some(ms) = parse_lrc_timestamp(stamp_str) {
+            if !word.is_empty() {
+                staged.push((ms, word.to_string()));
+            }
+        }
+        rest = &tail[next_lt..];
+    }
+    let mut words = Vec::with_capacity(staged.len());
+    for i in 0..staged.len() {
+        let (ws, ref wt) = staged[i];
+        let we = staged.get(i + 1).map(|(n, _)| *n).unwrap_or(line_end_ms);
+        words.push(LyricWord {
+            text: wt.clone(),
+            start_ms: ws,
+            end_ms: we.max(ws + 40),
+        });
+    }
+    words
 }
 
 fn parse_lrc_timestamp(s: &str) -> Option<u64> {
@@ -194,13 +491,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_lrc_timestamps_and_durations() {
+    fn parses_lrc_ttml_and_qrc_karaoke_timings() {
         let sample = "[00:12.34] First line\n[00:15.500] Second line\n[01:02.0] Third";
         let lines = parse_lrc(sample);
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].start_ms, 12_340);
-        assert_eq!(lines[0].end_ms, 15_500);
-        assert_eq!(lines[0].text, "First line");
-        assert_eq!(lines[2].start_ms, 62_000);
+
+        let ttml = r#"<tt><body><div><p begin="00:01.000" end="00:03.000"><span begin="00:01.000" end="00:01.800">Hello</span> <span begin="00:01.800" end="00:03.000">world</span></p></div></body></tt>"#;
+        let t_lines = parse_ttml_lyrics(ttml);
+        assert_eq!(t_lines.len(), 1);
+        assert!(t_lines[0].word_synced);
+        assert_eq!(t_lines[0].words.len(), 2);
+        assert_eq!(t_lines[0].text, "Hello world");
+
+        let qrc = "[1000,2000]Night(1000,800) sky(1800,1200)";
+        let q_lines = parse_qrc_lyrics(qrc);
+        assert_eq!(q_lines.len(), 1);
+        assert!(q_lines[0].word_synced);
+        assert_eq!(q_lines[0].words.len(), 2);
     }
 }

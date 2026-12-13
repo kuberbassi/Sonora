@@ -21,6 +21,7 @@ import {
   Pause,
   Play,
   Plus,
+  QrCode,
   Radio,
   RefreshCw,
   Repeat,
@@ -45,13 +46,18 @@ import {
   extractArtworkAccent,
   formatDuration,
 } from "./audio/AudioEngine";
+import { CoverArt, upgradeThumbUrl } from "./components/CoverArt";
 import { EqualizerPanel } from "./components/EqualizerPanel";
 import { FullscreenPlayer } from "./components/FullscreenPlayer";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
+import { PhoneQrCard } from "./components/PhoneQrCard";
 import { SettingsView } from "./components/SettingsView";
+import { SpectrumCanvas } from "./components/SpectrumCanvas";
 import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
+import { TrackContextMenu, type TrackContextTarget } from "./components/TrackContextMenu";
 import { TrackRow } from "./components/TrackRow";
 import type {
+  AccountProfile,
   AppConfig,
   BrowsePage,
   DownloadedTrack,
@@ -64,6 +70,7 @@ import type {
   SearchBundle,
   SkipSegment,
   SongBio,
+  SpotifyMix,
   SpotifySyncLink,
   StreamPlaybackInfo,
   Track,
@@ -92,12 +99,14 @@ function argbToHex(argb: number): string {
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [integrations, setIntegrations] = useState<IntegrationsStatus | null>(null);
+  const [profile, setProfile] = useState<AccountProfile | null>(null);
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [likedTracks, setLikedTracks] = useState<Track[]>([]);
   const [recent, setRecent] = useState<PlayEntry[]>([]);
   const [downloads, setDownloads] = useState<DownloadedTrack[]>([]);
   const [spotifySyncs, setSpotifySyncs] = useState<SpotifySyncLink[]>([]);
+  const [spotifyMixes, setSpotifyMixes] = useState<SpotifyMix[]>([]);
 
   const [tab, setTab] = useState<TabKey>("home");
   const [homeChip, setHomeChip] = useState<"all" | "recents" | "playlists" | "liked">("all");
@@ -142,14 +151,15 @@ export const App: React.FC = () => {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("queue");
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [accountQrOpen, setAccountQrOpen] = useState(false);
   const [eqPopoverOpen, setEqPopoverOpen] = useState(false);
   const [sleepPopoverOpen, setSleepPopoverOpen] = useState(false);
   const [sleepEndAt, setSleepEndAt] = useState<number | null>(null);
   const [sleepRemainingMin, setSleepRemainingMin] = useState<number | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [contextMenuTarget, setContextMenuTarget] = useState<TrackContextTarget | null>(null);
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
 
-  const [cookieDraft, setCookieDraft] = useState("");
   const [spotifyUrlDraft, setSpotifyUrlDraft] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -161,6 +171,7 @@ export const App: React.FC = () => {
   const currentSong = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
   const currentLiked = currentSong ? likedIds.has(currentSong.id) : false;
   const downloadedIds = useMemo(() => new Set(downloads.map((d) => d.track.id)), [downloads]);
+  const compactRows = config?.compact_rows ?? false;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -179,13 +190,24 @@ export const App: React.FC = () => {
 
   const refreshIntegrations = useCallback(async () => {
     try {
-      setIntegrations(await api.getIntegrationsStatus());
+      const integ = await api.getIntegrationsStatus();
+      setIntegrations(integ);
+      if (integ.ytm_signed_in) {
+        api.getAccountProfile().then(setProfile).catch(() => {});
+      } else {
+        setProfile(null);
+      }
+      if (integ.spotify_connected) {
+        api.getSpotifyMixes().then(setSpotifyMixes).catch(() => {});
+      } else {
+        setSpotifyMixes([]);
+      }
     } catch {
       // ignore
     }
   }, []);
 
-  // Bootstrap data + initial shelves + background due Spotify sync
+  // Bootstrap data + initial shelves + background Spotify & account sync
   useEffect(() => {
     (async () => {
       try {
@@ -204,22 +226,41 @@ export const App: React.FC = () => {
         if (home.status === "fulfilled") setHomePage(home.value);
         if (explore.status === "fulfilled") setExplorePage(explore.value);
         if (dl.status === "fulfilled") setDownloads(dl.value);
-        if (integ.status === "fulfilled") setIntegrations(integ.value);
-        api.syncDueSpotifyPlaylists().then(([pls, links]) => {
-          setPlaylists(pls);
-          setSpotifySyncs(links);
-        }).catch(() => {});
+        if (integ.status === "fulfilled") {
+          setIntegrations(integ.value);
+          if (integ.value.ytm_signed_in) {
+            api.getAccountProfile().then(setProfile).catch(() => {});
+          }
+          if (integ.value.spotify_connected) {
+            api.getSpotifyMixes().then(setSpotifyMixes).catch(() => {});
+          }
+        }
+        api
+          .syncDueSpotifyPlaylists()
+          .then(([pls, links]) => {
+            setPlaylists(pls);
+            setSpotifySyncs(links);
+          })
+          .catch(() => {});
       } catch (e) {
         showToast(String(e));
       }
     })();
   }, [showToast]);
 
-  // Listen to native Google YTM & Spotify login events from popup windows
+  // Native Google YTM, Spotify & Phone QR Pairing event listeners
   useEffect(() => {
     const unlistenYtm = listen<boolean>("sonora://ytm-signed-in", async () => {
       await refreshIntegrations();
       showToast("Signed in to YouTube Music");
+      const home = await api.browseYtm("FEmusic_home").catch(() => null);
+      if (home) setHomePage(home);
+    });
+    const unlistenPhone = listen<boolean>("sonora://phone-paired", async () => {
+      setAccountOpen(false);
+      setAccountQrOpen(false);
+      await refreshIntegrations();
+      showToast("Paired account from Sonora mobile");
       const home = await api.browseYtm("FEmusic_home").catch(() => null);
       if (home) setHomePage(home);
     });
@@ -237,6 +278,7 @@ export const App: React.FC = () => {
     });
     return () => {
       unlistenYtm.then((u) => u());
+      unlistenPhone.then((u) => u());
       unlistenSp.then((u) => u());
     };
   }, [refreshIntegrations, showToast]);
@@ -276,9 +318,16 @@ export const App: React.FC = () => {
     const eng = engineRef.current;
     if (!eng || !config) return;
     eng.setSpeed(config.playback_speed || 1.0);
-    eng.setNormalize(config.normalize_volume);
+    eng.setCrossfadeMs(config.crossfade_ms || 0);
+    eng.setNormalization(config.normalize_volume, config.normalization_level || "Normal");
     eng.setEqualizer(config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat);
-  }, [config?.playback_speed, config?.normalize_volume, config?.eq_bands]);
+  }, [
+    config?.playback_speed,
+    config?.crossfade_ms,
+    config?.normalize_volume,
+    config?.normalization_level,
+    config?.eq_bands,
+  ]);
 
   const stepQueueRef = useRef<(delta: number, autoEnded?: boolean) => void>(() => {});
   const currentSongRef = useRef<Track | null>(null);
@@ -294,7 +343,6 @@ export const App: React.FC = () => {
         setCurrentSec(cur);
         if (dur > 0 && Number.isFinite(dur)) setDurationSec(dur);
 
-        // SponsorBlock auto-skip check
         const ms = cur * 1000;
         if (Date.now() - lastSkipCheckRef.current > 400) {
           lastSkipCheckRef.current = Date.now();
@@ -307,7 +355,6 @@ export const App: React.FC = () => {
           }
         }
 
-        // Scrobble at 50% or 4 minutes (Last.fm & ListenBrainz rule)
         const song = currentSongRef.current;
         if (song && dur > 30 && scrobbledCurrentRef.current !== song.id) {
           if (cur >= Math.min(dur * 0.5, 240)) {
@@ -376,13 +423,14 @@ export const App: React.FC = () => {
         if (cancelled) return;
         setStreamInfo(info);
         await engineRef.current?.loadAndPlay(info.stream_url, config?.playback_speed || 1.0);
-        api.scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms).catch(() => {});
+        api
+          .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
+          .catch(() => {});
       } catch (e) {
         if (!cancelled) showToast(`Playback failed: ${String(e)}`);
       }
     })();
 
-    // Parallel metadata enrichment: Lyrics, SponsorBlock, Song Bio
     setLyricsLoading(true);
     api
       .fetchLyrics(
@@ -398,13 +446,19 @@ export const App: React.FC = () => {
         if (!cancelled) setLyricsLoading(false);
       });
 
-    api.fetchSponsorblock(currentSong.id).then((segs) => {
-      if (!cancelled) setSkipSegments(segs);
-    }).catch(() => {});
+    api
+      .fetchSponsorblock(currentSong.id)
+      .then((segs) => {
+        if (!cancelled) setSkipSegments(segs);
+      })
+      .catch(() => {});
 
-    api.fetchSongBio(currentSong.title, currentSong.artist).then((b) => {
-      if (!cancelled) setBio(b);
-    }).catch(() => {});
+    api
+      .fetchSongBio(currentSong.title, currentSong.artist)
+      .then((b) => {
+        if (!cancelled) setBio(b);
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -471,21 +525,44 @@ export const App: React.FC = () => {
     [likedIds, tab, homeChip]
   );
 
-  const playFromList = useCallback(
-    async (list: Track[], index: number) => {
-      const song = list[index];
-      if (!song) return;
-      setQueue(list);
-      setQueueIndex(index);
-      setPlaying(true);
-      try {
-        const updatedRecent = await api.recordPlay(song, null);
-        setRecent(updatedRecent);
-      } catch {
-        // ignore local DB error
+  const playFromList = useCallback(async (list: Track[], index: number) => {
+    const song = list[index];
+    if (!song) return;
+    setQueue(list);
+    setQueueIndex(index);
+    setPlaying(true);
+    try {
+      const updatedRecent = await api.recordPlay(song, null);
+      setRecent(updatedRecent);
+    } catch {
+      // ignore local DB error
+    }
+  }, []);
+
+  const insertPlayNext = useCallback(
+    (track: Track) => {
+      if (queue.length === 0 || queueIndex < 0) {
+        playFromList([track], 0);
+        return;
       }
+      const next = [...queue];
+      next.splice(queueIndex + 1, 0, track);
+      setQueue(next);
+      showToast(`Playing "${track.title}" next`);
     },
-    []
+    [queue, queueIndex, playFromList, showToast]
+  );
+
+  const appendToQueue = useCallback(
+    (track: Track) => {
+      if (queue.length === 0 || queueIndex < 0) {
+        playFromList([track], 0);
+        return;
+      }
+      setQueue((q) => [...q, track]);
+      showToast(`Added "${track.title}" to queue`);
+    },
+    [queue.length, queueIndex, playFromList, showToast]
   );
 
   const startRadioFor = useCallback(
@@ -524,7 +601,9 @@ export const App: React.FC = () => {
         } else if (config?.auto_play_radio && currentSong) {
           try {
             const existing = new Set(queue.map((t) => t.id));
-            const more = (await api.fetchNextUp(currentSong.id, null)).filter((t) => !existing.has(t.id));
+            const more = (await api.fetchNextUp(currentSong.id, null)).filter(
+              (t) => !existing.has(t.id)
+            );
             if (more.length > 0) {
               const extended = [...queue, ...more];
               setQueue(extended);
@@ -548,7 +627,7 @@ export const App: React.FC = () => {
   );
   stepQueueRef.current = stepQueue;
 
-  // Bind Taskbar & SMTC media events + Global Keyboard Shortcuts
+  // Taskbar / SMTC Media Events & Keyboard Shortcuts
   useEffect(() => {
     const unlistenPromise = listen<string>("sonora://media-action", (event) => {
       switch (event.payload) {
@@ -631,6 +710,7 @@ export const App: React.FC = () => {
 
   const openBrowse = async (title: string, browseId: string) => {
     navigate("browse");
+    setFullscreenOpen(false);
     setBrowseDetail({ title, page: null });
     try {
       const page = await api.browseYtm(browseId);
@@ -671,6 +751,19 @@ export const App: React.FC = () => {
       });
     }
   };
+
+  const openTrackMenu = useCallback(
+    (e: React.MouseEvent, track: Track, onRemove?: () => void) => {
+      e.stopPropagation();
+      setContextMenuTarget({
+        track,
+        x: e.clientX,
+        y: e.clientY,
+        onRemove,
+      });
+    },
+    []
+  );
 
   const playRadioStation = async (station: RadioStation) => {
     setActiveRadio(station);
@@ -720,7 +813,7 @@ export const App: React.FC = () => {
     {
       heading: "Insights & sync",
       items: [
-        { key: "replay", label: "Replay", icon: <Sparkles size={16} strokeWidth={1.6} /> },
+        { key: "replay", label: "Wrapped", icon: <Sparkles size={16} strokeWidth={1.6} /> },
         { key: "spotify", label: "Spotify sync", icon: <RefreshCw size={16} strokeWidth={1.6} /> },
         { key: "settings", label: "Settings", icon: <Settings size={16} strokeWidth={1.6} /> },
       ],
@@ -742,16 +835,26 @@ export const App: React.FC = () => {
     <div className="desktop-shell">
       {config?.color_from_artwork && <div className="ambient-wash" />}
 
-      {/* Top Desktop Header Strip: Left Account & Sonora Mark | Center Global Search | Right Controls */}
+      {/* Top Desktop Header Strip */}
       <header className="top-strip" data-tauri-drag-region>
         <div className="top-left">
           <button
             type="button"
             className="avatar-btn"
-            title={integrations?.ytm_signed_in ? "YouTube Music connected" : "Account"}
+            title={
+              profile
+                ? `${profile.name} (${profile.handle || "YouTube Music"})`
+                : integrations?.ytm_signed_in
+                ? "YouTube Music connected"
+                : "Sign in or pair phone"
+            }
             onClick={() => setAccountOpen((o) => !o)}
           >
-            <User size={15} />
+            {profile?.avatar_url ? (
+              <img className="avatar-photo" src={profile.avatar_url} alt="" />
+            ) : (
+              <User size={15} />
+            )}
             {integrations?.ytm_signed_in && <span className="status-dot-live" />}
           </button>
 
@@ -828,13 +931,28 @@ export const App: React.FC = () => {
 
           {config?.window_controls === "MacOsTrafficLights" ? (
             <div className="mac-dots">
-              <button type="button" className="mac-dot zoom" title="Maximize" onClick={() => appWindow.toggleMaximize()}>
+              <button
+                type="button"
+                className="mac-dot zoom"
+                title="Maximize"
+                onClick={() => appWindow.toggleMaximize()}
+              >
                 +
               </button>
-              <button type="button" className="mac-dot min" title="Minimize" onClick={() => appWindow.minimize()}>
+              <button
+                type="button"
+                className="mac-dot min"
+                title="Minimize"
+                onClick={() => appWindow.minimize()}
+              >
                 −
               </button>
-              <button type="button" className="mac-dot close" title="Close" onClick={() => appWindow.close()}>
+              <button
+                type="button"
+                className="mac-dot close"
+                title="Close"
+                onClick={() => appWindow.close()}
+              >
                 ×
               </button>
             </div>
@@ -843,10 +961,20 @@ export const App: React.FC = () => {
               <button type="button" className="win-btn" title="Minimize" onClick={() => appWindow.minimize()}>
                 <Minus size={14} />
               </button>
-              <button type="button" className="win-btn" title="Maximize" onClick={() => appWindow.toggleMaximize()}>
+              <button
+                type="button"
+                className="win-btn"
+                title="Maximize"
+                onClick={() => appWindow.toggleMaximize()}
+              >
                 <Square size={12} />
               </button>
-              <button type="button" className="win-btn close" title="Close" onClick={() => appWindow.close()}>
+              <button
+                type="button"
+                className="win-btn close"
+                title="Close"
+                onClick={() => appWindow.close()}
+              >
                 <X size={14} />
               </button>
             </div>
@@ -854,7 +982,7 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Desktop Workspace: Left Sidebar + Fluid Feed + Optional Right Inspector */}
+      {/* Main Workspace */}
       <div className="workspace-body">
         <aside className={`sidebar-rail${collapsed ? " collapsed" : ""}`}>
           {navGroups.map((group) => (
@@ -881,7 +1009,9 @@ export const App: React.FC = () => {
             {tab === "home" && (
               <div className="view-enter">
                 <div className="hero-header">
-                  <h1 className="hero-title">Listen now</h1>
+                  <h1 className="hero-title">
+                    {profile ? `Listen now · ${profile.name.split(" ")[0]}` : "Listen now"}
+                  </h1>
                 </div>
 
                 <div className="chip-row">
@@ -919,12 +1049,52 @@ export const App: React.FC = () => {
                           liked={likedIds.has(entry.track.id)}
                           downloaded={downloadedIds.has(entry.track.id)}
                           downloading={downloadingIds.has(entry.track.id)}
+                          compact={compactRows}
                           onPlay={() => playFromList(recent.map((r) => r.track), idx)}
                           onToggleLike={() => handleToggleLike(entry.track)}
                           onOpenArtist={openArtist}
+                          onOpenAlbum={openBrowse}
                           onDownload={() => handleDownload(entry.track)}
                           onAddToPlaylist={() => setPlaylistPickerTrack(entry.track)}
+                          onContextMenu={openTrackMenu}
                         />
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {homeChip === "all" && spotifyMixes.length > 0 && (
+                  <section className="section-block">
+                    <h2 className="section-heading">Made for you on Spotify</h2>
+                    <div className="shelf-grid">
+                      {spotifyMixes.slice(0, 12).map((mix) => (
+                        <button
+                          key={mix.id}
+                          type="button"
+                          className="shelf-card"
+                          onClick={async () => {
+                            setBusy(true);
+                            showToast(`Syncing ${mix.title}`);
+                            try {
+                              const res = await api.syncSpotifyPlaylist(
+                                `https://open.spotify.com/playlist/${mix.id}`,
+                                true
+                              );
+                              setPlaylists(await api.bootstrap().then((b) => b.playlists));
+                              if (res.matched_tracks.length > 0) {
+                                await playFromList(res.matched_tracks, 0);
+                              }
+                            } catch (e) {
+                              showToast(String(e));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          <CoverArt src={mix.cover_url} title={mix.title} sizePx={544} />
+                          <div className="shelf-title">{mix.title}</div>
+                          <div className="shelf-sub">{mix.description || "Spotify Mix"}</div>
+                        </button>
                       ))}
                     </div>
                   </section>
@@ -942,11 +1112,14 @@ export const App: React.FC = () => {
                           liked={likedIds.has(t.id)}
                           downloaded={downloadedIds.has(t.id)}
                           downloading={downloadingIds.has(t.id)}
+                          compact={compactRows}
                           onPlay={() => playFromList(likedTracks, idx)}
                           onToggleLike={() => handleToggleLike(t)}
                           onOpenArtist={openArtist}
+                          onOpenAlbum={openBrowse}
                           onDownload={() => handleDownload(t)}
                           onAddToPlaylist={() => setPlaylistPickerTrack(t)}
+                          onContextMenu={openTrackMenu}
                         />
                       ))}
                     </div>
@@ -968,11 +1141,12 @@ export const App: React.FC = () => {
                             navigate("playlist");
                           }}
                         >
-                          {p.cover_url ? (
-                            <img className="shelf-art" src={p.cover_url} alt="" loading="lazy" />
-                          ) : (
-                            <div className="shelf-art" />
-                          )}
+                          <CoverArt
+                            src={p.cover_url}
+                            collageUrls={p.collage_urls}
+                            title={p.name}
+                            sizePx={480}
+                          />
                           <div className="shelf-title">{p.name}</div>
                           <div className="shelf-sub">{p.track_count} songs</div>
                         </button>
@@ -1012,16 +1186,13 @@ export const App: React.FC = () => {
                               }
                             }}
                           >
-                            {item.thumbnail_url ? (
-                              <img
-                                className={`shelf-art${item.browse_id?.startsWith("UC") ? " round" : ""}`}
-                                src={item.thumbnail_url}
-                                alt=""
-                                loading="lazy"
-                              />
-                            ) : (
-                              <div className="shelf-art" />
-                            )}
+                            <CoverArt
+                              src={item.thumbnail_url}
+                              title={item.title}
+                              round={Boolean(item.browse_id?.startsWith("UC"))}
+                              artistFallback={Boolean(item.browse_id?.startsWith("UC"))}
+                              sizePx={480}
+                            />
                             <div className="shelf-title">{item.title}</div>
                             <div className="shelf-sub">{item.subtitle}</div>
                           </button>
@@ -1043,8 +1214,8 @@ export const App: React.FC = () => {
                     <div className="shelf-grid">
                       {sec.items.map((item, j) => (
                         <button
-                          type="button"
                           key={`${item.title}-${j}`}
+                          type="button"
                           className="shelf-card"
                           onClick={() => {
                             if (item.browse_id?.startsWith("UC")) {
@@ -1067,16 +1238,13 @@ export const App: React.FC = () => {
                             }
                           }}
                         >
-                          {item.thumbnail_url ? (
-                            <img
-                              className={`shelf-art${item.browse_id?.startsWith("UC") ? " round" : ""}`}
-                              src={item.thumbnail_url}
-                              alt=""
-                              loading="lazy"
-                            />
-                          ) : (
-                            <div className="shelf-art" />
-                          )}
+                          <CoverArt
+                            src={item.thumbnail_url}
+                            title={item.title}
+                            round={Boolean(item.browse_id?.startsWith("UC"))}
+                            artistFallback={Boolean(item.browse_id?.startsWith("UC"))}
+                            sizePx={480}
+                          />
                           <div className="shelf-title">{item.title}</div>
                           <div className="shelf-sub">{item.subtitle}</div>
                         </button>
@@ -1108,6 +1276,7 @@ export const App: React.FC = () => {
                 likedIds={likedIds}
                 downloadedIds={downloadedIds}
                 currentSongId={currentSong?.id ?? null}
+                compact={compactRows}
                 onQueryChange={setSearchQuery}
                 onSubmit={runSearch}
                 onPlayList={playFromList}
@@ -1115,6 +1284,7 @@ export const App: React.FC = () => {
                 onDownload={handleDownload}
                 onOpenArtist={openArtist}
                 onOpenBrowse={openBrowse}
+                onContextMenu={openTrackMenu}
               />
             )}
 
@@ -1152,11 +1322,14 @@ export const App: React.FC = () => {
                       liked={likedIds.has(entry.track.id)}
                       downloaded={downloadedIds.has(entry.track.id)}
                       downloading={downloadingIds.has(entry.track.id)}
+                      compact={compactRows}
                       onPlay={() => playFromList(recent.map((r) => r.track), idx)}
                       onToggleLike={() => handleToggleLike(entry.track)}
                       onOpenArtist={openArtist}
+                      onOpenAlbum={openBrowse}
                       onDownload={() => handleDownload(entry.track)}
                       onAddToPlaylist={() => setPlaylistPickerTrack(entry.track)}
+                      onContextMenu={openTrackMenu}
                     />
                   ))}
                 </div>
@@ -1193,11 +1366,14 @@ export const App: React.FC = () => {
                       liked={likedIds.has(t.id)}
                       downloaded={downloadedIds.has(t.id)}
                       downloading={downloadingIds.has(t.id)}
+                      compact={compactRows}
                       onPlay={() => playFromList(likedTracks, idx)}
                       onToggleLike={() => handleToggleLike(t)}
                       onOpenArtist={openArtist}
+                      onOpenAlbum={openBrowse}
                       onDownload={() => handleDownload(t)}
                       onAddToPlaylist={() => setPlaylistPickerTrack(t)}
+                      onContextMenu={openTrackMenu}
                     />
                   ))}
                 </div>
@@ -1209,10 +1385,13 @@ export const App: React.FC = () => {
                 downloads={downloads}
                 likedIds={likedIds}
                 currentSongId={currentSong?.id ?? null}
+                compact={compactRows}
                 onPlayList={playFromList}
                 onToggleLike={handleToggleLike}
                 onOpenArtist={openArtist}
+                onOpenAlbum={openBrowse}
                 onRemoved={setDownloads}
+                onContextMenu={openTrackMenu}
               />
             )}
 
@@ -1222,6 +1401,7 @@ export const App: React.FC = () => {
                 days={replayDays}
                 likedIds={likedIds}
                 currentSongId={currentSong?.id ?? null}
+                compact={compactRows}
                 onChangeDays={async (d) => {
                   setReplayDays(d);
                   setReplayStats(await api.getReplayStats(d));
@@ -1229,6 +1409,8 @@ export const App: React.FC = () => {
                 onPlayList={playFromList}
                 onToggleLike={handleToggleLike}
                 onOpenArtist={openArtist}
+                onOpenAlbum={openBrowse}
+                onContextMenu={openTrackMenu}
               />
             )}
 
@@ -1261,11 +1443,12 @@ export const App: React.FC = () => {
                         navigate("playlist");
                       }}
                     >
-                      {p.cover_url ? (
-                        <img className="shelf-art" src={p.cover_url} alt="" loading="lazy" />
-                      ) : (
-                        <div className="shelf-art" />
-                      )}
+                      <CoverArt
+                        src={p.cover_url}
+                        collageUrls={p.collage_urls}
+                        title={p.name}
+                        sizePx={480}
+                      />
                       <div className="shelf-title">{p.name}</div>
                       <div className="shelf-sub">{p.track_count} songs</div>
                     </button>
@@ -1276,72 +1459,103 @@ export const App: React.FC = () => {
 
             {tab === "playlist" && activePlaylist && (
               <div className="view-enter">
-                <div className="detail-hero">
-                  {activePlaylist.summary.cover_url ? (
-                    <img className="detail-cover" src={activePlaylist.summary.cover_url} alt="" />
-                  ) : (
-                    <div className="detail-cover" />
+                <div className="detail-banner">
+                  {upgradeThumbUrl(
+                    activePlaylist.summary.cover_url ??
+                      activePlaylist.tracks[0]?.thumbnail_url,
+                    720
+                  ) && (
+                    <img
+                      className="detail-banner-blur"
+                      src={
+                        upgradeThumbUrl(
+                          activePlaylist.summary.cover_url ??
+                            activePlaylist.tracks[0]?.thumbnail_url,
+                          720
+                        )!
+                      }
+                      alt=""
+                      aria-hidden="true"
+                    />
                   )}
-                  <div className="detail-meta">
-                    <span className="detail-kind">Playlist</span>
-                    {playlistRenameDraft !== null ? (
-                      <form
-                        style={{ display: "flex", gap: 8, marginTop: 6 }}
-                        onSubmit={async (e) => {
-                          e.preventDefault();
-                          if (!playlistRenameDraft.trim()) return;
-                          const updated = await api.renamePlaylist(
-                            activePlaylist.summary.id,
-                            playlistRenameDraft
-                          );
-                          setPlaylists(updated);
-                          setActivePlaylist({
-                            ...activePlaylist,
-                            summary: { ...activePlaylist.summary, name: playlistRenameDraft.trim() },
-                          });
-                          setPlaylistRenameDraft(null);
-                        }}
-                      >
-                        <input
-                          className="field-input"
-                          value={playlistRenameDraft}
-                          onChange={(e) => setPlaylistRenameDraft(e.target.value)}
-                          autoFocus
-                        />
-                        <button type="submit" className="pill-btn primary">Save</button>
-                      </form>
-                    ) : (
-                      <h1 className="hero-title">{activePlaylist.summary.name}</h1>
-                    )}
-                    <p className="settings-desc">{activePlaylist.tracks.length} songs</p>
-                    <div className="detail-actions">
-                      {activePlaylist.tracks.length > 0 && (
+                  <div className="detail-banner-scrim" />
+                  <div className="detail-hero">
+                    <CoverArt
+                      src={
+                        activePlaylist.summary.cover_url ??
+                        activePlaylist.tracks[0]?.thumbnail_url
+                      }
+                      collageUrls={activePlaylist.summary.collage_urls}
+                      title={activePlaylist.summary.name}
+                      className="detail-cover"
+                      sizePx={640}
+                    />
+                    <div className="detail-meta">
+                      <span className="detail-kind">Playlist</span>
+                      {playlistRenameDraft !== null ? (
+                        <form
+                          style={{ display: "flex", gap: 8, marginTop: 6 }}
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (!playlistRenameDraft.trim()) return;
+                            const updated = await api.renamePlaylist(
+                              activePlaylist.summary.id,
+                              playlistRenameDraft
+                            );
+                            setPlaylists(updated);
+                            setActivePlaylist({
+                              ...activePlaylist,
+                              summary: {
+                                ...activePlaylist.summary,
+                                name: playlistRenameDraft.trim(),
+                              },
+                            });
+                            setPlaylistRenameDraft(null);
+                          }}
+                        >
+                          <input
+                            className="field-input"
+                            value={playlistRenameDraft}
+                            onChange={(e) => setPlaylistRenameDraft(e.target.value)}
+                            autoFocus
+                          />
+                          <button type="submit" className="pill-btn primary">
+                            Save
+                          </button>
+                        </form>
+                      ) : (
+                        <h1 className="hero-title">{activePlaylist.summary.name}</h1>
+                      )}
+                      <p className="settings-desc">{activePlaylist.tracks.length} songs</p>
+                      <div className="detail-actions">
+                        {activePlaylist.tracks.length > 0 && (
+                          <button
+                            type="button"
+                            className="pill-btn primary"
+                            onClick={() => playFromList(activePlaylist.tracks, 0)}
+                          >
+                            <Play size={14} fill="currentColor" />
+                            <span>Play</span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="pill-btn primary"
-                          onClick={() => playFromList(activePlaylist.tracks, 0)}
+                          className="pill-btn"
+                          onClick={() => setPlaylistRenameDraft(activePlaylist.summary.name)}
                         >
-                          <Play size={14} fill="currentColor" />
-                          <span>Play</span>
+                          Rename
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        className="pill-btn"
-                        onClick={() => setPlaylistRenameDraft(activePlaylist.summary.name)}
-                      >
-                        Rename
-                      </button>
-                      <button
-                        type="button"
-                        className="pill-btn"
-                        onClick={async () => {
-                          setPlaylists(await api.deletePlaylist(activePlaylist.summary.id));
-                          navigate("library");
-                        }}
-                      >
-                        Delete
-                      </button>
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          onClick={async () => {
+                            setPlaylists(await api.deletePlaylist(activePlaylist.summary.id));
+                            navigate("library");
+                          }}
+                        >
+                          Delete
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1356,10 +1570,13 @@ export const App: React.FC = () => {
                       liked={likedIds.has(t.id)}
                       downloaded={downloadedIds.has(t.id)}
                       downloading={downloadingIds.has(t.id)}
+                      compact={compactRows}
                       onPlay={() => playFromList(activePlaylist.tracks, idx)}
                       onToggleLike={() => handleToggleLike(t)}
                       onOpenArtist={openArtist}
+                      onOpenAlbum={openBrowse}
                       onDownload={() => handleDownload(t)}
+                      onContextMenu={openTrackMenu}
                       onRemove={async () => {
                         const nextTracks = await api.removePlaylistTrack(activePlaylist.summary.id, idx);
                         setActivePlaylist({ ...activePlaylist, tracks: nextTracks });
@@ -1373,38 +1590,60 @@ export const App: React.FC = () => {
 
             {tab === "browse" && browseDetail && (
               <div className="view-enter">
-                <div className="detail-hero">
-                  {browseDetail.page?.tracks[0]?.thumbnail_url ? (
-                    <img className="detail-cover" src={browseDetail.page.tracks[0].thumbnail_url} alt="" />
-                  ) : (
-                    <div className="detail-cover" />
+                <div className="detail-banner">
+                  {(browseDetail.page?.thumbnail_url ?? browseDetail.page?.tracks[0]?.thumbnail_url) && (
+                    <img
+                      className="detail-banner-blur"
+                      src={
+                        upgradeThumbUrl(
+                          browseDetail.page?.thumbnail_url ??
+                            browseDetail.page?.tracks[0]?.thumbnail_url,
+                          720
+                        )!
+                      }
+                      alt=""
+                      aria-hidden="true"
+                    />
                   )}
-                  <div className="detail-meta">
-                    <span className="detail-kind">Collection</span>
-                    <h1 className="hero-title">{browseDetail.title}</h1>
-                    <p className="settings-desc">
-                      {browseDetail.page ? `${browseDetail.page.tracks.length} songs` : "Loading tracks"}
-                    </p>
-                    {browseDetail.page && browseDetail.page.tracks.length > 0 && (
-                      <div className="detail-actions">
-                        <button
-                          type="button"
-                          className="pill-btn primary"
-                          onClick={() => playFromList(browseDetail.page!.tracks, 0)}
-                        >
-                          <Play size={14} fill="currentColor" />
-                          <span>Play all</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="pill-btn"
-                          onClick={() => startRadioFor(browseDetail.page!.tracks[0])}
-                        >
-                          <Radio size={14} />
-                          <span>Start radio</span>
-                        </button>
-                      </div>
-                    )}
+                  <div className="detail-banner-scrim" />
+                  <div className="detail-hero">
+                    <CoverArt
+                      src={
+                        browseDetail.page?.thumbnail_url ??
+                        browseDetail.page?.tracks[0]?.thumbnail_url
+                      }
+                      title={browseDetail.title}
+                      className="detail-cover"
+                      sizePx={720}
+                    />
+                    <div className="detail-meta">
+                      <span className="detail-kind">Collection</span>
+                      <h1 className="hero-title">{browseDetail.title}</h1>
+                      <p className="settings-desc">
+                        {browseDetail.page?.subtitle ||
+                          (browseDetail.page ? `${browseDetail.page.tracks.length} songs` : "Loading tracks")}
+                      </p>
+                      {browseDetail.page && browseDetail.page.tracks.length > 0 && (
+                        <div className="detail-actions">
+                          <button
+                            type="button"
+                            className="pill-btn primary"
+                            onClick={() => playFromList(browseDetail.page!.tracks, 0)}
+                          >
+                            <Play size={14} fill="currentColor" />
+                            <span>Play all</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            onClick={() => startRadioFor(browseDetail.page!.tracks[0])}
+                          >
+                            <Radio size={14} />
+                            <span>Start radio</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1419,11 +1658,14 @@ export const App: React.FC = () => {
                         liked={likedIds.has(t.id)}
                         downloaded={downloadedIds.has(t.id)}
                         downloading={downloadingIds.has(t.id)}
+                        compact={compactRows}
                         onPlay={() => playFromList(browseDetail.page!.tracks, idx)}
                         onToggleLike={() => handleToggleLike(t)}
                         onOpenArtist={openArtist}
+                        onOpenAlbum={openBrowse}
                         onDownload={() => handleDownload(t)}
                         onAddToPlaylist={() => setPlaylistPickerTrack(t)}
+                        onContextMenu={openTrackMenu}
                       />
                     ))}
                   </div>
@@ -1433,21 +1675,64 @@ export const App: React.FC = () => {
 
             {tab === "artist" && artistView && (
               <div className="view-enter">
-                <div className="hero-header">
-                  <div>
-                    <span className="detail-kind">Artist</span>
-                    <h1 className="hero-title">{artistView.name}</h1>
-                  </div>
-                  {artistView.page && artistView.page.tracks.length > 0 && (
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      onClick={() => playFromList(artistView.page!.tracks, 0)}
-                    >
-                      <Play size={14} fill="currentColor" />
-                      <span>Play top songs</span>
-                    </button>
+                <div className="detail-banner">
+                  {(artistView.page?.thumbnail_url ?? artistView.page?.tracks[0]?.thumbnail_url) && (
+                    <img
+                      className="detail-banner-blur"
+                      src={
+                        upgradeThumbUrl(
+                          artistView.page?.thumbnail_url ??
+                            artistView.page?.tracks[0]?.thumbnail_url,
+                          800
+                        )!
+                      }
+                      alt=""
+                      aria-hidden="true"
+                    />
                   )}
+                  <div className="detail-banner-scrim" />
+                  <div className="detail-hero">
+                    <CoverArt
+                      src={
+                        artistView.page?.thumbnail_url ??
+                        artistView.page?.tracks[0]?.thumbnail_url
+                      }
+                      title={artistView.name}
+                      className="detail-cover"
+                      round
+                      artistFallback
+                      sizePx={720}
+                    />
+                    <div className="detail-meta">
+                      <span className="detail-kind">Artist</span>
+                      <h1 className="hero-title">{artistView.name}</h1>
+                      {artistView.page?.subtitle && (
+                        <p className="settings-desc" style={{ maxWidth: 620 }}>
+                          {artistView.page.subtitle.slice(0, 180)}
+                        </p>
+                      )}
+                      {artistView.page && artistView.page.tracks.length > 0 && (
+                        <div className="detail-actions">
+                          <button
+                            type="button"
+                            className="pill-btn primary"
+                            onClick={() => playFromList(artistView.page!.tracks, 0)}
+                          >
+                            <Play size={14} fill="currentColor" />
+                            <span>Play top songs</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            onClick={() => startRadioFor(artistView.page!.tracks[0])}
+                          >
+                            <Radio size={14} />
+                            <span>Artist radio</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
                 {artistView.page && artistView.page.tracks.length > 0 && (
@@ -1463,11 +1748,14 @@ export const App: React.FC = () => {
                           liked={likedIds.has(t.id)}
                           downloaded={downloadedIds.has(t.id)}
                           downloading={downloadingIds.has(t.id)}
+                          compact={compactRows}
                           onPlay={() => playFromList(artistView.page!.tracks, idx)}
                           onToggleLike={() => handleToggleLike(t)}
                           onOpenArtist={openArtist}
+                          onOpenAlbum={openBrowse}
                           onDownload={() => handleDownload(t)}
                           onAddToPlaylist={() => setPlaylistPickerTrack(t)}
+                          onContextMenu={openTrackMenu}
                         />
                       ))}
                     </div>
@@ -1504,16 +1792,13 @@ export const App: React.FC = () => {
                             }
                           }}
                         >
-                          {item.thumbnail_url ? (
-                            <img
-                              className={`shelf-art${item.browse_id?.startsWith("UC") ? " round" : ""}`}
-                              src={item.thumbnail_url}
-                              alt=""
-                              loading="lazy"
-                            />
-                          ) : (
-                            <div className="shelf-art" />
-                          )}
+                          <CoverArt
+                            src={item.thumbnail_url}
+                            title={item.title}
+                            round={Boolean(item.browse_id?.startsWith("UC"))}
+                            artistFallback={Boolean(item.browse_id?.startsWith("UC"))}
+                            sizePx={480}
+                          />
                           <div className="shelf-title">{item.title}</div>
                           <div className="shelf-sub">{item.subtitle}</div>
                         </button>
@@ -1560,6 +1845,45 @@ export const App: React.FC = () => {
                     </button>
                   )}
                 </div>
+
+                {spotifyMixes.length > 0 && (
+                  <section className="section-block">
+                    <h2 className="section-heading">Your Spotify mixes</h2>
+                    <div className="shelf-grid">
+                      {spotifyMixes.map((mix) => (
+                        <button
+                          key={mix.id}
+                          type="button"
+                          className="shelf-card"
+                          onClick={async () => {
+                            setBusy(true);
+                            showToast(`Syncing ${mix.title}`);
+                            try {
+                              const res = await api.syncSpotifyPlaylist(
+                                `https://open.spotify.com/playlist/${mix.id}`,
+                                true
+                              );
+                              setSpotifySyncs((prev) => [
+                                ...prev.filter((x) => x.id !== res.link.id),
+                                res.link,
+                              ]);
+                              setPlaylists(await api.bootstrap().then((b) => b.playlists));
+                              showToast(`Synced "${res.link.title}" (${res.matched_tracks.length} tracks)`);
+                            } catch (e) {
+                              showToast(String(e));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          <CoverArt src={mix.cover_url} title={mix.title} sizePx={480} />
+                          <div className="shelf-title">{mix.title}</div>
+                          <div className="shelf-sub">{mix.description || "Personalized mix"}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
                 <form
                   onSubmit={async (e) => {
@@ -1651,6 +1975,7 @@ export const App: React.FC = () => {
               <SettingsView
                 config={config}
                 integrations={integrations}
+                profile={profile}
                 onUpdateConfig={updateCfg}
                 onRefreshIntegrations={refreshIntegrations}
                 onNotify={showToast}
@@ -1667,9 +1992,12 @@ export const App: React.FC = () => {
             queue={queue}
             queueIndex={queueIndex}
             currentSong={currentSong}
+            playing={playing}
+            engine={engineRef.current}
             positionMs={currentSec * 1000}
             lyrics={lyrics}
             lyricsLoading={lyricsLoading}
+            blurLyrics={config?.lyrics_blur_lines ?? true}
             bio={bio}
             streamInfo={streamInfo}
             autoPlayRadio={config?.auto_play_radio ?? true}
@@ -1715,11 +2043,12 @@ export const App: React.FC = () => {
             }}
             onSeekMs={(ms) => engineRef.current?.seek(ms / 1000)}
             onOpenArtist={openArtist}
+            onOpenAlbum={openBrowse}
           />
         )}
       </div>
 
-      {/* Desktop Bottom Playback Bar */}
+      {/* Bottom Desktop Player Dock */}
       <footer className="player-dock">
         <div className="dock-left">
           {activeRadio ? (
@@ -1744,11 +2073,12 @@ export const App: React.FC = () => {
                 onClick={() => setFullscreenOpen(true)}
                 title="Open fullscreen player"
               >
-                {currentSong.thumbnail_url ? (
-                  <img className="dock-cover" src={currentSong.thumbnail_url} alt="" />
-                ) : (
-                  <div className="dock-cover" />
-                )}
+                <CoverArt
+                  src={currentSong.thumbnail_url}
+                  title={currentSong.title}
+                  className="dock-cover"
+                  sizePx={240}
+                />
               </button>
               <div className="dock-meta">
                 <div className="dock-title" onClick={() => setFullscreenOpen(true)}>
@@ -1801,7 +2131,11 @@ export const App: React.FC = () => {
               <SkipBack size={18} />
             </button>
             <button type="button" className="play-btn-md" onClick={togglePlay} title={playing ? "Pause" : "Play"}>
-              {playing ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />}
+              {playing ? (
+                <Pause size={17} fill="currentColor" />
+              ) : (
+                <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />
+              )}
             </button>
             <button type="button" className="icon-btn" onClick={() => stepQueue(1)} title="Next">
               <SkipForward size={18} />
@@ -1809,7 +2143,9 @@ export const App: React.FC = () => {
             <button
               type="button"
               className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-              onClick={() => setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))}
+              onClick={() =>
+                setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))
+              }
               title={`Repeat: ${repeatMode}`}
             >
               <Repeat size={15} />
@@ -1833,6 +2169,17 @@ export const App: React.FC = () => {
         </div>
 
         <div className="dock-right">
+          {config?.visualizer_enabled && playing && (
+            <SpectrumCanvas
+              engine={engineRef.current}
+              playing={playing}
+              enabled={config.visualizer_enabled}
+              bars={14}
+              height={20}
+              className="dock-spectrum"
+            />
+          )}
+
           {streamInfo && (
             <span className={`quality-pill${streamInfo.lossless ? " lossless" : ""}`}>
               {streamInfo.offline ? "Offline" : streamInfo.lossless ? "FLAC" : `${streamInfo.bitrate_kbps || 128}k`}
@@ -1910,6 +2257,7 @@ export const App: React.FC = () => {
           currentSec={currentSec}
           durationSec={durationSec}
           volume={volume}
+          engine={engineRef.current}
           streamInfo={streamInfo}
           lyrics={lyrics}
           lyricsLoading={lyricsLoading}
@@ -1920,7 +2268,9 @@ export const App: React.FC = () => {
           onTogglePlay={togglePlay}
           onStepQueue={stepQueue}
           onToggleShuffle={() => setShuffled((s) => !s)}
-          onCycleRepeat={() => setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))}
+          onCycleRepeat={() =>
+            setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))
+          }
           onToggleLike={() => handleToggleLike(currentSong)}
           onDownload={() => handleDownload(currentSong)}
           onSeekSec={(sec) => engineRef.current?.seek(sec)}
@@ -1934,23 +2284,50 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Account Popover */}
+      {/* Account Popover (Google Profile + Phone QR Login, zero manual secret boxes) */}
       {accountOpen && (
         <>
-          <div className="popover-backdrop" onClick={() => setAccountOpen(false)} />
+          <div
+            className="popover-backdrop"
+            onClick={() => {
+              setAccountOpen(false);
+              setAccountQrOpen(false);
+            }}
+          />
           <div className="floating-popover left-popover">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span className="settings-title">
-                {integrations?.ytm_signed_in ? "YouTube Music connected" : "Account"}
-              </span>
-              <button type="button" className="icon-btn" onClick={() => setAccountOpen(false)}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                {profile?.avatar_url && (
+                  <img className="account-avatar-lg" src={profile.avatar_url} alt="" />
+                )}
+                <div>
+                  <div className="settings-title">
+                    {profile
+                      ? profile.name
+                      : integrations?.ytm_signed_in
+                      ? "YouTube Music connected"
+                      : "Sign in to Sonora"}
+                  </div>
+                  {profile?.handle && <div className="settings-desc">{profile.handle}</div>}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  setAccountOpen(false);
+                  setAccountQrOpen(false);
+                }}
+              >
                 <X size={15} />
               </button>
             </div>
-            <p className="settings-desc" style={{ marginTop: 6 }}>
-              Sign in with Google directly in a secure popup, or paste a cookie header manually.
+
+            <p className="settings-desc" style={{ marginTop: 8 }}>
+              Use your Google account popup or scan a pairing QR code from Sonora on your phone.
             </p>
-            <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
               {integrations?.ytm_signed_in ? (
                 <button
                   type="button"
@@ -1975,39 +2352,34 @@ export const App: React.FC = () => {
                   Sign in with Google
                 </button>
               )}
+
+              <button
+                type="button"
+                className={`pill-btn${accountQrOpen ? " primary" : ""}`}
+                onClick={() => setAccountQrOpen((q) => !q)}
+              >
+                <QrCode size={14} />
+                <span>{accountQrOpen ? "Hide QR" : "Phone QR"}</span>
+              </button>
+
               <button
                 type="button"
                 className="pill-btn"
                 onClick={() => {
                   setAccountOpen(false);
+                  setAccountQrOpen(false);
                   navigate("settings");
                 }}
               >
                 All services
               </button>
             </div>
-            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-              <input
-                className="field-input"
-                type="password"
-                placeholder="Manual SAPISID cookie header"
-                value={cookieDraft}
-                onChange={(e) => setCookieDraft(e.target.value)}
-              />
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={async () => {
-                  await api.setYtmCookie(cookieDraft);
-                  setCookieDraft("");
-                  await refreshIntegrations();
-                  setAccountOpen(false);
-                  showToast("Updated YouTube Music session");
-                }}
-              >
-                Save
-              </button>
-            </div>
+
+            {accountQrOpen && (
+              <div style={{ marginTop: 12 }}>
+                <PhoneQrCard />
+              </div>
+            )}
           </div>
         </>
       )}
@@ -2095,6 +2467,30 @@ export const App: React.FC = () => {
             </div>
           </div>
         </>
+      )}
+
+      {/* Spotify-style Track Context Menu */}
+      {contextMenuTarget && (
+        <TrackContextMenu
+          target={contextMenuTarget}
+          liked={likedIds.has(contextMenuTarget.track.id)}
+          downloaded={downloadedIds.has(contextMenuTarget.track.id)}
+          onClose={() => setContextMenuTarget(null)}
+          onPlayNext={insertPlayNext}
+          onAddToQueue={appendToQueue}
+          onStartRadio={startRadioFor}
+          onOpenArtist={openArtist}
+          onOpenAlbum={openBrowse}
+          onAddToPlaylist={(t) => setPlaylistPickerTrack(t)}
+          onToggleLike={handleToggleLike}
+          onDownload={handleDownload}
+          onCopyLink={(t) => {
+            navigator.clipboard
+              ?.writeText(`https://music.youtube.com/watch?v=${t.id}`)
+              .then(() => showToast("Copied YouTube Music link"))
+              .catch(() => {});
+          }}
+        />
       )}
 
       {toast && <div className="toast-pill">{toast}</div>}

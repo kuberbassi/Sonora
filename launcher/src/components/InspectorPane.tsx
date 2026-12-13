@@ -1,7 +1,10 @@
-import React, { useEffect, useRef } from "react";
-import { ArrowDown, ArrowUp, ListPlus, Mic2, Radio, Trash2, X } from "lucide-react";
+import React from "react";
+import { ArrowDown, ArrowUp, ListPlus, Radio, Trash2, X } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
+import type { SonoraAudioEngine } from "../audio/AudioEngine";
 import type { LyricsBundle, SongBio, StreamPlaybackInfo, Track } from "../types";
+import { BeautifulLyrics } from "./BeautifulLyrics";
+import { CoverArt } from "./CoverArt";
 
 export type InspectorTab = "queue" | "lyrics" | "about";
 
@@ -12,9 +15,12 @@ export const InspectorPane: React.FC<{
   queue: Track[];
   queueIndex: number;
   currentSong: Track | null;
+  playing: boolean;
+  engine: SonoraAudioEngine | null;
   positionMs: number;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
+  blurLyrics: boolean;
   bio: SongBio | null;
   streamInfo: StreamPlaybackInfo | null;
   autoPlayRadio: boolean;
@@ -26,6 +32,7 @@ export const InspectorPane: React.FC<{
   onSaveQueuePlaylist: () => void;
   onSeekMs: (ms: number) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
+  onOpenAlbum?: (title: string, id: string) => void;
 }> = ({
   tab,
   onTabChange,
@@ -33,9 +40,12 @@ export const InspectorPane: React.FC<{
   queue,
   queueIndex,
   currentSong,
+  playing,
+  engine,
   positionMs,
   lyrics,
   lyricsLoading,
+  blurLyrics,
   bio,
   streamInfo,
   autoPlayRadio,
@@ -47,20 +57,8 @@ export const InspectorPane: React.FC<{
   onSaveQueuePlaylist,
   onSeekMs,
   onOpenArtist,
+  onOpenAlbum,
 }) => {
-  const activeLineRef = useRef<HTMLButtonElement | null>(null);
-
-  const synced = lyrics?.synced_lines ?? [];
-  const activeIdx = synced.reduce((acc, line, idx) => {
-    return positionMs >= line.start_ms ? idx : acc;
-  }, -1);
-
-  useEffect(() => {
-    if (tab === "lyrics" && activeLineRef.current) {
-      activeLineRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-  }, [activeIdx, tab]);
-
   return (
     <aside className="inspector-pane">
       <div className="inspector-head">
@@ -106,11 +104,21 @@ export const InspectorPane: React.FC<{
             </button>
             {queue.length > 0 && (
               <div style={{ display: "flex", gap: 6 }}>
-                <button type="button" className="chip" onClick={onSaveQueuePlaylist} title="Save queue as playlist">
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={onSaveQueuePlaylist}
+                  title="Save queue as playlist"
+                >
                   <ListPlus size={13} />
                   <span>Save</span>
                 </button>
-                <button type="button" className="chip" onClick={onClearQueue} title="Clear upcoming">
+                <button
+                  type="button"
+                  className="chip"
+                  onClick={onClearQueue}
+                  title="Clear upcoming"
+                >
                   <Trash2 size={13} />
                   <span>Clear</span>
                 </button>
@@ -132,11 +140,12 @@ export const InspectorPane: React.FC<{
                     className={`queue-row${isActive ? " active" : ""}`}
                     onClick={() => onSelectIndex(i)}
                   >
-                    {t.thumbnail_url ? (
-                      <img className="queue-art" src={t.thumbnail_url} alt="" />
-                    ) : (
-                      <div className="queue-art" />
-                    )}
+                    <CoverArt
+                      src={t.thumbnail_url}
+                      title={t.title}
+                      className="queue-art"
+                      sizePx={180}
+                    />
                     <div className="queue-meta">
                       <div className="track-title">{t.title}</div>
                       <div className="track-artist">
@@ -149,16 +158,28 @@ export const InspectorPane: React.FC<{
                     </div>
                     <div className="queue-row-btns" onClick={(e) => e.stopPropagation()}>
                       {i > 0 && (
-                        <button type="button" className="icon-btn" onClick={() => onMoveQueue(i, i - 1)}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => onMoveQueue(i, i - 1)}
+                        >
                           <ArrowUp size={13} />
                         </button>
                       )}
                       {i < queue.length - 1 && (
-                        <button type="button" className="icon-btn" onClick={() => onMoveQueue(i, i + 1)}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => onMoveQueue(i, i + 1)}
+                        >
                           <ArrowDown size={13} />
                         </button>
                       )}
-                      <button type="button" className="icon-btn" onClick={() => onRemoveQueue(i)}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => onRemoveQueue(i)}
+                      >
                         <X size={13} />
                       </button>
                     </div>
@@ -171,58 +192,52 @@ export const InspectorPane: React.FC<{
       )}
 
       {tab === "lyrics" && (
-        <div className="inspector-body lyrics-scroll">
-          {!currentSong ? (
-            <div className="empty-state">
-              <Mic2 size={20} />
-              <p>Play a song to view synced lyrics</p>
-            </div>
-          ) : lyricsLoading ? (
-            <div className="empty-state">
-              <p>Loading lyrics</p>
-            </div>
-          ) : lyrics?.instrumental ? (
-            <div className="empty-state">
-              <p>Instrumental track</p>
-            </div>
-          ) : synced.length > 0 ? (
-            <div className="lyrics-lines">
-              {synced.map((line, idx) => (
-                <button
-                  key={`${line.start_ms}-${idx}`}
-                  ref={idx === activeIdx ? activeLineRef : undefined}
-                  type="button"
-                  className={`lyric-line${idx === activeIdx ? " active" : idx < activeIdx ? " past" : ""}`}
-                  onClick={() => onSeekMs(line.start_ms)}
-                >
-                  {line.text || "♪"}
-                </button>
-              ))}
-            </div>
-          ) : lyrics?.plain_lyrics ? (
-            <pre className="lyrics-plain">{lyrics.plain_lyrics}</pre>
-          ) : (
-            <div className="empty-state">
-              <p>No lyrics found for this track</p>
-            </div>
-          )}
-        </div>
+        <BeautifulLyrics
+          lyrics={lyrics}
+          loading={lyricsLoading}
+          engine={engine}
+          playing={playing}
+          fallbackMs={positionMs}
+          blurLines={blurLyrics}
+          compact
+          onSeekMs={onSeekMs}
+        />
       )}
 
       {tab === "about" && (
         <div className="inspector-body">
           {currentSong ? (
             <div className="about-card">
-              <div className="settings-title">{currentSong.title}</div>
+              <CoverArt
+                src={currentSong.thumbnail_url}
+                title={currentSong.title}
+                className="about-cover"
+                sizePx={544}
+              />
+              <div className="settings-title" style={{ marginTop: 12 }}>
+                {currentSong.title}
+              </div>
               <div className="settings-desc" style={{ marginTop: 4 }}>
                 <ArtistLinks
                   artist={currentSong.artist}
                   artistId={currentSong.artist_id}
                   onOpenArtist={onOpenArtist}
                 />
+                {currentSong.album_name && currentSong.album_id && onOpenAlbum && (
+                  <>
+                    <span> · </span>
+                    <button
+                      type="button"
+                      className="artist-link"
+                      onClick={() => onOpenAlbum(currentSong.album_name!, currentSong.album_id!)}
+                    >
+                      {currentSong.album_name}
+                    </button>
+                  </>
+                )}
               </div>
               {streamInfo && (
-                <div className="stream-badge-row">
+                <div className="stream-badge-row" style={{ marginTop: 10 }}>
                   <span className={`quality-pill${streamInfo.lossless ? " lossless" : ""}`}>
                     {streamInfo.source_label}
                   </span>
@@ -232,7 +247,12 @@ export const InspectorPane: React.FC<{
                 <div className="bio-block">
                   <p>{bio.summary}</p>
                   {bio.url && (
-                    <a className="bio-link" href={bio.url} target="_blank" rel="noreferrer">
+                    <a
+                      className="bio-link"
+                      href={bio.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
                       Read more on {bio.source}
                     </a>
                   )}

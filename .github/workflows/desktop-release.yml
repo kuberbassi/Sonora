@@ -78,52 +78,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.release.outputs.ref }}
-      - uses: actions/setup-java@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: "21"
-      # The build includes the Android modules, which need the SDK to configure.
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1
-      - uses: gradle/actions/setup-gradle@v4
-      # rpm for the .rpm; desktop-file-utils because appimagetool won't build without desktop-file-validate.
-      - name: RPM and AppImage tools
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y rpm desktop-file-utils
-      # The sound output (desktop/native/otaudio.c) is built with MinGW's gcc on Windows.
-      - name: C compiler (Windows)
-        if: runner.os == 'Windows'
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: launcher/package-lock.json
+      - name: Build Rust Tauri desktop installers
+        working-directory: launcher
         shell: pwsh
-        run: |
-          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
-            if (Test-Path C:\mingw64\bin\gcc.exe) { "C:\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
-            else { choco install mingw -y --no-progress; "C:\ProgramData\mingw64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
-          }
-      # A keychain of its own holding the Developer ID certificate, for codesign to find.
-      - name: Signing keychain (macOS)
-        if: runner.os == 'macOS' && env.MACOS_CERT_P12_BASE64 != '' && env.MACOS_SIGN_IDENTITY != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          password="$(openssl rand -hex 16)"
-          echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
-          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          rm "$RUNNER_TEMP/cert.p12"
-          echo "MACOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-      - name: Installers
-        shell: bash
         env:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
           DISCORD_APP_ID: ${{ vars.DISCORD_APP_ID || secrets.DISCORD_APP_ID }}
-        run: ./gradlew --no-daemon :desktop:packageMsi :desktop:packageExe :desktop:createDistributable
+        run: |
+          npm ci
+          npx tauri build
       - name: Sign the launcher (Windows)
         if: env.WINDOWS_CERT_PFX_BASE64 != ''
         shell: pwsh
@@ -133,18 +103,17 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match "\\x64\\" } | Sort-Object FullName -Descending | Select-Object -First 1
           "SIGNTOOL=$($signtool.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SIGN_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          & $signtool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $pfx /p $env:WINDOWS_CERT_PASSWORD "desktop/build/compose/binaries/main/app/Sonora/Sonora.exe"
+          & $signtool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $pfx /p $env:WINDOWS_CERT_PASSWORD "target/release/sonora-launcher.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Name the files for the release
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP "desktop"
           New-Item -ItemType Directory -Force $out | Out-Null
-          $bin = "desktop/build/compose/binaries/main"
           $tag = $env:TAG
-          Copy-Item "$bin/msi/*.msi" "$out/Sonora-$tag-windows-x64.msi"
-          Copy-Item "$bin/exe/*.exe" "$out/Sonora-$tag-windows-x64-setup.exe"
-          Compress-Archive -Path "$bin/app/Sonora" -DestinationPath "$out/Sonora-$tag-windows-x64-portable.zip"
+          Copy-Item "target/release/bundle/msi/*.msi" "$out/Sonora-$tag-windows-x64.msi"
+          Copy-Item "target/release/bundle/nsis/*.exe" "$out/Sonora-$tag-windows-x64-setup.exe"
+          Copy-Item "target/release/sonora-launcher.exe" "$out/Sonora-$tag-windows-x64-portable.exe"
       - name: Sign the installers (Windows)
         if: env.WINDOWS_CERT_PFX_BASE64 != ''
         shell: pwsh

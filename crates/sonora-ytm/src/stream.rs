@@ -3,7 +3,9 @@ use crate::{YtmClient, YtmError, YtmResult};
 use serde_json::{Value, json};
 use sonora_model::ResolvedStream;
 
-const YTM_PLAYER_URL: &str = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false";
+/// Device clients MUST hit `www.youtube.com/youtubei/v1/player` (not `music.youtube.com`),
+/// matching `Innertube.kt`'s `PlayerClient.apiBase()`.
+const YT_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 
 struct ClientProfile {
     name: &'static str,
@@ -19,30 +21,6 @@ struct ClientProfile {
 }
 
 const STREAM_CLIENTS: &[ClientProfile] = &[
-    ClientProfile {
-        name: "ANDROID_MUSIC",
-        version: "8.39.42",
-        client_id: "21",
-        user_agent: "com.google.android.apps.youtube.music/8.39.42 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip",
-        os_name: Some("Android"),
-        os_version: Some("15"),
-        device_make: Some("Google"),
-        device_model: Some("Pixel 9 Pro"),
-        android_sdk: Some(35),
-        origin: None,
-    },
-    ClientProfile {
-        name: "TVHTML5",
-        version: "7.20260707.07.00",
-        client_id: "7",
-        user_agent: "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
-        os_name: None,
-        os_version: None,
-        device_make: None,
-        device_model: None,
-        android_sdk: None,
-        origin: Some("https://www.youtube.com"),
-    },
     ClientProfile {
         name: "ANDROID_VR",
         version: "1.65.10",
@@ -79,11 +57,52 @@ const STREAM_CLIENTS: &[ClientProfile] = &[
         android_sdk: Some(32),
         origin: None,
     },
+    ClientProfile {
+        name: "ANDROID_MUSIC",
+        version: "8.39.42",
+        client_id: "21",
+        user_agent: "com.google.android.apps.youtube.music/8.39.42 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip",
+        os_name: Some("Android"),
+        os_version: Some("15"),
+        device_make: Some("Google"),
+        device_model: Some("Pixel 9 Pro"),
+        android_sdk: Some(35),
+        origin: None,
+    },
+    ClientProfile {
+        name: "TVHTML5",
+        version: "7.20260707.07.00",
+        client_id: "7",
+        user_agent: "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
+        os_name: None,
+        os_version: None,
+        device_make: None,
+        device_model: None,
+        android_sdk: None,
+        origin: Some("https://www.youtube.com"),
+    },
 ];
 
 impl YtmClient {
-    /// Resolves a progressive HTTPS audio stream across Innertube device clients,
-    /// optionally falling back to lossless add-ons or JioSaavn when configured.
+    async fn fetch_visitor_data(&self) -> Option<String> {
+        let resp = self
+            .http
+            .get("https://www.youtube.com/sw.js_data")
+            .header("User-Agent", crate::USER_AGENT)
+            .send()
+            .await
+            .ok()?;
+        let text = resp.text().await.ok()?;
+        let clean = text.trim_start_matches(")]}'").trim();
+        let root: Value = serde_json::from_str(clean).ok()?;
+        root.pointer("/0/2/0/0/13")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    }
+
+    /// Resolves a progressive HTTPS audio stream across Innertube device clients (`www.youtube.com`),
+    /// preferring Lossless FLAC when `prefer_lossless` is enabled, with JioSaavn fallback.
     pub async fn resolve_stream(
         &self,
         video_id: &str,
@@ -92,22 +111,73 @@ impl YtmClient {
         jiosaavn_enabled: bool,
         track_hint: Option<(&str, &str)>,
     ) -> YtmResult<ResolvedStream> {
-        // Prefer user's lossless add-on when configured and track metadata is available.
-        if let (Some(base), Some((title, artist))) = (
-            lossless_addon_url.map(str::trim).filter(|u| u.starts_with("https://")),
+        self.resolve_stream_with_quality(
+            video_id,
+            cookie,
+            lossless_addon_url,
+            false,
+            jiosaavn_enabled,
             track_hint,
-        ) {
-            if let Ok(Some(stream)) = self.try_lossless_addon(base, video_id, title, artist).await {
-                return Ok(stream);
+        )
+        .await
+    }
+
+    pub async fn resolve_stream_with_quality(
+        &self,
+        video_id: &str,
+        cookie: Option<&str>,
+        lossless_addon_url: Option<&str>,
+        prefer_lossless: bool,
+        jiosaavn_enabled: bool,
+        track_hint: Option<(&str, &str)>,
+    ) -> YtmResult<ResolvedStream> {
+        if prefer_lossless {
+            if let (Some(base), Some((title, artist))) = (
+                lossless_addon_url.map(str::trim).filter(|u| u.starts_with("https://")),
+                track_hint,
+            ) {
+                if let Ok(Some(stream)) = self.try_lossless_addon(base, video_id, title, artist).await {
+                    return Ok(stream);
+                }
             }
         }
 
+        let visitor = self.fetch_visitor_data().await;
         let mut last_err = String::from("No playable stream found");
+
         for profile in STREAM_CLIENTS {
-            match self.request_player_client(video_id, profile, cookie).await {
-                Ok(Some(stream)) => return Ok(stream),
-                Ok(None) => last_err = format!("{} returned no progressive audio", profile.name),
+            // Anonymous first (exactly like Innertube.kt: device clients reject mismatched browser cookies)
+            match self
+                .request_player_client(video_id, profile, visitor.as_deref(), None)
+                .await
+            {
+                Ok((Some(stream), _)) => return Ok(stream),
+                Ok((None, reason)) => {
+                    let age_gated = reason.to_lowercase().contains("age")
+                        || reason.to_lowercase().contains("inappropriate");
+                    if age_gated && cookie.is_some() {
+                        if let Ok((Some(authed), _)) = self
+                            .request_player_client(video_id, profile, visitor.as_deref(), cookie)
+                            .await
+                        {
+                            return Ok(authed);
+                        }
+                    }
+                    last_err = format!("{} ({})", profile.name, reason);
+                }
                 Err(e) => last_err = format!("{}: {e}", profile.name),
+            }
+        }
+
+        // Try lossless add-on as fallback if YouTube streams were unavailable
+        if !prefer_lossless {
+            if let (Some(base), Some((title, artist))) = (
+                lossless_addon_url.map(str::trim).filter(|u| u.starts_with("https://")),
+                track_hint,
+            ) {
+                if let Ok(Some(stream)) = self.try_lossless_addon(base, video_id, title, artist).await {
+                    return Ok(stream);
+                }
             }
         }
 
@@ -126,8 +196,9 @@ impl YtmClient {
         &self,
         video_id: &str,
         profile: &ClientProfile,
+        visitor_data: Option<&str>,
         cookie: Option<&str>,
-    ) -> YtmResult<Option<ResolvedStream>> {
+    ) -> YtmResult<(Option<ResolvedStream>, String)> {
         let mut client_obj = json!({
             "clientName": profile.name,
             "clientVersion": profile.version,
@@ -149,6 +220,9 @@ impl YtmClient {
         if let Some(sdk) = profile.android_sdk {
             client_obj["androidSdkVersion"] = Value::Number(sdk.into());
         }
+        if let Some(vd) = visitor_data {
+            client_obj["visitorData"] = Value::String(vd.to_string());
+        }
 
         let payload = json!({
             "context": { "client": client_obj },
@@ -159,20 +233,24 @@ impl YtmClient {
 
         let mut req = self
             .http
-            .post(YTM_PLAYER_URL)
+            .post(YT_PLAYER_URL)
             .header("User-Agent", profile.user_agent)
             .header("X-YouTube-Client-Name", profile.client_id)
             .header("X-YouTube-Client-Version", profile.version)
             .header("Content-Type", "application/json")
             .json(&payload);
 
+        if let Some(vd) = visitor_data {
+            req = req.header("X-Goog-Visitor-Id", vd);
+        }
         if let Some(orig) = profile.origin {
             req = req.header("Origin", orig).header("Referer", format!("{orig}/"));
-            if let Some(c) = cookie.filter(|s| !s.trim().is_empty()) {
-                req = req.header("Cookie", c);
-                if let Some(auth) = sapisid_hash_header(c, orig) {
-                    req = req.header("Authorization", auth).header("X-Goog-AuthUser", "0");
-                }
+        }
+        if let Some(c) = cookie.filter(|s| !s.trim().is_empty()) {
+            let auth_origin = profile.origin.unwrap_or("https://www.youtube.com");
+            req = req.header("Cookie", c);
+            if let Some(auth) = sapisid_hash_header(c, auth_origin) {
+                req = req.header("Authorization", auth).header("X-Goog-AuthUser", "0");
             }
         }
 
@@ -182,16 +260,27 @@ impl YtmClient {
             .pointer("/playabilityStatus/status")
             .and_then(Value::as_str)
             .unwrap_or("");
+        let reason = root
+            .pointer("/playabilityStatus/reason")
+            .and_then(Value::as_str)
+            .unwrap_or(status)
+            .to_string();
         if !status.is_empty() && status != "OK" {
-            return Ok(None);
+            return Ok((None, reason));
         }
 
-        Ok(pick_best_audio_format(
+        let picked = pick_best_audio_format(
             video_id,
             &root,
             profile.user_agent,
-            format!("YouTube Music ({})", profile.name),
-        ))
+            format!("YouTube ({})", profile.name),
+        );
+        let msg = if picked.is_some() {
+            "OK".to_string()
+        } else {
+            "ciphered or missing progressive URL".to_string()
+        };
+        Ok((picked, msg))
     }
 
     async fn try_lossless_addon(
@@ -218,10 +307,7 @@ impl YtmClient {
             let Ok(json_val) = resp.json::<Value>().await else {
                 continue;
             };
-            let Some(track_id) = json_val
-                .pointer("/tracks/0/id")
-                .and_then(Value::as_str)
-            else {
+            let Some(track_id) = json_val.pointer("/tracks/0/id").and_then(Value::as_str) else {
                 continue;
             };
             let matched_title = json_val
@@ -251,7 +337,8 @@ impl YtmClient {
                     .get("bitrateKbps")
                     .and_then(Value::as_u64)
                     .unwrap_or(950) as u32;
-                let lossless = mime.contains("flac") || sjson.get("lossless").and_then(Value::as_bool) == Some(true);
+                let lossless =
+                    mime.contains("flac") || sjson.get("lossless").and_then(Value::as_bool) == Some(true);
                 return Ok(Some(ResolvedStream {
                     video_id: video_id.to_string(),
                     url: media_url.to_string(),
@@ -261,7 +348,7 @@ impl YtmClient {
                     source_label: if lossless {
                         format!("FLAC · {source}")
                     } else {
-                        format!("Lossless Add-on · {source}")
+                        format!("Hi-Fi · {source}")
                     },
                     lossless,
                 }));
@@ -299,7 +386,10 @@ impl YtmClient {
         if let Some(media_url) = first
             .get("media_preview_url")
             .and_then(Value::as_str)
-            .map(|u| u.replace("preview.saavncdn.com", "aac.saavncdn.com").replace("_96_p.mp4", "_320.mp4"))
+            .map(|u| {
+                u.replace("preview.saavncdn.com", "aac.saavncdn.com")
+                    .replace("_96_p.mp4", "_320.mp4")
+            })
         {
             return Ok(Some(ResolvedStream {
                 video_id: video_id.to_string(),
@@ -321,8 +411,12 @@ pub fn pick_best_audio_format(
     user_agent: &str,
     source_label: String,
 ) -> Option<ResolvedStream> {
-    let adaptive = root.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array);
-    let progressive = root.pointer("/streamingData/formats").and_then(Value::as_array);
+    let adaptive = root
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array);
+    let progressive = root
+        .pointer("/streamingData/formats")
+        .and_then(Value::as_array);
 
     let mut best: Option<(u8, u32, String, String)> = None;
     for list in [adaptive, progressive].into_iter().flatten() {
@@ -340,7 +434,6 @@ pub fn pick_best_audio_format(
                 .and_then(Value::as_u64)
                 .unwrap_or(128_000) as u32;
             let clean_mime = mime.split(';').next().unwrap_or("audio/webm").trim().to_string();
-            // Prefer Opus/WebM slightly over MP4 AAC at comparable bitrate for crisp desktop clarity.
             let codec_rank = if clean_mime.contains("webm") || mime.contains("opus") {
                 2u8
             } else {
@@ -405,5 +498,48 @@ mod tests {
         assert_eq!(picked.url, "https://example.com/opus");
         assert_eq!(picked.mime_type, "audio/webm");
         assert_eq!(picked.bitrate_kbps, 162);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_youtube_stream_resolves_and_streams_audio_bytes() {
+        let ytm = YtmClient::new(None).unwrap();
+        let songs = ytm.search_songs("Karan Aujla Tell Me", None).await.unwrap();
+        assert!(!songs.is_empty(), "expected search results from YT Music");
+        let first = &songs[0];
+        println!("Testing live track: {} - {} ({})", first.title, first.artist, first.id);
+
+        let resolved = ytm
+            .resolve_stream_with_quality(
+                &first.id,
+                None,
+                None,
+                false,
+                true,
+                Some((&first.title, &first.artist)),
+            )
+            .await
+            .expect("resolve_stream_with_quality failed");
+        println!(
+            "Resolved: {} | {} kbps | {}",
+            resolved.source_label, resolved.bitrate_kbps, resolved.mime_type
+        );
+
+        let resp = ytm
+            .http_client()
+            .get(&resolved.url)
+            .header("User-Agent", &resolved.user_agent)
+            .header("Range", "bytes=0-4095")
+            .send()
+            .await
+            .expect("audio byte range fetch failed");
+        let status = resp.status();
+        let bytes = resp.bytes().await.unwrap();
+        println!("Audio fetch HTTP {} ({} bytes)", status, bytes.len());
+        assert!(
+            status.is_success() || status.as_u16() == 206,
+            "expected HTTP 200/206 from media server, got {status}"
+        );
+        assert!(bytes.len() >= 1024, "expected real audio bytes, got {}", bytes.len());
     }
 }

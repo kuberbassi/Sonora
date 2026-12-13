@@ -153,6 +153,29 @@ pub struct SongBio {
     pub url: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountProfile {
+    pub name: String,
+    pub handle: String,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotifyMix {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhonePairingOffer {
+    pub link: String,
+    pub host: String,
+    pub port: u16,
+    pub expires_in_sec: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtistSegment<'a> {
     pub name: &'a str,

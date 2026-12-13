@@ -1,6 +1,7 @@
 mod audio_proxy;
 mod discord_ipc;
 mod integrations;
+mod phone_pairing;
 mod state;
 #[cfg(windows)]
 mod win32_taskbar;
@@ -367,6 +368,9 @@ pub fn run() {
         downloads: Arc::new(Mutex::new(download_map)),
         cookie: Arc::new(Mutex::new(cookie_init)),
         lossless_url: Arc::new(Mutex::new(config.endpoints.lossless_addon_url.clone())),
+        prefer_lossless: Arc::new(Mutex::new(
+            config.audio_quality.eq_ignore_ascii_case("lossless"),
+        )),
         jiosaavn_enabled: Arc::new(Mutex::new(config.endpoints.jiosaavn_direct_enabled)),
     };
     let proxy_port = spawn_stream_proxy(proxy.clone()).unwrap_or(0);
@@ -382,6 +386,19 @@ pub fn run() {
             proxy_port,
             tray: Mutex::new(None),
             discord: Mutex::new(DiscordIpc::default()),
+            pairing_cancel: Mutex::new(None),
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let st = window.app_handle().state::<AppState>();
+                    let hide_to_tray = st.config.try_read().map(|c| c.close_to_tray).unwrap_or(true);
+                    if hide_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
         })
         .setup(|app| {
             let now_playing = MenuItem::with_id(app, "now", "Sonora — Ready", false, None::<&str>)?;
@@ -515,6 +532,10 @@ pub fn run() {
             integrations::remove_playlist_track,
             integrations::rename_playlist,
             integrations::check_app_update,
+            integrations::get_account_profile,
+            integrations::get_spotify_mixes,
+            integrations::start_phone_pairing,
+            integrations::cancel_phone_pairing,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

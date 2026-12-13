@@ -1,8 +1,15 @@
 import React, { useState } from "react";
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { ExternalLink, QrCode, RefreshCw } from "lucide-react";
 import { api } from "../api";
-import type { AppConfig, IntegrationsStatus, UpdateCheckResult } from "../types";
+import type {
+  AccountProfile,
+  AppConfig,
+  AudioQuality,
+  IntegrationsStatus,
+  UpdateCheckResult,
+} from "../types";
 import { EqualizerPanel } from "./EqualizerPanel";
+import { PhoneQrCard } from "./PhoneQrCard";
 
 const ACCENTS = [
   0xffe53935,
@@ -22,16 +29,21 @@ function argbToHex(argb: number): string {
 export const SettingsView: React.FC<{
   config: AppConfig;
   integrations: IntegrationsStatus | null;
+  profile: AccountProfile | null;
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
   onRefreshIntegrations: () => Promise<void>;
   onNotify: (msg: string) => void;
-}> = ({ config, integrations, onUpdateConfig, onRefreshIntegrations, onNotify }) => {
+}> = ({
+  config,
+  integrations,
+  profile,
+  onUpdateConfig,
+  onRefreshIntegrations,
+  onNotify,
+}) => {
+  const [showQr, setShowQr] = useState(false);
   const [lbDraft, setLbDraft] = useState("");
-  const [lfmKey, setLfmKey] = useState("");
-  const [lfmSecret, setLfmSecret] = useState("");
   const [lfmToken, setLfmToken] = useState<string | null>(null);
-  const [addonUrlDraft, setAddonUrlDraft] = useState(config.endpoints.lossless_addon_url ?? "");
-  const [discordAppDraft, setDiscordAppDraft] = useState(config.discord_app_id ?? "");
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -41,41 +53,62 @@ export const SettingsView: React.FC<{
         <h1 className="hero-title">Settings</h1>
       </div>
 
-      {/* Connected Accounts */}
-      <h2 className="section-heading">Connected services</h2>
+      {/* Connected Accounts & Phone Pairing */}
+      <h2 className="section-heading">Account and connected services</h2>
       <div className="settings-group">
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">YouTube Music</div>
-            <div className="settings-desc">
-              {integrations?.ytm_signed_in
-                ? "Signed in — private playlists and two-way listening history active"
-                : "Sign in with Google to sync YouTube Music history and library"}
+        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              {profile?.avatar_url && (
+                <img className="account-avatar-lg" src={profile.avatar_url} alt="" />
+              )}
+              <div>
+                <div className="settings-title">
+                  {profile ? profile.name : "YouTube Music"}
+                </div>
+                <div className="settings-desc">
+                  {integrations?.ytm_signed_in
+                    ? profile?.handle
+                      ? `Connected (${profile.handle}) — personalized home & history sync`
+                      : "Signed in — private playlists and two-way listening history active"
+                    : "Sign in with Google or scan the pairing QR from Sonora on your phone"}
+                </div>
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className={`pill-btn${showQr ? " primary" : ""}`}
+                onClick={() => setShowQr((q) => !q)}
+              >
+                <QrCode size={14} />
+                <span>{showQr ? "Hide QR" : "Phone QR login"}</span>
+              </button>
+              {integrations?.ytm_signed_in ? (
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={async () => {
+                    await api.signOutYtm();
+                    await onRefreshIntegrations();
+                    onNotify("Signed out of YouTube Music");
+                  }}
+                >
+                  Sign out
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="pill-btn primary"
+                  onClick={() => api.openYtmLogin()}
+                >
+                  Sign in with Google
+                </button>
+              )}
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            {integrations?.ytm_signed_in ? (
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={async () => {
-                  await api.signOutYtm();
-                  await onRefreshIntegrations();
-                  onNotify("Signed out of YouTube Music");
-                }}
-              >
-                Sign out
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="pill-btn primary"
-                onClick={() => api.openYtmLogin()}
-              >
-                Sign in with Google
-              </button>
-            )}
-          </div>
+
+          {showQr && <PhoneQrCard />}
         </div>
 
         <div className="settings-row">
@@ -83,8 +116,8 @@ export const SettingsView: React.FC<{
             <div className="settings-title">Spotify account</div>
             <div className="settings-desc">
               {integrations?.spotify_connected
-                ? "Connected via Spotify web session (auto-sync enabled)"
-                : "Connect Spotify to mirror all your playlists automatically"}
+                ? "Connected via Spotify web session — playlists and personal mixes stay synced"
+                : "Connect Spotify to mirror all your playlists and personalized mixes"}
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
@@ -134,12 +167,84 @@ export const SettingsView: React.FC<{
         </div>
 
         <div className="settings-row">
+          <div>
+            <div className="settings-title">Last.fm scrobbling</div>
+            <div className="settings-desc">
+              {integrations?.lastfm_user
+                ? `Signed in as ${integrations.lastfm_user}`
+                : integrations?.lastfm_has_keys
+                ? "Ready for 1-click Last.fm sign-in or phone QR transfer"
+                : "Sign in on your phone and pair via QR to transfer your Last.fm session"}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            {integrations?.lastfm_user ? (
+              <button
+                type="button"
+                className="pill-btn"
+                onClick={async () => {
+                  await api.signOutLastfm();
+                  await onRefreshIntegrations();
+                  onNotify("Signed out of Last.fm");
+                }}
+              >
+                Sign out
+              </button>
+            ) : integrations?.lastfm_has_keys ? (
+              !lfmToken ? (
+                <button
+                  type="button"
+                  className="pill-btn primary"
+                  onClick={async () => {
+                    try {
+                      const init = await api.startLastfmAuth();
+                      setLfmToken(init.token);
+                      window.open(init.auth_url, "_blank");
+                      onNotify("Approve Sonora on Last.fm, then click Complete sign in");
+                    } catch (e) {
+                      onNotify(String(e));
+                    }
+                  }}
+                >
+                  Sign in with Last.fm
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="pill-btn primary"
+                  onClick={async () => {
+                    try {
+                      const user = await api.finishLastfmAuth(lfmToken);
+                      setLfmToken(null);
+                      await onRefreshIntegrations();
+                      onNotify(`Signed in to Last.fm as ${user}`);
+                    } catch (e) {
+                      onNotify(String(e));
+                    }
+                  }}
+                >
+                  Complete sign in
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                className="pill-btn"
+                onClick={() => setShowQr(true)}
+              >
+                Pair via phone QR
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="settings-row">
           <div style={{ flex: 1, marginRight: 16 }}>
             <div className="settings-title">ListenBrainz</div>
             <div className="settings-desc">
               {integrations?.listenbrainz_user
                 ? `Scrobbling as ${integrations.listenbrainz_user}`
-                : "Free open-source scrobbling. Paste your user token from listenbrainz.org/settings"}
+                : "Free open-source scrobbling via listenbrainz.org user token"}
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -179,149 +284,34 @@ export const SettingsView: React.FC<{
                     }
                   }}
                 >
-                  Save
+                  Connect
                 </button>
               </>
             )}
           </div>
         </div>
 
-        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div>
-              <div className="settings-title">Last.fm scrobbling</div>
-              <div className="settings-desc">
-                {integrations?.lastfm_user
-                  ? `Signed in as ${integrations.lastfm_user}`
-                  : integrations?.lastfm_has_keys
-                  ? "API credentials available — authorize in your browser"
-                  : "Optionally enter your Last.fm API key and secret to sign in"}
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              {integrations?.lastfm_user ? (
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={async () => {
-                    await api.signOutLastfm();
-                    await onRefreshIntegrations();
-                    onNotify("Signed out of Last.fm");
-                  }}
-                >
-                  Sign out
-                </button>
-              ) : (
-                <>
-                  {!lfmToken ? (
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      disabled={!integrations?.lastfm_has_keys}
-                      onClick={async () => {
-                        try {
-                          const init = await api.startLastfmAuth();
-                          setLfmToken(init.token);
-                          window.open(init.auth_url, "_blank");
-                          onNotify("Approve Sonora on Last.fm, then click Complete sign in");
-                        } catch (e) {
-                          onNotify(String(e));
-                        }
-                      }}
-                    >
-                      Sign in
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      onClick={async () => {
-                        try {
-                          const user = await api.finishLastfmAuth(lfmToken);
-                          setLfmToken(null);
-                          await onRefreshIntegrations();
-                          onNotify(`Signed in to Last.fm as ${user}`);
-                        } catch (e) {
-                          onNotify(String(e));
-                        }
-                      }}
-                    >
-                      Complete sign in
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-
-          {!integrations?.lastfm_user && (
-            <div style={{ display: "flex", gap: 8 }}>
-              <input
-                className="field-input"
-                placeholder="Last.fm API key"
-                value={lfmKey}
-                onChange={(e) => setLfmKey(e.target.value)}
-              />
-              <input
-                className="field-input"
-                type="password"
-                placeholder="Shared secret"
-                value={lfmSecret}
-                onChange={(e) => setLfmSecret(e.target.value)}
-              />
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={async () => {
-                  await api.setLastfmKeys(lfmKey, lfmSecret);
-                  await onRefreshIntegrations();
-                  onNotify("Saved Last.fm API credentials");
-                }}
-              >
-                Save keys
-              </button>
-            </div>
-          )}
-        </div>
-
         <div className="settings-row">
-          <div style={{ flex: 1, marginRight: 16 }}>
+          <div>
             <div className="settings-title">Discord Rich Presence</div>
             <div className="settings-desc">
-              Shows active song on Discord desktop client via native IPC
+              {integrations?.discord_app_id_configured
+                ? "Broadcasts now-playing cover and timer to Discord desktop automatically"
+                : "Rich Presence enabled (active automatically in release builds)"}
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <input
-              className="field-input"
-              style={{ width: 176 }}
-              placeholder="Discord App ID (optional)"
-              value={discordAppDraft}
-              onChange={(e) => setDiscordAppDraft(e.target.value)}
-            />
-            <button
-              type="button"
-              className="pill-btn"
-              onClick={() => {
-                onUpdateConfig({ discord_app_id: discordAppDraft.trim() || null });
-                onNotify("Saved Discord App ID");
-              }}
-            >
-              Set ID
-            </button>
-            <button
-              type="button"
-              className={`pill-btn${config.discord_rpc_enabled ? " primary" : ""}`}
-              onClick={() => onUpdateConfig({ discord_rpc_enabled: !config.discord_rpc_enabled })}
-            >
-              {config.discord_rpc_enabled ? "On" : "Off"}
-            </button>
-          </div>
+          <button
+            type="button"
+            className={`pill-btn${config.discord_rpc_enabled ? " primary" : ""}`}
+            onClick={() => onUpdateConfig({ discord_rpc_enabled: !config.discord_rpc_enabled })}
+          >
+            {config.discord_rpc_enabled ? "On" : "Off"}
+          </button>
         </div>
       </div>
 
-      {/* Appearance & Desktop Chrome */}
-      <h2 className="section-heading">Appearance and window</h2>
+      {/* Appearance & Desktop Window */}
+      <h2 className="section-heading">Appearance and layout</h2>
       <div className="settings-group">
         <div className="settings-row">
           <div>
@@ -432,6 +422,62 @@ export const SettingsView: React.FC<{
 
         <div className="settings-row">
           <div>
+            <div className="settings-title">Compact library rows</div>
+            <div className="settings-desc">Spotify-style dense track lists to fit more songs on screen</div>
+          </div>
+          <button
+            type="button"
+            className={`pill-btn${config.compact_rows ? " primary" : ""}`}
+            onClick={() => onUpdateConfig({ compact_rows: !config.compact_rows })}
+          >
+            {config.compact_rows ? "On" : "Off"}
+          </button>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Lyrics optical depth blur</div>
+            <div className="settings-desc">Subtle focus blur on inactive lines during karaoke playback</div>
+          </div>
+          <button
+            type="button"
+            className={`pill-btn${config.lyrics_blur_lines ? " primary" : ""}`}
+            onClick={() => onUpdateConfig({ lyrics_blur_lines: !config.lyrics_blur_lines })}
+          >
+            {config.lyrics_blur_lines ? "On" : "Off"}
+          </button>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Live audio spectrum visualizer</div>
+            <div className="settings-desc">Real-time FFT frequency bars in the player deck and stage</div>
+          </div>
+          <button
+            type="button"
+            className={`pill-btn${config.visualizer_enabled ? " primary" : ""}`}
+            onClick={() => onUpdateConfig({ visualizer_enabled: !config.visualizer_enabled })}
+          >
+            {config.visualizer_enabled ? "On" : "Off"}
+          </button>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Close window to system tray</div>
+            <div className="settings-desc">Keep music playing in background tray when closing main window</div>
+          </div>
+          <button
+            type="button"
+            className={`pill-btn${config.close_to_tray ? " primary" : ""}`}
+            onClick={() => onUpdateConfig({ close_to_tray: !config.close_to_tray })}
+          >
+            {config.close_to_tray ? "On" : "Off"}
+          </button>
+        </div>
+
+        <div className="settings-row">
+          <div>
             <div className="settings-title">Reduce motion</div>
             <div className="settings-desc">Disable view transitions and animated surfaces</div>
           </div>
@@ -445,39 +491,25 @@ export const SettingsView: React.FC<{
         </div>
       </div>
 
-      {/* Audio & Equalizer */}
-      <h2 className="section-heading">Audio and playback</h2>
-      <EqualizerPanel config={config} onUpdateConfig={onUpdateConfig} />
-
-      <div className="settings-group" style={{ marginTop: 12 }}>
+      {/* Audio Quality, Equalizer & Playback */}
+      <h2 className="section-heading">Audio quality and playback</h2>
+      <div className="settings-group" style={{ marginBottom: 16 }}>
         <div className="settings-row">
-          <div style={{ flex: 1, marginRight: 16 }}>
-            <div className="settings-title">Lossless add-on URL</div>
-            <div className="settings-desc">Your deployed Cloudflare Worker or compatible add-on host</div>
+          <div>
+            <div className="settings-title">Streaming quality</div>
+            <div className="settings-desc">Prefer OPUS web streams or Hi-Fi FLAC lossless when available</div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input
-              className="field-input"
-              style={{ width: 290 }}
-              placeholder="https://sonora-lossless-addon.kuber-bassi.workers.dev"
-              value={addonUrlDraft}
-              onChange={(e) => setAddonUrlDraft(e.target.value)}
-            />
-            <button
-              type="button"
-              className="pill-btn primary"
-              onClick={() => {
-                onUpdateConfig({
-                  endpoints: {
-                    ...config.endpoints,
-                    lossless_addon_url: addonUrlDraft.trim() || null,
-                  },
-                });
-                onNotify("Saved lossless add-on endpoint");
-              }}
-            >
-              Save
-            </button>
+          <div className="seg-group">
+            {(["Auto", "High", "Lossless"] as AudioQuality[]).map((q) => (
+              <button
+                key={q}
+                type="button"
+                className={`seg-btn${config.audio_quality === q ? " active" : ""}`}
+                onClick={() => onUpdateConfig({ audio_quality: q })}
+              >
+                {q === "Lossless" ? "Lossless FLAC" : q}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -517,8 +549,10 @@ export const SettingsView: React.FC<{
         </div>
       </div>
 
+      <EqualizerPanel config={config} onUpdateConfig={onUpdateConfig} />
+
       {/* Updates & About */}
-      <h2 className="section-heading">Updates and version</h2>
+      <h2 className="section-heading" style={{ marginTop: 24 }}>Updates and version</h2>
       <div className="settings-group">
         <div className="settings-row">
           <div>
@@ -526,7 +560,7 @@ export const SettingsView: React.FC<{
             <div className="settings-desc">
               {updateResult
                 ? `Latest GitHub release: ${updateResult.tag_name}`
-                : config.endpoints.update_check_url ?? "Updates disabled"}
+                : "Checks official kuberbassi/Sonora GitHub releases"}
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>

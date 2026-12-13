@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AccountProfile,
   AppConfig,
   BootstrapPayload,
   BrowsePage,
@@ -7,6 +8,7 @@ import type {
   IntegrationsStatus,
   LastFmTokenInit,
   LyricsBundle,
+  PhonePairingOffer,
   PlayEntry,
   PlaylistSummary,
   RadioStation,
@@ -14,6 +16,7 @@ import type {
   SearchBundle,
   SkipSegment,
   SongBio,
+  SpotifyMix,
   SpotifySyncLink,
   StreamPlaybackInfo,
   Track,
@@ -23,11 +26,14 @@ import type {
 export const api = {
   bootstrap: () => invoke<BootstrapPayload>("get_bootstrap"),
   saveConfig: (config: AppConfig) => invoke<AppConfig>("save_config", { config }),
-  setYtmCookie: (cookie: string) => invoke<boolean>("set_ytm_cookie", { cookie }),
   openYtmLogin: () => invoke<void>("open_ytm_login"),
   signOutYtm: () => invoke<boolean>("sign_out_ytm"),
+  getAccountProfile: () => invoke<AccountProfile | null>("get_account_profile"),
+  startPhonePairing: () => invoke<PhonePairingOffer>("start_phone_pairing"),
+  cancelPhonePairing: () => invoke<void>("cancel_phone_pairing"),
   openSpotifyLogin: () => invoke<void>("open_spotify_login"),
   signOutSpotify: () => invoke<boolean>("sign_out_spotify"),
+  getSpotifyMixes: () => invoke<SpotifyMix[]>("get_spotify_mixes"),
   syncSpotifyAccount: () =>
     invoke<[PlaylistSummary[], SpotifySyncLink[]]>("sync_spotify_account"),
   syncDueSpotifyPlaylists: () =>
@@ -85,8 +91,6 @@ export const api = {
   getIntegrationsStatus: () => invoke<IntegrationsStatus>("get_integrations_status"),
   setListenBrainzToken: (token: string) =>
     invoke<string | null>("set_listenbrainz_token", { token }),
-  setLastfmKeys: (apiKey: string, secret: string) =>
-    invoke<boolean>("set_lastfm_keys", { apiKey, secret }),
   startLastfmAuth: () => invoke<LastFmTokenInit>("start_lastfm_auth"),
   finishLastfmAuth: (token: string) => invoke<string>("finish_lastfm_auth", { token }),
   signOutLastfm: () => invoke<void>("sign_out_lastfm"),

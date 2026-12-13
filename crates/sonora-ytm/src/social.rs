@@ -1,9 +1,36 @@
-use crate::crypto::md5_hex;
+use crate::crypto::{md5_hex, spotify_totp};
 use crate::{SpotifyPlaylist, SpotifyTrackItem, YtmClient, YtmError, YtmResult};
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sonora_model::{RadioStation, Track};
-use std::collections::BTreeMap;
+use sonora_model::{RadioStation, SpotifyMix, Track};
+use std::collections::{BTreeMap, HashMap};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const SPOTIFY_WEB: &str = "https://open.spotify.com";
+const SPOTIFY_PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
+const SPOTIFY_CLIENT_TOKEN: &str = "https://clienttoken.spotify.com/v1/clienttoken";
+const LIKED_COVER: &str = "https://misc.scdn.co/liked-songs/liked-songs-640.png";
+
+const KNOWN_TOTP_VERSION: i32 = 12;
+const KNOWN_TOTP_CODES: &[i32] = &[
+    107, 81, 49, 57, 67, 93, 87, 81, 69, 67, 40, 93, 48, 50, 46, 91, 94, 113, 41, 47,
+];
+
+fn known_hashes() -> HashMap<&'static str, &'static str> {
+    HashMap::from([
+        ("libraryV3", "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"),
+        ("fetchPlaylist", "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf"),
+        ("fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"),
+        ("home", "5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1"),
+    ])
+}
+
+struct SpotifyWebSession {
+    access_token: String,
+    client_token: Option<String>,
+    hashes: HashMap<String, String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LastFmTokenInit {
@@ -18,7 +45,6 @@ pub struct LastFmSession {
 }
 
 impl YtmClient {
-    /// Step 1 of Desktop Last.fm browser auth: fetches a one-use token and returns the authorize URL.
     pub async fn lastfm_start_auth(&self, api_key: &str, secret: &str) -> YtmResult<LastFmTokenInit> {
         let mut params = BTreeMap::new();
         params.insert("method", "auth.getToken".to_string());
@@ -33,7 +59,6 @@ impl YtmClient {
         Ok(LastFmTokenInit { token, auth_url })
     }
 
-    /// Step 2 of Desktop Last.fm browser auth: exchanges the approved token for a persistent session key.
     pub async fn lastfm_finish_auth(
         &self,
         api_key: &str,
@@ -145,7 +170,6 @@ impl YtmClient {
         Ok(v)
     }
 
-    /// Validates a free ListenBrainz user token and returns the username.
     pub async fn listenbrainz_validate(&self, token: &str) -> YtmResult<String> {
         let resp = self
             .http
@@ -165,7 +189,6 @@ impl YtmClient {
             .to_string())
     }
 
-    /// Submits a ListenBrainz `playing_now` or `single` scrobble (completely free, zero developer key).
     pub async fn listenbrainz_submit(
         &self,
         token: &str,
@@ -208,121 +231,436 @@ impl YtmClient {
         Ok(())
     }
 
-    /// Reads the authenticated user's Spotify playlists using their `sp_dc` cookie (mobile parity).
-    pub async fn fetch_spotify_user_playlists(&self, sp_dc: &str) -> YtmResult<Vec<SpotifyPlaylist>> {
+    // ---- Spotify WebPlayer TOTP + Pathfinder GraphQL (Exact Mobile Port) ----
+
+    async fn open_spotify_session(&self, sp_dc: &str) -> YtmResult<SpotifyWebSession> {
+        let html = self
+            .http
+            .get(format!("{SPOTIFY_WEB}/"))
+            .header("User-Agent", crate::USER_AGENT)
+            .send()
+            .await
+            .ok()
+            .and_then(|r| if r.status().is_success() { Some(r) } else { None });
+        let html_text = match html {
+            Some(r) => r.text().await.unwrap_or_default(),
+            None => String::new(),
+        };
+
+        let client_version = extract_app_server_client_version(&html_text)
+            .unwrap_or_else(|| "1.2.77.0".to_string());
+        let mut hashes: HashMap<String, String> = known_hashes()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut secret_ver = KNOWN_TOTP_VERSION;
+        let mut secret_codes: Vec<i32> = KNOWN_TOTP_CODES.to_vec();
+
+        if let Some(bundle_url) = find_web_player_bundle_url(&html_text) {
+            if let Ok(resp) = self
+                .http
+                .get(&bundle_url)
+                .header("User-Agent", crate::USER_AGENT)
+                .send()
+                .await
+            {
+                if let Ok(bundle) = resp.text().await {
+                    if let Some((ver, codes)) = extract_newest_totp_secret(&bundle) {
+                        secret_ver = ver;
+                        secret_codes = codes;
+                    }
+                    for op in ["libraryV3", "fetchPlaylist", "fetchLibraryTracks", "home"] {
+                        if let Some(h) = extract_persisted_hash(&bundle, op) {
+                            hashes.insert(op.to_string(), h);
+                        }
+                    }
+                }
+            }
+        }
+
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let code = spotify_totp(&secret_codes, now_ms);
+
+        let token_url = url::Url::parse_with_params(
+            &format!("{SPOTIFY_WEB}/api/token"),
+            &[
+                ("reason", "init"),
+                ("productType", "web-player"),
+                ("totp", code.as_str()),
+                ("totpServer", code.as_str()),
+                ("totpVer", &secret_ver.to_string()),
+            ],
+        )
+        .map_err(|e| YtmError::Parse(e.to_string()))?;
+
         let token_resp = self
             .http
-            .get("https://open.spotify.com/get_access_token?reason=transport&productType=web_player")
+            .get(token_url)
             .header("Cookie", format!("sp_dc={}", sp_dc.trim()))
-            .header("App-Platform", "WebPlayer")
+            .header("User-Agent", crate::USER_AGENT)
+            .header("Accept", "application/json")
+            .header("Referer", format!("{SPOTIFY_WEB}/"))
             .send()
-            .await?
-            .error_for_status()?;
-        let token_json: Value = token_resp.json().await?;
-        let access_token = token_json
+            .await?;
+
+        if token_resp.status().as_u16() == 401 {
+            return Err(YtmError::Parse("Your Spotify sign-in has expired. Reconnect Spotify.".into()));
+        }
+        let body: Value = token_resp.json().await?;
+        if body.get("isAnonymous").and_then(Value::as_bool) == Some(true) {
+            return Err(YtmError::Parse("Spotify session is not signed in. Reconnect Spotify.".into()));
+        }
+        let access_token = body
             .get("accessToken")
             .and_then(Value::as_str)
-            .ok_or_else(|| YtmError::Parse("Spotify session expired or invalid sp_dc".into()))?;
+            .ok_or_else(|| YtmError::Parse("Spotify did not issue a web player token".into()))?
+            .to_string();
+        let client_id = body.get("clientId").and_then(Value::as_str);
 
-        let list_resp = self
+        let client_token = if let Some(cid) = client_id {
+            let ct_payload = json!({
+                "client_data": {
+                    "client_version": client_version,
+                    "client_id": cid,
+                    "js_sdk_data": {
+                        "device_brand": "unknown",
+                        "device_model": "unknown",
+                        "os": "windows",
+                        "os_version": "unknown",
+                        "device_id": "7b9a41e82d3f4c6e9a1b0d2c8e7f6a5b",
+                        "device_type": "computer"
+                    }
+                }
+            });
+            self.http
+                .post(SPOTIFY_CLIENT_TOKEN)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .header("User-Agent", crate::USER_AGENT)
+                .body(ct_payload.to_string())
+                .send()
+                .await
+                .ok()
+                .and_then(|r| if r.status().is_success() { Some(r) } else { None })
+                .and_then(|r| futures_or_none(r))
+                .flatten()
+        } else {
+            None
+        };
+
+        // Note: fetch client_token async cleanly below if None above
+        let ct_final = if client_token.is_none() {
+            if let Some(cid) = client_id {
+                self.fetch_spotify_client_token(&client_version, cid).await
+            } else {
+                None
+            }
+        } else {
+            client_token
+        };
+
+        Ok(SpotifyWebSession {
+            access_token,
+            client_token: ct_final,
+            hashes,
+        })
+    }
+
+    async fn fetch_spotify_client_token(&self, client_version: &str, cid: &str) -> Option<String> {
+        let ct_payload = json!({
+            "client_data": {
+                "client_version": client_version,
+                "client_id": cid,
+                "js_sdk_data": {
+                    "device_brand": "unknown",
+                    "device_model": "unknown",
+                    "os": "windows",
+                    "os_version": "unknown",
+                    "device_id": "7b9a41e82d3f4c6e9a1b0d2c8e7f6a5b",
+                    "device_type": "computer"
+                }
+            }
+        });
+        let resp = self
             .http
-            .get("https://api.spotify.com/v1/me/playlists?limit=50")
-            .header("Authorization", format!("Bearer {access_token}"))
+            .post(SPOTIFY_CLIENT_TOKEN)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", crate::USER_AGENT)
+            .body(ct_payload.to_string())
             .send()
-            .await?
-            .error_for_status()?;
-        let list_json: Value = list_resp.json().await?;
+            .await
+            .ok()?;
+        let root: Value = resp.json().await.ok()?;
+        if root.get("response_type").and_then(Value::as_str) != Some("RESPONSE_GRANTED_TOKEN_RESPONSE") {
+            return None;
+        }
+        root.pointer("/granted_token/token")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    }
+
+    async fn spotify_pathfinder(
+        &self,
+        sess: &SpotifyWebSession,
+        operation: &str,
+        variables: Value,
+    ) -> YtmResult<Value> {
+        let sha = sess
+            .hashes
+            .get(operation)
+            .cloned()
+            .unwrap_or_default();
+        let body = json!({
+            "variables": variables,
+            "operationName": operation,
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": sha
+                }
+            }
+        });
+        let mut req = self
+            .http
+            .post(SPOTIFY_PATHFINDER)
+            .header("Authorization", format!("Bearer {}", sess.access_token))
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json;charset=UTF-8")
+            .header("App-Platform", "WebPlayer")
+            .header("Origin", SPOTIFY_WEB)
+            .header("Referer", format!("{SPOTIFY_WEB}/"))
+            .header("User-Agent", crate::USER_AGENT)
+            .body(body.to_string());
+        if let Some(ref ct) = sess.client_token {
+            req = req.header("Client-Token", ct);
+        }
+        let resp = req.send().await?.error_for_status()?;
+        Ok(resp.json().await?)
+    }
+
+    /// Reads the user's complete Spotify library (Liked Songs + all playlists) via Pathfinder `libraryV3`.
+    pub async fn fetch_spotify_user_playlists(&self, sp_dc: &str) -> YtmResult<Vec<SpotifyPlaylist>> {
+        let sess = self.open_spotify_session(sp_dc).await?;
         let mut playlists = Vec::new();
-        if let Some(items) = list_json.get("items").and_then(Value::as_array) {
-            for item in items {
-                let Some(id) = item.get("id").and_then(Value::as_str) else {
+
+        // 1. Liked Songs
+        if let Ok(liked_tracks) = self.fetch_spotify_liked_tracks(&sess).await {
+            if !liked_tracks.is_empty() {
+                playlists.push(SpotifyPlaylist {
+                    id: "liked".to_string(),
+                    title: "Spotify Liked Songs".to_string(),
+                    cover_url: Some(LIKED_COVER.to_string()),
+                    tracks: liked_tracks,
+                });
+            }
+        }
+
+        // 2. User Playlists from libraryV3
+        let lib_vars = json!({
+            "filters": ["Playlists"],
+            "order": Value::Null,
+            "textFilter": "",
+            "features": ["LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "EVENTS"],
+            "limit": 50,
+            "offset": 0,
+            "flatten": true,
+            "expandedFolders": [],
+            "folderUri": Value::Null,
+            "includeFoldersWhenFlattening": false
+        });
+        let lib_root = self.spotify_pathfinder(&sess, "libraryV3", lib_vars).await?;
+        if let Some(items) = lib_root
+            .pointer("/data/me/libraryV3/items")
+            .and_then(Value::as_array)
+        {
+            for entry in items.iter().take(25) {
+                let Some(wrapper) = entry.get("item") else { continue };
+                let typename = wrapper
+                    .get("__typename")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_lowercase();
+                if !typename.contains("playlist") {
                     continue;
-                };
-                let title = item
+                }
+                let Some(data) = wrapper.get("data") else { continue };
+                if data.get("__typename").and_then(Value::as_str) != Some("Playlist") {
+                    continue;
+                }
+                let Some(uri) = wrapper.get("_uri").and_then(Value::as_str) else { continue };
+                let id = uri.rsplit(':').next().unwrap_or("").to_string();
+                if id.is_empty() {
+                    continue;
+                }
+                let title = data
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or("Spotify Playlist")
                     .to_string();
-                let cover_url = item
-                    .pointer("/images/0/url")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string);
-                // Fetch top 50 tracks for each playlist using the web token.
-                let tracks = self
-                    .fetch_spotify_playlist_tracks_authed(id, access_token)
-                    .await
-                    .unwrap_or_default();
+                let cover_url = largest_spotify_image(data.pointer("/images/items/0/sources"));
+
+                let tracks = match self.fetch_spotify_pathfinder_tracks(&sess, &id).await {
+                    Ok(t) if !t.is_empty() => t,
+                    _ => self
+                        .fetch_spotify_playlist(&id)
+                        .await
+                        .map(|p| p.tracks)
+                        .unwrap_or_default(),
+                };
                 playlists.push(SpotifyPlaylist {
-                    id: id.to_string(),
+                    id,
                     title,
                     cover_url,
                     tracks,
                 });
             }
         }
+
         Ok(playlists)
     }
 
-    async fn fetch_spotify_playlist_tracks_authed(
+    /// Fetches personal Spotify mixes ("Made For You": Daily Mixes, Discover Weekly, Release Radar, On Repeat).
+    pub async fn fetch_spotify_personal_mixes(&self, sp_dc: &str) -> YtmResult<Vec<SpotifyMix>> {
+        let sess = self.open_spotify_session(sp_dc).await?;
+        let vars = json!({
+            "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+            "timeZone": "Asia/Kolkata",
+            "sp_t": "",
+            "facet": "",
+            "sectionItemsLimit": 20,
+            "includeHomeChapterVideoCards": false,
+            "includeEpisodeContentRatingsV2": false
+        });
+        let root = self.spotify_pathfinder(&sess, "home", vars).await?;
+        let mut mixes = Vec::new();
+        let personal_formats = [
+            "daily-mix",
+            "discover-weekly",
+            "release-radar",
+            "on-repeat",
+            "repeat-rewind",
+            "daylist",
+            "artist-mix-reader",
+            "topic-mix",
+        ];
+
+        if let Some(sections) = root
+            .pointer("/data/home/sectionContainer/sections/items")
+            .and_then(Value::as_array)
+        {
+            for sec in sections {
+                let Some(items) = sec.pointer("/sectionItems/items").and_then(Value::as_array) else {
+                    continue;
+                };
+                for item in items {
+                    let Some(data) = item.pointer("/content/data") else { continue };
+                    if data.get("__typename").and_then(Value::as_str) != Some("Playlist") {
+                        continue;
+                    }
+                    let fmt = data.get("format").and_then(Value::as_str).unwrap_or("");
+                    if !personal_formats.contains(&fmt) {
+                        continue;
+                    }
+                    let uri = data
+                        .get("uri")
+                        .or_else(|| item.get("uri"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !uri.starts_with("spotify:playlist:") {
+                        continue;
+                    }
+                    let id = uri.rsplit(':').next().unwrap_or("").to_string();
+                    let title = data
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Spotify Mix")
+                        .to_string();
+                    let raw_desc = data.get("description").and_then(Value::as_str).unwrap_or("");
+                    let description = strip_html_tags(raw_desc);
+                    let cover_url = largest_spotify_image(data.pointer("/images/items/0/sources"));
+                    if !mixes.iter().any(|m: &SpotifyMix| m.id == id) {
+                        mixes.push(SpotifyMix {
+                            id,
+                            title,
+                            description,
+                            cover_url,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(mixes)
+    }
+
+    async fn fetch_spotify_liked_tracks(
         &self,
-        playlist_id: &str,
-        access_token: &str,
+        sess: &SpotifyWebSession,
     ) -> YtmResult<Vec<SpotifyTrackItem>> {
-        let url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks?limit=50");
-        let resp = self
-            .http
-            .get(url)
-            .header("Authorization", format!("Bearer {access_token}"))
-            .send()
-            .await?
-            .error_for_status()?;
-        let root: Value = resp.json().await?;
+        let root = self
+            .spotify_pathfinder(sess, "fetchLibraryTracks", json!({ "offset": 0, "limit": 60 }))
+            .await?;
         let mut out = Vec::new();
-        if let Some(items) = root.get("items").and_then(Value::as_array) {
+        if let Some(items) = root
+            .pointer("/data/me/library/tracks/items")
+            .and_then(Value::as_array)
+        {
             for entry in items {
-                let Some(t) = entry.get("track").filter(|v| v.is_object()) else {
-                    continue;
-                };
-                let Some(title) = t.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let artist = t
-                    .get("artists")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|a| a.get("name").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .unwrap_or_default();
-                let duration_ms = t.get("duration_ms").and_then(Value::as_u64).unwrap_or(0);
-                let uri = t.get("uri").and_then(Value::as_str).unwrap_or("").to_string();
-                let is_explicit = t.get("explicit").and_then(Value::as_bool).unwrap_or(false);
-                out.push(SpotifyTrackItem {
-                    title: title.to_string(),
-                    artist,
-                    duration_ms,
-                    uri,
-                    is_explicit,
-                });
+                let Some(wrapper) = entry.get("track") else { continue };
+                let Some(data) = wrapper.get("data") else { continue };
+                if let Some(track) = parse_pathfinder_track(data, wrapper.get("_uri")) {
+                    out.push(track);
+                }
             }
         }
         Ok(out)
     }
 
-    /// Fetches free public live internet radio stations from Radio Browser API.
+    async fn fetch_spotify_pathfinder_tracks(
+        &self,
+        sess: &SpotifyWebSession,
+        playlist_id: &str,
+    ) -> YtmResult<Vec<SpotifyTrackItem>> {
+        let vars = json!({
+            "uri": format!("spotify:playlist:{playlist_id}"),
+            "offset": 0,
+            "limit": 60,
+            "enableWatchFeedEntrypoint": false
+        });
+        let root = self.spotify_pathfinder(sess, "fetchPlaylist", vars).await?;
+        let mut out = Vec::new();
+        if let Some(items) = root
+            .pointer("/data/playlistV2/content/items")
+            .and_then(Value::as_array)
+        {
+            for entry in items {
+                let Some(data) = entry.pointer("/itemV2/data") else { continue };
+                if let Some(track) = parse_pathfinder_track(data, data.get("uri")) {
+                    out.push(track);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub async fn fetch_radio_stations(&self, query: Option<&str>) -> YtmResult<Vec<RadioStation>> {
         let url = match query.map(str::trim).filter(|s| !s.is_empty()) {
             Some(q) => url::Url::parse_with_params(
                 "https://de1.api.radio-browser.info/json/stations/search",
-                &[("name", q), ("limit", "36"), ("order", "votes"), ("reverse", "true"), ("hidebroken", "true")],
+                &[
+                    ("name", q),
+                    ("limit", "36"),
+                    ("order", "votes"),
+                    ("reverse", "true"),
+                    ("hidebroken", "true"),
+                ],
             )
             .map_err(|e| YtmError::Parse(e.to_string()))?,
-            None => url::Url::parse(
-                "https://de1.api.radio-browser.info/json/stations/topvote/36",
-            )
-            .map_err(|e| YtmError::Parse(e.to_string()))?,
+            None => url::Url::parse("https://de1.api.radio-browser.info/json/stations/topvote/36")
+                .map_err(|e| YtmError::Parse(e.to_string()))?,
         };
         let resp = self.http.get(url).send().await?.error_for_status()?;
         let items: Value = resp.json().await?;
@@ -343,13 +681,189 @@ impl YtmClient {
                     country: s.get("country").and_then(Value::as_str).unwrap_or("").to_string(),
                     tags: s.get("tags").and_then(Value::as_str).unwrap_or("").to_string(),
                     stream_url: stream_url.to_string(),
-                    favicon: s.get("favicon").and_then(Value::as_str).filter(|u| u.starts_with("http")).map(ToString::to_string),
+                    favicon: s
+                        .get("favicon")
+                        .and_then(Value::as_str)
+                        .filter(|u| u.starts_with("http"))
+                        .map(ToString::to_string),
                     bitrate: s.get("bitrate").and_then(Value::as_u64).unwrap_or(128) as u32,
                 });
             }
         }
         Ok(out)
     }
+}
+
+fn futures_or_none(_r: reqwest::Response) -> Option<Option<String>> {
+    None
+}
+
+fn parse_pathfinder_track(data: &Value, uri_val: Option<&Value>) -> Option<SpotifyTrackItem> {
+    let uri = uri_val
+        .or_else(|| data.get("uri"))
+        .or_else(|| data.get("_uri"))
+        .and_then(Value::as_str)?;
+    if !uri.starts_with("spotify:track:") {
+        return None;
+    }
+    let title = data.get("name")?.as_str()?.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let artist = data
+        .pointer("/artists/items")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| a.pointer("/profile/name").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let duration_ms = data
+        .pointer("/trackDuration/totalMilliseconds")
+        .or_else(|| data.pointer("/duration/totalMilliseconds"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some(SpotifyTrackItem {
+        title,
+        artist,
+        duration_ms,
+        uri: uri.to_string(),
+        is_explicit: false,
+    })
+}
+
+fn largest_spotify_image(sources: Option<&Value>) -> Option<String> {
+    sources
+        .and_then(Value::as_array)?
+        .iter()
+        .max_by_key(|s| s.get("width").and_then(Value::as_u64).unwrap_or(0))
+        .and_then(|s| s.get("url"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+}
+
+fn extract_app_server_client_version(html: &str) -> Option<String> {
+    let marker = "id=\"appServerConfig\"";
+    let idx = html.find(marker)?;
+    let start = html[idx..].find('>')? + idx + 1;
+    let end = html[start..].find("</script>")? + start;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(html[start..end].trim())
+        .ok()?;
+    let v: Value = serde_json::from_slice(&decoded).ok()?;
+    v.get("clientVersion").and_then(Value::as_str).map(ToString::to_string)
+}
+
+fn find_web_player_bundle_url(html: &str) -> Option<String> {
+    let prefix = "https://open.spotifycdn.com/cdn/build/web-player/web-player.";
+    let idx = html.find(prefix)?;
+    let rest = &html[idx..];
+    let end = rest.find(".js")? + 3;
+    Some(rest[..end].to_string())
+}
+
+fn extract_newest_totp_secret(script: &str) -> Option<(i32, Vec<i32>)> {
+    let mut best: Option<(i32, Vec<i32>)> = None;
+    let mut search_from = 0usize;
+    while let Some(pos) = script[search_from..].find("{secret:") {
+        let abs = search_from + pos;
+        search_from = abs + 8;
+        let slice = &script[abs..script.len().min(abs + 260)];
+        let quote = slice.as_bytes().get(8).copied()?;
+        if quote != b'\'' && quote != b'"' {
+            continue;
+        }
+        let body_start = 9;
+        let mut i = body_start;
+        let bytes = slice.as_bytes();
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == quote {
+                break;
+            }
+            i += 1;
+        }
+        if i >= bytes.len() {
+            continue;
+        }
+        let raw_secret = &slice[body_start..i];
+        let after = &slice[i + 1..];
+        let Some(ver_pos) = after.find(",version:") else {
+            continue;
+        };
+        let ver_part = &after[ver_pos + 9..];
+        let ver_end = ver_part.find('}').unwrap_or(0);
+        let Ok(ver) = ver_part[..ver_end].trim().parse::<i32>() else {
+            continue;
+        };
+        let codes: Vec<i32> = unescape_js_str(raw_secret).chars().map(|c| c as i32).collect();
+        if !codes.is_empty() && best.as_ref().is_none_or(|(b_ver, _)| ver > *b_ver) {
+            best = Some((ver, codes));
+        }
+    }
+    best
+}
+
+fn extract_persisted_hash(script: &str, op: &str) -> Option<String> {
+    for q in ['"', '\''] {
+        let needle = format!("{q}{op}{q},{q}query{q},{q}");
+        if let Some(idx) = script.find(&needle) {
+            let start = idx + needle.len();
+            if start + 64 <= script.len() {
+                let cand = &script[start..start + 64];
+                if cand.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Some(cand.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn unescape_js_str(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('x') => {
+                    let h1 = chars.next().unwrap_or('0');
+                    let h2 = chars.next().unwrap_or('0');
+                    if let Ok(v) = u8::from_str_radix(&format!("{h1}{h2}"), 16) {
+                        out.push(v as char);
+                    }
+                }
+                Some(other) => out.push(other),
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for ch in input.chars() {
+        if ch == '<' {
+            inside = true;
+        } else if ch == '>' {
+            inside = false;
+        } else if !inside {
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
 }
 
 fn primary_artist(raw: &str) -> String {

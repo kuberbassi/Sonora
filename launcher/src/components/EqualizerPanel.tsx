@@ -1,6 +1,6 @@
 import React from "react";
 import { EQ_FREQUENCIES, EQ_PRESETS } from "../audio/AudioEngine";
-import type { AppConfig } from "../types";
+import type { AppConfig, NormalizationLevel } from "../types";
 
 function formatHz(hz: number): string {
   return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
@@ -11,6 +11,7 @@ export const EqualizerPanel: React.FC<{
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
 }> = ({ config, onUpdateConfig }) => {
   const bands = config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat;
+  const crossfadeSec = Math.round((config.crossfade_ms ?? 0) / 1000);
 
   const setPreset = (name: string) => {
     const preset = EQ_PRESETS[name] ?? EQ_PRESETS.Flat;
@@ -84,18 +85,56 @@ export const EqualizerPanel: React.FC<{
             ))}
           </div>
         </div>
+
+        <div className="settings-row">
+          <div style={{ flex: 1 }}>
+            <div className="settings-title">Crossfade tracks</div>
+            <div className="settings-desc">
+              {crossfadeSec > 0 ? `Smooth ${crossfadeSec}s transition between songs` : "Off — gapless transition"}
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, width: 190 }}>
+            <input
+              type="range"
+              className="scrub-range"
+              min={0}
+              max={12}
+              step={1}
+              value={crossfadeSec}
+              onChange={(e) => onUpdateConfig({ crossfade_ms: Number(e.target.value) * 1000 })}
+            />
+            <span className="track-dur" style={{ minWidth: 28 }}>{crossfadeSec}s</span>
+          </div>
+        </div>
+
         <div className="settings-row">
           <div>
             <div className="settings-title">Volume normalization</div>
             <div className="settings-desc">Keep perceived loudness steady across tracks</div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.normalize_volume ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ normalize_volume: !config.normalize_volume })}
-          >
-            {config.normalize_volume ? "On" : "Off"}
-          </button>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            {config.normalize_volume && (
+              <div className="seg-group">
+                {(["Quiet", "Normal", "Loud"] as NormalizationLevel[]).map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    className={`seg-btn${config.normalization_level === lvl ? " active" : ""}`}
+                    onClick={() => onUpdateConfig({ normalization_level: lvl })}
+                  >
+                    {lvl}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              className={`pill-btn${config.normalize_volume ? " primary" : ""}`}
+              onClick={() => onUpdateConfig({ normalize_volume: !config.normalize_volume })}
+            >
+              {config.normalize_volume ? "On" : "Off"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

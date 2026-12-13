@@ -8,7 +8,9 @@ license.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
 reqwest.workspace = true
+ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true
 sonora-config = { path = "../../crates/sonora-config" }

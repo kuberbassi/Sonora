@@ -176,11 +176,37 @@ jobs:
 
   rust-core:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+      DISCORD_APP_ID: ${{ vars.DISCORD_APP_ID || secrets.DISCORD_APP_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: launcher/package-lock.json
+      - name: Install launcher dependencies and build frontend
+        working-directory: launcher
+        run: |
+          npm ci
+          npm run build
+      - name: Run Rust workspace unit tests
+        run: cargo test --workspace
+      - name: Build Tauri Windows installers
+        working-directory: launcher
+        run: npx tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonora-tauri-windows
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+            target/release/sonora-launcher.exe
+          if-no-files-found: error
 
   # The desktop app: Windows tests and installer.
   desktop:

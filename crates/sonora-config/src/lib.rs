@@ -5,6 +5,27 @@ use thiserror::Error;
 pub const APP_NAME: &str = "Sonora";
 pub const REPO_SLUG: &str = "kuberbassi/Sonora";
 pub const DEFAULT_UPDATE_URL: &str = "https://api.github.com/repos/kuberbassi/Sonora/releases/latest";
+pub const DEFAULT_LOSSLESS_ADDON_URL: &str = "https://sonora-lossless-addon.kuber-bassi.workers.dev";
+pub const BAKED_DISCORD_APP_ID: Option<&str> = option_env!("DISCORD_APP_ID");
+pub const BAKED_LASTFM_API_KEY: Option<&str> = option_env!("LASTFM_API_KEY");
+pub const BAKED_LASTFM_API_SECRET: Option<&str> = option_env!("LASTFM_API_SECRET");
+
+pub fn default_discord_app_id() -> Option<String> {
+    BAKED_DISCORD_APP_ID
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+pub fn baked_lastfm_credentials() -> Option<(String, String)> {
+    let key = BAKED_LASTFM_API_KEY?.trim();
+    let secret = BAKED_LASTFM_API_SECRET?.trim();
+    if key.is_empty() || secret.is_empty() {
+        None
+    } else {
+        Some((key.to_string(), secret.to_string()))
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -68,13 +89,13 @@ impl Default for ServiceEndpoints {
             telemetry_enabled: false,
             remote_config_url: None,
             update_check_url: Some(DEFAULT_UPDATE_URL.to_string()),
-            lossless_addon_url: None,
+            lossless_addon_url: Some(DEFAULT_LOSSLESS_ADDON_URL.to_string()),
             artist_signature_api: None,
             lrclib_enabled: true,
-            simpmusic_enabled: false,
-            paxsenix_enabled: false,
-            better_lyrics_enabled: false,
-            lyrics_plus_enabled: false,
+            simpmusic_enabled: true,
+            paxsenix_enabled: true,
+            better_lyrics_enabled: true,
+            lyrics_plus_enabled: true,
             jiosaavn_direct_enabled: true,
             apple_art_enabled: true,
             musicbrainz_enabled: true,
@@ -96,6 +117,14 @@ fn default_eq_preset() -> String {
     "Flat".to_string()
 }
 
+fn default_audio_quality() -> String {
+    "High".to_string()
+}
+
+fn default_norm_level() -> String {
+    "Normal".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme_mode: ThemeMode,
@@ -113,6 +142,10 @@ pub struct AppConfig {
     pub crossfade_ms: u32,
     #[serde(default = "default_true")]
     pub normalize_volume: bool,
+    #[serde(default = "default_norm_level")]
+    pub normalization_level: String,
+    #[serde(default = "default_audio_quality")]
+    pub audio_quality: String,
     #[serde(default = "default_eq_preset")]
     pub eq_preset: String,
     #[serde(default)]
@@ -125,6 +158,14 @@ pub struct AppConfig {
     pub auto_play_radio: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub compact_rows: bool,
+    #[serde(default = "default_true")]
+    pub visualizer_enabled: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_blur_lines: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
     pub endpoints: ServiceEndpoints,
 }
 
@@ -139,16 +180,22 @@ impl Default for AppConfig {
             glass_style: GlassStyle::Liquid,
             reduce_motion: false,
             yt_history_two_way_sync: true,
-            spotify_auto_sync: false,
+            spotify_auto_sync: true,
             playback_speed: 1.0,
             crossfade_ms: 0,
             normalize_volume: true,
+            normalization_level: "Normal".to_string(),
+            audio_quality: "High".to_string(),
             eq_preset: "Flat".to_string(),
             eq_bands: [0.0; 10],
             discord_rpc_enabled: true,
-            discord_app_id: None,
+            discord_app_id: default_discord_app_id(),
             auto_play_radio: true,
             sidebar_collapsed: false,
+            compact_rows: false,
+            visualizer_enabled: true,
+            lyrics_blur_lines: true,
+            close_to_tray: true,
             endpoints: ServiceEndpoints::default(),
         }
     }
@@ -160,7 +207,27 @@ impl AppConfig {
             return Ok(Self::default());
         }
         let raw = std::fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&raw)?)
+        let mut cfg: Self = serde_json::from_str(&raw)?;
+        if cfg
+            .endpoints
+            .lossless_addon_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            cfg.endpoints.lossless_addon_url = Some(DEFAULT_LOSSLESS_ADDON_URL.to_string());
+        }
+        if cfg
+            .discord_app_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            cfg.discord_app_id = default_discord_app_id();
+        }
+        Ok(cfg)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
@@ -186,7 +253,10 @@ mod tests {
             cfg.endpoints.update_check_url.as_deref(),
             Some(DEFAULT_UPDATE_URL)
         );
-        assert_eq!(cfg.endpoints.lossless_addon_url, None);
+        assert_eq!(
+            cfg.endpoints.lossless_addon_url.as_deref(),
+            Some(DEFAULT_LOSSLESS_ADDON_URL)
+        );
         assert_eq!(cfg.endpoints.artist_signature_api, None);
         assert!(cfg.endpoints.nostr_relays.is_empty());
         assert!(cfg.endpoints.lrclib_enabled);

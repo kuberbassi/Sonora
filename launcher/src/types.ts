@@ -12,6 +12,26 @@ export interface Track {
   queue_source?: string | null;
 }
 
+export interface AccountProfile {
+  name: string;
+  handle: string;
+  avatar_url?: string | null;
+}
+
+export interface SpotifyMix {
+  id: string;
+  title: string;
+  description: string;
+  cover_url?: string | null;
+}
+
+export interface PhonePairingOffer {
+  link: string;
+  host: string;
+  port: number;
+  expires_in_sec: number;
+}
+
 export interface ShelfItem {
   title: string;
   subtitle: string;
@@ -28,6 +48,8 @@ export interface ShelfSection {
 
 export interface BrowsePage {
   title?: string | null;
+  subtitle?: string | null;
+  thumbnail_url?: string | null;
   sections: ShelfSection[];
   tracks: Track[];
 }
@@ -143,6 +165,8 @@ export interface UpdateCheckResult {
 export type ThemeMode = "System" | "Light" | "Dark";
 export type WindowControlStyle = "WindowsGlass" | "MacOsTrafficLights";
 export type GlassStyle = "Liquid" | "Frosted" | "Solid";
+export type AudioQuality = "Auto" | "High" | "Lossless";
+export type NormalizationLevel = "Quiet" | "Normal" | "Loud";
 
 export interface ServiceEndpoints {
   telemetry_enabled: boolean;
@@ -175,12 +199,18 @@ export interface AppConfig {
   playback_speed: number;
   crossfade_ms: number;
   normalize_volume: boolean;
+  normalization_level: NormalizationLevel;
+  audio_quality: AudioQuality;
   eq_preset: string;
   eq_bands: number[];
   discord_rpc_enabled: boolean;
   discord_app_id?: string | null;
   auto_play_radio: boolean;
   sidebar_collapsed: boolean;
+  compact_rows: boolean;
+  visualizer_enabled: boolean;
+  lyrics_blur_lines: boolean;
+  close_to_tray: boolean;
   endpoints: ServiceEndpoints;
 }
 
@@ -190,6 +220,7 @@ export interface PlaylistSummary {
   position: number;
   track_count: number;
   cover_url?: string | null;
+  collage_urls?: string[];
 }
 
 export interface PlayEntry {

@@ -1,7 +1,8 @@
 import React from "react";
-import { Check, Download, Heart, ListPlus, Loader2, Trash2 } from "lucide-react";
+import { Check, Download, Heart, ListPlus, Loader2, MoreHorizontal, Trash2 } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import type { Track } from "../types";
+import { CoverArt } from "./CoverArt";
 
 export interface TrackRowProps {
   track: Track;
@@ -10,12 +11,15 @@ export interface TrackRowProps {
   liked: boolean;
   downloaded?: boolean;
   downloading?: boolean;
+  compact?: boolean;
   onPlay: () => void;
   onToggleLike: () => void;
   onOpenArtist: (name: string, id?: string | null) => void;
+  onOpenAlbum?: (title: string, id: string) => void;
   onDownload?: () => void;
   onAddToPlaylist?: () => void;
   onRemove?: () => void;
+  onContextMenu?: (e: React.MouseEvent, track: Track, onRemove?: () => void) => void;
 }
 
 export const TrackRow: React.FC<TrackRowProps> = ({
@@ -25,23 +29,36 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   liked,
   downloaded,
   downloading,
+  compact = false,
   onPlay,
   onToggleLike,
   onOpenArtist,
+  onOpenAlbum,
   onDownload,
   onAddToPlaylist,
   onRemove,
+  onContextMenu,
 }) => {
   return (
-    <div className={`track-row${active ? " playing" : ""}`} onClick={onPlay}>
+    <div
+      className={`track-row${active ? " playing" : ""}${compact ? " compact" : ""}`}
+      onClick={onPlay}
+      onContextMenu={(e) => {
+        if (onContextMenu) {
+          e.preventDefault();
+          onContextMenu(e, track, onRemove);
+        }
+      }}
+    >
       {typeof index === "number" && (
         <span className="track-idx">{active ? "▶" : index + 1}</span>
       )}
-      {track.thumbnail_url ? (
-        <img className="track-art" src={track.thumbnail_url} alt="" loading="lazy" />
-      ) : (
-        <div className="track-art" />
-      )}
+      <CoverArt
+        src={track.thumbnail_url}
+        title={track.title}
+        className="track-art"
+        sizePx={180}
+      />
       <div className="track-info">
         <div className="track-title">
           <span>{track.title}</span>
@@ -54,7 +71,23 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             onOpenArtist={onOpenArtist}
           />
           {track.album_name && (
-            <span className="track-album-sep"> · {track.album_name}</span>
+            <>
+              <span className="track-album-sep"> · </span>
+              {track.album_id && onOpenAlbum ? (
+                <button
+                  type="button"
+                  className="artist-link"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenAlbum(track.album_name!, track.album_id!);
+                  }}
+                >
+                  {track.album_name}
+                </button>
+              ) : (
+                <span className="track-album-sep">{track.album_name}</span>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -105,6 +138,16 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             onClick={onRemove}
           >
             <Trash2 size={14} />
+          </button>
+        )}
+        {onContextMenu && (
+          <button
+            type="button"
+            className="icon-btn"
+            title="More options"
+            onClick={(e) => onContextMenu(e, track, onRemove)}
+          >
+            <MoreHorizontal size={15} />
           </button>
         )}
       </div>

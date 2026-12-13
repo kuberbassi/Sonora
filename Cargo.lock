@@ -2941,6 +2941,9 @@ dependencies = [
 name = "sonora-launcher"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
+ "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sonora-config",
@@ -2951,6 +2954,7 @@ dependencies = [
  "tauri-build",
  "thiserror 2.0.21",
  "tokio",
+ "url",
  "windows 0.58.0",
 ]
 
@@ -2965,6 +2969,7 @@ dependencies = [
 name = "sonora-ytm"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

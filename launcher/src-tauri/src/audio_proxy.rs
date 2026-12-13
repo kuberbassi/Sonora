@@ -16,6 +16,7 @@ pub struct StreamProxyState {
     pub downloads: Arc<Mutex<HashMap<String, (PathBuf, String)>>>,
     pub cookie: Arc<Mutex<Option<String>>>,
     pub lossless_url: Arc<Mutex<Option<String>>>,
+    pub prefer_lossless: Arc<Mutex<bool>>,
     pub jiosaavn_enabled: Arc<Mutex<bool>>,
 }
 
@@ -131,6 +132,7 @@ async fn handle_connection(mut socket: TcpStream, state: StreamProxyState) -> Re
         None => {
             let cookie = state.cookie.lock().ok().and_then(|g| g.clone());
             let addon = state.lossless_url.lock().ok().and_then(|g| g.clone());
+            let lossless = state.prefer_lossless.lock().map(|g| *g).unwrap_or(false);
             let saavn = state.jiosaavn_enabled.lock().map(|g| *g).unwrap_or(true);
             let hint = match (title_hint.as_deref(), artist_hint.as_deref()) {
                 (Some(t), Some(a)) if !t.is_empty() => Some((t, a)),
@@ -138,7 +140,14 @@ async fn handle_connection(mut socket: TcpStream, state: StreamProxyState) -> Re
             };
             match state
                 .ytm
-                .resolve_stream(&video_id, cookie.as_deref(), addon.as_deref(), saavn, hint)
+                .resolve_stream_with_quality(
+                    &video_id,
+                    cookie.as_deref(),
+                    addon.as_deref(),
+                    lossless,
+                    saavn,
+                    hint,
+                )
                 .await
             {
                 Ok(s) => {

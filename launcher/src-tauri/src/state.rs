@@ -6,7 +6,7 @@ use sonora_ytm::YtmClient;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::menu::MenuItem;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, watch};
 
 pub struct TrayItems {
     pub now_playing: MenuItem<tauri::Wry>,
@@ -23,6 +23,7 @@ pub struct AppState {
     pub proxy_port: u16,
     pub tray: Mutex<Option<TrayItems>>,
     pub discord: Mutex<DiscordIpc>,
+    pub pairing_cancel: Mutex<Option<watch::Sender<bool>>>,
 }
 
 pub fn now_ms() -> i64 {
@@ -50,6 +51,15 @@ pub fn sync_proxy_settings(state: &AppState) {
     if let Ok(cfg) = state.config.try_read() {
         if let Ok(mut g) = state.proxy.lossless_url.lock() {
             *g = cfg.endpoints.lossless_addon_url.clone();
+        }
+        let want_lossless = cfg.audio_quality.eq_ignore_ascii_case("lossless");
+        if let Ok(mut g) = state.proxy.prefer_lossless.lock() {
+            if *g != want_lossless {
+                *g = want_lossless;
+                if let Ok(mut cache) = state.proxy.cache.lock() {
+                    cache.clear();
+                }
+            }
         }
         if let Ok(mut g) = state.proxy.jiosaavn_enabled.lock() {
             *g = cfg.endpoints.jiosaavn_direct_enabled;

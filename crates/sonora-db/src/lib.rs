@@ -22,6 +22,8 @@ pub struct PlaylistSummary {
     pub position: i64,
     pub track_count: usize,
     pub cover_url: Option<String>,
+    #[serde(default)]
+    pub collage_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,16 +325,32 @@ impl SonoraDb {
              FROM playlists p
              ORDER BY p.position ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(PlaylistSummary {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                position: row.get(2)?,
-                track_count: row.get::<_, i64>(3)?.max(0) as usize,
-                cover_url: row.get(4)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut summaries: Vec<PlaylistSummary> = stmt
+            .query_map([], |row| {
+                Ok(PlaylistSummary {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    position: row.get(2)?,
+                    track_count: row.get::<_, i64>(3)?.max(0) as usize,
+                    cover_url: row.get(4)?,
+                    collage_urls: Vec::new(),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut cover_stmt = self.conn.prepare(
+            "SELECT DISTINCT s.cover
+             FROM playlist_songs ps JOIN songs s ON ps.id = s.id
+             WHERE ps.playlist = ?1 AND s.cover IS NOT NULL AND s.cover != ''
+             ORDER BY ps.position ASC
+             LIMIT 4",
+        )?;
+        for pl in &mut summaries {
+            if let Ok(rows) = cover_stmt.query_map(params![pl.id], |r| r.get::<_, String>(0)) {
+                pl.collage_urls = rows.filter_map(Result::ok).collect();
+            }
+        }
+        Ok(summaries)
     }
 
     pub fn list_playlist_tracks(&self, playlist_id: &str) -> DbResult<Vec<Track>> {

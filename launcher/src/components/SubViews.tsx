@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Disc3, Play, Radio as RadioIcon, Search } from "lucide-react";
+import { Disc3, Play, Radio as RadioIcon, Search, Sparkles } from "lucide-react";
 import { api } from "../api";
 import type {
   DownloadedTrack,
@@ -8,6 +8,7 @@ import type {
   SearchBundle,
   Track,
 } from "../types";
+import { CoverArt, upgradeThumbUrl } from "./CoverArt";
 import { TrackRow } from "./TrackRow";
 
 export const RadioView: React.FC<{
@@ -85,27 +86,40 @@ export const ReplayView: React.FC<{
   days: number;
   likedIds: Set<string>;
   currentSongId: string | null;
+  compact: boolean;
   onChangeDays: (d: number) => void;
   onPlayList: (tracks: Track[], idx: number) => void;
   onToggleLike: (track: Track) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
+  onOpenAlbum?: (title: string, id: string) => void;
+  onContextMenu?: (e: React.MouseEvent, track: Track) => void;
 }> = ({
   stats,
   days,
   likedIds,
   currentSongId,
+  compact,
   onChangeDays,
   onPlayList,
   onToggleLike,
   onOpenArtist,
+  onOpenAlbum,
+  onContextMenu,
 }) => {
   const totalMinutes = stats ? Math.round(stats.total_heard_ms / 60_000) : 0;
+  const totalHours = (totalMinutes / 60).toFixed(1);
   const tracksOnly = stats?.top_tracks.map((x) => x.track) ?? [];
+  const topArtist = stats?.top_artists[0] ?? null;
+  const maxTrackPlays = Math.max(1, ...(stats?.top_tracks.slice(0, 5).map((t) => t.play_count) ?? [1]));
+  const heroArt = upgradeThumbUrl(
+    topArtist?.thumbnail_url ?? tracksOnly[0]?.thumbnail_url,
+    720
+  );
 
   return (
     <div className="view-enter">
       <div className="hero-header">
-        <h1 className="hero-title">Replay</h1>
+        <h1 className="hero-title">Sonora Wrapped</h1>
         <div className="seg-group">
           {[
             [7, "7 days"],
@@ -125,6 +139,61 @@ export const ReplayView: React.FC<{
         </div>
       </div>
 
+      {/* Wrapped Spotlight Hero Card */}
+      <div className="wrapped-hero">
+        {heroArt && <img className="wrapped-hero-blur" src={heroArt} alt="" aria-hidden="true" />}
+        <div className="wrapped-hero-scrim" />
+        <div className="wrapped-hero-inner">
+          <div className="wrapped-spotlight-left">
+            <span className="detail-kind">Listening signature</span>
+            <h2 className="wrapped-headline">
+              {topArtist ? `${topArtist.artist} leads your rotation` : "Start playing to build your Wrapped"}
+            </h2>
+            <p className="settings-desc" style={{ maxWidth: 460 }}>
+              {stats && stats.total_plays > 0
+                ? `${stats.total_plays} streams across ${stats.unique_tracks} unique songs — ${totalHours} hours tuned in.`
+                : "Play tracks and sync your YouTube Music history to unlock personalized listening highlights."}
+            </p>
+            {tracksOnly.length > 0 && (
+              <div style={{ marginTop: 14 }}>
+                <button
+                  type="button"
+                  className="pill-btn primary"
+                  onClick={() => onPlayList(tracksOnly, 0)}
+                >
+                  <Sparkles size={14} />
+                  <span>Play your Wrapped mix</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {topArtist && (
+            <button
+              type="button"
+              className="wrapped-artist-pill"
+              onClick={() => onOpenArtist(topArtist.artist, topArtist.artist_id)}
+            >
+              <CoverArt
+                src={topArtist.thumbnail_url ?? tracksOnly[0]?.thumbnail_url}
+                title={topArtist.artist}
+                className="wrapped-artist-avatar"
+                round
+                artistFallback
+                sizePx={320}
+              />
+              <div style={{ textAlign: "left" }}>
+                <div className="detail-kind">#1 Top Artist</div>
+                <div className="shelf-title" style={{ fontSize: 16 }}>
+                  {topArtist.artist}
+                </div>
+                <div className="shelf-sub">{topArtist.play_count} plays</div>
+              </div>
+            </button>
+          )}
+        </div>
+      </div>
+
       <div className="stat-grid">
         <div className="stat-card">
           <div className="stat-label">Total plays</div>
@@ -140,6 +209,42 @@ export const ReplayView: React.FC<{
         </div>
       </div>
 
+      {stats && stats.top_tracks.length > 0 && (
+        <section className="section-block">
+          <h2 className="section-heading">Top 5 podium</h2>
+          <div className="wrapped-podium">
+            {stats.top_tracks.slice(0, 5).map((entry, idx) => {
+              const pct = Math.max(12, Math.round((entry.play_count / maxTrackPlays) * 100));
+              return (
+                <button
+                  key={`${entry.track.id}-podium-${idx}`}
+                  type="button"
+                  className="podium-row"
+                  onClick={() => onPlayList(tracksOnly, idx)}
+                >
+                  <span className="podium-rank">{idx + 1}</span>
+                  <CoverArt
+                    src={entry.track.thumbnail_url}
+                    title={entry.track.title}
+                    className="track-art"
+                    sizePx={180}
+                  />
+                  <div className="podium-meta">
+                    <div className="podium-top">
+                      <span className="track-title">{entry.track.title}</span>
+                      <span className="track-dur">{entry.play_count} plays</span>
+                    </div>
+                    <div className="podium-bar-track">
+                      <div className="podium-bar-fill" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {stats && stats.top_artists.length > 0 && (
         <section className="section-block">
           <h2 className="section-heading">Top artists</h2>
@@ -151,11 +256,14 @@ export const ReplayView: React.FC<{
                 className="shelf-card"
                 onClick={() => onOpenArtist(a.artist, a.artist_id)}
               >
-                {a.thumbnail_url ? (
-                  <img className="shelf-art round" src={a.thumbnail_url} alt="" loading="lazy" />
-                ) : (
-                  <div className="shelf-art round" />
-                )}
+                <CoverArt
+                  src={a.thumbnail_url}
+                  title={a.artist}
+                  className="shelf-art"
+                  round
+                  artistFallback
+                  sizePx={360}
+                />
                 <div className="shelf-title">{a.artist}</div>
                 <div className="shelf-sub">{a.play_count} plays</div>
               </button>
@@ -166,7 +274,7 @@ export const ReplayView: React.FC<{
 
       {stats && stats.top_tracks.length > 0 && (
         <section className="section-block">
-          <h2 className="section-heading">Most played tracks</h2>
+          <h2 className="section-heading">Most played songs</h2>
           <div className="track-list">
             {stats.top_tracks.map((entry, idx) => (
               <TrackRow
@@ -175,9 +283,12 @@ export const ReplayView: React.FC<{
                 track={entry.track}
                 active={currentSongId === entry.track.id}
                 liked={likedIds.has(entry.track.id)}
+                compact={compact}
                 onPlay={() => onPlayList(tracksOnly, idx)}
                 onToggleLike={() => onToggleLike(entry.track)}
                 onOpenArtist={onOpenArtist}
+                onOpenAlbum={onOpenAlbum}
+                onContextMenu={onContextMenu}
               />
             ))}
           </div>
@@ -191,18 +302,24 @@ export const DownloadsView: React.FC<{
   downloads: DownloadedTrack[];
   likedIds: Set<string>;
   currentSongId: string | null;
+  compact: boolean;
   onPlayList: (tracks: Track[], idx: number) => void;
   onToggleLike: (track: Track) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
+  onOpenAlbum?: (title: string, id: string) => void;
   onRemoved: (updated: DownloadedTrack[]) => void;
+  onContextMenu?: (e: React.MouseEvent, track: Track, onRemove?: () => void) => void;
 }> = ({
   downloads,
   likedIds,
   currentSongId,
+  compact,
   onPlayList,
   onToggleLike,
   onOpenArtist,
+  onOpenAlbum,
   onRemoved,
+  onContextMenu,
 }) => {
   const tracks = downloads.map((d) => d.track);
   const totalMb = downloads.reduce((acc, d) => acc + d.size_bytes, 0) / (1024 * 1024);
@@ -239,9 +356,12 @@ export const DownloadsView: React.FC<{
               active={currentSongId === d.track.id}
               liked={likedIds.has(d.track.id)}
               downloaded
+              compact={compact}
               onPlay={() => onPlayList(tracks, idx)}
               onToggleLike={() => onToggleLike(d.track)}
               onOpenArtist={onOpenArtist}
+              onOpenAlbum={onOpenAlbum}
+              onContextMenu={onContextMenu}
               onRemove={async () => {
                 onRemoved(await api.removeDownload(d.track.id));
               }}
@@ -260,6 +380,7 @@ export const SearchView: React.FC<{
   likedIds: Set<string>;
   downloadedIds: Set<string>;
   currentSongId: string | null;
+  compact: boolean;
   onQueryChange: (q: string) => void;
   onSubmit: (q: string) => void;
   onPlayList: (tracks: Track[], idx: number) => void;
@@ -267,6 +388,7 @@ export const SearchView: React.FC<{
   onDownload: (track: Track) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
   onOpenBrowse: (title: string, browseId: string) => void;
+  onContextMenu?: (e: React.MouseEvent, track: Track) => void;
 }> = ({
   query,
   bundle,
@@ -274,6 +396,7 @@ export const SearchView: React.FC<{
   likedIds,
   downloadedIds,
   currentSongId,
+  compact,
   onQueryChange,
   onSubmit,
   onPlayList,
@@ -281,6 +404,7 @@ export const SearchView: React.FC<{
   onDownload,
   onOpenArtist,
   onOpenBrowse,
+  onContextMenu,
 }) => {
   const [filter, setFilter] = useState<"all" | "songs" | "albums" | "artists" | "playlists">("all");
 
@@ -332,10 +456,13 @@ export const SearchView: React.FC<{
                 active={currentSongId === t.id}
                 liked={likedIds.has(t.id)}
                 downloaded={downloadedIds.has(t.id)}
+                compact={compact}
                 onPlay={() => onPlayList(bundle.songs, idx)}
                 onToggleLike={() => onToggleLike(t)}
                 onOpenArtist={onOpenArtist}
+                onOpenAlbum={onOpenBrowse}
                 onDownload={() => onDownload(t)}
+                onContextMenu={onContextMenu}
               />
             ))}
           </div>
@@ -353,11 +480,7 @@ export const SearchView: React.FC<{
                 className="shelf-card"
                 onClick={() => item.browse_id && onOpenBrowse(item.title, item.browse_id)}
               >
-                {item.thumbnail_url ? (
-                  <img className="shelf-art" src={item.thumbnail_url} alt="" loading="lazy" />
-                ) : (
-                  <div className="shelf-art" />
-                )}
+                <CoverArt src={item.thumbnail_url} title={item.title} sizePx={480} />
                 <div className="shelf-title">{item.title}</div>
                 <div className="shelf-sub">{item.subtitle}</div>
               </button>
@@ -377,11 +500,13 @@ export const SearchView: React.FC<{
                 className="shelf-card"
                 onClick={() => onOpenArtist(item.title, item.browse_id)}
               >
-                {item.thumbnail_url ? (
-                  <img className="shelf-art round" src={item.thumbnail_url} alt="" loading="lazy" />
-                ) : (
-                  <div className="shelf-art round" />
-                )}
+                <CoverArt
+                  src={item.thumbnail_url}
+                  title={item.title}
+                  round
+                  artistFallback
+                  sizePx={480}
+                />
                 <div className="shelf-title">{item.title}</div>
                 <div className="shelf-sub">{item.subtitle}</div>
               </button>
@@ -401,11 +526,7 @@ export const SearchView: React.FC<{
                 className="shelf-card"
                 onClick={() => item.browse_id && onOpenBrowse(item.title, item.browse_id)}
               >
-                {item.thumbnail_url ? (
-                  <img className="shelf-art" src={item.thumbnail_url} alt="" loading="lazy" />
-                ) : (
-                  <div className="shelf-art" />
-                )}
+                <CoverArt src={item.thumbnail_url} title={item.title} sizePx={480} />
                 <div className="shelf-title">{item.title}</div>
                 <div className="shelf-sub">{item.subtitle}</div>
               </button>
