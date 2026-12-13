@@ -1,0 +1,513 @@
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sonora_model::Track;
+use std::collections::HashSet;
+use std::path::Path;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum DbError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type DbResult<T> = Result<T, DbError>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistSummary {
+    pub id: String,
+    pub name: String,
+    pub position: i64,
+    pub track_count: usize,
+    pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayEntry {
+    pub track: Track,
+    pub played_at_ms: i64,
+    pub heard_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotifySyncLink {
+    pub id: String,
+    pub source_url: String,
+    pub title: String,
+    pub local_playlist_id: String,
+    pub auto_sync: bool,
+    pub last_synced_at_ms: i64,
+    pub track_count: i64,
+}
+
+/// Persistent SQLite store binary-compatible with `~/.sonora/library.db`.
+pub struct SonoraDb {
+    conn: Connection,
+}
+
+impl SonoraDb {
+    pub fn open(path: &Path) -> DbResult<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> DbResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> DbResult<Self> {
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS songs(
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                cover TEXT,
+                length TEXT
+            );
+            CREATE TABLE IF NOT EXISTS liked(
+                id TEXT PRIMARY KEY,
+                at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS plays(
+                id TEXT NOT NULL,
+                at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS plays_by_id ON plays(id);
+            CREATE INDEX IF NOT EXISTS plays_by_at ON plays(at DESC);
+            CREATE TABLE IF NOT EXISTS playlists(
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                position INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS playlist_songs(
+                playlist TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                id TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS playlist_songs_by_playlist ON playlist_songs(playlist, position);
+            CREATE TABLE IF NOT EXISTS settings(
+                key TEXT PRIMARY KEY,
+                value TEXT
+            );
+            CREATE TABLE IF NOT EXISTS spotify_sync_links(
+                id TEXT PRIMARY KEY,
+                source_url TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                local_playlist_id TEXT NOT NULL,
+                auto_sync INTEGER NOT NULL DEFAULT 1,
+                last_synced_at_ms INTEGER NOT NULL DEFAULT 0,
+                track_count INTEGER NOT NULL DEFAULT 0
+            );
+            ",
+        )?;
+
+        Self::ensure_columns(&conn, "songs", &["album", "album_id", "artist_id"], "TEXT")?;
+        Self::ensure_columns(&conn, "plays", &["heard"], "INTEGER")?;
+
+        Ok(Self { conn })
+    }
+
+    fn ensure_columns(conn: &Connection, table: &str, cols: &[&str], ty: &str) -> DbResult<()> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let existing: HashSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<_, _>>()?;
+        for col in cols {
+            if !existing.contains(*col) {
+                conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"), [])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn upsert_song(&self, track: &Track) -> DbResult<()> {
+        Self::upsert_song_on(&self.conn, track)
+    }
+
+    fn upsert_song_on(conn: &Connection, track: &Track) -> DbResult<()> {
+        conn.execute(
+            "INSERT INTO songs(id, title, artist, cover, length, album, album_id, artist_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               artist = excluded.artist,
+               cover = COALESCE(excluded.cover, songs.cover),
+               length = COALESCE(excluded.length, songs.length),
+               album = COALESCE(excluded.album, songs.album),
+               album_id = COALESCE(excluded.album_id, songs.album_id),
+               artist_id = COALESCE(excluded.artist_id, songs.artist_id)",
+            params![
+                track.id,
+                track.title,
+                track.artist,
+                track.thumbnail_url,
+                track.duration_text,
+                track.album_name,
+                track.album_id,
+                track.artist_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_liked(&mut self, track: &Track, liked: bool, at_ms: i64) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        Self::upsert_song_on(&tx, track)?;
+        if liked {
+            tx.execute(
+                "INSERT OR REPLACE INTO liked(id, at) VALUES (?1, ?2)",
+                params![track.id, at_ms],
+            )?;
+        } else {
+            tx.execute("DELETE FROM liked WHERE id = ?1", params![track.id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn liked_ids(&self) -> DbResult<HashSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM liked")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<HashSet<_>, _>>()?)
+    }
+
+    pub fn list_liked(&self) -> DbResult<Vec<Track>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id
+             FROM liked l JOIN songs s ON l.id = s.id
+             ORDER BY l.at DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_track)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn record_play(&mut self, track: &Track, at_ms: i64, heard_ms: Option<i64>) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        Self::upsert_song_on(&tx, track)?;
+        tx.execute(
+            "INSERT INTO plays(id, at, heard) VALUES (?1, ?2, ?3)",
+            params![track.id, at_ms, heard_ms],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Merges remote YT Music history tracks without duplicating plays already recorded nearby.
+    pub fn merge_remote_plays(&mut self, entries: &[(Track, i64)], dedup_window_ms: i64) -> DbResult<usize> {
+        let tx = self.conn.transaction()?;
+        let mut inserted = 0usize;
+        for (track, at_ms) in entries {
+            Self::upsert_song_on(&tx, track)?;
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM plays WHERE id = ?1 AND ABS(at - ?2) <= ?3 LIMIT 1",
+                    params![track.id, at_ms, dedup_window_ms],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                tx.execute(
+                    "INSERT INTO plays(id, at, heard) VALUES (?1, ?2, NULL)",
+                    params![track.id, at_ms],
+                )?;
+                inserted += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    pub fn list_recent(&self, limit: usize) -> DbResult<Vec<PlayEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    MAX(p.at) AS latest_at, MAX(p.heard) AS latest_heard
+             FROM plays p JOIN songs s ON p.id = s.id
+             GROUP BY p.id
+             ORDER BY latest_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(PlayEntry {
+                track: row_to_track(row)?,
+                played_at_ms: row.get(8)?,
+                heard_ms: row.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn create_playlist(&mut self, id: &str, name: &str) -> DbResult<()> {
+        let next_pos: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlists",
+            [],
+            |row| row.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO playlists(id, name, position) VALUES (?1, ?2, ?3)",
+            params![id, name, next_pos],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_playlist(&self, id: &str, name: &str) -> DbResult<()> {
+        self.conn.execute(
+            "UPDATE playlists SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&mut self, id: &str) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM playlist_songs WHERE playlist = ?1", params![id])?;
+        tx.execute("DELETE FROM playlists WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn replace_playlist_tracks(&mut self, playlist_id: &str, tracks: &[Track]) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM playlist_songs WHERE playlist = ?1",
+            params![playlist_id],
+        )?;
+        for (pos, track) in tracks.iter().enumerate() {
+            Self::upsert_song_on(&tx, track)?;
+            tx.execute(
+                "INSERT INTO playlist_songs(playlist, position, id) VALUES (?1, ?2, ?3)",
+                params![playlist_id, pos as i64, track.id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn add_to_playlist(&mut self, playlist_id: &str, track: &Track) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        Self::upsert_song_on(&tx, track)?;
+        let next_pos: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_songs WHERE playlist = ?1",
+            params![playlist_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO playlist_songs(playlist, position, id) VALUES (?1, ?2, ?3)",
+            params![playlist_id, next_pos, track.id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_playlists(&self) -> DbResult<Vec<PlaylistSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.id, p.name, p.position,
+                    (SELECT COUNT(*) FROM playlist_songs ps WHERE ps.playlist = p.id) AS cnt,
+                    (SELECT s.cover FROM playlist_songs ps JOIN songs s ON ps.id = s.id
+                     WHERE ps.playlist = p.id ORDER BY ps.position ASC LIMIT 1) AS cover_url
+             FROM playlists p
+             ORDER BY p.position ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PlaylistSummary {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                position: row.get(2)?,
+                track_count: row.get::<_, i64>(3)?.max(0) as usize,
+                cover_url: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_playlist_tracks(&self, playlist_id: &str) -> DbResult<Vec<Track>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id
+             FROM playlist_songs ps JOIN songs s ON ps.id = s.id
+             WHERE ps.playlist = ?1
+             ORDER BY ps.position ASC",
+        )?;
+        let rows = stmt.query_map(params![playlist_id], row_to_track)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_setting(&self, key: &str) -> DbResult<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> DbResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_spotify_sync(&self, link: &SpotifySyncLink) -> DbResult<()> {
+        self.conn.execute(
+            "INSERT INTO spotify_sync_links(id, source_url, title, local_playlist_id, auto_sync, last_synced_at_ms, track_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               source_url = excluded.source_url,
+               title = excluded.title,
+               local_playlist_id = excluded.local_playlist_id,
+               auto_sync = excluded.auto_sync,
+               last_synced_at_ms = excluded.last_synced_at_ms,
+               track_count = excluded.track_count",
+            params![
+                link.id,
+                link.source_url,
+                link.title,
+                link.local_playlist_id,
+                if link.auto_sync { 1i64 } else { 0i64 },
+                link.last_synced_at_ms,
+                link.track_count,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_spotify_syncs(&self) -> DbResult<Vec<SpotifySyncLink>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source_url, title, local_playlist_id, auto_sync, last_synced_at_ms, track_count
+             FROM spotify_sync_links
+             ORDER BY title ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(SpotifySyncLink {
+                id: row.get(0)?,
+                source_url: row.get(1)?,
+                title: row.get(2)?,
+                local_playlist_id: row.get(3)?,
+                auto_sync: row.get::<_, i64>(4)? != 0,
+                last_synced_at_ms: row.get(5)?,
+                track_count: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn remove_spotify_sync(&self, id: &str) -> DbResult<()> {
+        self.conn.execute("DELETE FROM spotify_sync_links WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}
+
+fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+    Ok(Track {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        artist: row.get(2)?,
+        thumbnail_url: row.get(3)?,
+        duration_text: row.get(4)?,
+        album_name: row.get(5)?,
+        album_id: row.get(6)?,
+        artist_id: row.get(7)?,
+        duration_ms: None,
+        is_explicit: false,
+        queue_source: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_track(id: &str, title: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: title.into(),
+            artist: "Unknown Brain, Chris Linton".into(),
+            artist_id: Some("UCartist1".into()),
+            album_name: Some("NCS".into()),
+            album_id: Some("MPREb_1".into()),
+            duration_ms: Some(185_000),
+            duration_text: Some("3:05".into()),
+            thumbnail_url: Some(format!("https://lh3.googleusercontent.com/{id}=w544-h544-l90-rj")),
+            is_explicit: false,
+            queue_source: None,
+        }
+    }
+
+    #[test]
+    fn migrates_legacy_schema_without_new_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE songs(id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, cover TEXT, length TEXT);
+             CREATE TABLE liked(id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+             CREATE TABLE plays(id TEXT NOT NULL, at INTEGER NOT NULL);
+             CREATE TABLE playlists(id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL);
+             CREATE TABLE playlist_songs(playlist TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL);
+             CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO songs VALUES('v1', 'Old Song', 'Artist', NULL, '2:50');
+             INSERT INTO plays VALUES('v1', 1000);",
+        )
+        .unwrap();
+
+        let db = SonoraDb::init(conn).unwrap();
+        let recent = db.list_recent(10).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].track.title, "Old Song");
+        assert_eq!(recent[0].heard_ms, None);
+    }
+
+    #[test]
+    fn manages_liked_playlists_and_deduplicated_history() {
+        let mut db = SonoraDb::open_in_memory().unwrap();
+        let a = sample_track("songA", "Superhero");
+        let b = sample_track("songB", "Afterlight");
+
+        db.set_liked(&a, true, 100).unwrap();
+        db.set_liked(&b, true, 200).unwrap();
+        assert_eq!(db.list_liked().unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["songB", "songA"]);
+
+        db.set_liked(&b, false, 300).unwrap();
+        assert!(db.liked_ids().unwrap().contains("songA"));
+        assert!(!db.liked_ids().unwrap().contains("songB"));
+
+        db.record_play(&a, 10_000, Some(95_000)).unwrap();
+        let added = db
+            .merge_remote_plays(&[(a.clone(), 12_000), (b.clone(), 20_000)], 60_000)
+            .unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(db.list_recent(10).unwrap().len(), 2);
+
+        db.create_playlist("pl1", "Gym").unwrap();
+        db.add_to_playlist("pl1", &a).unwrap();
+        db.add_to_playlist("pl1", &b).unwrap();
+        let pls = db.list_playlists().unwrap();
+        assert_eq!(pls.len(), 1);
+        assert_eq!(pls[0].track_count, 2);
+        assert_eq!(pls[0].cover_url.as_deref(), a.thumbnail_url.as_deref());
+
+        db.replace_playlist_tracks("pl1", &[b.clone()]).unwrap();
+        assert_eq!(db.list_playlist_tracks("pl1").unwrap().len(), 1);
+
+        db.upsert_spotify_sync(&SpotifySyncLink {
+            id: "sp1".into(),
+            source_url: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M".into(),
+            title: "Today's Top Hits".into(),
+            local_playlist_id: "pl1".into(),
+            auto_sync: true,
+            last_synced_at_ms: 55_000,
+            track_count: 50,
+        })
+        .unwrap();
+        assert_eq!(db.list_spotify_syncs().unwrap().len(), 1);
+    }
+}

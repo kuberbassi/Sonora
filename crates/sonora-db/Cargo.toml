@@ -1,0 +1,11 @@
+[package]
+name = "sonora-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+sonora-model = { path = "../sonora-model" }
+thiserror.workspace = true

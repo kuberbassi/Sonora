@@ -28,6 +28,8 @@ website-reports/
 # Browser player generated dependencies and bundles
 /web/**/node_modules/
 /web/**/dist/
+/launcher/node_modules/
+/launcher/dist/
 /web/extension/.wxt/
 /web/extension/.output/
 /web/app/public/downloads/
