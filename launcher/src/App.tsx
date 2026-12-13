@@ -50,6 +50,7 @@ import { CoverArt, upgradeThumbUrl } from "./components/CoverArt";
 import { EqualizerPanel } from "./components/EqualizerPanel";
 import { FullscreenPlayer } from "./components/FullscreenPlayer";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
+import { OnboardingView } from "./components/OnboardingView";
 import { PhoneQrCard } from "./components/PhoneQrCard";
 import { SettingsView } from "./components/SettingsView";
 import { SpectrumCanvas } from "./components/SpectrumCanvas";
@@ -90,6 +91,15 @@ type TabKey =
   | "playlist"
   | "artist"
   | "browse";
+
+function parseDurationTextSec(text?: string | null): number | null {
+  if (!text) return null;
+  const parts = text.trim().split(":").map(Number);
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
 
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -135,13 +145,16 @@ export const App: React.FC = () => {
   const [shuffled, setShuffled] = useState(false);
   const [repeatMode, setRepeatMode] = useState<"off" | "all" | "one">("off");
   const [volume, setVolume] = useState(80);
+  const [seekEpoch, setSeekEpoch] = useState(0);
   const [streamInfo, setStreamInfo] = useState<StreamPlaybackInfo | null>(null);
   const [ambientHex, setAmbientHex] = useState<string | null>(null);
 
   const [lyrics, setLyrics] = useState<LyricsBundle | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsOffsetMs, setLyricsOffsetMs] = useState(0);
   const [bio, setBio] = useState<SongBio | null>(null);
   const [skipSegments, setSkipSegments] = useState<SkipSegment[]>([]);
+  const [tasteTracks, setTasteTracks] = useState<Track[]>([]);
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("queue");
@@ -316,6 +329,37 @@ export const App: React.FC = () => {
     };
   }, [currentSong?.id, currentSong?.thumbnail_url, config?.color_from_artwork]);
 
+  // Seed personalized Home taste shelf from selected artists/genres
+  const tasteKey = `${(config?.taste_artists ?? []).slice(0, 3).join("|")}::${(config?.taste_genres ?? []).slice(0, 2).join("|")}`;
+  useEffect(() => {
+    if (!config?.onboarding_done) return;
+    const seeds = [...(config.taste_artists ?? []).slice(0, 2), ...(config.taste_genres ?? []).slice(0, 1)];
+    if (seeds.length === 0) {
+      setTasteTracks([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.allSettled(seeds.map((s) => api.searchSongs(s))).then((results) => {
+      if (cancelled) return;
+      const seen = new Set<string>();
+      const merged: Track[] = [];
+      for (const r of results) {
+        if (r.status === "fulfilled") {
+          for (const t of r.value.slice(0, 6)) {
+            if (!seen.has(t.id)) {
+              seen.add(t.id);
+              merged.push(t);
+            }
+          }
+        }
+      }
+      setTasteTracks(merged.slice(0, 12));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [config?.onboarding_done, tasteKey]);
+
   // Apply AudioEngine settings whenever config changes
   useEffect(() => {
     const eng = engineRef.current;
@@ -325,6 +369,9 @@ export const App: React.FC = () => {
     eng.setNormalization(config.normalize_volume, config.normalization_level || "Normal");
     eng.setEqEnabled(config.eq_enabled ?? true);
     eng.setEqualizer(config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat);
+    eng.setSpatialMode(config.spatial_mode || "Off");
+    eng.setDacPassthrough(Boolean(config.dac_passthrough));
+    eng.setOutputDevice(config.output_device_id ?? null).catch(() => {});
   }, [
     config?.playback_speed,
     config?.crossfade_ms,
@@ -332,6 +379,9 @@ export const App: React.FC = () => {
     config?.normalization_level,
     config?.eq_enabled,
     config?.eq_bands,
+    config?.spatial_mode,
+    config?.dac_passthrough,
+    config?.output_device_id,
   ]);
 
   const stepQueueRef = useRef<(delta: number, autoEnded?: boolean) => void>(() => {});
@@ -415,18 +465,34 @@ export const App: React.FC = () => {
     setActiveRadio(null);
     setStreamInfo(null);
     setLyrics(null);
+    setLyricsOffsetMs(0);
     setBio(null);
     setSkipSegments([]);
     setCurrentSec(0);
-    setDurationSec(0);
+    const optimisticDur = currentSong.duration_ms
+      ? currentSong.duration_ms / 1000
+      : parseDurationTextSec(currentSong.duration_text) ?? 0;
+    setDurationSec(optimisticDur);
+    engineRef.current?.stopImmediate();
     scrobbledCurrentRef.current = null;
     playStartWallRef.current = Date.now();
+
+    const nextQueued = queueIndex >= 0 && queueIndex + 1 < queue.length ? queue[queueIndex + 1] : null;
+    const prefetchTimer = nextQueued
+      ? window.setTimeout(() => {
+          api.prefetchStream(nextQueued.id, nextQueued.title, nextQueued.artist).catch(() => {});
+        }, 8000)
+      : null;
 
     (async () => {
       try {
         const info = await api.resolveStreamInfo(currentSong.id, currentSong.title, currentSong.artist);
         if (cancelled) return;
         setStreamInfo(info);
+        if (info.duration_sec && info.duration_sec > 0) {
+          setDurationSec(info.duration_sec);
+        }
+        engineRef.current?.setTrackLoudnessDb(info.loudness_db ?? null);
         await engineRef.current?.loadAndPlay(info.stream_url, config?.playback_speed || 1.0);
         api
           .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
@@ -439,6 +505,10 @@ export const App: React.FC = () => {
       }
     })();
 
+    const knownDurationS = currentSong.duration_ms
+      ? Math.round(currentSong.duration_ms / 1000)
+      : parseDurationTextSec(currentSong.duration_text);
+
     setLyricsLoading(true);
     api
       .fetchLyrics(
@@ -446,7 +516,7 @@ export const App: React.FC = () => {
         currentSong.title,
         currentSong.artist,
         currentSong.album_name,
-        currentSong.duration_ms ? Math.round(currentSong.duration_ms / 1000) : null
+        knownDurationS
       )
       .then((res) => {
         if (!cancelled) setLyrics(res);
@@ -471,8 +541,16 @@ export const App: React.FC = () => {
 
     return () => {
       cancelled = true;
+      if (prefetchTimer !== null) window.clearTimeout(prefetchTimer);
+      engineRef.current?.stopImmediate();
     };
   }, [activeVideoKey]);
+
+  const seekSecSynced = useCallback((sec: number) => {
+    engineRef.current?.seek(sec);
+    setCurrentSec(sec);
+    setSeekEpoch((e) => e + 1);
+  }, []);
 
   // Sync Windows tray, Taskbar ThumbBar, SMTC MediaSession, and Discord IPC
   useEffect(() => {
@@ -495,7 +573,7 @@ export const App: React.FC = () => {
         artist,
         artworkUrl: thumb,
         playing,
-        elapsedMs: Math.round(currentSec * 1000),
+        elapsedMs: Math.round(engineRef.current ? engineRef.current.getPreciseTimeMs() : currentSec * 1000),
         durationMs: Math.round(durationSec * 1000),
         videoId: activeRadio ? null : currentSong?.id ?? null,
       })
@@ -510,7 +588,15 @@ export const App: React.FC = () => {
       });
       navigator.mediaSession.playbackState = playing ? "playing" : "paused";
     }
-  }, [currentSong?.id, currentSong?.title, activeRadio?.id, playing, currentLiked]);
+  }, [
+    currentSong?.id,
+    currentSong?.title,
+    activeRadio?.id,
+    playing,
+    currentLiked,
+    Math.round(durationSec),
+    seekEpoch,
+  ]);
 
   const togglePlay = useCallback(() => {
     const eng = engineRef.current;
@@ -537,8 +623,10 @@ export const App: React.FC = () => {
   const playFromList = useCallback(async (list: Track[], index: number) => {
     const song = list[index];
     if (!song) return;
+    engineRef.current?.stopImmediate();
     setQueue(list);
     setQueueIndex(index);
+    setCurrentSec(0);
     setPlaying(true);
     try {
       const updatedRecent = await api.recordPlay(song, null);
@@ -862,8 +950,17 @@ export const App: React.FC = () => {
 
   const updateCfg = async (patch: Partial<AppConfig>) => {
     if (!config) return;
+    const regionChanged = patch.country_code && patch.country_code !== config.country_code;
     const saved = await api.saveConfig({ ...config, ...patch });
     setConfig(saved);
+    if (regionChanged) {
+      Promise.allSettled([api.browseYtm("FEmusic_home"), api.browseYtm("FEmusic_explore")]).then(
+        ([homeRes, expRes]) => {
+          if (homeRes.status === "fulfilled") setHomePage(homeRes.value);
+          if (expRes.status === "fulfilled") setExplorePage(expRes.value);
+        }
+      );
+    }
   };
 
   const appWindow = getCurrentWindow();
@@ -1227,6 +1324,32 @@ export const App: React.FC = () => {
                           <div className="shelf-title">{p.name}</div>
                           <div className="shelf-sub">{p.track_count} songs</div>
                         </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {homeChip === "all" && tasteTracks.length > 0 && (
+                  <section className="section-block">
+                    <h2 className="section-heading">Picked for your taste</h2>
+                    <div className="quick-grid">
+                      {tasteTracks.slice(0, 9).map((t, idx) => (
+                        <TrackRow
+                          key={`taste-${t.id}`}
+                          track={t}
+                          active={currentSong?.id === t.id}
+                          liked={likedIds.has(t.id)}
+                          downloaded={downloadedIds.has(t.id)}
+                          downloading={downloadingIds.has(t.id)}
+                          compact={compactRows}
+                          onPlay={() => playFromList(tasteTracks, idx)}
+                          onToggleLike={() => handleToggleLike(t)}
+                          onOpenArtist={openArtist}
+                          onOpenAlbum={openBrowse}
+                          onDownload={() => handleDownload(t)}
+                          onAddToPlaylist={() => setPlaylistPickerTrack(t)}
+                          onContextMenu={openTrackMenu}
+                        />
                       ))}
                     </div>
                   </section>
@@ -1752,39 +1875,39 @@ export const App: React.FC = () => {
 
             {tab === "artist" && artistView && (
               <div className="view-enter">
-                <div className="detail-banner">
+                <div className="artist-cinematic-hero">
                   {(artistView.page?.thumbnail_url ?? artistView.page?.tracks[0]?.thumbnail_url) && (
                     <img
-                      className="detail-banner-blur"
+                      className="artist-cinematic-bg"
                       src={
                         upgradeThumbUrl(
                           artistView.page?.thumbnail_url ??
                             artistView.page?.tracks[0]?.thumbnail_url,
-                          800
+                          1200
                         )!
                       }
                       alt=""
                       aria-hidden="true"
                     />
                   )}
-                  <div className="detail-banner-scrim" />
-                  <div className="detail-hero">
+                  <div className="artist-cinematic-scrim" />
+                  <div className="artist-cinematic-content">
                     <CoverArt
                       src={
                         artistView.page?.thumbnail_url ??
                         artistView.page?.tracks[0]?.thumbnail_url
                       }
                       title={artistView.name}
-                      className="detail-cover"
+                      className="artist-portrait"
                       round
                       artistFallback
                       sizePx={720}
                     />
-                    <div className="detail-meta">
+                    <div className="artist-cinematic-meta">
                       <span className="detail-kind">Artist</span>
-                      <h1 className="hero-title">{artistView.name}</h1>
+                      <h1 className="artist-display-title">{artistView.name}</h1>
                       {artistView.page?.subtitle && (
-                        <p className="settings-desc" style={{ maxWidth: 620 }}>
+                        <p className="artist-bio-excerpt">
                           {artistView.page.subtitle.slice(0, 180)}
                         </p>
                       )}
@@ -1797,6 +1920,17 @@ export const App: React.FC = () => {
                           >
                             <Play size={14} fill="currentColor" />
                             <span>Play top songs</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            onClick={() => {
+                              const list = [...artistView.page!.tracks].sort(() => Math.random() - 0.5);
+                              playFromList(list, 0);
+                            }}
+                          >
+                            <Shuffle size={14} />
+                            <span>Shuffle</span>
                           </button>
                           <button
                             type="button"
@@ -2053,6 +2187,7 @@ export const App: React.FC = () => {
                 config={config}
                 integrations={integrations}
                 profile={profile}
+                hardwareSampleRateHz={engineRef.current?.getSampleRateHz() ?? null}
                 onUpdateConfig={updateCfg}
                 onRefreshIntegrations={refreshIntegrations}
                 onNotify={showToast}
@@ -2074,6 +2209,8 @@ export const App: React.FC = () => {
             positionMs={currentSec * 1000}
             lyrics={lyrics}
             lyricsLoading={lyricsLoading}
+            syncOffsetMs={lyricsOffsetMs}
+            onSyncOffsetChange={setLyricsOffsetMs}
             bio={bio}
             streamInfo={streamInfo}
             autoPlayRadio={config?.auto_play_radio ?? true}
@@ -2117,7 +2254,7 @@ export const App: React.FC = () => {
                 showToast(`Saved "${name}"`);
               }
             }}
-            onSeekMs={(ms) => engineRef.current?.seek(ms / 1000)}
+            onSeekMs={(ms) => seekSecSynced(ms / 1000)}
             onOpenArtist={openArtist}
             onOpenAlbum={openBrowse}
             onContextMenu={openTrackMenu}
@@ -2169,30 +2306,24 @@ export const App: React.FC = () => {
                   />
                 </div>
               </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setPlaylistPickerTrack(currentSong)}
-                title="Add to playlist"
-              >
-                <ListPlus size={15} />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn${downloadedIds.has(currentSong.id) ? " lit" : ""}`}
-                onClick={() => handleDownload(currentSong)}
-                title="Download offline"
-              >
-                <Download size={15} />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn${currentLiked ? " lit" : ""}`}
-                onClick={() => handleToggleLike(currentSong)}
-                title={currentLiked ? "Unlike" : "Like"}
-              >
-                <Heart size={16} fill={currentLiked ? "currentColor" : "none"} />
-              </button>
+              <div className="dock-left-actions">
+                <button
+                  type="button"
+                  className={`icon-btn${currentLiked ? " lit" : ""}`}
+                  onClick={() => handleToggleLike(currentSong)}
+                  title={currentLiked ? "Unlike" : "Like"}
+                >
+                  <Heart size={16} fill={currentLiked ? "currentColor" : "none"} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setPlaylistPickerTrack(currentSong)}
+                  title="Add to playlist"
+                >
+                  <ListPlus size={15} />
+                </button>
+              </div>
             </>
           ) : (
             <div style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--text-muted)" }}>
@@ -2246,7 +2377,12 @@ export const App: React.FC = () => {
               max={durationSec > 0 ? durationSec : 1}
               step={0.25}
               value={Math.min(currentSec, durationSec || 1)}
-              onChange={(e) => engineRef.current?.seek(Number(e.target.value))}
+              style={
+                {
+                  "--pct": `${durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0}%`,
+                } as React.CSSProperties
+              }
+              onChange={(e) => seekSecSynced(Number(e.target.value))}
               disabled={!currentSong}
             />
             <span className="scrub-time">{formatDuration(durationSec)}</span>
@@ -2313,6 +2449,7 @@ export const App: React.FC = () => {
                 setVolume(v);
                 engineRef.current?.setVolume(v / 100);
               }}
+              style={{ "--pct": `${volume}%` } as React.CSSProperties}
               className="volume-range"
             />
           </div>
@@ -2346,6 +2483,8 @@ export const App: React.FC = () => {
           streamInfo={streamInfo}
           lyrics={lyrics}
           lyricsLoading={lyricsLoading}
+          syncOffsetMs={lyricsOffsetMs}
+          onSyncOffsetChange={setLyricsOffsetMs}
           queue={queue}
           queueIndex={queueIndex}
           config={config}
@@ -2359,7 +2498,7 @@ export const App: React.FC = () => {
           onToggleLike={() => handleToggleLike(currentSong)}
           onDownload={() => handleDownload(currentSong)}
           onAddToPlaylist={() => setPlaylistPickerTrack(currentSong)}
-          onSeekSec={(sec) => engineRef.current?.seek(sec)}
+          onSeekSec={(sec) => seekSecSynced(sec)}
           onVolumeChange={(v) => {
             setVolume(v);
             engineRef.current?.setVolume(v / 100);
@@ -2614,6 +2753,15 @@ export const App: React.FC = () => {
             </div>
           </div>
         </>
+      )}
+
+      {config && !config.onboarding_done && (
+        <OnboardingView
+          config={config}
+          ytmSignedIn={integrations?.ytm_signed_in ?? false}
+          spotifyConnected={integrations?.spotify_connected ?? false}
+          onComplete={updateCfg}
+        />
       )}
 
       {toast && <div className="toast-pill">{toast}</div>}

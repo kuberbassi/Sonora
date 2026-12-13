@@ -81,6 +81,7 @@ pub fn spawn_stream_proxy(state: StreamProxyState) -> std::io::Result<u16> {
                     let Ok((socket, _)) = listener.accept().await else {
                         continue;
                     };
+                    let _ = socket.set_nodelay(true);
                     let st = state.clone();
                     tokio::spawn(async move {
                         let _ = handle_connection(socket, st).await;

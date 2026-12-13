@@ -20,6 +20,8 @@ export const InspectorPane: React.FC<{
   positionMs: number;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
+  syncOffsetMs?: number;
+  onSyncOffsetChange?: (ms: number) => void;
   bio: SongBio | null;
   streamInfo: StreamPlaybackInfo | null;
   autoPlayRadio: boolean;
@@ -45,6 +47,8 @@ export const InspectorPane: React.FC<{
   positionMs,
   lyrics,
   lyricsLoading,
+  syncOffsetMs,
+  onSyncOffsetChange,
   bio,
   streamInfo,
   autoPlayRadio,
@@ -204,70 +208,147 @@ export const InspectorPane: React.FC<{
           engine={engine}
           playing={playing}
           fallbackMs={positionMs}
+          syncOffsetMs={syncOffsetMs}
+          onSyncOffsetChange={onSyncOffsetChange}
           compact
           onSeekMs={onSeekMs}
         />
       )}
 
       {tab === "about" && (
-        <div className="inspector-body">
+        <div className="inspector-body spotify-npv-stack">
           {currentSong ? (
-            <div className="about-card">
-              <CoverArt
-                src={currentSong.thumbnail_url}
-                title={currentSong.title}
-                className="about-cover"
-                sizePx={544}
-              />
-              <div className="settings-title" style={{ marginTop: 12 }}>
-                {currentSong.title}
-              </div>
-              <div className="settings-desc" style={{ marginTop: 4 }}>
-                <ArtistLinks
-                  artist={currentSong.artist}
-                  artistId={currentSong.artist_id}
-                  onOpenArtist={onOpenArtist}
+            <>
+              <div className="npv-card">
+                <CoverArt
+                  src={currentSong.thumbnail_url}
+                  title={currentSong.title}
+                  className="npv-cover"
+                  sizePx={640}
                 />
-                {currentSong.album_name && currentSong.album_id && onOpenAlbum && (
-                  <>
-                    <span> · </span>
+                <div className="npv-meta">
+                  <div className="npv-title">{currentSong.title}</div>
+                  <div className="settings-desc" style={{ marginTop: 3 }}>
+                    <ArtistLinks
+                      artist={currentSong.artist}
+                      artistId={currentSong.artist_id}
+                      onOpenArtist={onOpenArtist}
+                    />
+                    {currentSong.album_name && currentSong.album_id && onOpenAlbum && (
+                      <>
+                        <span> · </span>
+                        <button
+                          type="button"
+                          className="artist-link"
+                          onClick={() => onOpenAlbum(currentSong.album_name!, currentSong.album_id!)}
+                        >
+                          {currentSong.album_name}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  {streamInfo && (
+                    <div className="stream-badge-row" style={{ marginTop: 10 }}>
+                      <span className={`quality-pill${streamInfo.lossless ? " lossless" : ""}`}>
+                        {streamInfo.source_label}
+                      </span>
+                      {(streamInfo.sample_rate_hz || engine?.getSampleRateHz()) && (
+                        <span className="quality-pill">
+                          {Math.round(
+                            (streamInfo.sample_rate_hz ?? engine?.getSampleRateHz() ?? 48000) / 1000
+                          )}{" "}
+                          kHz
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="npv-artist-card">
+                <div className="npv-artist-media">
+                  <CoverArt
+                    src={currentSong.thumbnail_url}
+                    title={currentSong.artist}
+                    className="npv-artist-bg"
+                    sizePx={640}
+                  />
+                  <div className="npv-artist-scrim" />
+                  <span className="npv-artist-label">About the artist</span>
+                </div>
+                <div className="npv-artist-body">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <div className="settings-title" style={{ fontSize: 15 }}>
+                      {currentSong.artist.split(",")[0]?.trim() || currentSong.artist}
+                    </div>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      style={{ height: 28, padding: "0 12px", fontSize: 11 }}
+                      onClick={() =>
+                        onOpenArtist(
+                          currentSong.artist.split(",")[0]?.trim() || currentSong.artist,
+                          currentSong.artist_id
+                        )
+                      }
+                    >
+                      View artist
+                    </button>
+                  </div>
+                  {bio ? (
+                    <div className="bio-block" style={{ marginTop: 10 }}>
+                      <p>{bio.summary}</p>
+                      {bio.url && (
+                        <a
+                          className="bio-link"
+                          href={bio.url}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Read more on {bio.source}
+                        </a>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="settings-desc" style={{ marginTop: 8 }}>
+                      Tap "View artist" for full discography, top songs, and artist radio.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {queueIndex >= 0 && queueIndex + 1 < queue.length && (
+                <div className="npv-next-card">
+                  <div className="npv-next-head">
+                    <span>Next in queue</span>
                     <button
                       type="button"
                       className="artist-link"
-                      onClick={() => onOpenAlbum(currentSong.album_name!, currentSong.album_id!)}
+                      style={{ fontSize: 11 }}
+                      onClick={() => onTabChange("queue")}
                     >
-                      {currentSong.album_name}
+                      Open queue
                     </button>
-                  </>
-                )}
-              </div>
-              {streamInfo && (
-                <div className="stream-badge-row" style={{ marginTop: 10 }}>
-                  <span className={`quality-pill${streamInfo.lossless ? " lossless" : ""}`}>
-                    {streamInfo.source_label}
-                  </span>
+                  </div>
+                  <div
+                    className="queue-row"
+                    style={{ marginTop: 6 }}
+                    onClick={() => onSelectIndex(queueIndex + 1)}
+                  >
+                    <CoverArt
+                      src={queue[queueIndex + 1].thumbnail_url}
+                      title={queue[queueIndex + 1].title}
+                      className="queue-art"
+                      sizePx={160}
+                    />
+                    <div className="queue-meta">
+                      <div className="track-title">{queue[queueIndex + 1].title}</div>
+                      <div className="track-artist">{queue[queueIndex + 1].artist}</div>
+                    </div>
+                  </div>
                 </div>
               )}
-              {bio ? (
-                <div className="bio-block">
-                  <p>{bio.summary}</p>
-                  {bio.url && (
-                    <a
-                      className="bio-link"
-                      href={bio.url}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Read more on {bio.source}
-                    </a>
-                  )}
-                </div>
-              ) : (
-                <p className="settings-desc" style={{ marginTop: 12 }}>
-                  No editorial notes available for this track.
-                </p>
-              )}
-            </div>
+            </>
           ) : (
             <div className="empty-state">
               <p>Select a track to inspect audio details</p>

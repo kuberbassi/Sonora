@@ -8,8 +8,10 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sonora_model::{AccountProfile, SearchBundle, ShelfItem, Track};
-use std::time::Duration;
+use std::sync::RwLock as StdRwLock;
+use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::sync::RwLock;
 
 const YTM_BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
 const YTM_SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
@@ -209,6 +211,8 @@ pub fn parse_spotify_embed_html(html: &str) -> YtmResult<SpotifyPlaylist> {
 pub struct YtmClient {
     http: Client,
     client_version: String,
+    country_code: StdRwLock<String>,
+    visitor_cache: RwLock<Option<(Instant, String)>>,
 }
 
 impl YtmClient {
@@ -220,7 +224,25 @@ impl YtmClient {
         Ok(Self {
             http,
             client_version: client_version.unwrap_or_else(|| DEFAULT_WEB_REMIX_VERSION.to_string()),
+            country_code: StdRwLock::new("US".to_string()),
+            visitor_cache: RwLock::new(None),
         })
+    }
+
+    pub fn set_country_code(&self, gl: &str) {
+        let clean = gl.trim().to_uppercase();
+        if clean.len() == 2 && clean.chars().all(|c| c.is_ascii_alphabetic()) {
+            if let Ok(mut g) = self.country_code.write() {
+                *g = clean;
+            }
+        }
+    }
+
+    pub fn get_country_code(&self) -> String {
+        self.country_code
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "US".to_string())
     }
 
     fn base_context(&self) -> Value {
@@ -229,9 +251,13 @@ impl YtmClient {
                 "clientName": "WEB_REMIX",
                 "clientVersion": self.client_version,
                 "hl": "en",
-                "gl": "US"
+                "gl": self.get_country_code()
             }
         })
+    }
+
+    pub async fn warm_up(&self) {
+        let _ = self.get_or_fetch_visitor_data().await;
     }
 
     async fn post_ytm(&self, url: &str, body: Value, cookie: Option<&str>) -> YtmResult<Value> {
@@ -260,7 +286,11 @@ impl YtmClient {
             "browseId": browse_id,
         });
         let raw = self.post_ytm(YTM_BROWSE_URL, payload, cookie).await?;
-        Ok(parse_browse_page(&raw, 544))
+        let mut page = parse_browse_page(&raw, 720);
+        if browse_id == "FEmusic_home" {
+            filter_regional_noise(&mut page);
+        }
+        Ok(page)
     }
 
     pub async fn fetch_history(&self, cookie: &str) -> YtmResult<Vec<Track>> {
@@ -359,6 +389,25 @@ impl YtmClient {
             .await?;
         parse_spotify_embed_html(&html)
     }
+}
+
+fn filter_regional_noise(page: &mut BrowsePage) {
+    let blocked = [
+        "bhojpuri", "bihari", "maithili", "magahi", "haryanvi arch", "tiktok viral",
+        "dj remix", "reels trending", "status song",
+    ];
+    let is_noise = |text: &str| {
+        let l = text.to_lowercase();
+        blocked.iter().any(|b| l.contains(b))
+    };
+    for sec in &mut page.sections {
+        if is_noise(&sec.title) {
+            sec.items.clear();
+        } else {
+            sec.items.retain(|i| !is_noise(&i.title) && !is_noise(&i.subtitle));
+        }
+    }
+    page.sections.retain(|s| !s.items.is_empty());
 }
 
 pub fn parse_account_profile(root: &Value) -> Option<AccountProfile> {
@@ -479,6 +528,13 @@ pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
                     .find_map(|i| i.thumbnail_url.clone())
             })
     });
+
+    if !tracks.is_empty() {
+        sections.retain(|s| {
+            let low = s.title.trim().to_lowercase();
+            !(low == "top songs" || low == "songs")
+        });
+    }
 
     BrowsePage {
         title,

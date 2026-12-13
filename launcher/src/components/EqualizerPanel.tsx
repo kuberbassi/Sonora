@@ -1,6 +1,6 @@
 import React from "react";
 import { EQ_FREQUENCIES, EQ_PRESETS } from "../audio/AudioEngine";
-import type { AppConfig, NormalizationLevel } from "../types";
+import type { AppConfig, NormalizationLevel, SpatialMode } from "../types";
 
 function formatHz(hz: number): string {
   return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
@@ -148,6 +148,45 @@ export const EqualizerPanel: React.FC<{
               {config.normalize_volume ? "On" : "Off"}
             </button>
           </div>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Spatial soundstage</div>
+            <div className="settings-desc">Binaural crossfeed and studio early reflections (Dolby-style stage)</div>
+          </div>
+          <div className="seg-group">
+            {(
+              [
+                ["Off", "Off"],
+                ["Wide", "Wide"],
+                ["DolbyStage", "Dolby Stage"],
+              ] as [SpatialMode, string][]
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                className={`seg-btn${(config.spatial_mode ?? "Off") === mode ? " active" : ""}`}
+                onClick={() => onUpdateConfig({ spatial_mode: mode })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">DAC bit-accurate bypass</div>
+            <div className="settings-desc">Bypass EQ, normalization, and spatial DSP for uncolored output</div>
+          </div>
+          <button
+            type="button"
+            className={`pill-btn${config.dac_passthrough ? " primary" : ""}`}
+            onClick={() => onUpdateConfig({ dac_passthrough: !config.dac_passthrough })}
+          >
+            {config.dac_passthrough ? "On" : "Off"}
+          </button>
         </div>
       </div>
     </div>

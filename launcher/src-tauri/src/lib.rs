@@ -94,6 +94,7 @@ async fn save_config(
     config: AppConfig,
 ) -> Result<AppConfig, String> {
     config.save(&state.config_path).map_err(err_str)?;
+    state.ytm.set_country_code(&config.country_code);
     *state.config.write().await = config.clone();
     sync_proxy_settings(&state);
     apply_window_material(&app, &config);
@@ -125,17 +126,17 @@ pub fn apply_window_material(app: &AppHandle, config: &AppConfig) {
             )
         }
         GlassStyle::Liquid => {
-            // Liquid Glass: subtle Windows 11 Mica/Blur translucency (or Acrylic fallback on Win10)
+            // Clear high-translucency Acrylic so specular Liquid Glass rim highlights & wallpaper colors refract cleanly
             let tint = if is_light {
-                Color(246, 246, 250, 145)
+                Color(250, 250, 255, 78)
             } else if config.pure_black {
-                Color(0, 0, 0, 210)
+                Color(0, 0, 0, 145)
             } else {
-                Color(14, 14, 20, 140)
+                Color(12, 14, 22, 72)
             };
             Some(
                 EffectsBuilder::new()
-                    .effects([Effect::Mica, Effect::Blur])
+                    .effects([Effect::Acrylic, Effect::Blur])
                     .state(EffectState::Active)
                     .color(tint)
                     .build(),
@@ -394,6 +395,13 @@ pub fn run() {
     let config = AppConfig::load_or_default(&config_path).unwrap_or_default();
     let db = SonoraDb::open(&dir.join("library.db")).expect("failed to open sonora library.db");
     let ytm = Arc::new(YtmClient::new(None).expect("failed to initialize sonora-ytm HTTP client"));
+    ytm.set_country_code(&config.country_code);
+    let ytm_warm = ytm.clone();
+    std::thread::spawn(move || {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            rt.block_on(ytm_warm.warm_up());
+        }
+    });
 
     let mut download_map = HashMap::new();
     if let Ok(list) = db.list_downloads() {
@@ -616,6 +624,7 @@ pub fn run() {
             integrations::start_phone_pairing,
             integrations::cancel_phone_pairing,
             integrations::show_track_context_menu,
+            integrations::prefetch_stream,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

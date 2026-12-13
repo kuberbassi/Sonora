@@ -76,7 +76,7 @@ pub struct LyricsBundle {
     pub instrumental: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedStream {
     pub video_id: String,
     pub url: String,
@@ -85,6 +85,12 @@ pub struct ResolvedStream {
     pub user_agent: String,
     pub source_label: String,
     pub lossless: bool,
+    #[serde(default)]
+    pub loudness_db: Option<f64>,
+    #[serde(default)]
+    pub duration_sec: Option<u32>,
+    #[serde(default)]
+    pub sample_rate_hz: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

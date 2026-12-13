@@ -2,10 +2,12 @@ use crate::crypto::sapisid_hash_header;
 use crate::{YtmClient, YtmError, YtmResult};
 use serde_json::{Value, json};
 use sonora_model::ResolvedStream;
+use std::time::{Duration, Instant};
 
 /// Device clients MUST hit `www.youtube.com/youtubei/v1/player` (not `music.youtube.com`),
 /// matching `Innertube.kt`'s `PlayerClient.apiBase()`.
 const YT_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+const VISITOR_TTL: Duration = Duration::from_secs(60 * 60);
 
 struct ClientProfile {
     name: &'static str,
@@ -84,10 +86,26 @@ const STREAM_CLIENTS: &[ClientProfile] = &[
 ];
 
 impl YtmClient {
-    async fn fetch_visitor_data(&self) -> Option<String> {
+    pub(crate) async fn get_or_fetch_visitor_data(&self) -> Option<String> {
+        {
+            let guard = self.visitor_cache.read().await;
+            if let Some((at, val)) = guard.as_ref() {
+                if at.elapsed() < VISITOR_TTL {
+                    return Some(val.clone());
+                }
+            }
+        }
+        let fetched = self.fetch_visitor_data_fresh().await?;
+        let mut guard = self.visitor_cache.write().await;
+        *guard = Some((Instant::now(), fetched.clone()));
+        Some(fetched)
+    }
+
+    async fn fetch_visitor_data_fresh(&self) -> Option<String> {
         let resp = self
             .http
             .get("https://www.youtube.com/sw.js_data")
+            .timeout(Duration::from_secs(4))
             .header("User-Agent", crate::USER_AGENT)
             .send()
             .await
@@ -142,7 +160,7 @@ impl YtmClient {
             }
         }
 
-        let visitor = self.fetch_visitor_data().await;
+        let visitor = self.get_or_fetch_visitor_data().await;
         let mut last_err = String::from("No playable stream found");
 
         for profile in STREAM_CLIENTS {
@@ -199,11 +217,12 @@ impl YtmClient {
         visitor_data: Option<&str>,
         cookie: Option<&str>,
     ) -> YtmResult<(Option<ResolvedStream>, String)> {
+        let gl = self.get_country_code();
         let mut client_obj = json!({
             "clientName": profile.name,
             "clientVersion": profile.version,
             "hl": "en",
-            "gl": "US"
+            "gl": gl
         });
         if let Some(os) = profile.os_name {
             client_obj["osName"] = Value::String(os.to_string());
@@ -350,6 +369,12 @@ impl YtmClient {
                         format!("Hi-Fi · {bitrate} kbps")
                     },
                     lossless,
+                    loudness_db: None,
+                    duration_sec: None,
+                    sample_rate_hz: sjson
+                        .get("sampleRateHz")
+                        .and_then(Value::as_u64)
+                        .map(|r| r as u32),
                 }));
             }
         }
@@ -398,6 +423,9 @@ impl YtmClient {
                 user_agent: crate::USER_AGENT.to_string(),
                 source_label: "Hi-Fi · AAC 320 kbps".to_string(),
                 lossless: false,
+                loudness_db: None,
+                duration_sec: None,
+                sample_rate_hz: Some(44100),
             }));
         }
         Ok(None)
@@ -416,7 +444,14 @@ pub fn pick_best_audio_format(
         .pointer("/streamingData/formats")
         .and_then(Value::as_array);
 
-    let mut best: Option<(u8, u32, String, String)> = None;
+    let global_loudness = root
+        .pointer("/playerConfig/audioConfig/loudnessDb")
+        .and_then(Value::as_f64);
+    let duration_sec = root
+        .pointer("/videoDetails/lengthSeconds")
+        .and_then(|v| v.as_str().and_then(|s| s.parse::<u32>().ok()).or_else(|| v.as_u64().map(|n| n as u32)));
+
+    let mut best: Option<(u8, u32, String, String, Option<f64>, Option<u32>)> = None;
     for list in [adaptive, progressive].into_iter().flatten() {
         for fmt in list {
             let Some(url) = fmt.get("url").and_then(Value::as_str) else {
@@ -437,17 +472,21 @@ pub fn pick_best_audio_format(
             } else {
                 1u8
             };
+            let fmt_loudness = fmt.get("loudnessDb").and_then(Value::as_f64).or(global_loudness);
+            let sample_rate = fmt
+                .get("audioSampleRate")
+                .and_then(|v| v.as_str().and_then(|s| s.parse::<u32>().ok()).or_else(|| v.as_u64().map(|n| n as u32)));
             let replace = match &best {
                 None => true,
-                Some((r, br, _, _)) => (codec_rank, bitrate) > (*r, *br),
+                Some((r, br, _, _, _, _)) => (codec_rank, bitrate) > (*r, *br),
             };
             if replace {
-                best = Some((codec_rank, bitrate, url.to_string(), clean_mime));
+                best = Some((codec_rank, bitrate, url.to_string(), clean_mime, fmt_loudness, sample_rate));
             }
         }
     }
 
-    best.map(|(_, bps, url, mime_type)| {
+    best.map(|(_, bps, url, mime_type, loudness_db, sample_rate_hz)| {
         let kbps = (bps / 1000).max(64);
         let codec_tag = if mime_type.contains("webm") { "OPUS" } else { "AAC" };
         ResolvedStream {
@@ -458,6 +497,9 @@ pub fn pick_best_audio_format(
             user_agent: user_agent.to_string(),
             source_label: format!("{codec_tag} · {kbps} kbps"),
             lossless: false,
+            loudness_db,
+            duration_sec,
+            sample_rate_hz,
         }
     })
 }

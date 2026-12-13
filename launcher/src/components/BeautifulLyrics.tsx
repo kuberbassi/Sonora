@@ -54,9 +54,29 @@ export const BeautifulLyrics: React.FC<{
   playing: boolean;
   fallbackMs: number;
   compact?: boolean;
+  syncOffsetMs?: number;
+  onSyncOffsetChange?: (ms: number) => void;
   onSeekMs: (ms: number) => void;
-}> = ({ lyrics, loading, engine, playing, fallbackMs, compact = false, onSeekMs }) => {
+}> = ({
+  lyrics,
+  loading,
+  engine,
+  playing,
+  fallbackMs,
+  compact = false,
+  syncOffsetMs = 0,
+  onSyncOffsetChange,
+  onSeekMs,
+}) => {
   const [clockMs, setClockMs] = useState(fallbackMs);
+  const [localOffsetMs, setLocalOffsetMs] = useState(0);
+  const activeOffsetMs = onSyncOffsetChange ? syncOffsetMs : localOffsetMs;
+  const setOffset = (next: number) => {
+    const clamped = Math.max(-2000, Math.min(2000, next));
+    if (onSyncOffsetChange) onSyncOffsetChange(clamped);
+    else setLocalOffsetMs(clamped);
+  };
+  const effectiveMs = Math.max(0, clockMs + activeOffsetMs);
   const activeRef = useRef<HTMLElement | null>(null);
   const manualScrollUntilRef = useRef<number>(0);
 
@@ -94,7 +114,7 @@ export const BeautifulLyrics: React.FC<{
 
   let activeIdx = -1;
   for (let i = 0; i < synced.length; i++) {
-    if (clockMs + 50 >= synced[i].start_ms) {
+    if (effectiveMs + 50 >= synced[i].start_ms) {
       activeIdx = i;
     } else {
       break;
@@ -165,7 +185,7 @@ export const BeautifulLyrics: React.FC<{
             }}
           >
             <InterludeDots
-              progress01={Math.max(0, Math.min(1, clockMs / preparedLines[0].line.start_ms))}
+              progress01={Math.max(0, Math.min(1, effectiveMs / preparedLines[0].line.start_ms))}
             />
           </div>
         )}
@@ -173,8 +193,8 @@ export const BeautifulLyrics: React.FC<{
         {preparedLines.map(({ line, effectiveEnd, words, gapAfterMs }, idx) => {
           const inGapAfter =
             gapAfterMs > 4500 &&
-            clockMs > effectiveEnd + 250 &&
-            clockMs < preparedLines[idx + 1].line.start_ms - 250;
+            effectiveMs > effectiveEnd + 250 &&
+            effectiveMs < preparedLines[idx + 1].line.start_ms - 250;
           const isActive = idx === activeIdx && !inGapAfter;
           const isPast = idx < activeIdx || (idx === activeIdx && inGapAfter);
           const anchor = activeIdx >= 0 ? activeIdx : 0;
@@ -207,11 +227,11 @@ export const BeautifulLyrics: React.FC<{
                     {words.map((w, wi) => {
                       const dur = Math.max(40, w.end_ms - w.start_ms);
                       const pct =
-                        clockMs <= w.start_ms
+                        effectiveMs <= w.start_ms
                           ? 0
-                          : clockMs >= w.end_ms
+                          : effectiveMs >= w.end_ms
                           ? 100
-                          : Math.round(((clockMs - w.start_ms) / dur) * 100);
+                          : Math.round(((effectiveMs - w.start_ms) / dur) * 100);
                       const needsSpace =
                         wi < words.length - 1 &&
                         !w.text.endsWith(" ") &&
@@ -243,7 +263,7 @@ export const BeautifulLyrics: React.FC<{
                   <InterludeDots
                     progress01={Math.max(
                       0,
-                      Math.min(1, (clockMs - effectiveEnd) / Math.max(1, gapAfterMs))
+                      Math.min(1, (effectiveMs - effectiveEnd) / Math.max(1, gapAfterMs))
                     )}
                   />
                 </div>
@@ -253,7 +273,37 @@ export const BeautifulLyrics: React.FC<{
         })}
       </div>
       {lyrics?.source && (
-        <div className="lyrics-source-caption">Synced via {lyrics.source}</div>
+        <div className="lyrics-source-caption">
+          <span>Synced via {lyrics.source}</span>
+          <span className="lyrics-sync-controls">
+            <button
+              type="button"
+              className="lyrics-sync-btn"
+              onClick={() => setOffset(activeOffsetMs - 100)}
+              title="Lyrics earlier (-100ms)"
+            >
+              -0.1s
+            </button>
+            <button
+              type="button"
+              className="lyrics-sync-btn"
+              onClick={() => setOffset(0)}
+              title="Reset lyrics timing offset"
+            >
+              {activeOffsetMs === 0
+                ? "0.0s"
+                : `${activeOffsetMs > 0 ? "+" : ""}${(activeOffsetMs / 1000).toFixed(1)}s`}
+            </button>
+            <button
+              type="button"
+              className="lyrics-sync-btn"
+              onClick={() => setOffset(activeOffsetMs + 100)}
+              title="Lyrics later (+100ms)"
+            >
+              +0.1s
+            </button>
+          </span>
+        </div>
       )}
     </div>
   );

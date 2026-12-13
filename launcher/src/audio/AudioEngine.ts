@@ -1,4 +1,4 @@
-import type { NormalizationLevel } from "../types";
+import type { NormalizationLevel, SpatialMode } from "../types";
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
 
@@ -27,6 +27,9 @@ export class SonoraAudioEngine {
   private gainNode: GainNode | null = null;
   private makeupGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private spatialDry: GainNode | null = null;
+  private spatialCross: GainNode | null = null;
+  private spatialRoom: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private sourceConnected = false;
 
@@ -36,8 +39,12 @@ export class SonoraAudioEngine {
   private eqBands = Array(10).fill(0);
   private normalize = true;
   private normLevel: NormalizationLevel = "Normal";
+  private trackLoudnessDb: number | null = null;
+  private spatialMode: SpatialMode = "Off";
+  private dacPassthrough = false;
   private crossfadeMs = 0;
   private fadeTimer: number | null = null;
+  private loadGen = 0;
 
   constructor(callbacks: {
     onTimeUpdate: (currentSec: number, durationSec: number) => void;
@@ -95,7 +102,7 @@ export class SonoraAudioEngine {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
-    this.ctx = new AudioCtx();
+    this.ctx = new AudioCtx({ latencyHint: "playback" });
     const src = this.ctx.createMediaElementSource(this.primaryAudio);
 
     this.filters = EQ_FREQUENCIES.map((freq, idx) => {
@@ -104,17 +111,47 @@ export class SonoraAudioEngine {
         idx === 0 ? "lowshelf" : idx === EQ_FREQUENCIES.length - 1 ? "highshelf" : "peaking";
       f.frequency.value = freq;
       f.Q.value = 1.2;
-      f.gain.value = this.eqEnabled ? this.eqBands[idx] ?? 0 : 0;
+      f.gain.value = !this.dacPassthrough && this.eqEnabled ? this.eqBands[idx] ?? 0 : 0;
       return f;
     });
 
     this.compressor = this.ctx.createDynamicsCompressor();
-    this.compressor.knee.value = 18;
-    this.compressor.attack.value = 0.004;
-    this.compressor.release.value = 0.2;
+    this.compressor.knee.value = 12;
+    this.compressor.attack.value = 0.003;
+    this.compressor.release.value = 0.18;
 
     this.makeupGain = this.ctx.createGain();
     this.applyNormalizationParams();
+
+    // Spatial / binaural crossfeed & early-reflection convolution bus
+    const spatialOut = this.ctx.createGain();
+    this.spatialDry = this.ctx.createGain();
+    this.spatialCross = this.ctx.createGain();
+    this.spatialRoom = this.ctx.createGain();
+
+    const splitter = this.ctx.createChannelSplitter(2);
+    const merger = this.ctx.createChannelMerger(2);
+    const crossDelayL = this.ctx.createDelay(0.02);
+    const crossDelayR = this.ctx.createDelay(0.02);
+    crossDelayL.delayTime.value = 0.00028;
+    crossDelayR.delayTime.value = 0.00028;
+    const crossFilterL = this.ctx.createBiquadFilter();
+    const crossFilterR = this.ctx.createBiquadFilter();
+    crossFilterL.type = "lowpass";
+    crossFilterR.type = "lowpass";
+    crossFilterL.frequency.value = 1800;
+    crossFilterR.frequency.value = 1800;
+
+    splitter.connect(crossDelayL, 0);
+    crossDelayL.connect(crossFilterL);
+    crossFilterL.connect(merger, 0, 1);
+
+    splitter.connect(crossDelayR, 1);
+    crossDelayR.connect(crossFilterR);
+    crossFilterR.connect(merger, 0, 0);
+
+    const convolver = this.ctx.createConvolver();
+    convolver.buffer = this.buildRoomImpulse(this.ctx);
 
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 128;
@@ -130,33 +167,115 @@ export class SonoraAudioEngine {
     }
     head.connect(this.compressor);
     this.compressor.connect(this.makeupGain);
-    this.makeupGain.connect(this.analyser);
+
+    this.makeupGain.connect(this.spatialDry);
+    this.spatialDry.connect(spatialOut);
+
+    this.makeupGain.connect(splitter);
+    merger.connect(this.spatialCross);
+    this.spatialCross.connect(spatialOut);
+
+    this.makeupGain.connect(convolver);
+    convolver.connect(this.spatialRoom);
+    this.spatialRoom.connect(spatialOut);
+
+    spatialOut.connect(this.analyser);
     this.analyser.connect(this.gainNode);
     this.gainNode.connect(this.ctx.destination);
+    this.applySpatialParams();
     this.sourceConnected = true;
+  }
+
+  private buildRoomImpulse(ctx: AudioContext): AudioBuffer {
+    const rate = ctx.sampleRate;
+    const len = Math.floor(rate * 0.22);
+    const buf = ctx.createBuffer(2, len, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        // Early-reflection acoustic stage impulse (zero initial spike to stay phase-clean)
+        if (i < Math.floor(rate * 0.008)) {
+          data[i] = 0;
+        } else {
+          const decay = Math.pow(1 - i / len, 3.2);
+          data[i] = ((Math.random() * 2 - 1) * decay) * 0.35;
+        }
+      }
+    }
+    return buf;
   }
 
   private applyNormalizationParams() {
     if (!this.compressor || !this.makeupGain || !this.ctx) return;
     const now = this.ctx.currentTime;
-    if (!this.normalize) {
+    if (this.dacPassthrough || !this.normalize) {
       this.compressor.threshold.setTargetAtTime(0, now, 0.04);
       this.compressor.ratio.setTargetAtTime(1, now, 0.04);
       this.makeupGain.gain.setTargetAtTime(1, now, 0.04);
       return;
     }
-    const preset =
+    const levelCfg =
       this.normLevel === "Quiet"
-        ? { threshold: -22, ratio: 4.0, makeup: 0.82 }
+        ? { offsetDb: -4.0, maxGainDb: 2.0, fallbackMakeup: 0.82 }
         : this.normLevel === "Loud"
-        ? { threshold: -11, ratio: 4.5, makeup: 1.22 }
-        : { threshold: -16, ratio: 3.5, makeup: 1.0 };
-    this.compressor.threshold.setTargetAtTime(preset.threshold, now, 0.04);
-    this.compressor.ratio.setTargetAtTime(preset.ratio, now, 0.04);
-    this.makeupGain.gain.setTargetAtTime(preset.makeup, now, 0.04);
+        ? { offsetDb: 3.5, maxGainDb: 8.0, fallbackMakeup: 1.22 }
+        : { offsetDb: 0.0, maxGainDb: 6.0, fallbackMakeup: 1.0 };
+
+    if (this.trackLoudnessDb !== null && Number.isFinite(this.trackLoudnessDb)) {
+      const gainDb = Math.max(-18, Math.min(levelCfg.maxGainDb, -this.trackLoudnessDb + levelCfg.offsetDb));
+      const linearGain = Math.pow(10, gainDb / 20);
+      // Gentle true-peak safety limiter only when track gain is boosted
+      this.compressor.threshold.setTargetAtTime(-2.5, now, 0.04);
+      this.compressor.ratio.setTargetAtTime(3.0, now, 0.04);
+      this.makeupGain.gain.setTargetAtTime(linearGain, now, 0.05);
+    } else {
+      const thresh = this.normLevel === "Quiet" ? -20 : this.normLevel === "Loud" ? -11 : -15;
+      this.compressor.threshold.setTargetAtTime(thresh, now, 0.04);
+      this.compressor.ratio.setTargetAtTime(3.0, now, 0.04);
+      this.makeupGain.gain.setTargetAtTime(levelCfg.fallbackMakeup, now, 0.04);
+    }
+  }
+
+  private applySpatialParams() {
+    if (!this.spatialDry || !this.spatialCross || !this.spatialRoom || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.dacPassthrough || this.spatialMode === "Off") {
+      this.spatialDry.gain.setTargetAtTime(1.0, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(0.0, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.0, now, 0.04);
+    } else if (this.spatialMode === "Wide") {
+      this.spatialDry.gain.setTargetAtTime(0.94, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(-0.14, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.08, now, 0.04);
+    } else {
+      // DolbyStage: warm binaural crossfeed + subtle studio stage ambience
+      this.spatialDry.gain.setTargetAtTime(0.88, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(0.22, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.24, now, 0.04);
+    }
+  }
+
+  /** Synchronously halts any active audio element in 0ms before resolving the next track. */
+  stopImmediate() {
+    this.loadGen++;
+    this.clearFade();
+    this.switching = true;
+    this.primaryAudio.pause();
+    this.primaryAudio.removeAttribute("src");
+    this.primaryAudio.load();
+    this.directAudio.pause();
+    this.directAudio.removeAttribute("src");
+    this.directAudio.load();
+    this.usingDirect = false;
+    if (this.gainNode && this.ctx) {
+      this.gainNode.gain.cancelScheduledValues(this.ctx.currentTime);
+      this.gainNode.gain.setValueAtTime(0, this.ctx.currentTime);
+    }
+    this.switching = false;
   }
 
   async loadAndPlay(url: string, speed = 1.0) {
+    const gen = ++this.loadGen;
     this.clearFade();
     this.speedValue = speed;
     this.switching = true;
@@ -175,6 +294,8 @@ export class SonoraAudioEngine {
     } catch {
       // Fallback safely below if WebAudio fails
     }
+
+    if (gen !== this.loadGen) return;
 
     this.primaryAudio.src = url;
     this.primaryAudio.playbackRate = speed;
@@ -197,7 +318,7 @@ export class SonoraAudioEngine {
     try {
       await this.primaryAudio.play();
     } catch (err) {
-      if ((err as { name?: string })?.name === "AbortError") {
+      if (gen !== this.loadGen || (err as { name?: string })?.name === "AbortError") {
         throw err;
       }
       // Automatic direct HTMLAudio fallback (bypasses crossOrigin CORS taint if primary fails)
@@ -209,6 +330,7 @@ export class SonoraAudioEngine {
       this.directAudio.playbackRate = this.speedValue;
       this.directAudio.volume = this.volumeValue;
       this.switching = false;
+      if (gen !== this.loadGen) return;
       await this.directAudio.play();
     }
   }
@@ -236,7 +358,44 @@ export class SonoraAudioEngine {
   }
 
   getPreciseTimeMs(): number {
-    return (this.activeAudio.currentTime || 0) * 1000;
+    const rawMs = (this.activeAudio.currentTime || 0) * 1000;
+    if (this.usingDirect || !this.ctx) return rawMs;
+    const outLatency =
+      (this.ctx as AudioContext & { outputLatency?: number }).outputLatency ??
+      this.ctx.baseLatency ??
+      0;
+    return Math.max(0, rawMs - outLatency * 1000);
+  }
+
+  getSampleRateHz(): number | null {
+    return this.ctx?.sampleRate ?? null;
+  }
+
+  setTrackLoudnessDb(db: number | null) {
+    this.trackLoudnessDb = typeof db === "number" && Number.isFinite(db) ? db : null;
+    this.applyNormalizationParams();
+  }
+
+  setSpatialMode(mode: SpatialMode) {
+    this.spatialMode = mode;
+    this.applySpatialParams();
+  }
+
+  setDacPassthrough(bypass: boolean) {
+    this.dacPassthrough = bypass;
+    this.applyEqToFilters();
+    this.applyNormalizationParams();
+    this.applySpatialParams();
+  }
+
+  async setOutputDevice(deviceId: string | null) {
+    const sink = deviceId ?? "";
+    for (const el of [this.primaryAudio, this.directAudio]) {
+      const sinkEl = el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+      if (typeof sinkEl.setSinkId === "function") {
+        await sinkEl.setSinkId(sink).catch(() => {});
+      }
+    }
   }
 
   isPlaying(): boolean {
@@ -270,22 +429,22 @@ export class SonoraAudioEngine {
     this.crossfadeMs = Math.max(0, Math.min(12_000, ms));
   }
 
-  setEqualizer(bands: number[]) {
-    this.eqBands = bands.slice(0, 10);
+  private applyEqToFilters() {
     if (!this.ctx) return;
     this.filters.forEach((f, idx) => {
-      const targetGain = this.eqEnabled ? this.eqBands[idx] ?? 0 : 0;
+      const targetGain = !this.dacPassthrough && this.eqEnabled ? this.eqBands[idx] ?? 0 : 0;
       f.gain.setTargetAtTime(targetGain, this.ctx!.currentTime, 0.03);
     });
   }
 
+  setEqualizer(bands: number[]) {
+    this.eqBands = bands.slice(0, 10);
+    this.applyEqToFilters();
+  }
+
   setEqEnabled(enabled: boolean) {
     this.eqEnabled = enabled;
-    if (!this.ctx) return;
-    this.filters.forEach((f, idx) => {
-      const targetGain = enabled ? this.eqBands[idx] ?? 0 : 0;
-      f.gain.setTargetAtTime(targetGain, this.ctx!.currentTime, 0.03);
-    });
+    this.applyEqToFilters();
   }
 
   setNormalization(enabled: boolean, level: NormalizationLevel = "Normal") {

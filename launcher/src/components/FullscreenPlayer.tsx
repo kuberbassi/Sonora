@@ -33,6 +33,8 @@ export const FullscreenPlayer: React.FC<{
   streamInfo: StreamPlaybackInfo | null;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
+  syncOffsetMs?: number;
+  onSyncOffsetChange?: (ms: number) => void;
   queue: Track[];
   queueIndex: number;
   config: AppConfig;
@@ -62,6 +64,8 @@ export const FullscreenPlayer: React.FC<{
   streamInfo,
   lyrics,
   lyricsLoading,
+  syncOffsetMs,
+  onSyncOffsetChange,
   queue,
   queueIndex,
   config,
@@ -200,6 +204,18 @@ export const FullscreenPlayer: React.FC<{
                   <span className={`quality-pill${streamInfo.lossless ? " lossless" : ""}`}>
                     {streamInfo.source_label}
                   </span>
+                  {(streamInfo.sample_rate_hz || engine?.getSampleRateHz()) && (
+                    <span className="quality-pill">
+                      {Math.round((streamInfo.sample_rate_hz ?? engine?.getSampleRateHz() ?? 48000) / 1000)} kHz
+                    </span>
+                  )}
+                  {config.dac_passthrough ? (
+                    <span className="quality-pill lossless">DAC Bypass</span>
+                  ) : config.spatial_mode !== "Off" ? (
+                    <span className="quality-pill">
+                      {config.spatial_mode === "DolbyStage" ? "Dolby Stage" : "Wide Stereo"}
+                    </span>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -222,6 +238,11 @@ export const FullscreenPlayer: React.FC<{
                 max={durationSec > 0 ? durationSec : 1}
                 step={0.25}
                 value={Math.min(currentSec, durationSec || 1)}
+                style={
+                  {
+                    "--pct": `${durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0}%`,
+                  } as React.CSSProperties
+                }
                 onChange={(e) => onSeekSec(Number(e.target.value))}
               />
               <div className="scrub-times">
@@ -285,6 +306,7 @@ export const FullscreenPlayer: React.FC<{
                   min={0}
                   max={100}
                   value={volume}
+                  style={{ "--pct": `${volume}%` } as React.CSSProperties}
                   onChange={(e) => onVolumeChange(Number(e.target.value))}
                   className="volume-range"
                 />
@@ -326,6 +348,8 @@ export const FullscreenPlayer: React.FC<{
                 engine={engine}
                 playing={playing}
                 fallbackMs={currentSec * 1000}
+                syncOffsetMs={syncOffsetMs}
+                onSyncOffsetChange={onSyncOffsetChange}
                 onSeekMs={(ms) => onSeekSec(ms / 1000)}
               />
             )}

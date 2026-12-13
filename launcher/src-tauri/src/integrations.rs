@@ -20,6 +20,9 @@ pub struct StreamPlaybackInfo {
     pub source_label: String,
     pub lossless: bool,
     pub offline: bool,
+    pub loudness_db: Option<f64>,
+    pub duration_sec: Option<u32>,
+    pub sample_rate_hz: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -57,8 +60,14 @@ fn bundled_lastfm_keys() -> Option<(String, String)> {
 }
 
 fn bundled_discord_app_id() -> Option<String> {
-    let id = option_env!("DISCORD_APP_ID").unwrap_or("").trim();
-    (!id.is_empty()).then(|| id.to_string())
+    let compiled = option_env!("DISCORD_APP_ID").unwrap_or("").trim();
+    if !compiled.is_empty() {
+        return Some(compiled.to_string());
+    }
+    std::env::var("DISCORD_APP_ID")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 fn effective_lastfm_keys(state: &AppState) -> Option<(String, String)> {
@@ -110,6 +119,9 @@ pub async fn resolve_stream_info(
                 source_label: format!("Offline · {clean_fmt}"),
                 lossless: mime == "audio/flac",
                 offline: true,
+                loudness_db: None,
+                duration_sec: None,
+                sample_rate_hz: None,
             });
         }
     }
@@ -160,7 +172,47 @@ pub async fn resolve_stream_info(
         source_label: resolved.source_label,
         lossless: resolved.lossless,
         offline: false,
+        loudness_db: resolved.loudness_db,
+        duration_sec: resolved.duration_sec,
+        sample_rate_hz: resolved.sample_rate_hz,
     })
+}
+
+#[tauri::command]
+pub async fn prefetch_stream(
+    state: State<'_, AppState>,
+    video_id: String,
+    title: Option<String>,
+    artist: Option<String>,
+) -> Result<(), String> {
+    if state.proxy.get_cached(&video_id).is_some() {
+        return Ok(());
+    }
+    let cookie = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+    let cfg = state.config.read().await.clone();
+    let hint = match (title.as_deref(), artist.as_deref()) {
+        (Some(t), Some(a)) if !t.is_empty() => Some((t, a)),
+        _ => None,
+    };
+    if let Ok(resolved) = state
+        .ytm
+        .resolve_stream_with_quality(
+            &video_id,
+            cookie.as_deref(),
+            cfg.endpoints.lossless_addon_url.as_deref(),
+            cfg.audio_quality.eq_ignore_ascii_case("lossless"),
+            cfg.endpoints.jiosaavn_direct_enabled,
+            hint,
+        )
+        .await
+    {
+        state.proxy.put_cached(&video_id, resolved);
+    }
+    Ok(())
 }
 
 #[tauri::command]

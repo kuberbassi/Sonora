@@ -49,6 +49,12 @@ export const api = {
       title: title ?? null,
       artist: artist ?? null,
     }),
+  prefetchStream: (videoId: string, title?: string, artist?: string) =>
+    invoke<void>("prefetch_stream", {
+      videoId,
+      title: title ?? null,
+      artist: artist ?? null,
+    }),
   fetchLyrics: (
     videoId: string,
     title: string,

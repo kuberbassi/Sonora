@@ -19,9 +19,10 @@ export function upgradeThumbUrl(raw?: string | null, px = 544): string | null {
   }
   if (trimmed.includes("i.ytimg.com/vi/")) {
     const base = trimmed.split("?")[0];
-    for (const low of ["/hqdefault.jpg", "/mqdefault.jpg", "/default.jpg"]) {
+    for (const low of ["/hqdefault.jpg", "/mqdefault.jpg", "/default.jpg", "/sddefault.jpg"]) {
       if (base.endsWith(low)) {
-        return `${base.slice(0, base.length - low.length)}/sddefault.jpg`;
+        const stem = base.slice(0, base.length - low.length);
+        return px >= 640 ? `${stem}/maxresdefault.jpg` : `${stem}/sddefault.jpg`;
       }
     }
     return base;
@@ -90,7 +91,9 @@ export const CoverArt: React.FC<{
         alt=""
         loading="lazy"
         onError={() => {
-          if (activeSrc.endsWith("/sddefault.jpg")) {
+          if (activeSrc.endsWith("/maxresdefault.jpg")) {
+            setActiveSrc(activeSrc.replace("/maxresdefault.jpg", "/sddefault.jpg"));
+          } else if (activeSrc.endsWith("/sddefault.jpg")) {
             setActiveSrc(activeSrc.replace("/sddefault.jpg", "/hqdefault.jpg"));
           } else {
             setFailed(true);

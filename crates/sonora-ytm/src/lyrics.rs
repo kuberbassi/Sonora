@@ -42,11 +42,28 @@ impl YtmClient {
             self.try_lrclib(&clean_title, &primary_artist, album, duration_s),
         );
 
-        let best = [bl, lp, sm, lrc]
+        let refs: Vec<LyricsBundle> = [sm, lrc]
             .into_iter()
             .flatten()
-            .max_by_key(bundle_rank);
-        Ok(best)
+            .filter_map(|b| clean_bundle(b, duration_s))
+            .collect();
+        let all: Vec<LyricsBundle> = [bl, lp]
+            .into_iter()
+            .flatten()
+            .filter_map(|b| clean_bundle(b, duration_s))
+            .chain(refs.clone())
+            .collect();
+
+        let Some(mut best) = all.into_iter().max_by_key(bundle_rank) else {
+            return Ok(None);
+        };
+        // Align constant intro/cut offset against exact videoId/LRCLIB references (e.g. MV vs audio cut)
+        for reference in &refs {
+            if reference.source != best.source && align_constant_shift(&mut best, reference) {
+                break;
+            }
+        }
+        Ok(Some(best))
     }
 
     async fn try_better_lyrics(
@@ -84,19 +101,23 @@ impl YtmClient {
                 continue;
             };
             if let Some(ttml) = v.get("ttml").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                let lines = parse_ttml_lyrics(ttml);
-                if !lines.is_empty() {
-                    let cand = LyricsBundle {
-                        synced_lines: lines,
-                        plain_lyrics: None,
-                        source: source_name.to_string(),
-                        instrumental: false,
-                    };
-                    if best.as_ref().is_none_or(|b| bundle_rank(&cand) > bundle_rank(b)) {
-                        best = Some(cand);
-                    }
-                    if best.as_ref().is_some_and(|b| bundle_rank(b) >= 3) {
-                        return best;
+                if ttml_duration_matches(ttml, duration_s) {
+                    let lines = parse_ttml_lyrics(ttml);
+                    if !lines.is_empty() {
+                        let cand = LyricsBundle {
+                            synced_lines: lines,
+                            plain_lyrics: None,
+                            source: source_name.to_string(),
+                            instrumental: false,
+                        };
+                        if let Some(cleaned) = clean_bundle(cand, duration_s) {
+                            if best.as_ref().is_none_or(|b| bundle_rank(&cleaned) > bundle_rank(b)) {
+                                best = Some(cleaned);
+                            }
+                        }
+                        if best.as_ref().is_some_and(|b| bundle_rank(b) >= 3) {
+                            return best;
+                        }
                     }
                 }
             }
@@ -211,7 +232,7 @@ impl YtmClient {
             if let Ok(resp) = self.http.get(url).timeout(LYRICS_TIMEOUT).send().await {
                 if resp.status().is_success() {
                     if let Ok(v) = resp.json::<Value>().await {
-                        if let Some(bundle) = parse_lrclib_entry(&v) {
+                        if let Some(bundle) = parse_lrclib_entry(&v, duration_s) {
                             return Some(bundle);
                         }
                     }
@@ -235,7 +256,7 @@ impl YtmClient {
         let arr: Value = resp.json().await.ok()?;
         arr.as_array()?
             .iter()
-            .filter_map(parse_lrclib_entry)
+            .filter_map(|v| parse_lrclib_entry(v, duration_s))
             .max_by_key(bundle_rank)
     }
 
@@ -688,12 +709,242 @@ fn strip_xml(s: &str) -> String {
 }
 
 fn decode_xml_entities(s: &str) -> String {
-    s.replace("&apos;", "'")
+    let basic = s
+        .replace("&apos;", "'")
         .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&#X27;", "'")
+        .replace("&rsquo;", "'")
+        .replace("&lsquo;", "'")
         .replace("&quot;", "\"")
+        .replace("&ldquo;", "\"")
+        .replace("&rdquo;", "\"")
+        .replace("&nbsp;", " ")
+        .replace("&ndash;", "-")
+        .replace("&mdash;", "—")
+        .replace("&hellip;", "...")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
-        .replace("&gt;", ">")
+        .replace("&gt;", ">");
+    if !basic.contains("&#") {
+        return basic;
+    }
+    let mut out = String::with_capacity(basic.len());
+    let mut rest = basic.as_str();
+    while let Some(idx) = rest.find("&#") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 2..];
+        if let Some(semi) = after.find(';').filter(|&p| p > 0 && p <= 8) {
+            let code = &after[..semi];
+            let parsed = if let Some(hex) = code.strip_prefix('x').or_else(|| code.strip_prefix('X')) {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                code.parse::<u32>().ok()
+            };
+            if let Some(ch) = parsed.and_then(char::from_u32) {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push_str("&#");
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn ttml_duration_matches(ttml: &str, expected_s: Option<u64>) -> bool {
+    let Some(exp_s) = expected_s.filter(|&d| d > 0) else {
+        return true;
+    };
+    let Some(body_pos) = ttml.find("<body") else {
+        return true;
+    };
+    let tail = &ttml[body_pos..];
+    let Some(tag_end) = tail.find('>') else {
+        return true;
+    };
+    let tag = &tail[..tag_end];
+    let Some(dur_ms) = extract_xml_attr(tag, "dur").and_then(parse_flex_time) else {
+        return true;
+    };
+    if dur_ms == 0 {
+        return true;
+    }
+    (dur_ms as i64 - (exp_s as i64) * 1000).abs() <= 8000
+}
+
+fn is_cue_or_placeholder(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    if matches!(
+        lower.as_str(),
+        "♪" | "♫" | "..." | "instrumental" | "(instrumental)" | "[instrumental]" | "music" | "end"
+    ) {
+        return true;
+    }
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .or_else(|| trimmed.strip_prefix('(').and_then(|s| s.strip_suffix(')')))
+        .map(str::trim);
+    if let Some(tag) = inner {
+        if tag.split_whitespace().count() <= 4 {
+            let tag_l = tag.to_lowercase();
+            for kw in [
+                "verse",
+                "chorus",
+                "pre-chorus",
+                "post-chorus",
+                "bridge",
+                "intro",
+                "outro",
+                "hook",
+                "refrain",
+                "interlude",
+                "instrumental",
+                "guitar solo",
+                "solo",
+                "break",
+                "spoken",
+                "ad-lib",
+                "adlib",
+            ] {
+                if tag_l == kw || tag_l.starts_with(kw) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Cleans HTML entities, strips cue labels/duplicates, and validates synced timings against track duration.
+fn clean_bundle(mut bundle: LyricsBundle, expected_s: Option<u64>) -> Option<LyricsBundle> {
+    bundle.plain_lyrics = bundle
+        .plain_lyrics
+        .take()
+        .map(|p| decode_xml_entities(p.trim()))
+        .filter(|p| !p.is_empty());
+
+    let mut cleaned_lines: Vec<LyricLine> = Vec::with_capacity(bundle.synced_lines.len());
+    for mut line in bundle.synced_lines {
+        line.text = decode_xml_entities(&line.text)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if is_cue_or_placeholder(&line.text) {
+            continue;
+        }
+        for w in &mut line.words {
+            w.text = decode_xml_entities(&w.text);
+            w.end_ms = w.end_ms.max(w.start_ms + 40);
+        }
+        line.words.retain(|w| !w.text.is_empty());
+        line.word_synced = line.words.len() >= 2;
+        line.end_ms = line.end_ms.max(line.start_ms + 80);
+
+        if let Some(prev) = cleaned_lines.last() {
+            if line.start_ms.abs_diff(prev.start_ms) <= 30
+                && line.text.eq_ignore_ascii_case(&prev.text)
+            {
+                continue;
+            }
+        }
+        cleaned_lines.push(line);
+    }
+
+    if let Some(dur_s) = expected_s.filter(|&d| d > 20) {
+        let dur_ms = dur_s * 1000;
+        if cleaned_lines.len() >= 4 {
+            let first_ms = cleaned_lines[0].start_ms;
+            let late_count = cleaned_lines
+                .iter()
+                .filter(|l| l.start_ms > dur_ms + 4000)
+                .count();
+            // Reject clearly wrong tracks where lyrics exceed the song length or start way too late
+            if late_count * 2 >= cleaned_lines.len() || first_ms > (dur_ms * 3) / 5 {
+                cleaned_lines.clear();
+            }
+        }
+    }
+
+    bundle.synced_lines = cleaned_lines;
+    if !bundle.instrumental && bundle.synced_lines.is_empty() && bundle.plain_lyrics.is_none() {
+        return None;
+    }
+    Some(bundle)
+}
+
+fn normalize_lyric_key(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| {
+            if c.is_alphanumeric() {
+                Some(c.to_ascii_lowercase())
+            } else if c.is_whitespace() {
+                Some(' ')
+            } else {
+                None
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Computes a constant offset against a same-recording reference (`delta = ref - target`) and shifts timestamps when consistent.
+fn align_constant_shift(target: &mut LyricsBundle, reference: &LyricsBundle) -> bool {
+    if target.synced_lines.len() < 4 || reference.synced_lines.len() < 4 {
+        return false;
+    }
+    let mut ref_by_key = std::collections::HashMap::new();
+    for line in &reference.synced_lines {
+        let key = normalize_lyric_key(&line.text);
+        if key.len() >= 6 {
+            ref_by_key.entry(key).or_insert(line.start_ms);
+        }
+    }
+    let mut deltas: Vec<i64> = Vec::new();
+    for line in &target.synced_lines {
+        let key = normalize_lyric_key(&line.text);
+        if let Some(&ref_ms) = ref_by_key.get(&key) {
+            deltas.push(ref_ms as i64 - line.start_ms as i64);
+        }
+    }
+    if deltas.len() < 4 {
+        return false;
+    }
+    deltas.sort_unstable();
+    let median = deltas[deltas.len() / 2];
+    if median.abs() < 400 || median.abs() > 12_000 {
+        return false;
+    }
+    let q1 = deltas[deltas.len() / 4];
+    let q3 = deltas[(deltas.len() * 3) / 4];
+    if (q3 - q1) > 400 {
+        return false;
+    }
+    let shift_ms = |ms: u64| -> u64 {
+        if median >= 0 {
+            ms.saturating_add(median as u64)
+        } else {
+            ms.saturating_sub(median.unsigned_abs())
+        }
+    };
+    for line in &mut target.synced_lines {
+        line.start_ms = shift_ms(line.start_ms);
+        line.end_ms = shift_ms(line.end_ms).max(line.start_ms + 80);
+        for w in &mut line.words {
+            w.start_ms = shift_ms(w.start_ms);
+            w.end_ms = shift_ms(w.end_ms).max(w.start_ms + 40);
+        }
+    }
+    true
 }
 
 fn parse_flex_time(s: &str) -> Option<u64> {
@@ -710,7 +961,15 @@ fn parse_flex_time(s: &str) -> Option<u64> {
     Some((secs_f * 1000.0).round() as u64)
 }
 
-fn parse_lrclib_entry(v: &Value) -> Option<LyricsBundle> {
+fn parse_lrclib_entry(v: &Value, expected_s: Option<u64>) -> Option<LyricsBundle> {
+    if let (Some(exp_s), Some(dur_f)) = (
+        expected_s.filter(|&d| d > 0),
+        v.get("duration").and_then(Value::as_f64),
+    ) {
+        if (dur_f - exp_s as f64).abs() > 8.0 {
+            return None;
+        }
+    }
     let instrumental = v.get("instrumental").and_then(Value::as_bool).unwrap_or(false);
     let synced_raw = v.get("syncedLyrics").and_then(Value::as_str).unwrap_or("");
     let plain_raw = v
@@ -853,5 +1112,33 @@ mod tests {
         assert_eq!(q_lines.len(), 1);
         assert!(q_lines[0].word_synced);
         assert_eq!(q_lines[0].words.len(), 2);
+    }
+
+    #[test]
+    fn cleans_entities_cues_and_aligns_constant_offset() {
+        assert_eq!(decode_xml_entities("I&#x27;m &rsquo;here&#33;"), "I'm 'here!");
+        assert!(is_cue_or_placeholder("[Chorus]"));
+        assert!(is_cue_or_placeholder("(Instrumental)"));
+        assert!(!is_cue_or_placeholder("Take me home tonight"));
+
+        let mut target = LyricsBundle {
+            synced_lines: parse_lrc(
+                "[00:10.00] First line here\n[00:14.00] Second line here\n[00:18.00] Third line here\n[00:22.00] Fourth line here",
+            ),
+            plain_lyrics: None,
+            source: "Better Lyrics".to_string(),
+            instrumental: false,
+        };
+        let reference = LyricsBundle {
+            synced_lines: parse_lrc(
+                "[00:12.50] First line here\n[00:16.50] Second line here\n[00:20.50] Third line here\n[00:24.50] Fourth line here",
+            ),
+            plain_lyrics: None,
+            source: "SimpMusic".to_string(),
+            instrumental: false,
+        };
+        assert!(align_constant_shift(&mut target, &reference));
+        assert_eq!(target.synced_lines[0].start_ms, 12_500);
+        assert_eq!(target.synced_lines[3].start_ms, 24_500);
     }
 }

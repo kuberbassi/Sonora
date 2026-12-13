@@ -125,6 +125,14 @@ fn default_norm_level() -> String {
     "Normal".to_string()
 }
 
+fn default_country_code() -> String {
+    "US".to_string()
+}
+
+fn default_spatial_mode() -> String {
+    "Off".to_string()
+}
+
 fn default_accent_argb() -> u32 {
     0xFFF4F4F6
 }
@@ -173,6 +181,20 @@ pub struct AppConfig {
     pub lyrics_blur_lines: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    #[serde(default)]
+    pub onboarding_done: bool,
+    #[serde(default = "default_country_code")]
+    pub country_code: String,
+    #[serde(default)]
+    pub taste_genres: Vec<String>,
+    #[serde(default)]
+    pub taste_artists: Vec<String>,
+    #[serde(default = "default_spatial_mode")]
+    pub spatial_mode: String,
+    #[serde(default)]
+    pub output_device_id: Option<String>,
+    #[serde(default)]
+    pub dac_passthrough: bool,
     pub endpoints: ServiceEndpoints,
 }
 
@@ -204,6 +226,13 @@ impl Default for AppConfig {
             visualizer_enabled: true,
             lyrics_blur_lines: true,
             close_to_tray: true,
+            onboarding_done: false,
+            country_code: "US".to_string(),
+            taste_genres: Vec::new(),
+            taste_artists: Vec::new(),
+            spatial_mode: "Off".to_string(),
+            output_device_id: None,
+            dac_passthrough: false,
             endpoints: ServiceEndpoints::default(),
         }
     }

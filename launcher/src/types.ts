@@ -140,6 +140,9 @@ export interface StreamPlaybackInfo {
   source_label: string;
   lossless: boolean;
   offline: boolean;
+  loudness_db?: number | null;
+  duration_sec?: number | null;
+  sample_rate_hz?: number | null;
 }
 
 export interface IntegrationsStatus {
@@ -167,6 +170,7 @@ export type WindowControlStyle = "WindowsGlass" | "MacOsTrafficLights";
 export type GlassStyle = "Liquid" | "Frosted" | "Solid";
 export type AudioQuality = "Auto" | "High" | "Lossless";
 export type NormalizationLevel = "Quiet" | "Normal" | "Loud";
+export type SpatialMode = "Off" | "Wide" | "DolbyStage";
 
 export interface ServiceEndpoints {
   telemetry_enabled: boolean;
@@ -204,6 +208,9 @@ export interface AppConfig {
   eq_enabled: boolean;
   eq_preset: string;
   eq_bands: number[];
+  spatial_mode: SpatialMode;
+  output_device_id?: string | null;
+  dac_passthrough: boolean;
   discord_rpc_enabled: boolean;
   discord_app_id?: string | null;
   auto_play_radio: boolean;
@@ -212,6 +219,10 @@ export interface AppConfig {
   visualizer_enabled: boolean;
   lyrics_blur_lines: boolean;
   close_to_tray: boolean;
+  onboarding_done: boolean;
+  country_code: string;
+  taste_genres: string[];
+  taste_artists: string[];
   endpoints: ServiceEndpoints;
 }
 

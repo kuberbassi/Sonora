@@ -9,6 +9,21 @@ pub struct DiscordIpc {
     connected_app_id: Option<String>,
 }
 
+fn clamp_discord_text(raw: &str, fallback: &str) -> String {
+    let clean = raw.trim();
+    let s = if clean.chars().count() < 2 { fallback } else { clean };
+    s.chars().take(124).collect()
+}
+
+fn safe_discord_asset(url: Option<&str>) -> String {
+    if let Some(u) = url.map(str::trim) {
+        if (u.starts_with("https://") || u.starts_with("http://")) && u.len() <= 250 {
+            return u.to_string();
+        }
+    }
+    "https://sonora.kuberbassi.com/icon-512.png".to_string()
+}
+
 impl DiscordIpc {
     pub fn update_presence(
         &mut self,
@@ -30,15 +45,23 @@ impl DiscordIpc {
         }
 
         let payload = if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+            let details = clamp_discord_text(t, "Listening on Sonora");
+            let state_raw = artist.unwrap_or("Sonora").trim();
+            let state = if !playing {
+                format!("{} (Paused)", clamp_discord_text(state_raw, "Sonora")).chars().take(124).collect()
+            } else {
+                clamp_discord_text(state_raw, "Sonora")
+            };
+            let large_img = safe_discord_asset(artwork_url);
             let mut activity = json!({
                 "type": 2,
-                "details": t,
-                "state": artist.unwrap_or("Sonora"),
+                "details": details,
+                "state": state,
                 "assets": {
-                    "large_image": artwork_url.unwrap_or("https://sonora.kuberbassi.com/icon-512.png"),
-                    "large_text": t,
+                    "large_image": large_img,
+                    "large_text": details,
                     "small_image": "https://sonora.kuberbassi.com/icon-512.png",
-                    "small_text": "Sonora"
+                    "small_text": if playing { "Sonora Desktop" } else { "Paused" }
                 },
                 "buttons": [
                     {
@@ -55,7 +78,7 @@ impl DiscordIpc {
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 let start_s = now_s.saturating_sub(elapsed_ms / 1000);
-                let end_s = start_s + (duration_ms / 1000);
+                let end_s = start_s + (duration_ms / 1000).max(1);
                 activity["timestamps"] = json!({ "start": start_s, "end": end_s });
             }
             json!({

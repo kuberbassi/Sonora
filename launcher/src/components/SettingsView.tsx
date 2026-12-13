@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ExternalLink, QrCode, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type {
@@ -15,6 +15,7 @@ export const SettingsView: React.FC<{
   config: AppConfig;
   integrations: IntegrationsStatus | null;
   profile: AccountProfile | null;
+  hardwareSampleRateHz: number | null;
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
   onRefreshIntegrations: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -22,6 +23,7 @@ export const SettingsView: React.FC<{
   config,
   integrations,
   profile,
+  hardwareSampleRateHz,
   onUpdateConfig,
   onRefreshIntegrations,
   onNotify,
@@ -31,6 +33,20 @@ export const SettingsView: React.FC<{
   const [lfmToken, setLfmToken] = useState<string | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
+
+  useEffect(() => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    const loadDevices = () => {
+      navigator.mediaDevices
+        .enumerateDevices()
+        .then((list) => setOutputDevices(list.filter((d) => d.kind === "audiooutput")))
+        .catch(() => {});
+    };
+    loadDevices();
+    navigator.mediaDevices.addEventListener?.("devicechange", loadDevices);
+    return () => navigator.mediaDevices.removeEventListener?.("devicechange", loadDevices);
+  }, []);
 
   return (
     <div className="view-enter">
@@ -448,6 +464,34 @@ export const SettingsView: React.FC<{
             {config.reduce_motion ? "On" : "Off"}
           </button>
         </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Catalog region</div>
+            <div className="settings-desc">Country code used for home shelves and discovery charts</div>
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <div className="seg-group">
+              {(["US", "IN", "GB", "CA", "JP", "DE"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  className={`seg-btn${(config.country_code || "US") === code ? " active" : ""}`}
+                  onClick={() => onUpdateConfig({ country_code: code })}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="pill-btn"
+              onClick={() => onUpdateConfig({ onboarding_done: false })}
+            >
+              Setup wizard
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Audio Quality, Equalizer & Playback */}
@@ -456,7 +500,10 @@ export const SettingsView: React.FC<{
         <div className="settings-row">
           <div>
             <div className="settings-title">Streaming quality</div>
-            <div className="settings-desc">Prefer OPUS web streams or Hi-Fi FLAC lossless when available</div>
+            <div className="settings-desc">
+              Prefer OPUS web streams or Hi-Fi FLAC lossless when available
+              {hardwareSampleRateHz ? ` · DAC output ${(hardwareSampleRateHz / 1000).toFixed(1)} kHz` : ""}
+            </div>
           </div>
           <div className="seg-group">
             {(["Auto", "High", "Lossless"] as AudioQuality[]).map((q) => (
@@ -471,6 +518,28 @@ export const SettingsView: React.FC<{
             ))}
           </div>
         </div>
+
+        {outputDevices.length > 0 && (
+          <div className="settings-row">
+            <div>
+              <div className="settings-title">Audio output device</div>
+              <div className="settings-desc">Route playback to an external USB DAC, headphones, or speakers</div>
+            </div>
+            <select
+              className="field-input"
+              style={{ maxWidth: 260 }}
+              value={config.output_device_id ?? ""}
+              onChange={(e) => onUpdateConfig({ output_device_id: e.target.value || null })}
+            >
+              <option value="">System default output</option>
+              {outputDevices.map((dev, idx) => (
+                <option key={dev.deviceId || idx} value={dev.deviceId}>
+                  {dev.label || `Audio Device ${idx + 1}`}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="settings-row">
           <div>
