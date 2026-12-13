@@ -8,7 +8,9 @@ function interpolateLineWords(text: string, startMs: number, endMs: number): Lyr
   const tokens = text.trim().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return [];
   const totalDur = Math.min(Math.max(endMs - startMs, 900), Math.max(1800, tokens.length * 620));
-  const weights = tokens.map((w) => Math.max(1.5, w.replace(/[^a-zA-Z0-9]/g, "").length || 2) + 1.2);
+  const weights = tokens.map(
+    (w) => Math.max(1.5, w.replace(/[^a-zA-Z0-9]/g, "").length || 2) + 1.2
+  );
   const sumW = weights.reduce((a, b) => a + b, 0);
 
   let cursor = startMs;
@@ -25,6 +27,26 @@ function interpolateLineWords(text: string, startMs: number, endMs: number): Lyr
   });
 }
 
+const InterludeDots: React.FC<{ progress01: number }> = ({ progress01 }) => {
+  const dots = [0, 1, 2];
+  return (
+    <div className="interlude-row" aria-label="Instrumental interlude">
+      {dots.map((d) => {
+        const threshold = (d + 0.5) / 3;
+        const lit = progress01 >= threshold;
+        const local = Math.max(0, Math.min(1, (progress01 - d / 3) * 3));
+        return (
+          <span
+            key={d}
+            className={`interlude-dot${lit ? " lit" : ""}`}
+            style={{ opacity: 0.25 + local * 0.75, transform: `scale(${0.86 + local * 0.22})` }}
+          />
+        );
+      })}
+    </div>
+  );
+};
+
 export const BeautifulLyrics: React.FC<{
   lyrics: LyricsBundle | null;
   loading: boolean;
@@ -35,7 +57,7 @@ export const BeautifulLyrics: React.FC<{
   onSeekMs: (ms: number) => void;
 }> = ({ lyrics, loading, engine, playing, fallbackMs, compact = false, onSeekMs }) => {
   const [clockMs, setClockMs] = useState(fallbackMs);
-  const activeRef = useRef<HTMLButtonElement | null>(null);
+  const activeRef = useRef<HTMLElement | null>(null);
   const manualScrollUntilRef = useRef<number>(0);
 
   useEffect(() => {
@@ -64,7 +86,8 @@ export const BeautifulLyrics: React.FC<{
           line.word_synced && line.words && line.words.length > 0
             ? line.words
             : interpolateLineWords(line.text || "", line.start_ms, effectiveEnd);
-        return { line, words };
+        const gapAfterMs = i + 1 < synced.length ? synced[i + 1].start_ms - effectiveEnd : 0;
+        return { line, effectiveEnd, words, gapAfterMs };
       }),
     [synced]
   );
@@ -78,11 +101,16 @@ export const BeautifulLyrics: React.FC<{
     }
   }
 
+  const introGap =
+    preparedLines.length > 0 &&
+    preparedLines[0].line.start_ms > 4500 &&
+    clockMs < preparedLines[0].line.start_ms - 350;
+
   useEffect(() => {
-    if (activeIdx < 0 || !activeRef.current) return;
+    if (!activeRef.current) return;
     if (Date.now() < manualScrollUntilRef.current) return;
     activeRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [activeIdx]);
+  }, [activeIdx, introGap]);
 
   if (loading) {
     return (
@@ -130,56 +158,97 @@ export const BeautifulLyrics: React.FC<{
       }}
     >
       <div className={compact ? "lyrics-lines" : "full-lyrics-lines"}>
-        {preparedLines.map(({ line, words }, idx) => {
-          const isActive = idx === activeIdx;
-          const isPast = idx < activeIdx;
-          const dist = activeIdx >= 0 ? Math.abs(idx - activeIdx) : 0;
-          // Depth blur is built in permanently for optical focus
-          const depthClass = dist <= 1 ? "" : dist === 2 ? " depth-near" : " depth-far";
+        {introGap && (
+          <div
+            ref={(el) => {
+              if (introGap) activeRef.current = el;
+            }}
+          >
+            <InterludeDots
+              progress01={Math.max(0, Math.min(1, clockMs / preparedLines[0].line.start_ms))}
+            />
+          </div>
+        )}
+
+        {preparedLines.map(({ line, effectiveEnd, words, gapAfterMs }, idx) => {
+          const inGapAfter =
+            gapAfterMs > 4500 &&
+            clockMs > effectiveEnd + 250 &&
+            clockMs < preparedLines[idx + 1].line.start_ms - 250;
+          const isActive = idx === activeIdx && !inGapAfter;
+          const isPast = idx < activeIdx || (idx === activeIdx && inGapAfter);
+          const anchor = activeIdx >= 0 ? activeIdx : 0;
+          const dist = Math.abs(idx - anchor);
+          const depthClass =
+            dist <= 1
+              ? ""
+              : dist === 2
+              ? " depth-near"
+              : dist === 3
+              ? " depth-mid"
+              : " depth-far";
           const baseClass = compact ? "lyric-line" : "full-lyric-line";
 
           return (
-            <button
-              key={`${line.start_ms}-${idx}`}
-              ref={isActive ? activeRef : undefined}
-              type="button"
-              className={`${baseClass}${isActive ? " active" : isPast ? " past" : ""}${depthClass}`}
-              onClick={() => {
-                manualScrollUntilRef.current = 0;
-                onSeekMs(line.start_ms);
-              }}
-            >
-              {isActive && words.length > 0 ? (
-                <span className="karaoke-line">
-                  {words.map((w, wi) => {
-                    const dur = Math.max(40, w.end_ms - w.start_ms);
-                    const pct =
-                      clockMs <= w.start_ms
-                        ? 0
-                        : clockMs >= w.end_ms
-                        ? 100
-                        : Math.round(((clockMs - w.start_ms) / dur) * 100);
-                    const needsSpace =
-                      wi < words.length - 1 &&
-                      !w.text.endsWith(" ") &&
-                      !words[wi + 1].text.startsWith(" ");
-                    return (
-                      <React.Fragment key={`${w.start_ms}-${wi}`}>
-                        <span
-                          className={`karaoke-word${pct > 0 ? " sung" : ""}`}
-                          style={{ "--fill": `${pct}%` } as React.CSSProperties}
-                        >
-                          {w.text}
-                        </span>
-                        {needsSpace ? " " : ""}
-                      </React.Fragment>
-                    );
-                  })}
-                </span>
-              ) : (
-                line.text || "· · ·"
+            <React.Fragment key={`${line.start_ms}-${idx}`}>
+              <button
+                ref={(el) => {
+                  if (isActive) activeRef.current = el;
+                }}
+                type="button"
+                className={`${baseClass}${isActive ? " active" : isPast ? " past" : ""}${depthClass}`}
+                onClick={() => {
+                  manualScrollUntilRef.current = 0;
+                  onSeekMs(line.start_ms);
+                }}
+              >
+                {isActive && words.length > 0 ? (
+                  <span className="karaoke-line">
+                    {words.map((w, wi) => {
+                      const dur = Math.max(40, w.end_ms - w.start_ms);
+                      const pct =
+                        clockMs <= w.start_ms
+                          ? 0
+                          : clockMs >= w.end_ms
+                          ? 100
+                          : Math.round(((clockMs - w.start_ms) / dur) * 100);
+                      const needsSpace =
+                        wi < words.length - 1 &&
+                        !w.text.endsWith(" ") &&
+                        !words[wi + 1].text.startsWith(" ");
+                      return (
+                        <React.Fragment key={`${w.start_ms}-${wi}`}>
+                          <span
+                            className={`karaoke-word${pct > 0 && pct < 100 ? " singing" : pct >= 100 ? " sung" : ""}`}
+                            style={{ "--fill": `${pct}%` } as React.CSSProperties}
+                          >
+                            {w.text}
+                          </span>
+                          {needsSpace ? " " : ""}
+                        </React.Fragment>
+                      );
+                    })}
+                  </span>
+                ) : (
+                  line.text || "· · ·"
+                )}
+              </button>
+
+              {inGapAfter && (
+                <div
+                  ref={(el) => {
+                    if (inGapAfter) activeRef.current = el;
+                  }}
+                >
+                  <InterludeDots
+                    progress01={Math.max(
+                      0,
+                      Math.min(1, (clockMs - effectiveEnd) / Math.max(1, gapAfterMs))
+                    )}
+                  />
+                </div>
               )}
-            </button>
+            </React.Fragment>
           );
         })}
       </div>

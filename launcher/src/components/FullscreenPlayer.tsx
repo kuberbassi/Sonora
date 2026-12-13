@@ -88,6 +88,7 @@ export const FullscreenPlayer: React.FC<{
           <>
             <img className="backdrop-orb orb-a" src={heroArt} alt="" />
             <img className="backdrop-orb orb-b" src={heroArt} alt="" />
+            <img className="backdrop-orb orb-c" src={heroArt} alt="" />
           </>
         )}
         <div className="backdrop-scrim" />

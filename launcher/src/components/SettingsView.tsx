@@ -319,8 +319,8 @@ export const SettingsView: React.FC<{
 
         <div className="settings-row">
           <div>
-            <div className="settings-title">Pure black</div>
-            <div className="settings-desc">OLED black background surfaces in dark mode</div>
+            <div className="settings-title">AMOLED Black</div>
+            <div className="settings-desc">True pixel-off #000000 black surfaces in dark mode</div>
           </div>
           <button
             type="button"
@@ -370,18 +370,24 @@ export const SettingsView: React.FC<{
 
         <div className="settings-row">
           <div>
-            <div className="settings-title">Glass material</div>
-            <div className="settings-desc">Translucent chrome blur intensity</div>
+            <div className="settings-title">Surface material</div>
+            <div className="settings-desc">Specular Liquid Glass, native Windows Acrylic, or opaque Solid</div>
           </div>
           <div className="seg-group">
-            {(["Liquid", "Frosted", "Solid"] as const).map((g) => (
+            {(
+              [
+                ["Liquid", "Glass"],
+                ["Frosted", "Acrylic"],
+                ["Solid", "Solid"],
+              ] as const
+            ).map(([g, label]) => (
               <button
                 key={g}
                 type="button"
                 className={`seg-btn${config.glass_style === g ? " active" : ""}`}
                 onClick={() => onUpdateConfig({ glass_style: g })}
               >
-                {g}
+                {label}
               </button>
             ))}
           </div>

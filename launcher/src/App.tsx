@@ -289,6 +289,7 @@ export const App: React.FC = () => {
     const isDark = config.theme_mode === "Dark" || (config.theme_mode === "System" && prefersDark);
     const themeAttr = !isDark ? "light" : config.pure_black ? "dark" : "dark-grey";
     root.setAttribute("data-theme", themeAttr);
+    root.setAttribute("data-amoled", isDark && config.pure_black ? "true" : "false");
     root.setAttribute("data-glass", config.glass_style.toLowerCase());
     root.setAttribute("data-reduce-motion", config.reduce_motion ? "true" : "false");
     if (config.color_from_artwork && ambientHex) {

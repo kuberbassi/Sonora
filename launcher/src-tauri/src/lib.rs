@@ -3,13 +3,14 @@ mod discord_ipc;
 mod integrations;
 mod phone_pairing;
 mod state;
+mod webview_opt;
 #[cfg(windows)]
 mod win32_taskbar;
 
 use audio_proxy::{StreamProxyState, spawn_stream_proxy};
 use discord_ipc::DiscordIpc;
 use serde::{Deserialize, Serialize};
-use sonora_config::AppConfig;
+use sonora_config::{AppConfig, GlassStyle, ThemeMode};
 use sonora_db::{PlayEntry, PlaylistSummary, SonoraDb, SpotifySyncLink};
 use sonora_model::Track;
 use sonora_ytm::{BrowsePage, YtmClient};
@@ -19,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
 
@@ -86,11 +88,61 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, S
 }
 
 #[tauri::command]
-async fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
+async fn save_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: AppConfig,
+) -> Result<AppConfig, String> {
     config.save(&state.config_path).map_err(err_str)?;
     *state.config.write().await = config.clone();
     sync_proxy_settings(&state);
+    apply_window_material(&app, &config);
     Ok(config)
+}
+
+pub fn apply_window_material(app: &AppHandle, config: &AppConfig) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let is_light = matches!(config.theme_mode, ThemeMode::Light);
+    let effects = match config.glass_style {
+        GlassStyle::Solid => None,
+        GlassStyle::Frosted => {
+            // Native OS Acrylic frosted glass backdrop
+            let tint = if is_light {
+                Color(246, 246, 250, 175)
+            } else if config.pure_black {
+                Color(4, 4, 6, 195)
+            } else {
+                Color(16, 16, 22, 165)
+            };
+            Some(
+                EffectsBuilder::new()
+                    .effect(Effect::Acrylic)
+                    .state(EffectState::Active)
+                    .color(tint)
+                    .build(),
+            )
+        }
+        GlassStyle::Liquid => {
+            // Liquid Glass: subtle Windows 11 Mica/Blur translucency (or Acrylic fallback on Win10)
+            let tint = if is_light {
+                Color(246, 246, 250, 145)
+            } else if config.pure_black {
+                Color(0, 0, 0, 210)
+            } else {
+                Color(14, 14, 20, 140)
+            };
+            Some(
+                EffectsBuilder::new()
+                    .effects([Effect::Mica, Effect::Blur])
+                    .state(EffectState::Active)
+                    .color(tint)
+                    .build(),
+            )
+        }
+    };
+    let _ = win.set_effects(effects);
 }
 
 #[tauri::command]
@@ -404,13 +456,22 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    let st = window.app_handle().state::<AppState>();
-                    let hide_to_tray = st.config.try_read().map(|c| c.close_to_tray).unwrap_or(true);
-                    if hide_to_tray {
-                        api.prevent_close();
-                        let _ = window.hide();
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        let st = window.app_handle().state::<AppState>();
+                        let hide_to_tray = st.config.try_read().map(|c| c.close_to_tray).unwrap_or(true);
+                        if hide_to_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            std::thread::spawn(webview_opt::trim_process_tree);
+                        }
                     }
+                    tauri::WindowEvent::Resized(_) => {
+                        if window.is_minimized().unwrap_or(false) {
+                            std::thread::spawn(webview_opt::trim_process_tree);
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
@@ -497,6 +558,10 @@ pub fn run() {
             {
                 win32_taskbar::set_wry_handle(app.handle().clone());
                 win32_taskbar::install(app.handle());
+            }
+
+            if let Ok(cfg) = app.state::<AppState>().config.try_read() {
+                apply_window_material(app.handle(), &cfg);
             }
 
             Ok(())
