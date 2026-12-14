@@ -2717,3 +2717,79 @@ button {
   gap: 2px;
   scroll-snap-align: start;
 }
+
+.search-suggest-anchor {
+  position: relative;
+}
+
+.search-suggest-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 112px;
+  z-index: 60;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-rim), 0 18px 42px rgba(0, 0, 0, 0.45);
+  border-radius: 14px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.search-suggest-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-suggest-item:hover {
+  background: var(--surface-hover);
+}
+
+.mood-pill-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 10px;
+}
+
+.mood-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.mood-pill:hover {
+  background: var(--surface-hover);
+  transform: translateY(-1px);
+}
+
+.mood-pill-bar {
+  width: 4px;
+  height: 18px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}

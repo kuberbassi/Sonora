@@ -210,6 +210,122 @@ impl YtmClient {
         Err(YtmError::Parse(last_err))
     }
 
+    /// Lightweight metadata-only duration lookup via YouTube's device `/player` endpoint,
+    /// backed by an in-memory cache to avoid redundant network hits.
+    pub async fn fetch_track_duration_sec(&self, video_id: &str) -> Option<u32> {
+        let vid = video_id.trim();
+        if vid.is_empty() {
+            return None;
+        }
+        if let Ok(g) = self.duration_cache.lock() {
+            if let Some(&sec) = g.get(vid) {
+                return (sec > 0).then_some(sec);
+            }
+        }
+        let visitor = self.get_or_fetch_visitor_data().await;
+        for profile in &STREAM_CLIENTS[..2] {
+            let gl = self.get_country_code();
+            let mut client_obj = json!({
+                "clientName": profile.name,
+                "clientVersion": profile.version,
+                "hl": "en",
+                "gl": gl
+            });
+            if let Some(os) = profile.os_name {
+                client_obj["osName"] = Value::String(os.to_string());
+            }
+            if let Some(ov) = profile.os_version {
+                client_obj["osVersion"] = Value::String(ov.to_string());
+            }
+            if let Some(make) = profile.device_make {
+                client_obj["deviceMake"] = Value::String(make.to_string());
+            }
+            if let Some(model) = profile.device_model {
+                client_obj["deviceModel"] = Value::String(model.to_string());
+            }
+            if let Some(sdk) = profile.android_sdk {
+                client_obj["androidSdkVersion"] = Value::Number(sdk.into());
+            }
+            if let Some(vd) = visitor.as_deref() {
+                client_obj["visitorData"] = Value::String(vd.to_string());
+            }
+            let payload = json!({
+                "context": { "client": client_obj },
+                "videoId": vid,
+                "contentCheckOk": true,
+                "racyCheckOk": true,
+            });
+            let Ok(resp) = self
+                .http
+                .post(YT_PLAYER_URL)
+                .timeout(Duration::from_secs(5))
+                .header("User-Agent", profile.user_agent)
+                .header("X-YouTube-Client-Name", profile.client_id)
+                .header("X-YouTube-Client-Version", profile.version)
+                .header("Content-Type", "application/json")
+                .json(&payload)
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(root) = resp.json::<Value>().await else {
+                continue;
+            };
+            if let Some(sec) = extract_player_duration_sec(&root) {
+                if let Ok(mut g) = self.duration_cache.lock() {
+                    if g.len() > 2000 {
+                        g.clear();
+                    }
+                    g.insert(vid.to_string(), sec);
+                }
+                return Some(sec);
+            }
+        }
+        None
+    }
+
+    /// Resolves missing durations concurrently (bounded concurrency) for up to `max_fetch` tracks.
+    pub async fn hydrate_durations_batch(
+        self: &std::sync::Arc<Self>,
+        ids: &[String],
+        max_fetch: usize,
+    ) -> std::collections::HashMap<String, u32> {
+        use tokio::sync::Semaphore;
+        let sem = std::sync::Arc::new(Semaphore::new(6));
+        let mut out = std::collections::HashMap::new();
+        let mut to_fetch = Vec::new();
+        if let Ok(g) = self.duration_cache.lock() {
+            for id in ids {
+                if let Some(&sec) = g.get(id) {
+                    if sec > 0 {
+                        out.insert(id.clone(), sec);
+                    }
+                } else if to_fetch.len() < max_fetch && !to_fetch.contains(id) {
+                    to_fetch.push(id.clone());
+                }
+            }
+        }
+        let mut handles = Vec::with_capacity(to_fetch.len());
+        for id in to_fetch {
+            let ytm = self.clone();
+            let permit_sem = sem.clone();
+            handles.push(tokio::spawn(async move {
+                let _permit = permit_sem.acquire().await.ok()?;
+                ytm.fetch_track_duration_sec(&id).await.map(|s| (id, s))
+            }));
+        }
+        for h in handles {
+            if let Ok(Some((id, sec))) = h.await {
+                out.insert(id, sec);
+            }
+        }
+        out
+    }
+
     async fn request_player_client(
         &self,
         video_id: &str,
@@ -462,6 +578,40 @@ impl YtmClient {
     }
 }
 
+pub fn extract_player_duration_sec(root: &Value) -> Option<u32> {
+    let from_details = root
+        .pointer("/videoDetails/lengthSeconds")
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .or_else(|| v.as_u64().map(|n| n as u32))
+        })
+        .filter(|&d| d > 0);
+    if from_details.is_some() {
+        return from_details;
+    }
+    let adaptive = root
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array);
+    let progressive = root
+        .pointer("/streamingData/formats")
+        .and_then(Value::as_array);
+    [adaptive, progressive]
+        .into_iter()
+        .flatten()
+        .flat_map(|list| list.iter())
+        .find_map(|fmt| {
+            fmt.get("approxDurationMs")
+                .and_then(|v| {
+                    v.as_str()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .or_else(|| v.as_u64())
+                })
+                .filter(|&ms| ms >= 1000)
+                .map(|ms| ((ms + 500) / 1000) as u32)
+        })
+}
+
 pub fn pick_best_audio_format(
     video_id: &str,
     root: &Value,
@@ -477,9 +627,7 @@ pub fn pick_best_audio_format(
     let global_loudness = root
         .pointer("/playerConfig/audioConfig/loudnessDb")
         .and_then(Value::as_f64);
-    let duration_sec = root
-        .pointer("/videoDetails/lengthSeconds")
-        .and_then(|v| v.as_str().and_then(|s| s.parse::<u32>().ok()).or_else(|| v.as_u64().map(|n| n as u32)));
+    let duration_sec = extract_player_duration_sec(root);
 
     let mut best: Option<(u8, u32, String, String, Option<f64>, Option<u32>)> = None;
     for list in [adaptive, progressive].into_iter().flatten() {

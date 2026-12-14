@@ -3,6 +3,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
   BarChart2,
+  Bookmark,
+  Check,
   ChevronLeft,
   Compass,
   Download,
@@ -49,6 +51,7 @@ import {
 } from "./audio/AudioEngine";
 import { CoverArt, upgradeThumbUrl } from "./components/CoverArt";
 import { ContextMenu, type TrackContextState } from "./components/ContextMenu";
+import { CustomSelect } from "./components/CustomSelect";
 import { EqualizerPanel } from "./components/EqualizerPanel";
 import { FullscreenPlayer } from "./components/FullscreenPlayer";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
@@ -75,6 +78,7 @@ import type {
   SpotifySyncLink,
   StreamPlaybackInfo,
   Track,
+  YtmLibraryBundle,
 } from "./types";
 
 type TabKey =
@@ -121,8 +125,16 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
 
   const [homePage, setHomePage] = useState<BrowsePage | null>(null);
+  const [filteredHomePage, setFilteredHomePage] = useState<BrowsePage | null>(null);
+  const [activeMoodChip, setActiveMoodChip] = useState<string | null>(null);
   const [explorePage, setExplorePage] = useState<BrowsePage | null>(null);
-  const [browseDetail, setBrowseDetail] = useState<{ title: string; page: BrowsePage | null } | null>(null);
+  const [chartsCountry, setChartsCountry] = useState<string>("US");
+  const [ytmLibrary, setYtmLibrary] = useState<YtmLibraryBundle | null>(null);
+  const [browseDetail, setBrowseDetail] = useState<{
+    title: string;
+    browseId?: string | null;
+    page: BrowsePage | null;
+  } | null>(null);
   const [artistView, setArtistView] = useState<{
     name: string;
     browseId?: string | null;
@@ -186,7 +198,10 @@ export const App: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const engineRef = useRef<SonoraAudioEngine | null>(null);
   const scrobbledCurrentRef = useRef<string | null>(null);
+  const ytmReportedRef = useRef<string | null>(null);
   const playStartWallRef = useRef<number>(0);
+  const streamRetryRef = useRef<string | null>(null);
+  const [playSeq, setPlaySeq] = useState<number>(0);
 
   const currentSong = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
   const currentLiked = currentSong ? likedIds.has(currentSong.id) : false;
@@ -208,14 +223,67 @@ export const App: React.FC = () => {
     setHistoryStack((s) => [...s.slice(-19), next]);
   }, []);
 
+  const applyResolvedDurations = useCallback((map: Record<string, string>) => {
+    const keys = Object.keys(map);
+    if (keys.length === 0) return;
+    const patchTrack = (t: Track): Track => {
+      const txt = map[t.id];
+      if (!txt || (t.duration_text && t.duration_text.trim().length > 0)) return t;
+      const sec = parseDurationTextSec(txt);
+      return {
+        ...t,
+        duration_text: txt,
+        duration_ms: t.duration_ms ?? (sec ? sec * 1000 : null),
+      };
+    };
+    setQueue((prev) => prev.map(patchTrack));
+    setRecent((prev) => prev.map((r) => ({ ...r, track: patchTrack(r.track) })));
+    setTasteTracks((prev) => prev.map(patchTrack));
+    setLikedTracks((prev) => prev.map(patchTrack));
+  }, []);
+
+  const hydrateTrackListDurations = useCallback(
+    async (tracks: Track[]) => {
+      const missing = tracks
+        .filter((t) => (!t.duration_text || !t.duration_text.trim()) && t.id.length === 11)
+        .map((t) => t.id);
+      if (missing.length === 0) return;
+      try {
+        const res = await api.hydrateTrackDurations(missing);
+        applyResolvedDurations(res);
+      } catch {
+        // ignore duration lookup errors
+      }
+    },
+    [applyResolvedDurations]
+  );
+
+  const syncYtmSignedInData = useCallback(async () => {
+    try {
+      const [lib, likedRes] = await Promise.allSettled([
+        api.fetchYtmLibrary(),
+        api.syncYtmLiked(),
+      ]);
+      if (lib.status === "fulfilled") setYtmLibrary(lib.value);
+      if (likedRes.status === "fulfilled") {
+        setLikedIds(new Set(likedRes.value.liked_ids));
+        setLikedTracks(likedRes.value.liked_tracks);
+      }
+    } catch {
+      // ignore network errors
+    }
+  }, []);
+
   const refreshIntegrations = useCallback(async () => {
     try {
       const integ = await api.getIntegrationsStatus();
       setIntegrations(integ);
       if (integ.ytm_signed_in) {
         api.getAccountProfile().then(setProfile).catch(() => {});
+        syncYtmSignedInData();
       } else {
         setProfile(null);
+        setYtmLibrary(null);
       }
       if (integ.spotify_connected) {
         api.getSpotifyMixes().then(setSpotifyMixes).catch(() => {});
@@ -225,7 +293,7 @@ export const App: React.FC = () => {
     } catch {
       // ignore
     }
-  }, []);
+  }, [syncYtmSignedInData]);
 
   // Bootstrap data + initial shelves + background Spotify & account sync
   useEffect(() => {
@@ -233,11 +301,13 @@ export const App: React.FC = () => {
       try {
         const boot = await api.bootstrap();
         setConfig(boot.config);
+        setChartsCountry(boot.config.country_code || "US");
         setProxyPort(boot.proxy_port);
         setPlaylists(boot.playlists);
         setLikedIds(new Set(boot.liked_ids));
         setRecent(boot.recent);
         setSpotifySyncs(boot.spotify_syncs);
+        hydrateTrackListDurations(boot.recent.map((r) => r.track));
         const [home, explore, dl, integ] = await Promise.allSettled([
           api.browseYtm("FEmusic_home"),
           api.browseYtm("FEmusic_explore"),
@@ -251,6 +321,7 @@ export const App: React.FC = () => {
           setIntegrations(integ.value);
           if (integ.value.ytm_signed_in) {
             api.getAccountProfile().then(setProfile).catch(() => {});
+            syncYtmSignedInData();
           }
           if (integ.value.spotify_connected) {
             api.getSpotifyMixes().then(setSpotifyMixes).catch(() => {});
@@ -384,6 +455,7 @@ export const App: React.FC = () => {
         }
       }
       setTasteTracks(merged.slice(0, 12));
+      hydrateTrackListDurations(merged.slice(0, 12));
     });
     return () => {
       cancelled = true;
@@ -441,6 +513,20 @@ export const App: React.FC = () => {
         }
 
         const song = currentSongRef.current;
+        if (song && dur > 0 && Number.isFinite(dur)) {
+          if (!song.duration_text || !song.duration_ms) {
+            const secInt = Math.round(dur);
+            if (secInt > 0) {
+              const fmt = formatDuration(secInt);
+              api.updateTrackDuration(song.id, secInt).catch(() => {});
+              applyResolvedDurations({ [song.id]: fmt });
+            }
+          }
+          if (cur >= 15 && ytmReportedRef.current !== `${song.id}:${playStartWallRef.current}`) {
+            ytmReportedRef.current = `${song.id}:${playStartWallRef.current}`;
+            api.reportYtmPlay(song.id, Math.max(15, Math.round(cur))).catch(() => {});
+          }
+        }
         if (song && dur > 30 && scrobbledCurrentRef.current !== song.id) {
           if (cur >= Math.min(dur * 0.5, 240)) {
             scrobbledCurrentRef.current = song.id;
@@ -456,7 +542,19 @@ export const App: React.FC = () => {
       onPlayState: (isPlaying) => {
         setPlaying(isPlaying);
       },
-      onError: (msg) => {
+      onError: async (msg) => {
+        const song = currentSongRef.current;
+        if (song && streamRetryRef.current !== song.id) {
+          streamRetryRef.current = song.id;
+          try {
+            const fresh = await api.resolveStreamInfo(song.id, song.title, song.artist, true);
+            setStreamInfo(fresh);
+            await engine.loadAndPlay(fresh.stream_url, config?.playback_speed || 1.0);
+            return;
+          } catch {
+            // fall through to toast
+          }
+        }
         if (!activeRadio) showToast(msg);
       },
     });
@@ -488,7 +586,7 @@ export const App: React.FC = () => {
   }, [sleepEndAt, showToast]);
 
   // Resolve and play when active song changes
-  const activeVideoKey = currentSong ? `${currentSong.id}:${queueIndex}` : "";
+  const activeVideoKey = currentSong ? `${currentSong.id}:${queueIndex}:${playSeq}` : "";
   useEffect(() => {
     if (!currentSong) return;
     let cancelled = false;
@@ -505,6 +603,8 @@ export const App: React.FC = () => {
     setDurationSec(optimisticDur);
     engineRef.current?.stopImmediate();
     scrobbledCurrentRef.current = null;
+    ytmReportedRef.current = null;
+    streamRetryRef.current = null;
     playStartWallRef.current = Date.now();
 
     const nextQueued = queueIndex >= 0 && queueIndex + 1 < queue.length ? queue[queueIndex + 1] : null;
@@ -514,6 +614,10 @@ export const App: React.FC = () => {
         }, 8000)
       : null;
 
+    const knownDurationS = currentSong.duration_ms
+      ? Math.round(currentSong.duration_ms / 1000)
+      : parseDurationTextSec(currentSong.duration_text);
+
     (async () => {
       try {
         const info = await api.resolveStreamInfo(currentSong.id, currentSong.title, currentSong.artist);
@@ -521,15 +625,22 @@ export const App: React.FC = () => {
         setStreamInfo(info);
         if (info.duration_sec && info.duration_sec > 0) {
           setDurationSec(info.duration_sec);
-          const durMs = info.duration_sec * 1000;
           const durText = formatDuration(info.duration_sec);
-          setQueue((prev) =>
-            prev.map((t) =>
-              t.id === currentSong.id && !t.duration_text && !t.duration_ms
-                ? { ...t, duration_ms: durMs, duration_text: durText }
-                : t
-            )
-          );
+          applyResolvedDurations({ [currentSong.id]: durText });
+          if (!knownDurationS) {
+            api
+              .fetchLyrics(
+                currentSong.id,
+                currentSong.title,
+                currentSong.artist,
+                currentSong.album_name,
+                info.duration_sec
+              )
+              .then((res) => {
+                if (!cancelled && res) setLyrics(res);
+              })
+              .catch(() => {});
+          }
         }
         engineRef.current?.setTrackLoudnessDb(info.loudness_db ?? null);
         await engineRef.current?.loadAndPlay(info.stream_url, config?.playback_speed || 1.0);
@@ -543,10 +654,6 @@ export const App: React.FC = () => {
         }
       }
     })();
-
-    const knownDurationS = currentSong.duration_ms
-      ? Math.round(currentSong.duration_ms / 1000)
-      : parseDurationTextSec(currentSong.duration_text);
 
     setLyricsLoading(true);
     api
@@ -665,6 +772,7 @@ export const App: React.FC = () => {
     engineRef.current?.stopImmediate();
     setQueue(list);
     setQueueIndex(index);
+    setPlaySeq((s) => s + 1);
     setCurrentSec(0);
     setPlaying(true);
     try {
@@ -931,16 +1039,55 @@ export const App: React.FC = () => {
     }
   };
 
-  const openBrowse = async (title: string, browseId: string) => {
+  const openBrowse = async (
+    title: string,
+    browseId: string,
+    params?: string | null,
+    playlistId?: string | null
+  ) => {
     navigate("browse");
     setFullscreenOpen(false);
-    setBrowseDetail({ title, page: null });
+    setBrowseDetail({ title, browseId, page: null });
     try {
-      const page = await api.browseYtm(browseId);
-      setBrowseDetail({ title: page.title || title, page });
+      let page = params
+        ? await api.browseYtmParams(browseId, params)
+        : await api.browseYtm(browseId);
+      const mixPid = playlistId || browseId.replace(/^VL/, "");
+      if (page.tracks.length === 0 && (mixPid.startsWith("RD") || Boolean(playlistId))) {
+        const mixTracks = await api.fetchMixQueue(mixPid).catch(() => []);
+        if (mixTracks.length > 0) {
+          page = {
+            ...page,
+            playlist_id: page.playlist_id ?? mixPid,
+            thumbnail_url: page.thumbnail_url ?? mixTracks[0]?.thumbnail_url,
+            tracks: mixTracks,
+          };
+        }
+      }
+      setBrowseDetail({ title: page.title || title, browseId, page });
     } catch (e) {
+      const mixPid = playlistId || browseId.replace(/^VL/, "");
+      if (mixPid.startsWith("RD") || Boolean(playlistId)) {
+        try {
+          const mixTracks = await api.fetchMixQueue(mixPid);
+          setBrowseDetail({
+            title,
+            browseId,
+            page: {
+              title,
+              playlist_id: mixPid,
+              thumbnail_url: mixTracks[0]?.thumbnail_url,
+              sections: [],
+              tracks: mixTracks,
+            },
+          });
+          return;
+        } catch {
+          // fall through to toast
+        }
+      }
       showToast(String(e));
-      setBrowseDetail({ title, page: { title, sections: [], tracks: [] } });
+      setBrowseDetail({ title, browseId, page: { title, sections: [], tracks: [] } });
     }
   };
 
@@ -1326,13 +1473,39 @@ export const App: React.FC = () => {
                     <button
                       key={id}
                       type="button"
-                      className={`chip${homeChip === id ? " active" : ""}`}
+                      className={`chip${homeChip === id && !activeMoodChip ? " active" : ""}`}
                       onClick={async () => {
                         setHomeChip(id);
+                        setActiveMoodChip(null);
+                        setFilteredHomePage(null);
                         if (id === "liked") setLikedTracks(await api.listLiked());
                       }}
                     >
                       {label}
+                    </button>
+                  ))}
+                  {homePage?.chips?.slice(0, 8).map((c) => (
+                    <button
+                      key={c.label}
+                      type="button"
+                      className={`chip${activeMoodChip === c.label ? " active" : ""}`}
+                      onClick={async () => {
+                        setHomeChip("all");
+                        if (activeMoodChip === c.label) {
+                          setActiveMoodChip(null);
+                          setFilteredHomePage(null);
+                          return;
+                        }
+                        setActiveMoodChip(c.label);
+                        try {
+                          const p = await api.browseYtmParams(c.browse_id, c.params);
+                          setFilteredHomePage(p);
+                        } catch (e) {
+                          showToast(String(e));
+                        }
+                      }}
+                    >
+                      {c.label}
                     </button>
                   ))}
                 </div>
@@ -1482,7 +1655,7 @@ export const App: React.FC = () => {
                 )}
 
                 {homeChip === "all" &&
-                  homePage?.sections.map((sec, i) => (
+                  (filteredHomePage ?? homePage)?.sections.map((sec, i) => (
                     <section className="section-block" key={`${sec.title}-${i}`}>
                       <h2 className="section-heading">{sec.title || "For you"}</h2>
                       <div className="shelf-carousel">
@@ -1495,7 +1668,9 @@ export const App: React.FC = () => {
                               if (item.browse_id?.startsWith("UC")) {
                                 openArtist(item.title, item.browse_id);
                               } else if (item.browse_id) {
-                                openBrowse(item.title, item.browse_id);
+                                openBrowse(item.title, item.browse_id, item.params, item.playlist_id);
+                              } else if (item.playlist_id) {
+                                openBrowse(item.title, `VL${item.playlist_id}`, null, item.playlist_id);
                               } else if (item.video_id) {
                                 playFromList(
                                   [
@@ -1535,7 +1710,76 @@ export const App: React.FC = () => {
               <div className="view-enter">
                 <div className="hero-header">
                   <h1 className="hero-title">Explore</h1>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => openBrowse("New releases", "FEmusic_new_releases")}
+                    >
+                      New releases
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => openBrowse("Mixed for you", "FEmusic_mixed_for_you")}
+                    >
+                      Mixed for you
+                    </button>
+                    <CustomSelect
+                      value={chartsCountry}
+                      options={[
+                        { value: "US", label: "Charts: United States" },
+                        { value: "IN", label: "Charts: India" },
+                        { value: "GB", label: "Charts: United Kingdom" },
+                        { value: "CA", label: "Charts: Canada" },
+                        { value: "AU", label: "Charts: Australia" },
+                        { value: "DE", label: "Charts: Germany" },
+                        { value: "JP", label: "Charts: Japan" },
+                        { value: "KR", label: "Charts: South Korea" },
+                        { value: "ZZ", label: "Charts: Global" },
+                      ]}
+                      onChange={async (cc) => {
+                        setChartsCountry(cc);
+                        try {
+                          const charts = await api.fetchYtmCharts(cc);
+                          setBrowseDetail({
+                            title: `Charts (${cc === "ZZ" ? "Global" : cc})`,
+                            browseId: "FEmusic_charts",
+                            page: charts,
+                          });
+                          navigate("browse");
+                        } catch (e) {
+                          showToast(String(e));
+                        }
+                      }}
+                    />
+                  </div>
                 </div>
+
+                {explorePage?.moods && explorePage.moods.length > 0 && (
+                  <section className="section-block">
+                    <h2 className="section-heading">Moods and genres</h2>
+                    <div className="mood-pill-grid">
+                      {explorePage.moods.slice(0, 18).map((m, mi) => {
+                        const stripeHex = m.color_stripe
+                          ? `#${(m.color_stripe & 0x00ffffff).toString(16).padStart(6, "0")}`
+                          : "rgba(255,255,255,0.45)";
+                        return (
+                          <button
+                            key={`${m.label}-${mi}`}
+                            type="button"
+                            className="mood-pill"
+                            onClick={() => openBrowse(m.label, m.browse_id, m.params)}
+                          >
+                            <span className="mood-pill-bar" style={{ background: stripeHex }} />
+                            <span className="track-title">{m.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
                 {explorePage?.sections.map((sec, i) => (
                   <section className="section-block" key={`${sec.title}-${i}`}>
                     <h2 className="section-heading">{sec.title || "Charts"}</h2>
@@ -1549,7 +1793,9 @@ export const App: React.FC = () => {
                             if (item.browse_id?.startsWith("UC")) {
                               openArtist(item.title, item.browse_id);
                             } else if (item.browse_id) {
-                              openBrowse(item.title, item.browse_id);
+                              openBrowse(item.title, item.browse_id, item.params, item.playlist_id);
+                            } else if (item.playlist_id) {
+                              openBrowse(item.title, `VL${item.playlist_id}`, null, item.playlist_id);
                             } else if (item.video_id) {
                               playFromList(
                                 [
@@ -1675,16 +1921,41 @@ export const App: React.FC = () => {
                       {likedTracks.length} songs
                     </p>
                   </div>
-                  {likedTracks.length > 0 && (
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      onClick={() => playFromList(likedTracks, 0)}
-                    >
-                      <Play size={14} fill="currentColor" />
-                      <span>Play all</span>
-                    </button>
-                  )}
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {integrations?.ytm_signed_in && (
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            const res = await api.syncYtmLiked();
+                            setLikedIds(new Set(res.liked_ids));
+                            setLikedTracks(res.liked_tracks);
+                            showToast(`Synced ${res.added_count} likes from YouTube Music`);
+                          } catch (e) {
+                            showToast(String(e));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        <RefreshCw size={14} />
+                        <span>Sync YT Music likes</span>
+                      </button>
+                    )}
+                    {likedTracks.length > 0 && (
+                      <button
+                        type="button"
+                        className="pill-btn primary"
+                        onClick={() => playFromList(likedTracks, 0)}
+                      >
+                        <Play size={14} fill="currentColor" />
+                        <span>Play all</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="track-list">
                   {likedTracks.map((t, idx) => (
@@ -1748,17 +2019,35 @@ export const App: React.FC = () => {
               <div className="view-enter">
                 <div className="hero-header">
                   <h1 className="hero-title">Playlists</h1>
-                  <button
-                    type="button"
-                    className="pill-btn primary"
-                    onClick={async () => {
-                      const name = `Playlist ${playlists.length + 1}`;
-                      setPlaylists(await api.createPlaylist(name));
-                    }}
-                  >
-                    <Plus size={14} />
-                    <span>New playlist</span>
-                  </button>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {integrations?.ytm_signed_in && (
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          await syncYtmSignedInData();
+                          setBusy(false);
+                          showToast("Synced YouTube Music library");
+                        }}
+                      >
+                        <RefreshCw size={14} />
+                        <span>Sync YTM library</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      onClick={async () => {
+                        const name = `Playlist ${playlists.length + 1}`;
+                        setPlaylists(await api.createPlaylist(name));
+                      }}
+                    >
+                      <Plus size={14} />
+                      <span>New playlist</span>
+                    </button>
+                  </div>
                 </div>
                 <div className="shelf-grid">
                   {playlists.map((p) => (
@@ -1784,6 +2073,77 @@ export const App: React.FC = () => {
                     </button>
                   ))}
                 </div>
+
+                {ytmLibrary && ytmLibrary.playlists.length > 0 && (
+                  <section className="section-block">
+                    <h2 className="section-heading">YouTube Music playlists</h2>
+                    <div className="shelf-carousel">
+                      {ytmLibrary.playlists.map((item, idx) => (
+                        <button
+                          key={`ytmpl-${item.browse_id ?? idx}`}
+                          type="button"
+                          className="shelf-card"
+                          onClick={() =>
+                            item.browse_id &&
+                            openBrowse(item.title, item.browse_id, item.params, item.playlist_id)
+                          }
+                        >
+                          <CoverArt src={item.thumbnail_url} title={item.title} sizePx={480} />
+                          <div className="shelf-title">{item.title}</div>
+                          <div className="shelf-sub">{item.subtitle || "YouTube Music"}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {ytmLibrary && ytmLibrary.albums.length > 0 && (
+                  <section className="section-block">
+                    <h2 className="section-heading">Saved albums</h2>
+                    <div className="shelf-carousel">
+                      {ytmLibrary.albums.map((item, idx) => (
+                        <button
+                          key={`ytmalb-${item.browse_id ?? idx}`}
+                          type="button"
+                          className="shelf-card"
+                          onClick={() =>
+                            item.browse_id && openBrowse(item.title, item.browse_id, item.params)
+                          }
+                        >
+                          <CoverArt src={item.thumbnail_url} title={item.title} sizePx={480} />
+                          <div className="shelf-title">{item.title}</div>
+                          <div className="shelf-sub">{item.subtitle}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {ytmLibrary && ytmLibrary.artists.length > 0 && (
+                  <section className="section-block">
+                    <h2 className="section-heading">Subscribed artists</h2>
+                    <div className="shelf-carousel">
+                      {ytmLibrary.artists.map((item, idx) => (
+                        <button
+                          key={`ytmar-${item.browse_id ?? idx}`}
+                          type="button"
+                          className="shelf-card is-artist"
+                          onClick={() => openArtist(item.title, item.browse_id)}
+                        >
+                          <CoverArt
+                            src={item.thumbnail_url}
+                            title={item.title}
+                            round
+                            artistFallback
+                            sizePx={480}
+                          />
+                          <div className="shelf-title">{item.title}</div>
+                          <div className="shelf-sub">{item.subtitle || "Artist"}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
               </div>
             )}
 
@@ -2002,13 +2362,41 @@ export const App: React.FC = () => {
                             <Radio size={14} />
                             <span>Start radio</span>
                           </button>
+                          {integrations?.ytm_signed_in && browseDetail.page.playlist_id && (
+                            <button
+                              type="button"
+                              className="pill-btn"
+                              onClick={async () => {
+                                const pid = browseDetail.page!.playlist_id!;
+                                const nextSaved = !browseDetail.page!.is_saved;
+                                try {
+                                  await api.toggleSaveCollection(pid, nextSaved);
+                                  setBrowseDetail((prev) =>
+                                    prev && prev.page
+                                      ? { ...prev, page: { ...prev.page, is_saved: nextSaved } }
+                                      : prev
+                                  );
+                                  showToast(
+                                    nextSaved
+                                      ? "Saved to YouTube Music library"
+                                      : "Removed from YouTube Music library"
+                                  );
+                                } catch (e) {
+                                  showToast(String(e));
+                                }
+                              }}
+                            >
+                              {browseDetail.page.is_saved ? <Check size={14} /> : <Bookmark size={14} />}
+                              <span>{browseDetail.page.is_saved ? "Saved" : "Save to library"}</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
                   </div>
                 </div>
 
-                {browseDetail.page && (
+                {browseDetail.page && browseDetail.page.tracks.length > 0 && (
                   <div className="track-list">
                     {browseDetail.page.tracks.map((t, idx) => (
                       <TrackRow
@@ -2029,6 +2417,92 @@ export const App: React.FC = () => {
                         onContextMenu={openTrackMenu}
                       />
                     ))}
+                  </div>
+                )}
+
+                {browseDetail.page?.sections.map((sec, si) => (
+                  <section className="section-block" key={`bsec-${si}`}>
+                    {sec.title && <h2 className="section-heading">{sec.title}</h2>}
+                    <div className="shelf-grid">
+                      {sec.items.map((item, j) => (
+                        <button
+                          key={`${item.title}-${j}`}
+                          type="button"
+                          className={`shelf-card${item.browse_id?.startsWith("UC") ? " is-artist" : ""}`}
+                          onClick={() => {
+                            if (item.browse_id?.startsWith("UC")) {
+                              openArtist(item.title, item.browse_id);
+                            } else if (item.browse_id) {
+                              openBrowse(item.title, item.browse_id, item.params, item.playlist_id);
+                            } else if (item.playlist_id) {
+                              openBrowse(item.title, `VL${item.playlist_id}`, null, item.playlist_id);
+                            } else if (item.video_id) {
+                              playFromList(
+                                [
+                                  {
+                                    id: item.video_id,
+                                    title: item.title,
+                                    artist: item.subtitle,
+                                    thumbnail_url: item.thumbnail_url,
+                                    is_explicit: item.is_explicit,
+                                  },
+                                ],
+                                0
+                              );
+                            }
+                          }}
+                        >
+                          <CoverArt
+                            src={item.thumbnail_url}
+                            videoId={item.video_id}
+                            fallbackArtist={item.subtitle}
+                            title={item.title}
+                            round={Boolean(item.browse_id?.startsWith("UC"))}
+                            artistFallback={Boolean(item.browse_id?.startsWith("UC"))}
+                            sizePx={480}
+                          />
+                          <div className="shelf-title">{item.title}</div>
+                          <div className="shelf-sub">{item.subtitle}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+
+                {browseDetail.page?.continuation && (
+                  <div style={{ marginTop: 18, display: "flex", justifyContent: "center" }}>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      disabled={busy}
+                      onClick={async () => {
+                        const tok = browseDetail.page?.continuation;
+                        if (!tok) return;
+                        setBusy(true);
+                        try {
+                          const more = await api.browseYtmContinuation(tok);
+                          setBrowseDetail((prev) =>
+                            prev && prev.page
+                              ? {
+                                  ...prev,
+                                  page: {
+                                    ...prev.page,
+                                    tracks: [...prev.page.tracks, ...more.tracks],
+                                    sections: [...prev.page.sections, ...more.sections],
+                                    continuation: more.continuation ?? null,
+                                  },
+                                }
+                              : prev
+                          );
+                        } catch (e) {
+                          showToast(String(e));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Load more
+                    </button>
                   </div>
                 )}
               </div>
@@ -2074,6 +2548,11 @@ export const App: React.FC = () => {
                         sizePx={544}
                       />
                       <h1 className="artist-center-name">{artistView.name}</h1>
+                      {artistView.page?.subscriber_count && (
+                        <div className="settings-desc" style={{ marginTop: 4 }}>
+                          {artistView.page.subscriber_count}
+                        </div>
+                      )}
 
                       {allArtistTracks.length > 0 && (
                         <div className="artist-hero-bubbles">
@@ -2104,6 +2583,36 @@ export const App: React.FC = () => {
                           >
                             <Radio size={18} />
                           </button>
+                          {integrations?.ytm_signed_in &&
+                            (artistView.page?.channel_id || artistView.browseId) && (
+                              <button
+                                type="button"
+                                className="pill-btn"
+                                onClick={async () => {
+                                  const cid =
+                                    artistView.page?.channel_id ?? artistView.browseId!;
+                                  const nextSub = !artistView.page?.is_subscribed;
+                                  try {
+                                    await api.toggleSubscribeArtist(cid, nextSub);
+                                    setArtistView((cur) =>
+                                      cur && cur.page
+                                        ? {
+                                            ...cur,
+                                            page: { ...cur.page, is_subscribed: nextSub },
+                                          }
+                                        : cur
+                                    );
+                                    showToast(
+                                      nextSub ? `Subscribed to ${artistView.name}` : "Unsubscribed"
+                                    );
+                                  } catch (e) {
+                                    showToast(String(e));
+                                  }
+                                }}
+                              >
+                                {artistView.page?.is_subscribed ? "Subscribed" : "Subscribe"}
+                              </button>
+                            )}
                         </div>
                       )}
                     </div>

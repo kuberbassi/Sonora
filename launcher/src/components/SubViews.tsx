@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Disc3, Play, Radio as RadioIcon, Search } from "lucide-react";
 import { api } from "../api";
 import type {
@@ -406,14 +406,37 @@ export const SearchView: React.FC<{
   onOpenBrowse,
   onContextMenu,
 }) => {
-  const [filter, setFilter] = useState<"all" | "songs" | "albums" | "artists" | "playlists">("all");
+  const [filter, setFilter] = useState<"all" | "songs" | "videos" | "albums" | "artists" | "playlists">("all");
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      api
+        .searchSuggestions(q)
+        .then((res) => {
+          if (!cancelled) setSuggestions(res.slice(0, 7));
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [query]);
 
   return (
     <div className="view-enter">
       <div className="hero-header">
         <h1 className="hero-title">Search</h1>
         <div className="seg-group">
-          {(["all", "songs", "albums", "artists", "playlists"] as const).map((k) => (
+          {(["all", "songs", "videos", "albums", "artists", "playlists"] as const).map((k) => (
             <button
               key={k}
               type="button"
@@ -429,21 +452,98 @@ export const SearchView: React.FC<{
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          setShowSuggestions(false);
           onSubmit(query);
         }}
-        className="inline-form"
+        className="inline-form search-suggest-anchor"
       >
         <input
           className="field-input"
           value={query}
-          onChange={(e) => onQueryChange(e.target.value)}
+          onFocus={() => setShowSuggestions(true)}
+          onBlur={() => window.setTimeout(() => setShowSuggestions(false), 160)}
+          onChange={(e) => {
+            onQueryChange(e.target.value);
+            setShowSuggestions(true);
+          }}
           placeholder="Songs, albums, artists, or playlists"
           autoFocus
         />
         <button type="submit" className="pill-btn primary" disabled={searching}>
           {searching ? "Searching" : "Search"}
         </button>
+        {showSuggestions && suggestions.length > 0 && (
+          <div className="search-suggest-menu">
+            {suggestions.map((sug) => (
+              <button
+                key={sug}
+                type="button"
+                className="search-suggest-item"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onQueryChange(sug);
+                  setShowSuggestions(false);
+                  onSubmit(sug);
+                }}
+              >
+                <Search size={13} />
+                <span>{sug}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </form>
+
+      {bundle && filter === "all" && (bundle.top_track || bundle.top_item) && (
+        <section className="section-block">
+          <h2 className="section-heading">Top result</h2>
+          {bundle.top_track ? (
+            <div className="track-list">
+              <TrackRow
+                track={bundle.top_track}
+                active={currentSongId === bundle.top_track.id}
+                liked={likedIds.has(bundle.top_track.id)}
+                downloaded={downloadedIds.has(bundle.top_track.id)}
+                compact={compact}
+                onPlay={() => onPlayList([bundle.top_track!], 0)}
+                onToggleLike={() => onToggleLike(bundle.top_track!)}
+                onOpenArtist={onOpenArtist}
+                onOpenAlbum={onOpenBrowse}
+                onDownload={() => onDownload(bundle.top_track!)}
+                onContextMenu={onContextMenu}
+              />
+            </div>
+          ) : (
+            bundle.top_item && (
+              <button
+                type="button"
+                className="latest-release-card"
+                onClick={() => {
+                  const ti = bundle.top_item!;
+                  if (ti.browse_id?.startsWith("UC")) {
+                    onOpenArtist(ti.title, ti.browse_id);
+                  } else if (ti.browse_id) {
+                    onOpenBrowse(ti.title, ti.browse_id);
+                  }
+                }}
+              >
+                <CoverArt
+                  src={bundle.top_item.thumbnail_url}
+                  title={bundle.top_item.title}
+                  className="latest-release-art"
+                  round={Boolean(bundle.top_item.browse_id?.startsWith("UC"))}
+                  artistFallback={Boolean(bundle.top_item.browse_id?.startsWith("UC"))}
+                  sizePx={320}
+                />
+                <div className="latest-release-meta">
+                  <div className="latest-release-title">{bundle.top_item.title}</div>
+                  <div className="settings-desc">{bundle.top_item.subtitle}</div>
+                </div>
+              </button>
+            )
+          )}
+        </section>
+      )}
 
       {bundle && (filter === "all" || filter === "songs") && bundle.songs.length > 0 && (
         <section className="section-block">
@@ -458,6 +558,30 @@ export const SearchView: React.FC<{
                 downloaded={downloadedIds.has(t.id)}
                 compact={compact}
                 onPlay={() => onPlayList(bundle.songs, idx)}
+                onToggleLike={() => onToggleLike(t)}
+                onOpenArtist={onOpenArtist}
+                onOpenAlbum={onOpenBrowse}
+                onDownload={() => onDownload(t)}
+                onContextMenu={onContextMenu}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {bundle && filter === "videos" && bundle.videos && bundle.videos.length > 0 && (
+        <section className="section-block">
+          <h2 className="section-heading">Videos</h2>
+          <div className="track-list">
+            {bundle.videos.map((t, idx) => (
+              <TrackRow
+                key={`vid-${t.id}-${idx}`}
+                track={t}
+                active={currentSongId === t.id}
+                liked={likedIds.has(t.id)}
+                downloaded={downloadedIds.has(t.id)}
+                compact={compact}
+                onPlay={() => onPlayList(bundle.videos!, idx)}
                 onToggleLike={() => onToggleLike(t)}
                 onOpenArtist={onOpenArtist}
                 onOpenAlbum={onOpenBrowse}

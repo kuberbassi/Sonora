@@ -4,6 +4,7 @@ import type {
   AppConfig,
   BootstrapPayload,
   BrowsePage,
+  ChannelOption,
   DownloadedTrack,
   IntegrationsStatus,
   LastFmTokenInit,
@@ -21,6 +22,8 @@ import type {
   StreamPlaybackInfo,
   Track,
   UpdateCheckResult,
+  YtmLibraryBundle,
+  YtmLikedSyncResult,
 } from "./types";
 
 export const api = {
@@ -39,15 +42,47 @@ export const api = {
   syncDueSpotifyPlaylists: () =>
     invoke<[PlaylistSummary[], SpotifySyncLink[]]>("sync_due_spotify_playlists"),
   browseYtm: (browseId: string) => invoke<BrowsePage>("browse_ytm", { browseId }),
+  browseYtmParams: (browseId: string, params?: string | null) =>
+    invoke<BrowsePage>("browse_ytm_params", { browseId, params: params ?? null }),
+  browseYtmContinuation: (token: string) =>
+    invoke<BrowsePage>("browse_ytm_continuation", { token }),
+  fetchYtmCharts: (country?: string | null) =>
+    invoke<BrowsePage>("fetch_ytm_charts", { country: country ?? null }),
+  fetchMixQueue: (playlistId: string) => invoke<Track[]>("fetch_mix_queue", { playlistId }),
+  searchSuggestions: (query: string) => invoke<string[]>("search_suggestions", { query }),
+  hydrateTrackDurations: (ids: string[]) =>
+    invoke<Record<string, string>>("hydrate_track_durations", { ids }),
+  updateTrackDuration: (id: string, durationSec: number) =>
+    invoke<void>("update_track_duration", { id, durationSec }),
+  fetchYtmLibrary: () => invoke<YtmLibraryBundle>("fetch_ytm_library"),
+  syncYtmLiked: () => invoke<YtmLikedSyncResult>("sync_ytm_liked"),
+  toggleSubscribeArtist: (channelId: string, subscribed: boolean) =>
+    invoke<boolean>("toggle_subscribe_artist", { channelId, subscribed }),
+  toggleSaveCollection: (playlistId: string, saved: boolean) =>
+    invoke<boolean>("toggle_save_collection", { playlistId, saved }),
+  reportYtmPlay: (videoId: string, watchedSec: number) =>
+    invoke<void>("report_ytm_play", { videoId, watchedSec }),
+  getYtmChannels: () => invoke<ChannelOption[]>("get_ytm_channels"),
+  selectYtmChannel: (
+    pageId?: string | null,
+    dataSyncId?: string | null,
+    authUser?: string | null
+  ) =>
+    invoke<void>("select_ytm_channel", {
+      pageId: pageId ?? null,
+      dataSyncId: dataSyncId ?? null,
+      authUser: authUser ?? null,
+    }),
   searchSongs: (query: string) => invoke<Track[]>("search_songs", { query }),
   searchAll: (query: string) => invoke<SearchBundle>("search_all", { query }),
   fetchNextUp: (videoId: string, playlistId?: string | null) =>
     invoke<Track[]>("fetch_next_up", { videoId, playlistId: playlistId ?? null }),
-  resolveStreamInfo: (videoId: string, title?: string, artist?: string) =>
+  resolveStreamInfo: (videoId: string, title?: string, artist?: string, forceRefresh?: boolean) =>
     invoke<StreamPlaybackInfo>("resolve_stream_info", {
       videoId,
       title: title ?? null,
       artist: artist ?? null,
+      forceRefresh: forceRefresh ?? false,
     }),
   prefetchStream: (videoId: string, title?: string, artist?: string) =>
     invoke<void>("prefetch_stream", {

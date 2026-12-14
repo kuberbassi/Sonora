@@ -35,35 +35,76 @@ impl YtmClient {
             .trim()
             .to_string();
 
+        let effective_duration = match (duration_s.filter(|&d| d > 0), video_id) {
+            (Some(d), _) => Some(d),
+            (None, Some(vid)) if vid.trim().len() == 11 => self
+                .fetch_track_duration_sec(vid)
+                .await
+                .map(|s| s as u64),
+            _ => None,
+        };
+
         let (bl, lp, sm, lrc) = tokio::join!(
-            self.try_better_lyrics(&clean_title, &primary_artist, duration_s),
-            self.try_lyrics_plus(&clean_title, &primary_artist, album, duration_s),
-            self.try_simpmusic(video_id, duration_s),
-            self.try_lrclib(&clean_title, &primary_artist, album, duration_s),
+            self.try_better_lyrics(&clean_title, &primary_artist, effective_duration),
+            self.try_lyrics_plus(&clean_title, &primary_artist, album, effective_duration),
+            self.try_simpmusic(&clean_title, &primary_artist, video_id, effective_duration),
+            self.try_lrclib(&clean_title, &primary_artist, album, effective_duration),
         );
 
         let refs: Vec<LyricsBundle> = [sm, lrc]
             .into_iter()
             .flatten()
-            .filter_map(|b| clean_bundle(b, duration_s))
+            .filter_map(|b| clean_bundle(b, effective_duration))
             .collect();
         let all: Vec<LyricsBundle> = [bl, lp]
             .into_iter()
             .flatten()
-            .filter_map(|b| clean_bundle(b, duration_s))
+            .filter_map(|b| clean_bundle(b, effective_duration))
             .chain(refs.clone())
             .collect();
 
-        let Some(mut best) = all.into_iter().max_by_key(bundle_rank) else {
-            return Ok(None);
-        };
-        // Align constant intro/cut offset against exact videoId/LRCLIB references (e.g. MV vs audio cut)
-        for reference in &refs {
-            if reference.source != best.source && align_constant_shift(&mut best, reference) {
-                break;
+        if let Some(mut best) = all.into_iter().max_by_key(bundle_rank) {
+            // Align constant intro/cut offset against exact videoId/LRCLIB references (e.g. MV vs audio cut)
+            for reference in &refs {
+                if reference.source != best.source && align_constant_shift(&mut best, reference) {
+                    break;
+                }
+            }
+            return Ok(Some(best));
+        }
+
+        // Last resort: YouTube Music's own native Lyrics sheet or YouTube timed transcript
+        if let Some(vid) = video_id.map(str::trim).filter(|s| s.len() == 11) {
+            if let Some((lrc_opt, plain)) = self.fetch_ytm_native_lyrics(vid).await {
+                if let Some(lrc_raw) = lrc_opt {
+                    let lines = parse_lrc(&lrc_raw);
+                    if !lines.is_empty() {
+                        return Ok(clean_bundle(
+                            LyricsBundle {
+                                synced_lines: lines,
+                                plain_lyrics: None,
+                                source: "YouTube Captions".to_string(),
+                                instrumental: false,
+                            },
+                            effective_duration,
+                        ));
+                    }
+                }
+                if !plain.trim().is_empty() {
+                    return Ok(clean_bundle(
+                        LyricsBundle {
+                            synced_lines: Vec::new(),
+                            plain_lyrics: Some(plain),
+                            source: "YouTube Music".to_string(),
+                            instrumental: false,
+                        },
+                        effective_duration,
+                    ));
+                }
             }
         }
-        Ok(Some(best))
+
+        Ok(None)
     }
 
     async fn try_better_lyrics(
@@ -100,6 +141,19 @@ impl YtmClient {
             let Ok(v) = resp.json::<Value>().await else {
                 continue;
             };
+            let meta_title = v
+                .pointer("/metadata/title")
+                .or_else(|| v.get("title"))
+                .or_else(|| v.get("track"))
+                .or_else(|| v.get("song"))
+                .and_then(Value::as_str);
+            let meta_artist = v
+                .pointer("/metadata/artist")
+                .or_else(|| v.get("artist"))
+                .and_then(Value::as_str);
+            if !metadata_acceptable(title, artist, meta_title, meta_artist) {
+                continue;
+            }
             if let Some(ttml) = v.get("ttml").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 if ttml_duration_matches(ttml, duration_s) {
                     let lines = parse_ttml_lyrics(ttml);
@@ -180,6 +234,17 @@ impl YtmClient {
             let Ok(root) = resp.json::<Value>().await else {
                 continue;
             };
+            let meta_title = root
+                .pointer("/metadata/title")
+                .or_else(|| root.get("title"))
+                .and_then(Value::as_str);
+            let meta_artist = root
+                .pointer("/metadata/artist")
+                .or_else(|| root.get("artist"))
+                .and_then(Value::as_str);
+            if !metadata_acceptable(title, artist, meta_title, meta_artist) {
+                continue;
+            }
             if let Some(parsed) = parse_lyrics_plus(&root, duration_s) {
                 return Some(parsed);
             }
@@ -189,6 +254,8 @@ impl YtmClient {
 
     async fn try_simpmusic(
         &self,
+        title: &str,
+        artist: &str,
         video_id: Option<&str>,
         duration_s: Option<u64>,
     ) -> Option<LyricsBundle> {
@@ -207,7 +274,7 @@ impl YtmClient {
             return None;
         }
         let root: Value = resp.json().await.ok()?;
-        parse_simpmusic(&root, vid, duration_s)
+        parse_simpmusic(&root, title, artist, vid, duration_s)
     }
 
     async fn try_lrclib(
@@ -232,8 +299,12 @@ impl YtmClient {
             if let Ok(resp) = self.http.get(url).timeout(LYRICS_TIMEOUT).send().await {
                 if resp.status().is_success() {
                     if let Ok(v) = resp.json::<Value>().await {
-                        if let Some(bundle) = parse_lrclib_entry(&v, duration_s) {
-                            return Some(bundle);
+                        let cand_t = v.get("trackName").and_then(Value::as_str);
+                        let cand_a = v.get("artistName").and_then(Value::as_str);
+                        if metadata_acceptable(title, artist, cand_t, cand_a) {
+                            if let Some(bundle) = parse_lrclib_entry(&v, duration_s) {
+                                return Some(bundle);
+                            }
                         }
                     }
                 }
@@ -254,20 +325,12 @@ impl YtmClient {
             return None;
         }
         let arr: Value = resp.json().await.ok()?;
-        let want_t = normalize_lyric_key(title);
-        let want_a = normalize_lyric_key(artist);
         arr.as_array()?
             .iter()
             .filter_map(|v| {
-                let tn = normalize_lyric_key(v.get("trackName").and_then(Value::as_str).unwrap_or(""));
-                let an = normalize_lyric_key(v.get("artistName").and_then(Value::as_str).unwrap_or(""));
-                let title_ok = !want_t.is_empty() && (tn == want_t || tn.contains(&want_t) || want_t.contains(&tn));
-                let artist_ok = want_a.is_empty()
-                    || an == want_a
-                    || an.contains(&want_a)
-                    || want_a.contains(&an)
-                    || an.split_whitespace().any(|w| w.len() >= 3 && want_a.split_whitespace().any(|pw| pw == w));
-                if !title_ok || !artist_ok {
+                let tn = v.get("trackName").and_then(Value::as_str);
+                let an = v.get("artistName").and_then(Value::as_str);
+                if !strict_lrclib_match(title, artist, tn, an) {
                     return None;
                 }
                 parse_lrclib_entry(v, duration_s)
@@ -467,7 +530,13 @@ fn parse_lyrics_plus(root: &Value, duration_s: Option<u64>) -> Option<LyricsBund
     })
 }
 
-fn parse_simpmusic(root: &Value, video_id: &str, duration_s: Option<u64>) -> Option<LyricsBundle> {
+fn parse_simpmusic(
+    root: &Value,
+    want_title: &str,
+    want_artist: &str,
+    video_id: &str,
+    duration_s: Option<u64>,
+) -> Option<LyricsBundle> {
     let items = root.get("data").and_then(Value::as_array)?;
     let mut best: Option<LyricsBundle> = None;
     for entry in items {
@@ -476,6 +545,11 @@ fn parse_simpmusic(root: &Value, video_id: &str, duration_s: Option<u64>) -> Opt
             .and_then(Value::as_str)
             .is_some_and(|id| id != video_id)
         {
+            continue;
+        }
+        let cand_title = entry.get("songTitle").and_then(Value::as_str);
+        let cand_artist = entry.get("artistName").and_then(Value::as_str);
+        if !metadata_acceptable(want_title, want_artist, cand_title, cand_artist) {
             continue;
         }
         if let (Some(expected_s), Some(secs)) = (
@@ -746,7 +820,7 @@ fn decode_xml_entities(s: &str) -> String {
         .replace("&rdquo;", "\"")
         .replace("&nbsp;", " ")
         .replace("&ndash;", "-")
-        .replace("&mdash;", "—")
+        .replace("&mdash;", "\u{2014}")
         .replace("&hellip;", "...")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
@@ -903,6 +977,85 @@ fn clean_bundle(mut bundle: LyricsBundle, expected_s: Option<u64>) -> Option<Lyr
         return None;
     }
     Some(bundle)
+}
+
+fn significant_tokens(s: &str) -> Vec<String> {
+    const STOP: &[&str] = &["the", "and", "feat", "ft", "with", "official", "audio", "video"];
+    normalize_lyric_key(s)
+        .split_whitespace()
+        .filter(|w| w.len() >= 2 && !STOP.contains(w))
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn titles_compatible(want: &str, cand: &str) -> bool {
+    let wt = normalize_lyric_key(&clean_track_title(want));
+    let ct = normalize_lyric_key(&clean_track_title(cand));
+    if wt.is_empty() || ct.is_empty() {
+        return true;
+    }
+    if wt == ct || ct.contains(&wt) || wt.contains(&ct) {
+        return true;
+    }
+    let wtoks = significant_tokens(want);
+    let ctoks = significant_tokens(cand);
+    !wtoks.is_empty()
+        && wtoks
+            .iter()
+            .filter(|t| ctoks.contains(t))
+            .count()
+            * 2
+            >= wtoks.len()
+}
+
+fn artists_compatible(want: &str, cand: &str) -> bool {
+    let wa = normalize_lyric_key(want);
+    let ca = normalize_lyric_key(cand);
+    if wa.is_empty() || ca.is_empty() {
+        return true;
+    }
+    if wa == ca || ca.contains(&wa) || wa.contains(&ca) {
+        return true;
+    }
+    let wtoks = significant_tokens(want);
+    let ctoks = significant_tokens(cand);
+    wtoks.iter().any(|t| t.len() >= 4 && ctoks.contains(t))
+}
+
+/// Validates metadata when a provider exposes song title/artist fields, rejecting clearly
+/// wrong-track fuzzy matches while allowing providers that omit metadata fields.
+fn metadata_acceptable(
+    want_title: &str,
+    want_artist: &str,
+    cand_title: Option<&str>,
+    cand_artist: Option<&str>,
+) -> bool {
+    if let Some(ct) = cand_title.filter(|s| !s.trim().is_empty()) {
+        if !titles_compatible(want_title, ct) {
+            return false;
+        }
+    }
+    if let Some(ca) = cand_artist.filter(|s| !s.trim().is_empty()) {
+        if !artists_compatible(want_artist, ca) {
+            return false;
+        }
+    }
+    true
+}
+
+fn strict_lrclib_match(
+    want_title: &str,
+    want_artist: &str,
+    cand_title: Option<&str>,
+    cand_artist: Option<&str>,
+) -> bool {
+    let Some(ct) = cand_title.filter(|s| !s.trim().is_empty()) else {
+        return false;
+    };
+    let Some(ca) = cand_artist.filter(|s| !s.trim().is_empty()) else {
+        return false;
+    };
+    titles_compatible(want_title, ct) && artists_compatible(want_artist, ca)
 }
 
 fn normalize_lyric_key(s: &str) -> String {

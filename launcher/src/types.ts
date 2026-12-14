@@ -39,26 +39,77 @@ export interface ShelfItem {
   video_id?: string | null;
   browse_id?: string | null;
   is_explicit: boolean;
+  params?: string | null;
+  playlist_id?: string | null;
+}
+
+export interface BrowseChip {
+  label: string;
+  browse_id: string;
+  params?: string | null;
+  selected: boolean;
+}
+
+export interface MoodGenreItem {
+  label: string;
+  browse_id: string;
+  params?: string | null;
+  color_stripe?: number | null;
+}
+
+export interface ChannelOption {
+  name: string;
+  handle: string;
+  avatar_url?: string | null;
+  page_id?: string | null;
+  data_sync_id?: string | null;
+  auth_user?: string | null;
+  selected: boolean;
+}
+
+export interface YtmLibraryBundle {
+  playlists: ShelfItem[];
+  albums: ShelfItem[];
+  artists: ShelfItem[];
+}
+
+export interface YtmLikedSyncResult {
+  added_count: number;
+  liked_ids: string[];
+  liked_tracks: Track[];
 }
 
 export interface ShelfSection {
   title: string;
   items: ShelfItem[];
+  more_browse_id?: string | null;
+  more_params?: string | null;
 }
 
 export interface BrowsePage {
   title?: string | null;
   subtitle?: string | null;
   thumbnail_url?: string | null;
+  playlist_id?: string | null;
+  channel_id?: string | null;
+  subscriber_count?: string | null;
+  is_saved?: boolean;
+  is_subscribed?: boolean;
+  chips?: BrowseChip[];
+  moods?: MoodGenreItem[];
+  continuation?: string | null;
   sections: ShelfSection[];
   tracks: Track[];
 }
 
 export interface SearchBundle {
   songs: Track[];
+  videos?: Track[];
   albums: ShelfItem[];
   artists: ShelfItem[];
   playlists: ShelfItem[];
+  top_track?: Track | null;
+  top_item?: ShelfItem | null;
 }
 
 export interface LyricWord {

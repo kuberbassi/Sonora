@@ -199,6 +199,59 @@ impl SonoraDb {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Persists resolved track duration only if none is currently saved.
+    pub fn fill_track_duration(&self, id: &str, duration_text: &str) -> DbResult<()> {
+        let clean = duration_text.trim();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "UPDATE songs SET length = ?2 WHERE id = ?1 AND (length IS NULL OR TRIM(length) = '')",
+            params![id, clean],
+        )?;
+        Ok(())
+    }
+
+    /// Reads previously known track durations from local storage in bulk.
+    pub fn cached_durations(&self, ids: &[String]) -> DbResult<HashMap<String, String>> {
+        let mut out = HashMap::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT length FROM songs WHERE id = ?1 AND length IS NOT NULL AND TRIM(length) != ''",
+        )?;
+        for id in ids {
+            if let Some(len) = stmt.query_row(params![id], |r| r.get::<_, String>(0)).optional()? {
+                out.insert(id.clone(), len);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Merges remote YouTube Music liked tracks into local likes while preserving existing likes.
+    pub fn merge_remote_likes(&mut self, tracks: &[Track], at_ms: i64) -> DbResult<usize> {
+        let tx = self.conn.transaction()?;
+        let mut inserted = 0usize;
+        for (idx, track) in tracks.iter().enumerate() {
+            Self::upsert_song_on(&tx, track)?;
+            let exists: Option<i64> = tx
+                .query_row("SELECT 1 FROM liked WHERE id = ?1 LIMIT 1", params![track.id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if exists.is_none() {
+                tx.execute(
+                    "INSERT INTO liked(id, at) VALUES (?1, ?2)",
+                    params![track.id, at_ms - (idx as i64) * 1000],
+                )?;
+                inserted += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
     pub fn record_play(&mut self, track: &Track, at_ms: i64, heard_ms: Option<i64>) -> DbResult<()> {
         let tx = self.conn.transaction()?;
         Self::upsert_song_on(&tx, track)?;
@@ -570,16 +623,20 @@ impl SonoraDb {
 }
 
 fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+    let duration_text: Option<String> = row.get(4)?;
+    let duration_ms = duration_text
+        .as_deref()
+        .and_then(sonora_model::parse_duration_ms);
     Ok(Track {
         id: row.get(0)?,
         title: row.get(1)?,
         artist: row.get(2)?,
         thumbnail_url: row.get(3)?,
-        duration_text: row.get(4)?,
+        duration_text,
         album_name: row.get(5)?,
         album_id: row.get(6)?,
         artist_id: row.get(7)?,
-        duration_ms: None,
+        duration_ms,
         is_explicit: false,
         queue_source: None,
     })

@@ -24,6 +24,41 @@ pub struct ShelfItem {
     pub video_id: Option<String>,
     pub browse_id: Option<String>,
     pub is_explicit: bool,
+    #[serde(default)]
+    pub params: Option<String>,
+    #[serde(default)]
+    pub playlist_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseChip {
+    pub label: String,
+    pub browse_id: String,
+    #[serde(default)]
+    pub params: Option<String>,
+    #[serde(default)]
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoodGenreItem {
+    pub label: String,
+    pub browse_id: String,
+    #[serde(default)]
+    pub params: Option<String>,
+    #[serde(default)]
+    pub color_stripe: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelOption {
+    pub name: String,
+    pub handle: String,
+    pub avatar_url: Option<String>,
+    pub page_id: Option<String>,
+    pub data_sync_id: Option<String>,
+    pub auth_user: Option<String>,
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,9 +131,15 @@ pub struct ResolvedStream {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchBundle {
     pub songs: Vec<Track>,
+    #[serde(default)]
+    pub videos: Vec<Track>,
     pub albums: Vec<ShelfItem>,
     pub artists: Vec<ShelfItem>,
     pub playlists: Vec<ShelfItem>,
+    #[serde(default)]
+    pub top_track: Option<Track>,
+    #[serde(default)]
+    pub top_item: Option<ShelfItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +294,44 @@ pub fn split_artist_segments(artist: &str) -> Vec<ArtistSegment<'_>> {
         last.separator_after = "";
     }
     result
+}
+
+/// Parses `"M:SS"`, `"MM:SS"`, or `"H:MM:SS"` duration strings into milliseconds.
+pub fn parse_duration_ms(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    if parts[1..].iter().any(|p| p.len() != 2 || !p.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    if parts[0].is_empty() || !parts[0].chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let secs: u64 = match parts.as_slice() {
+        [m, s] => m.parse::<u64>().ok()? * 60 + s.parse::<u64>().ok()?,
+        [h, m, s] => {
+            h.parse::<u64>().ok()? * 3600 + m.parse::<u64>().ok()? * 60 + s.parse::<u64>().ok()?
+        }
+        _ => return None,
+    };
+    (secs > 0).then_some(secs * 1000)
+}
+
+/// Formats seconds into compact `"M:SS"` or `"H:MM:SS"`.
+pub fn format_duration_sec(total_sec: u32) -> String {
+    let h = total_sec / 3600;
+    let m = (total_sec % 3600) / 60;
+    let s = total_sec % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }
 
 /// Returns distinct trimmed artist names in attribution order.

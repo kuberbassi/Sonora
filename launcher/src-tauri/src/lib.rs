@@ -147,9 +147,11 @@ pub fn apply_window_material(app: &AppHandle, config: &AppConfig) {
 
 #[tauri::command]
 async fn set_ytm_cookie(state: State<'_, AppState>, cookie: String) -> Result<bool, String> {
-    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.set_setting("ytm_cookie", cookie.trim()).map_err(err_str)?;
-    drop(db);
+    {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.set_setting("ytm_cookie", cookie.trim()).map_err(err_str)?;
+    }
+    state.ytm.clear_session_cache().await;
     sync_proxy_settings(&state);
     Ok(!cookie.trim().is_empty())
 }
@@ -161,11 +163,13 @@ async fn browse_ytm(state: State<'_, AppState>, browse_id: String) -> Result<Bro
         .lock()
         .ok()
         .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
-    state
+    let mut page = state
         .ytm
         .browse(&browse_id, cookie.as_deref())
         .await
-        .map_err(err_str)
+        .map_err(err_str)?;
+    integrations::fill_missing_track_durations(&state, &mut page.tracks).await;
+    Ok(page)
 }
 
 #[tauri::command]
@@ -193,11 +197,13 @@ async fn fetch_next_up(
         .lock()
         .ok()
         .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
-    state
+    let mut tracks = state
         .ytm
         .next_up(&video_id, playlist_id.as_deref(), cookie.as_deref())
         .await
-        .map_err(err_str)
+        .map_err(err_str)?;
+    integrations::fill_missing_track_durations(&state, &mut tracks).await;
+    Ok(tracks)
 }
 
 #[tauri::command]
@@ -206,8 +212,19 @@ async fn toggle_like(
     track: Track,
     liked: bool,
 ) -> Result<Vec<String>, String> {
-    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.set_liked(&track, liked, now_ms()).map_err(err_str)?;
+    let cookie = {
+        let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.set_liked(&track, liked, now_ms()).map_err(err_str)?;
+        db.get_setting("ytm_cookie").ok().flatten().unwrap_or_default()
+    };
+    if !cookie.trim().is_empty() {
+        let ytm = state.ytm.clone();
+        let vid = track.id.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = ytm.rate_ytm_track(&vid, liked, &cookie).await;
+        });
+    }
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
     Ok(db.liked_ids().map_err(err_str)?.into_iter().collect())
 }
 
@@ -269,7 +286,8 @@ async fn sync_ytm_history(state: State<'_, AppState>) -> Result<HistorySyncResul
     if cookie.trim().is_empty() {
         return Err("Sign in with Google or paste your YouTube Music cookie in Account Settings to sync history.".into());
     }
-    let remote = state.ytm.fetch_history(&cookie).await.map_err(err_str)?;
+    let mut remote = state.ytm.fetch_history(&cookie).await.map_err(err_str)?;
+    integrations::fill_missing_track_durations(&state, &mut remote).await;
     let base_time = now_ms();
     let pairs: Vec<(Track, i64)> = remote
         .into_iter()
@@ -551,6 +569,20 @@ pub fn run() {
             integrations::prefetch_stream,
             integrations::get_artist_hero_art,
             integrations::resolve_fallback_cover,
+            integrations::browse_ytm_params,
+            integrations::browse_ytm_continuation,
+            integrations::fetch_ytm_charts,
+            integrations::fetch_mix_queue,
+            integrations::search_suggestions,
+            integrations::hydrate_track_durations,
+            integrations::update_track_duration,
+            integrations::fetch_ytm_library,
+            integrations::sync_ytm_liked,
+            integrations::toggle_subscribe_artist,
+            integrations::toggle_save_collection,
+            integrations::report_ytm_play,
+            integrations::get_ytm_channels,
+            integrations::select_ytm_channel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

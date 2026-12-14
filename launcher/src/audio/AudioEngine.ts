@@ -352,11 +352,11 @@ export class SonoraAudioEngine {
       await this.ctx.resume().catch(() => {});
     }
     if (this.gainNode && this.ctx && !this.usingDirect) {
+      this.gainNode.gain.cancelScheduledValues(this.ctx.currentTime);
       this.gainNode.gain.setValueAtTime(this.volumeValue, this.ctx.currentTime);
     } else {
       el.volume = this.volumeValue;
     }
-    el.pause();
     el.currentTime = 0;
     if (el.readyState < 2) {
       el.load();

@@ -2,12 +2,14 @@ use crate::state::{AppState, err_str, now_ms, sync_proxy_settings};
 use serde::{Deserialize, Serialize};
 use sonora_db::{PlayEntry, PlaylistSummary, SpotifySyncLink};
 use sonora_model::{
-    AccountProfile, DownloadedTrack, LyricsBundle, PhonePairingOffer, RadioStation, ReplayStats,
-    SearchBundle, SkipSegment, SongBio, SpotifyMix, Track,
+    AccountProfile, ChannelOption, DownloadedTrack, LyricsBundle, PhonePairingOffer, RadioStation,
+    ReplayStats, SearchBundle, SkipSegment, SongBio, SpotifyMix, Track, format_duration_sec,
+    parse_duration_ms,
 };
+use sonora_ytm::BrowsePage;
 use sonora_ytm::crypto::extract_sapisid;
 use sonora_ytm::social::LastFmTokenInit;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::io::AsyncWriteExt;
@@ -87,8 +89,12 @@ pub async fn resolve_stream_info(
     video_id: String,
     title: Option<String>,
     artist: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<StreamPlaybackInfo, String> {
     sync_proxy_settings(&state);
+    if force_refresh.unwrap_or(false) {
+        state.proxy.evict_cached(&video_id);
+    }
 
     // Offline downloaded fast-path
     let offline_item = {
@@ -155,6 +161,13 @@ pub async fn resolve_stream_info(
             s
         }
     };
+
+    if let Some(sec) = resolved.duration_sec.filter(|&d| d > 0) {
+        let dur_text = format_duration_sec(sec);
+        if let Ok(db) = state.db.lock() {
+            let _ = db.fill_track_duration(&video_id, &dur_text);
+        }
+    }
 
     let mut stream_url = format!("http://127.0.0.1:{}/stream/{}", state.proxy_port, video_id);
     if let (Some(t), Some(a)) = (title.as_deref(), artist.as_deref()) {
@@ -257,6 +270,7 @@ pub async fn open_ytm_login(app: AppHandle) -> Result<(), String> {
                         if let Ok(db) = st.db.lock() {
                             let _ = db.set_setting("ytm_cookie", &header);
                         }
+                        st.ytm.clear_session_cache().await;
                         sync_proxy_settings(&st);
                         let _ = popup.close();
                         let _ = app_clone.emit("sonora://ytm-signed-in", true);
@@ -273,9 +287,12 @@ pub async fn open_ytm_login(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn sign_out_ytm(state: State<'_, AppState>) -> Result<bool, String> {
-    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.set_setting("ytm_cookie", "").map_err(err_str)?;
-    drop(db);
+    {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.set_setting("ytm_cookie", "").map_err(err_str)?;
+    }
+    state.ytm.clear_session_cache().await;
+    state.ytm.select_channel(None, None, None);
     sync_proxy_settings(&state);
     Ok(false)
 }
@@ -1030,6 +1047,318 @@ pub async fn resolve_fallback_cover(
     artist: String,
 ) -> Result<Option<String>, String> {
     Ok(state.ytm.resolve_itunes_cover(&title, &artist).await)
+}
+
+fn read_ytm_cookie(state: &AppState) -> Option<String> {
+    state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten())
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// Fills missing track durations from SQLite cache first, then fast bounded parallel `/player` lookups.
+pub async fn fill_missing_track_durations(state: &AppState, tracks: &mut [Track]) {
+    let missing_ids: Vec<String> = tracks
+        .iter()
+        .filter(|t| {
+            t.duration_text.as_deref().is_none_or(|s| s.trim().is_empty())
+                && !t.id.is_empty()
+                && t.id.len() == 11
+        })
+        .map(|t| t.id.clone())
+        .collect();
+    if missing_ids.is_empty() {
+        return;
+    }
+
+    let cached: HashMap<String, String> = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.cached_durations(&missing_ids).ok())
+        .unwrap_or_default();
+
+    let mut still_missing = Vec::new();
+    for t in tracks.iter_mut() {
+        if t.duration_text.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            if t.duration_ms.is_none() {
+                t.duration_ms = t.duration_text.as_deref().and_then(parse_duration_ms);
+            }
+            continue;
+        }
+        if let Some(len) = cached.get(&t.id) {
+            t.duration_text = Some(len.clone());
+            t.duration_ms = parse_duration_ms(len);
+        } else if t.id.len() == 11 && !still_missing.contains(&t.id) {
+            still_missing.push(t.id.clone());
+        }
+    }
+
+    if still_missing.is_empty() {
+        return;
+    }
+
+    let fetched = state.ytm.hydrate_durations_batch(&still_missing, 15).await;
+    if fetched.is_empty() {
+        return;
+    }
+    if let Ok(db) = state.db.lock() {
+        for (id, sec) in &fetched {
+            let txt = format_duration_sec(*sec);
+            let _ = db.fill_track_duration(id, &txt);
+        }
+    }
+    for t in tracks.iter_mut() {
+        if t.duration_text.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            if let Some(&sec) = fetched.get(&t.id) {
+                t.duration_text = Some(format_duration_sec(sec));
+                t.duration_ms = Some((sec as u64) * 1000);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn browse_ytm_params(
+    state: State<'_, AppState>,
+    browse_id: String,
+    params: Option<String>,
+) -> Result<BrowsePage, String> {
+    let cookie = read_ytm_cookie(&state);
+    let mut page = state
+        .ytm
+        .browse_with_params(&browse_id, params.as_deref(), cookie.as_deref())
+        .await
+        .map_err(err_str)?;
+    fill_missing_track_durations(&state, &mut page.tracks).await;
+    Ok(page)
+}
+
+#[tauri::command]
+pub async fn browse_ytm_continuation(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<BrowsePage, String> {
+    let cookie = read_ytm_cookie(&state);
+    let mut page = state
+        .ytm
+        .browse_continuation(&token, cookie.as_deref())
+        .await
+        .map_err(err_str)?;
+    fill_missing_track_durations(&state, &mut page.tracks).await;
+    Ok(page)
+}
+
+#[tauri::command]
+pub async fn fetch_ytm_charts(
+    state: State<'_, AppState>,
+    country: Option<String>,
+) -> Result<BrowsePage, String> {
+    let cookie = read_ytm_cookie(&state);
+    let mut page = state
+        .ytm
+        .charts(country.as_deref(), cookie.as_deref())
+        .await
+        .map_err(err_str)?;
+    fill_missing_track_durations(&state, &mut page.tracks).await;
+    Ok(page)
+}
+
+#[tauri::command]
+pub async fn fetch_mix_queue(
+    state: State<'_, AppState>,
+    playlist_id: String,
+) -> Result<Vec<Track>, String> {
+    let cookie = read_ytm_cookie(&state);
+    let mut tracks = state
+        .ytm
+        .mix_queue(&playlist_id, cookie.as_deref())
+        .await
+        .map_err(err_str)?;
+    fill_missing_track_durations(&state, &mut tracks).await;
+    Ok(tracks)
+}
+
+#[tauri::command]
+pub async fn search_suggestions(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<String>, String> {
+    state.ytm.search_suggestions(&query).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn hydrate_track_durations(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    let mut out: HashMap<String, String> = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.cached_durations(&ids).ok())
+        .unwrap_or_default();
+    let missing: Vec<String> = ids
+        .into_iter()
+        .filter(|id| id.len() == 11 && !out.contains_key(id))
+        .collect();
+    if !missing.is_empty() {
+        let fetched = state.ytm.hydrate_durations_batch(&missing, 18).await;
+        if let Ok(db) = state.db.lock() {
+            for (id, sec) in fetched {
+                if sec > 0 {
+                    let txt = format_duration_sec(sec);
+                    let _ = db.fill_track_duration(&id, &txt);
+                    out.insert(id, txt);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn update_track_duration(
+    state: State<'_, AppState>,
+    id: String,
+    duration_sec: u32,
+) -> Result<(), String> {
+    if duration_sec == 0 || id.trim().is_empty() {
+        return Ok(());
+    }
+    let txt = format_duration_sec(duration_sec);
+    if let Ok(db) = state.db.lock() {
+        let _ = db.fill_track_duration(&id, &txt);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct YtmLibraryBundle {
+    pub playlists: Vec<sonora_model::ShelfItem>,
+    pub albums: Vec<sonora_model::ShelfItem>,
+    pub artists: Vec<sonora_model::ShelfItem>,
+}
+
+#[tauri::command]
+pub async fn fetch_ytm_library(state: State<'_, AppState>) -> Result<YtmLibraryBundle, String> {
+    let Some(cookie) = read_ytm_cookie(&state) else {
+        return Ok(YtmLibraryBundle {
+            playlists: Vec::new(),
+            albums: Vec::new(),
+            artists: Vec::new(),
+        });
+    };
+    let (pl, al, ar) = tokio::join!(
+        state.ytm.fetch_ytm_library_items("FEmusic_liked_playlists", &cookie),
+        state.ytm.fetch_ytm_library_items("FEmusic_liked_albums", &cookie),
+        state.ytm.fetch_ytm_library_items("FEmusic_library_corpus_artists", &cookie),
+    );
+    Ok(YtmLibraryBundle {
+        playlists: pl.unwrap_or_default(),
+        albums: al.unwrap_or_default(),
+        artists: ar.unwrap_or_default(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct YtmLikedSyncResult {
+    pub added_count: usize,
+    pub liked_ids: Vec<String>,
+    pub liked_tracks: Vec<Track>,
+}
+
+#[tauri::command]
+pub async fn sync_ytm_liked(state: State<'_, AppState>) -> Result<YtmLikedSyncResult, String> {
+    let Some(cookie) = read_ytm_cookie(&state) else {
+        return Err("Sign in to YouTube Music to sync liked songs.".into());
+    };
+    let mut remote = state.ytm.fetch_ytm_liked_songs(&cookie).await.map_err(err_str)?;
+    fill_missing_track_durations(&state, &mut remote).await;
+    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    let added_count = db.merge_remote_likes(&remote, now_ms()).map_err(err_str)?;
+    let liked_ids: Vec<String> = db.liked_ids().map_err(err_str)?.into_iter().collect();
+    let liked_tracks = db.list_liked().map_err(err_str)?;
+    Ok(YtmLikedSyncResult {
+        added_count,
+        liked_ids,
+        liked_tracks,
+    })
+}
+
+#[tauri::command]
+pub async fn toggle_subscribe_artist(
+    state: State<'_, AppState>,
+    channel_id: String,
+    subscribed: bool,
+) -> Result<bool, String> {
+    let Some(cookie) = read_ytm_cookie(&state) else {
+        return Err("Sign in to YouTube Music to subscribe to artists.".into());
+    };
+    state
+        .ytm
+        .set_ytm_subscribed(&channel_id, subscribed, &cookie)
+        .await
+        .map_err(err_str)?;
+    Ok(subscribed)
+}
+
+#[tauri::command]
+pub async fn toggle_save_collection(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    saved: bool,
+) -> Result<bool, String> {
+    let Some(cookie) = read_ytm_cookie(&state) else {
+        return Err("Sign in to YouTube Music to save albums or playlists.".into());
+    };
+    state
+        .ytm
+        .rate_ytm_playlist(&playlist_id, saved, &cookie)
+        .await
+        .map_err(err_str)?;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn report_ytm_play(
+    state: State<'_, AppState>,
+    video_id: String,
+    watched_sec: u32,
+) -> Result<(), String> {
+    let enabled = state.config.read().await.yt_history_two_way_sync;
+    if !enabled {
+        return Ok(());
+    }
+    let Some(cookie) = read_ytm_cookie(&state) else {
+        return Ok(());
+    };
+    let ytm = state.ytm.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = ytm.report_ytm_playback(&video_id, &cookie, watched_sec).await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_ytm_channels(state: State<'_, AppState>) -> Result<Vec<ChannelOption>, String> {
+    let Some(cookie) = read_ytm_cookie(&state) else {
+        return Ok(Vec::new());
+    };
+    state.ytm.account_channels(&cookie).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn select_ytm_channel(
+    state: State<'_, AppState>,
+    page_id: Option<String>,
+    data_sync_id: Option<String>,
+    auth_user: Option<String>,
+) -> Result<(), String> {
+    state.ytm.select_channel(page_id, data_sync_id, auth_user);
+    Ok(())
 }
 
 #[allow(dead_code)]

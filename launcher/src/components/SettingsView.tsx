@@ -5,6 +5,7 @@ import type {
   AccountProfile,
   AppConfig,
   AudioQuality,
+  ChannelOption,
   IntegrationsStatus,
   UpdateCheckResult,
 } from "../types";
@@ -34,7 +35,16 @@ export const SettingsView: React.FC<{
   const [lfmToken, setLfmToken] = useState<string | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [channels, setChannels] = useState<ChannelOption[]>([]);
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
+
+  useEffect(() => {
+    if (!integrations?.ytm_signed_in) {
+      setChannels([]);
+      return;
+    }
+    api.getYtmChannels().then(setChannels).catch(() => {});
+  }, [integrations?.ytm_signed_in]);
 
   useEffect(() => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
@@ -111,6 +121,37 @@ export const SettingsView: React.FC<{
           </div>
 
           {showQr && <PhoneQrCard />}
+          {channels.length > 1 && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 4 }}>
+              <span className="settings-desc">Active YouTube Music channel</span>
+              <CustomSelect
+                value={channels.find((c) => c.selected)?.page_id ?? channels[0]?.page_id ?? ""}
+                options={channels.map((ch, idx) => ({
+                  value: ch.page_id ?? `idx:${idx}`,
+                  label: ch.handle ? `${ch.name} (${ch.handle})` : ch.name,
+                }))}
+                onChange={async (val) => {
+                  const chosen = channels.find(
+                    (ch, idx) => (ch.page_id ?? `idx:${idx}`) === val
+                  );
+                  if (!chosen) return;
+                  await api.selectYtmChannel(
+                    chosen.page_id,
+                    chosen.data_sync_id,
+                    chosen.auth_user
+                  );
+                  setChannels((prev) =>
+                    prev.map((c) => ({
+                      ...c,
+                      selected: (c.page_id ?? "") === (chosen.page_id ?? ""),
+                    }))
+                  );
+                  await onRefreshIntegrations();
+                  onNotify(`Switched channel to ${chosen.name}`);
+                }}
+              />
+            </div>
+          )}
         </div>
 
         <div className="settings-row">
