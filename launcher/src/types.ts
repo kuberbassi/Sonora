@@ -10,6 +10,7 @@ export interface Track {
   thumbnail_url?: string | null;
   is_explicit: boolean;
   queue_source?: string | null;
+  is_video?: boolean;
 }
 
 export interface AccountProfile {
@@ -54,6 +55,7 @@ export interface ShelfItem {
   params?: string | null;
   playlist_id?: string | null;
   is_artist?: boolean;
+  is_video?: boolean;
 }
 
 export interface BrowseChip {

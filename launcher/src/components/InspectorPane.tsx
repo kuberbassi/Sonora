@@ -7,6 +7,7 @@ import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CoverArt } from "./CoverArt";
 import { FuseButton } from "./FuseButton";
 import { HoldButton } from "./HoldButton";
+import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
 
 export type InspectorTab = "queue" | "lyrics" | "about";
@@ -71,29 +72,17 @@ export const InspectorPane: React.FC<{
   return (
     <aside className="inspector-pane">
       <div className="inspector-head">
-        <div className="seg-group">
-          <button
-            type="button"
-            className={`seg-btn${tab === "queue" ? " active" : ""}`}
-            onClick={() => onTabChange("queue")}
-          >
-            Queue
-          </button>
-          <button
-            type="button"
-            className={`seg-btn${tab === "lyrics" ? " active" : ""}`}
-            onClick={() => onTabChange("lyrics")}
-          >
-            Lyrics
-          </button>
-          <button
-            type="button"
-            className={`seg-btn${tab === "about" ? " active" : ""}`}
-            onClick={() => onTabChange("about")}
-          >
-            About
-          </button>
-        </div>
+        <RubberSegment<InspectorTab>
+          size="sm"
+          aria-label="Inspector tab"
+          value={tab}
+          onChange={onTabChange}
+          items={[
+            { value: "queue", label: "Queue" },
+            { value: "lyrics", label: "Lyrics" },
+            { value: "about", label: "About" },
+          ]}
+        />
         <button type="button" className="icon-btn" title="Close pane" onClick={onClose}>
           <X size={16} />
         </button>

@@ -9,6 +9,7 @@ import type {
   Track,
 } from "../types";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
+import { RubberSegment } from "./RubberSegment";
 import { TrackRow } from "./TrackRow";
 
 export const RadioView: React.FC<{
@@ -120,23 +121,19 @@ export const ReplayView: React.FC<{
     <div className="view-enter">
       <div className="hero-header">
         <h1 className="hero-title">Sonora Wrapped</h1>
-        <div className="seg-group">
-          {[
-            [7, "7 days"],
-            [30, "30 days"],
-            [365, "Year"],
-            [0, "All time"],
-          ].map(([d, label]) => (
-            <button
-              key={label}
-              type="button"
-              className={`seg-btn${days === d ? " active" : ""}`}
-              onClick={() => onChangeDays(d as number)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <RubberSegment
+          size="sm"
+          equalSlots={false}
+          aria-label="Wrapped period"
+          value={String(days)}
+          onChange={(d) => onChangeDays(Number(d))}
+          items={[
+            { value: "7", label: "7 days" },
+            { value: "30", label: "30 days" },
+            { value: "365", label: "Year" },
+            { value: "0", label: "All time" },
+          ]}
+        />
       </div>
 
       {/* Wrapped Spotlight Hero Card */}
@@ -437,18 +434,21 @@ export const SearchView: React.FC<{
     <div className="view-enter">
       <div className="hero-header">
         <h1 className="hero-title">Search</h1>
-        <div className="seg-group">
-          {(["all", "songs", "videos", "albums", "artists", "playlists"] as const).map((k) => (
-            <button
-              key={k}
-              type="button"
-              className={`seg-btn${filter === k ? " active" : ""}`}
-              onClick={() => setFilter(k)}
-            >
-              {k[0].toUpperCase() + k.slice(1)}
-            </button>
-          ))}
-        </div>
+        <RubberSegment<"all" | "songs" | "videos" | "albums" | "artists" | "playlists">
+          size="sm"
+          equalSlots={false}
+          aria-label="Search category"
+          value={filter}
+          onChange={setFilter}
+          items={[
+            { value: "all", label: "All" },
+            { value: "songs", label: "Songs" },
+            { value: "videos", label: "Videos" },
+            { value: "albums", label: "Albums" },
+            { value: "artists", label: "Artists" },
+            { value: "playlists", label: "Playlists" },
+          ]}
+        />
       </div>
 
       <form

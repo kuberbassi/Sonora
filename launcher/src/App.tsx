@@ -38,6 +38,7 @@ import {
   Square,
   User,
   Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { api } from "./api";
@@ -61,6 +62,7 @@ import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
 import { OnboardingView } from "./components/OnboardingView";
 import { PhoneQrCard } from "./components/PhoneQrCard";
 import { PulseHeart } from "./components/PulseHeart";
+import { RubberSegment } from "./components/RubberSegment";
 import { SettingsView } from "./components/SettingsView";
 import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
 import { SwipeToast, type SwipeToastVariant } from "./components/SwipeToast";
@@ -160,6 +162,15 @@ function inferToastVariant(msg: string): SwipeToastVariant {
   return "success";
 }
 
+function fisherYates<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 function parseDurationTextSec(text?: string | null): number | null {
   if (!text) return null;
   const parts = text.trim().split(":").map(Number);
@@ -233,6 +244,10 @@ export const App: React.FC = () => {
   const [currentSec, setCurrentSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
   const [shuffled, setShuffled] = useState(false);
+  const shuffledRef = useRef<boolean>(false);
+  shuffledRef.current = shuffled;
+  const shuffleOrderRef = useRef<number[]>([]);
+  const shufflePosRef = useRef<number>(0);
   const [repeatMode, setRepeatMode] = useState<"off" | "all" | "one">("off");
   const [volume, setVolume] = useState(80);
   const preMuteVolumeRef = useRef<number>(80);
@@ -1018,13 +1033,66 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, []);
 
+  const rebuildShuffleOrder = useCallback((len: number, activeIdx: number) => {
+    if (len <= 0) {
+      shuffleOrderRef.current = [];
+      shufflePosRef.current = 0;
+      return;
+    }
+    const indices = Array.from({ length: len }, (_, i) => i);
+    const hasActive = activeIdx >= 0 && activeIdx < len;
+    const rest = fisherYates(hasActive ? indices.filter((i) => i !== activeIdx) : indices);
+    shuffleOrderRef.current = hasActive ? [activeIdx, ...rest] : rest;
+    shufflePosRef.current = 0;
+  }, []);
+
+  const toggleShuffle = useCallback(() => {
+    const next = !shuffledRef.current;
+    shuffledRef.current = next;
+    setShuffled(next);
+    if (next) {
+      rebuildShuffleOrder(queueRef.current.length, queueIndexRef.current);
+    } else {
+      shuffleOrderRef.current = [];
+      shufflePosRef.current = 0;
+    }
+  }, [rebuildShuffleOrder]);
+
+  const cycleRepeat = useCallback(() => {
+    setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"));
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    if (volume > 0) {
+      preMuteVolumeRef.current = volume;
+      setVolume(0);
+      engineRef.current?.setVolume(0);
+    } else {
+      const restore = preMuteVolumeRef.current > 0 ? preMuteVolumeRef.current : 80;
+      setVolume(restore);
+      engineRef.current?.setVolume(restore / 100);
+    }
+  }, [volume]);
+
   const playFromList = useCallback(
-    async (list: Track[], index: number, opts?: { preserveAutoplayIds?: boolean }) => {
+    async (
+      list: Track[],
+      index: number,
+      opts?: { preserveAutoplayIds?: boolean; preserveShuffleOrder?: boolean }
+    ) => {
       const song = list[index];
       if (!song) return;
       if (!opts?.preserveAutoplayIds) {
         reportCompletedListen();
         autoplayIdsRef.current = new Set();
+      }
+      if (!opts?.preserveShuffleOrder) {
+        if (shuffledRef.current) {
+          rebuildShuffleOrder(list.length, index);
+        } else {
+          shuffleOrderRef.current = [];
+          shufflePosRef.current = 0;
+        }
       }
       engineRef.current?.stopImmediate();
       setQueue(list);
@@ -1039,7 +1107,20 @@ export const App: React.FC = () => {
         // ignore local DB error
       }
     },
-    [reportCompletedListen]
+    [reportCompletedListen, rebuildShuffleOrder]
+  );
+
+  const playShuffled = useCallback(
+    async (list: Track[]) => {
+      if (list.length === 0) return;
+      const mixed = fisherYates(list);
+      shuffledRef.current = true;
+      setShuffled(true);
+      shuffleOrderRef.current = Array.from({ length: mixed.length }, (_, i) => i);
+      shufflePosRef.current = 0;
+      await playFromList(mixed, 0, { preserveShuffleOrder: true });
+    },
+    [playFromList]
   );
 
   const insertPlayNext = useCallback(
@@ -1095,20 +1176,123 @@ export const App: React.FC = () => {
         engineRef.current
           .restartCurrent()
           .catch(() => {
-            if (currentSong) playFromList(queue, queueIndex, { preserveAutoplayIds: true });
+            if (currentSong) {
+              playFromList(queue, queueIndex, {
+                preserveAutoplayIds: true,
+                preserveShuffleOrder: true,
+              });
+            }
           });
         return;
       }
       if (queue.length === 0) return;
 
       if (shuffled && queue.length > 1) {
-        const idx = Math.floor(Math.random() * queue.length);
-        reportCompletedListen(idx);
-        playFromList(queue, idx, { preserveAutoplayIds: true });
+        if (shuffleOrderRef.current.length !== queue.length) {
+          rebuildShuffleOrder(queue.length, queueIndex);
+        }
+        let order = shuffleOrderRef.current;
+        let pos = shufflePosRef.current;
+        if (order[pos] !== queueIndex) {
+          const found = order.indexOf(queueIndex);
+          if (found >= 0) {
+            pos = found;
+            shufflePosRef.current = found;
+          } else {
+            rebuildShuffleOrder(queue.length, queueIndex);
+            order = shuffleOrderRef.current;
+            pos = 0;
+          }
+        }
+        const nextPos = pos + delta;
+        if (nextPos < 0) {
+          if (repeatMode === "all") {
+            const wrappedPos = order.length - 1;
+            const targetIdx = order[wrappedPos];
+            shufflePosRef.current = wrappedPos;
+            reportCompletedListen(targetIdx);
+            playFromList(queue, targetIdx, {
+              preserveAutoplayIds: true,
+              preserveShuffleOrder: true,
+            });
+          } else {
+            engineRef.current?.seek(0);
+            setCurrentSec(0);
+            setSeekEpoch((e) => e + 1);
+          }
+          return;
+        }
+        if (nextPos >= order.length) {
+          if (repeatMode === "all") {
+            let fresh = fisherYates(Array.from({ length: queue.length }, (_, i) => i));
+            if (fresh.length > 1 && fresh[0] === queueIndex) {
+              [fresh[0], fresh[1]] = [fresh[1], fresh[0]];
+            }
+            shuffleOrderRef.current = fresh;
+            shufflePosRef.current = 0;
+            const targetIdx = fresh[0];
+            reportCompletedListen(targetIdx);
+            playFromList(queue, targetIdx, {
+              preserveAutoplayIds: true,
+              preserveShuffleOrder: true,
+            });
+          } else if (config?.auto_play_radio && currentSong) {
+            reportCompletedListen();
+            try {
+              const existing = new Set(queue.map((t) => t.id));
+              const more = (await api.fetchRecommendedUpNext(currentSong, queue)).filter(
+                (t) => !existing.has(t.id)
+              );
+              if (more.length > 0) {
+                for (const m of more) autoplayIdsRef.current.add(m.id);
+                const baseLen = queue.length;
+                const extended = [...queue, ...more];
+                const extraOrder = fisherYates(
+                  Array.from({ length: more.length }, (_, i) => baseLen + i)
+                );
+                shuffleOrderRef.current = [...order, ...extraOrder];
+                shufflePosRef.current = order.length;
+                setQueue(extended);
+                playFromList(extended, extraOrder[0], {
+                  preserveAutoplayIds: true,
+                  preserveShuffleOrder: true,
+                });
+              } else {
+                setPlaying(false);
+              }
+            } catch {
+              setPlaying(false);
+            }
+          } else {
+            reportCompletedListen();
+            setPlaying(false);
+          }
+          return;
+        }
+
+        const targetIdx = order[nextPos];
+        shufflePosRef.current = nextPos;
+        reportCompletedListen(targetIdx);
+        playFromList(queue, targetIdx, {
+          preserveAutoplayIds: true,
+          preserveShuffleOrder: true,
+        });
         return;
       }
 
       const rawNext = queueIndex + delta;
+      if (rawNext < 0) {
+        if (repeatMode === "all") {
+          const lastIdx = queue.length - 1;
+          reportCompletedListen(lastIdx);
+          playFromList(queue, lastIdx, { preserveAutoplayIds: true });
+        } else {
+          engineRef.current?.seek(0);
+          setCurrentSec(0);
+          setSeekEpoch((e) => e + 1);
+        }
+        return;
+      }
       if (rawNext >= queue.length) {
         if (repeatMode === "all") {
           reportCompletedListen(0);
@@ -1151,6 +1335,7 @@ export const App: React.FC = () => {
       currentSong,
       playFromList,
       reportCompletedListen,
+      rebuildShuffleOrder,
     ]
   );
   stepQueueRef.current = stepQueue;
@@ -1222,21 +1407,13 @@ export const App: React.FC = () => {
         engineRef.current?.setVolume(nextV / 100);
       } else if (k === "m") {
         e.preventDefault();
-        if (volume > 0) {
-          preMuteVolumeRef.current = volume;
-          setVolume(0);
-          engineRef.current?.setVolume(0);
-        } else {
-          const restore = preMuteVolumeRef.current > 0 ? preMuteVolumeRef.current : 80;
-          setVolume(restore);
-          engineRef.current?.setVolume(restore / 100);
-        }
+        toggleMute();
       } else if (mod && k === "s") {
         e.preventDefault();
-        setShuffled((s) => !s);
+        toggleShuffle();
       } else if (mod && k === "r") {
         e.preventDefault();
-        setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"));
+        cycleRepeat();
       } else if (mod && e.shiftKey && k === "l") {
         e.preventDefault();
         if (currentSong) handleToggleLike(currentSong);
@@ -1665,6 +1842,7 @@ export const App: React.FC = () => {
             artist_id: item.browse_id,
             thumbnail_url: item.thumbnail_url,
             is_explicit: item.is_explicit,
+            is_video: Boolean(item.is_video),
           },
         ],
         0
@@ -1687,6 +1865,7 @@ export const App: React.FC = () => {
             artist: cleanedArtist,
             thumbnail_url: item.thumbnail_url,
             is_explicit: item.is_explicit,
+            is_video: Boolean(item.is_video),
           },
         ],
         0
@@ -1932,29 +2111,25 @@ export const App: React.FC = () => {
                   </h1>
                 </div>
 
-                <div className="chip-row">
-                  {(
-                    [
-                      ["all", "All"],
-                      ["recents", "Quick picks"],
-                      ["liked", "Liked songs"],
-                      ["playlists", "Playlists"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`chip${homeChip === id && !activeMoodChip ? " active" : ""}`}
-                      onClick={async () => {
-                        setHomeChip(id);
-                        setActiveMoodChip(null);
-                        setFilteredHomePage(null);
-                        if (id === "liked") setLikedTracks(await api.listLiked());
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                <div className="chip-row" style={{ alignItems: "center" }}>
+                  <RubberSegment<"all" | "recents" | "liked" | "playlists">
+                    size="sm"
+                    equalSlots={false}
+                    aria-label="Home filter"
+                    value={homeChip}
+                    onChange={async (id) => {
+                      setHomeChip(id);
+                      setActiveMoodChip(null);
+                      setFilteredHomePage(null);
+                      if (id === "liked") setLikedTracks(await api.listLiked());
+                    }}
+                    items={[
+                      { value: "all", label: "All" },
+                      { value: "recents", label: "Quick picks" },
+                      { value: "liked", label: "Liked songs" },
+                      { value: "playlists", label: "Playlists" },
+                    ]}
+                  />
                   {homePage?.chips?.slice(0, 8).map((c) => (
                     <button
                       key={c.label}
@@ -2696,11 +2871,8 @@ export const App: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              className="pill-btn"
-                              onClick={() => {
-                                const shuffledList = [...activePlaylist.tracks].sort(() => Math.random() - 0.5);
-                                playFromList(shuffledList, 0);
-                              }}
+                              className={`pill-btn${shuffled ? " active" : ""}`}
+                              onClick={() => playShuffled(activePlaylist.tracks)}
                             >
                               <Shuffle size={14} />
                               <span>Shuffle</span>
@@ -2877,7 +3049,8 @@ export const App: React.FC = () => {
                           {integrations?.ytm_signed_in && browseDetail.page.playlist_id && (
                             <button
                               type="button"
-                              className="pill-btn"
+                              className={`pill-btn${browseDetail.page.is_saved ? " primary active" : ""}`}
+                              aria-pressed={Boolean(browseDetail.page.is_saved)}
                               onClick={async () => {
                                 const pid = browseDetail.page!.playlist_id!;
                                 const nextSaved = !browseDetail.page!.is_saved;
@@ -3056,12 +3229,10 @@ export const App: React.FC = () => {
                         <div className="artist-hero-bubbles">
                           <button
                             type="button"
-                            className="hero-bubble"
+                            className={`hero-bubble${shuffled ? " primary" : ""}`}
                             title="Shuffle artist"
-                            onClick={() => {
-                              const list = [...allArtistTracks].sort(() => Math.random() - 0.5);
-                              playFromList(list, 0);
-                            }}
+                            aria-pressed={shuffled}
+                            onClick={() => playShuffled(allArtistTracks)}
                           >
                             <Shuffle size={18} />
                           </button>
@@ -3085,7 +3256,8 @@ export const App: React.FC = () => {
                             (artistView.page?.channel_id || artistView.browseId) && (
                               <button
                                 type="button"
-                                className="pill-btn"
+                                className={`pill-btn${artistView.page?.is_subscribed ? " primary active" : ""}`}
+                                aria-pressed={Boolean(artistView.page?.is_subscribed)}
                                 onClick={async () => {
                                   const cid =
                                     artistView.page?.channel_id ?? artistView.browseId!;
@@ -3675,7 +3847,8 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className={`icon-btn${shuffled ? " lit" : ""}`}
-                onClick={() => setShuffled((s) => !s)}
+                aria-pressed={shuffled}
+                onClick={toggleShuffle}
                 aria-label="Shuffle"
               >
                 <Shuffle size={15} />
@@ -3704,9 +3877,8 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-                onClick={() =>
-                  setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))
-                }
+                aria-pressed={repeatMode !== "off"}
+                onClick={cycleRepeat}
                 aria-label={`Repeat: ${repeatMode}`}
               >
                 {repeatMode === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
@@ -3740,6 +3912,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               className={`icon-btn${inspectorOpen && inspectorTab === "lyrics" ? " lit" : ""}`}
+              aria-pressed={inspectorOpen && inspectorTab === "lyrics"}
               aria-label="Lyrics"
               onClick={() => {
                 setInspectorTab("lyrics");
@@ -3754,6 +3927,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               className={`icon-btn${eqPopoverOpen ? " lit" : ""}`}
+              aria-pressed={eqPopoverOpen}
               aria-label="Equalizer & speed"
               onClick={() => setEqPopoverOpen((o) => !o)}
             >
@@ -3765,6 +3939,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               className={`icon-btn${sleepEndAt ? " lit" : ""}`}
+              aria-pressed={Boolean(sleepEndAt)}
               aria-label="Sleep timer"
               onClick={() => setSleepPopoverOpen((o) => !o)}
             >
@@ -3773,7 +3948,17 @@ export const App: React.FC = () => {
           </WarmTooltip>
 
           <div className="volume-wrap">
-            <Volume2 size={15} color="var(--text-secondary)" />
+            <WarmTooltip label={volume === 0 ? "Unmute" : "Mute"}>
+              <button
+                type="button"
+                className={`icon-btn${volume === 0 ? " lit" : ""}`}
+                aria-pressed={volume === 0}
+                onClick={toggleMute}
+                aria-label={volume === 0 ? "Unmute" : "Mute"}
+              >
+                {volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+              </button>
+            </WarmTooltip>
             <ElasticSlider
               ariaLabel="Volume"
               min={0}
@@ -3791,7 +3976,8 @@ export const App: React.FC = () => {
             <WarmTooltip label="Fullscreen player">
               <button
                 type="button"
-                className="icon-btn"
+                className={`icon-btn${fullscreenOpen ? " lit" : ""}`}
+                aria-pressed={fullscreenOpen}
                 aria-label="Fullscreen player"
                 onClick={() => setFullscreenOpen(true)}
               >
@@ -3822,14 +4008,14 @@ export const App: React.FC = () => {
           onSyncOffsetChange={setLyricsOffsetMs}
           queue={queue}
           queueIndex={queueIndex}
+          autoPlayRadio={config.auto_play_radio ?? true}
+          onToggleAutoPlay={() => updateCfg({ auto_play_radio: !(config.auto_play_radio ?? true) })}
           config={config}
           onClose={() => setFullscreenOpen(false)}
           onTogglePlay={togglePlay}
           onStepQueue={stepQueue}
-          onToggleShuffle={() => setShuffled((s) => !s)}
-          onCycleRepeat={() =>
-            setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))
-          }
+          onToggleShuffle={toggleShuffle}
+          onCycleRepeat={cycleRepeat}
           onToggleLike={() => handleToggleLike(currentSong)}
           onDownload={() => handleDownload(currentSong)}
           onAddToPlaylist={() => setPlaylistPickerTrack(currentSong)}
@@ -3838,7 +4024,35 @@ export const App: React.FC = () => {
             setVolume(v);
             engineRef.current?.setVolume(v / 100);
           }}
+          onToggleMute={toggleMute}
           onSelectQueueIndex={(idx) => playFromList(queue, idx)}
+          onRemoveQueueIndex={(idx) => {
+            const next = queue.filter((_, i) => i !== idx);
+            setQueue(next);
+            if (idx < queueIndex) setQueueIndex((q) => q - 1);
+            else if (idx === queueIndex && next.length === 0) {
+              setQueueIndex(-1);
+              engineRef.current?.pause();
+            }
+          }}
+          onClearQueue={() => {
+            if (!currentSong) return;
+            setQueue([currentSong]);
+            setQueueIndex(0);
+          }}
+          onSaveQueuePlaylist={async () => {
+            if (queue.length === 0) return;
+            const name = `Queue · ${new Date().toLocaleDateString()}`;
+            const pls = await api.createPlaylist(name);
+            const created = pls[pls.length - 1];
+            if (created) {
+              for (const t of queue) {
+                await api.addTrackToPlaylist(created.id, t);
+              }
+              setPlaylists(await api.bootstrap().then((b) => b.playlists));
+              showToast(`Saved "${name}"`);
+            }
+          }}
           onOpenArtist={openArtist}
           auroraStops={auroraPalette ?? undefined}
         />

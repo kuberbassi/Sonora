@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Download,
   Film,
+  Infinity as InfinityIcon,
   ListPlus,
   Music,
   Pause,
@@ -12,7 +13,10 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Trash2,
   Volume2,
+  VolumeX,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { ArtistLinks } from "../ArtistLinks";
@@ -22,7 +26,11 @@ import { Aurora } from "./Aurora";
 import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
 import { ElasticSlider } from "./ElasticSlider";
+import { FuseButton } from "./FuseButton";
+import { HoldButton } from "./HoldButton";
 import { PulseHeart } from "./PulseHeart";
+import { RubberSegment } from "./RubberSegment";
+import { SquishSwitch } from "./SquishSwitch";
 import { WarmTooltip } from "./WarmTooltip";
 
 export const FullscreenPlayer: React.FC<{
@@ -43,6 +51,8 @@ export const FullscreenPlayer: React.FC<{
   onSyncOffsetChange?: (ms: number) => void;
   queue: Track[];
   queueIndex: number;
+  autoPlayRadio?: boolean;
+  onToggleAutoPlay?: () => void;
   config: AppConfig;
   onClose: () => void;
   onTogglePlay: () => void;
@@ -54,7 +64,11 @@ export const FullscreenPlayer: React.FC<{
   onAddToPlaylist: () => void;
   onSeekSec: (sec: number) => void;
   onVolumeChange: (v: number) => void;
+  onToggleMute?: () => void;
   onSelectQueueIndex: (idx: number) => void;
+  onRemoveQueueIndex?: (idx: number) => void;
+  onClearQueue?: () => void;
+  onSaveQueuePlaylist?: () => void;
   onOpenArtist: (name: string, id?: string | null) => void;
   auroraStops?: string[];
 }> = ({
@@ -75,6 +89,8 @@ export const FullscreenPlayer: React.FC<{
   onSyncOffsetChange,
   queue,
   queueIndex,
+  autoPlayRadio = true,
+  onToggleAutoPlay,
   config,
   onClose,
   onTogglePlay,
@@ -86,20 +102,33 @@ export const FullscreenPlayer: React.FC<{
   onAddToPlaylist,
   onSeekSec,
   onVolumeChange,
+  onToggleMute,
   onSelectQueueIndex,
+  onRemoveQueueIndex,
+  onClearQueue,
+  onSaveQueuePlaylist,
   onOpenArtist,
   auroraStops,
 }) => {
-  const [rightTab, setRightTab] = useState<"lyrics" | "cinema" | "queue">("lyrics");
+  const [rightTab, setRightTab] = useState<"lyrics" | "queue" | "cinema">("lyrics");
   const [mediaMode, setMediaMode] = useState<"audio" | "video">("audio");
   const [videoInfo, setVideoInfo] = useState<StreamPlaybackInfo | null>(null);
   const [videoLoading, setVideoLoading] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const hasVideoChoice = Boolean(song.is_video || song.queue_source === "video");
   const heroArt = upgradeThumbUrl(song.thumbnail_url, 800);
 
+  // Reset back to audio mode cleanly whenever switching to a YTM catalogue track
   useEffect(() => {
-    if (mediaMode !== "video") {
+    if (!hasVideoChoice && mediaMode === "video") {
+      setMediaMode("audio");
+    }
+  }, [song.id, hasVideoChoice, mediaMode]);
+
+  useEffect(() => {
+    if (!hasVideoChoice || mediaMode !== "video") {
       setVideoError(null);
       return;
     }
@@ -121,7 +150,7 @@ export const FullscreenPlayer: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [song.id, mediaMode]);
+  }, [song.id, hasVideoChoice, mediaMode]);
 
   useEffect(() => {
     const vid = videoRef.current;
@@ -141,6 +170,77 @@ export const FullscreenPlayer: React.FC<{
       vid.pause();
     }
   }, [mediaMode, videoInfo, playing, currentSec, config.playback_speed, engine]);
+
+  const rateHz = streamInfo?.sample_rate_hz ?? engine?.getSampleRateHz();
+  const qualitySummary = streamInfo
+    ? [
+        streamInfo.source_label,
+        rateHz ? `${Math.round(rateHz / 1000)} kHz` : null,
+        config.dac_passthrough
+          ? "DAC Bypass"
+          : config.spatial_mode !== "Off"
+            ? config.spatial_mode === "DolbyStage"
+              ? "Dolby Stage"
+              : "Wide Stereo"
+            : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+
+  const nowPlayingTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : song;
+  const upcomingTracks =
+    queueIndex >= 0 ? queue.slice(queueIndex + 1).map((t, off) => ({ track: t, index: queueIndex + 1 + off })) : [];
+  const earlierTracks =
+    queueIndex > 0 ? queue.slice(0, queueIndex).map((t, idx) => ({ track: t, index: idx })) : [];
+
+  const renderQueueRow = (t: Track, idx: number, isActive: boolean) => (
+    <div
+      key={`${t.id}-fs-${idx}`}
+      className={`queue-row full${isActive ? " active" : ""}`}
+      onClick={() => onSelectQueueIndex(idx)}
+    >
+      <span className="track-idx">{isActive ? "▶" : idx + 1}</span>
+      <CoverArt
+        src={t.thumbnail_url}
+        videoId={t.id}
+        fallbackArtist={t.artist}
+        title={t.title}
+        className="queue-art"
+        sizePx={180}
+      />
+      <div className="queue-meta">
+        <div className="track-title">{t.title}</div>
+        <div className="track-artist" onClick={(e) => e.stopPropagation()}>
+          <ArtistLinks
+            artist={t.artist}
+            artistId={t.artist_id}
+            onOpenArtist={(n, id) => {
+              onClose();
+              onOpenArtist(n, id);
+            }}
+          />
+        </div>
+      </div>
+      <span className="track-dur">
+        {t.duration_text ||
+          (t.duration_ms ? formatDuration(Math.round(t.duration_ms / 1000)) : "")}
+      </span>
+      {onRemoveQueueIndex && (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Remove from queue"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemoveQueueIndex(idx);
+          }}
+        >
+          <X size={14} />
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className="player-sheet">
@@ -164,71 +264,53 @@ export const FullscreenPlayer: React.FC<{
       </div>
 
       <div className="player-sheet-topbar">
-        <WarmTooltip label="Collapse player" placement="bottom">
-          <button
-            type="button"
-            className="glass-circle-btn"
-            onClick={onClose}
-            aria-label="Collapse player"
-          >
-            <ChevronDown size={18} />
-          </button>
-        </WarmTooltip>
-
-        <div className="seg-group">
-          <button
-            type="button"
-            className={`seg-btn${mediaMode === "audio" && rightTab === "lyrics" ? " active" : ""}`}
-            onClick={() => {
-              setMediaMode("audio");
-              setRightTab("lyrics");
-            }}
-          >
-            Lyrics
-          </button>
-          <button
-            type="button"
-            className={`seg-btn${mediaMode === "audio" && rightTab === "cinema" ? " active" : ""}`}
-            onClick={() => {
-              setMediaMode("audio");
-              setRightTab("cinema");
-            }}
-          >
-            Cinema
-          </button>
-          <button
-            type="button"
-            className={`seg-btn${mediaMode === "audio" && rightTab === "queue" ? " active" : ""}`}
-            onClick={() => {
-              setMediaMode("audio");
-              setRightTab("queue");
-            }}
-          >
-            Up next
-          </button>
+        <div className="player-sheet-topbar-left">
+          <WarmTooltip label="Collapse player" placement="bottom">
+            <button
+              type="button"
+              className="glass-circle-btn"
+              onClick={onClose}
+              aria-label="Collapse player"
+            >
+              <ChevronDown size={18} />
+            </button>
+          </WarmTooltip>
         </div>
 
-        <div className="seg-group">
-          <button
-            type="button"
-            className={`seg-btn${mediaMode === "audio" ? " active" : ""}`}
-            onClick={() => setMediaMode("audio")}
-          >
-            <Music size={12} style={{ marginRight: 5 }} />
-            Audio
-          </button>
-          <button
-            type="button"
-            className={`seg-btn${mediaMode === "video" ? " active" : ""}`}
-            onClick={() => setMediaMode("video")}
-          >
-            <Film size={12} style={{ marginRight: 5 }} />
-            Video
-          </button>
+        <div className="player-sheet-topbar-center">
+          <RubberSegment<"lyrics" | "queue" | "cinema">
+            size="sm"
+            aria-label="Fullscreen mode"
+            value={rightTab}
+            onChange={(next) => {
+              setMediaMode("audio");
+              setRightTab(next);
+            }}
+            items={[
+              { value: "lyrics", label: "Lyrics" },
+              { value: "queue", label: "Up next" },
+              { value: "cinema", label: "Cinema" },
+            ]}
+          />
+        </div>
+
+        <div className="player-sheet-topbar-right">
+          {hasVideoChoice && (
+            <RubberSegment<"audio" | "video">
+              size="sm"
+              aria-label="Media source"
+              value={mediaMode}
+              onChange={setMediaMode}
+              items={[
+                { value: "audio", label: "Audio", icon: <Music size={12} /> },
+                { value: "video", label: "Video", icon: <Film size={12} /> },
+              ]}
+            />
+          )}
         </div>
       </div>
 
-      {mediaMode === "video" ? (
+      {hasVideoChoice && mediaMode === "video" ? (
         <div className="fullscreen-video-stage">
           <div className="fullscreen-video-frame">
             {videoLoading ? (
@@ -262,7 +344,11 @@ export const FullscreenPlayer: React.FC<{
               />
             ) : (
               <div className="fullscreen-video-empty">
-                <span>{videoError ? "Video stream unavailable for this track." : "No music video found for this track."}</span>
+                <span>
+                  {videoError
+                    ? "Video stream unavailable for this track."
+                    : "No music video found for this track."}
+                </span>
                 <button
                   type="button"
                   className="pill-btn primary"
@@ -297,9 +383,7 @@ export const FullscreenPlayer: React.FC<{
                   />
                 </div>
               </div>
-              {videoInfo && (
-                <span className="quality-pill">{videoInfo.source_label}</span>
-              )}
+              {videoInfo && <span className="quality-pill">{videoInfo.source_label}</span>}
             </div>
 
             <div className="scrub-wrap" style={{ flex: 1, maxWidth: 460 }}>
@@ -319,6 +403,15 @@ export const FullscreenPlayer: React.FC<{
             </div>
 
             <div className="pane-controls">
+              <button
+                type="button"
+                className={`icon-btn${shuffled ? " lit" : ""}`}
+                aria-pressed={shuffled}
+                onClick={onToggleShuffle}
+                aria-label="Shuffle"
+              >
+                <Shuffle size={16} />
+              </button>
               <button type="button" className="icon-btn" onClick={() => onStepQueue(-1)} aria-label="Previous">
                 <SkipBack size={18} />
               </button>
@@ -331,6 +424,15 @@ export const FullscreenPlayer: React.FC<{
               </button>
               <button type="button" className="icon-btn" onClick={() => onStepQueue(1)} aria-label="Next">
                 <SkipForward size={18} />
+              </button>
+              <button
+                type="button"
+                className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
+                aria-pressed={repeatMode !== "off"}
+                onClick={onCycleRepeat}
+                aria-label={`Repeat: ${repeatMode}`}
+              >
+                {repeatMode === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
               </button>
               <PulseHeart liked={liked} onToggle={onToggleLike} size={17} compactInline label={liked ? "Unlike" : "Like"} />
             </div>
@@ -345,6 +447,8 @@ export const FullscreenPlayer: React.FC<{
               engine={engine}
               playing={playing}
               fallbackMs={currentSec * 1000}
+              syncOffsetMs={syncOffsetMs}
+              onSyncOffsetChange={onSyncOffsetChange}
               onSeekMs={(ms) => onSeekSec(ms / 1000)}
             />
           </div>
@@ -357,24 +461,59 @@ export const FullscreenPlayer: React.FC<{
               className="dock-cover"
               sizePx={240}
             />
-            <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ flex: "0 1 240px", minWidth: 0 }}>
               <div className="dock-title">{song.title}</div>
               <div className="dock-artist">{song.artist}</div>
             </div>
+            <div className="scrub-wrap" style={{ flex: 1 }}>
+              <ElasticSlider
+                ariaLabel="Playback position"
+                min={0}
+                max={durationSec > 0 ? durationSec : 1}
+                step={0.25}
+                value={Math.min(currentSec, durationSec || 1)}
+                disabled={durationSec <= 0}
+                onChange={onSeekSec}
+              />
+              <div className="scrub-times">
+                <span>{formatDuration(currentSec)}</span>
+                {qualitySummary && <span className="scrub-quality-inline">{qualitySummary}</span>}
+                <span>{formatDuration(durationSec)}</span>
+              </div>
+            </div>
             <div className="pane-controls">
-              <button type="button" className="icon-btn" onClick={() => onStepQueue(-1)}>
+              <button
+                type="button"
+                className={`icon-btn${shuffled ? " lit" : ""}`}
+                aria-pressed={shuffled}
+                onClick={onToggleShuffle}
+                aria-label="Shuffle"
+              >
+                <Shuffle size={16} />
+              </button>
+              <button type="button" className="icon-btn" onClick={() => onStepQueue(-1)} aria-label="Previous">
                 <SkipBack size={18} />
               </button>
-              <button type="button" className="play-btn-md" onClick={onTogglePlay}>
+              <button type="button" className="play-btn-md" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}>
                 {playing ? (
                   <Pause size={17} fill="currentColor" />
                 ) : (
                   <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />
                 )}
               </button>
-              <button type="button" className="icon-btn" onClick={() => onStepQueue(1)}>
+              <button type="button" className="icon-btn" onClick={() => onStepQueue(1)} aria-label="Next">
                 <SkipForward size={18} />
               </button>
+              <button
+                type="button"
+                className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
+                aria-pressed={repeatMode !== "off"}
+                onClick={onCycleRepeat}
+                aria-label={`Repeat: ${repeatMode}`}
+              >
+                {repeatMode === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
+              </button>
+              <PulseHeart liked={liked} onToggle={onToggleLike} size={17} compactInline label={liked ? "Unlike" : "Like"} />
             </div>
           </div>
         </div>
@@ -390,37 +529,54 @@ export const FullscreenPlayer: React.FC<{
               sizePx={800}
             />
 
-            <div className="player-sheet-meta">
-              <div className="player-sheet-title">{song.title}</div>
-              <div className="player-sheet-artist">
-                <ArtistLinks
-                  artist={song.artist}
-                  artistId={song.artist_id}
-                  onOpenArtist={(n, id) => {
-                    onClose();
-                    onOpenArtist(n, id);
-                  }}
-                />
-              </div>
-              {streamInfo && (
-                <div className="stream-badge-row" style={{ marginTop: 10 }}>
-                  <span className={`quality-pill${streamInfo.lossless ? " lossless" : ""}`}>
-                    {streamInfo.source_label}
-                  </span>
-                  {(streamInfo.sample_rate_hz || engine?.getSampleRateHz()) && (
-                    <span className="quality-pill">
-                      {Math.round((streamInfo.sample_rate_hz ?? engine?.getSampleRateHz() ?? 48000) / 1000)} kHz
-                    </span>
-                  )}
-                  {config.dac_passthrough ? (
-                    <span className="quality-pill lossless">DAC Bypass</span>
-                  ) : config.spatial_mode !== "Off" ? (
-                    <span className="quality-pill">
-                      {config.spatial_mode === "DolbyStage" ? "Dolby Stage" : "Wide Stereo"}
-                    </span>
-                  ) : null}
+            <div className="player-sheet-head-row">
+              <div className="player-sheet-meta">
+                <div className="player-sheet-title" title={song.title}>
+                  {song.title}
                 </div>
-              )}
+                <div className="player-sheet-artist">
+                  <ArtistLinks
+                    artist={song.artist}
+                    artistId={song.artist_id}
+                    onOpenArtist={(n, id) => {
+                      onClose();
+                      onOpenArtist(n, id);
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="player-sheet-quick-actions">
+                <WarmTooltip label={liked ? "Remove from Liked" : "Save to Liked"}>
+                  <PulseHeart
+                    liked={liked}
+                    onToggle={onToggleLike}
+                    size={18}
+                    compactInline
+                    label={liked ? "Unlike" : "Like"}
+                  />
+                </WarmTooltip>
+                <WarmTooltip label={downloaded ? "Downloaded" : "Download offline"}>
+                  <button
+                    type="button"
+                    className={`icon-btn${downloaded ? " lit" : ""}`}
+                    aria-pressed={downloaded}
+                    onClick={onDownload}
+                    aria-label={downloaded ? "Downloaded" : "Download offline"}
+                  >
+                    <Download size={16} />
+                  </button>
+                </WarmTooltip>
+                <WarmTooltip label="Add to playlist">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={onAddToPlaylist}
+                    aria-label="Add to playlist"
+                  >
+                    <ListPlus size={16} />
+                  </button>
+                </WarmTooltip>
+              </div>
             </div>
 
             <div className="scrub-wrap">
@@ -435,70 +591,61 @@ export const FullscreenPlayer: React.FC<{
               />
               <div className="scrub-times">
                 <span>{formatDuration(currentSec)}</span>
+                {qualitySummary && <span className="scrub-quality-inline">{qualitySummary}</span>}
                 <span>{formatDuration(durationSec)}</span>
               </div>
             </div>
 
-            <div className="pane-controls">
-              <WarmTooltip label={shuffled ? "Disable shuffle" : "Shuffle"}>
-                <button
-                  type="button"
-                  className={`icon-btn${shuffled ? " lit" : ""}`}
-                  onClick={onToggleShuffle}
-                  aria-label="Shuffle"
-                >
-                  <Shuffle size={18} />
-                </button>
-              </WarmTooltip>
-              <WarmTooltip label="Previous">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => onStepQueue(-1)}
-                  aria-label="Previous"
-                >
-                  <SkipBack size={22} />
-                </button>
-              </WarmTooltip>
-              <WarmTooltip label={playing ? "Pause" : "Play"}>
-                <button
-                  type="button"
-                  className="play-btn-lg"
-                  onClick={onTogglePlay}
-                  aria-label={playing ? "Pause" : "Play"}
-                >
-                  {playing ? (
-                    <Pause size={22} fill="currentColor" />
-                  ) : (
-                    <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />
-                  )}
-                </button>
-              </WarmTooltip>
-              <WarmTooltip label="Next">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => onStepQueue(1)}
-                  aria-label="Next"
-                >
-                  <SkipForward size={22} />
-                </button>
-              </WarmTooltip>
-              <WarmTooltip label={`Repeat: ${repeatMode}`}>
-                <button
-                  type="button"
-                  className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-                  onClick={onCycleRepeat}
-                  aria-label={`Repeat: ${repeatMode}`}
-                >
-                  {repeatMode === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
-                </button>
-              </WarmTooltip>
-            </div>
+            <div className="player-sheet-transport-row">
+              <div className="pane-controls">
+                <WarmTooltip label="Previous">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => onStepQueue(-1)}
+                    aria-label="Previous"
+                  >
+                    <SkipBack size={21} />
+                  </button>
+                </WarmTooltip>
+                <WarmTooltip label={playing ? "Pause" : "Play"}>
+                  <button
+                    type="button"
+                    className="play-btn-lg"
+                    onClick={onTogglePlay}
+                    aria-label={playing ? "Pause" : "Play"}
+                  >
+                    {playing ? (
+                      <Pause size={21} fill="currentColor" />
+                    ) : (
+                      <Play size={21} fill="currentColor" style={{ marginLeft: 2 }} />
+                    )}
+                  </button>
+                </WarmTooltip>
+                <WarmTooltip label="Next">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => onStepQueue(1)}
+                    aria-label="Next"
+                  >
+                    <SkipForward size={21} />
+                  </button>
+                </WarmTooltip>
+              </div>
 
-            <div className="player-sheet-footer-actions">
               <div className="volume-wrap">
-                <Volume2 size={15} color="var(--text-secondary)" />
+                <WarmTooltip label={volume === 0 ? "Unmute" : "Mute"}>
+                  <button
+                    type="button"
+                    className={`icon-btn${volume === 0 ? " lit" : ""}`}
+                    aria-pressed={volume === 0}
+                    onClick={onToggleMute}
+                    aria-label={volume === 0 ? "Unmute" : "Mute"}
+                  >
+                    {volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                  </button>
+                </WarmTooltip>
                 <ElasticSlider
                   ariaLabel="Volume"
                   min={0}
@@ -508,37 +655,44 @@ export const FullscreenPlayer: React.FC<{
                   onChange={onVolumeChange}
                 />
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
-                <WarmTooltip label="Add to playlist">
+            </div>
+
+            <div className="player-sheet-capsule">
+              <WarmTooltip label={shuffled ? "Disable shuffle" : "Shuffle"}>
+                <button
+                  type="button"
+                  className={`icon-btn${shuffled ? " lit" : ""}`}
+                  aria-pressed={shuffled}
+                  onClick={onToggleShuffle}
+                  aria-label="Shuffle"
+                >
+                  <Shuffle size={16} />
+                </button>
+              </WarmTooltip>
+              <WarmTooltip label={`Repeat: ${repeatMode}`}>
+                <button
+                  type="button"
+                  className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
+                  aria-pressed={repeatMode !== "off"}
+                  onClick={onCycleRepeat}
+                  aria-label={`Repeat: ${repeatMode}`}
+                >
+                  {repeatMode === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
+                </button>
+              </WarmTooltip>
+              {onToggleAutoPlay && (
+                <WarmTooltip label={autoPlayRadio ? "AutoPlay on" : "AutoPlay off"}>
                   <button
                     type="button"
-                    className="icon-btn"
-                    onClick={onAddToPlaylist}
-                    aria-label="Add to playlist"
+                    className={`icon-btn${autoPlayRadio ? " lit" : ""}`}
+                    aria-pressed={autoPlayRadio}
+                    onClick={onToggleAutoPlay}
+                    aria-label="AutoPlay"
                   >
-                    <ListPlus size={17} />
+                    <InfinityIcon size={16} />
                   </button>
                 </WarmTooltip>
-                <WarmTooltip label={downloaded ? "Downloaded" : "Download offline"}>
-                  <button
-                    type="button"
-                    className={`icon-btn${downloaded ? " lit" : ""}`}
-                    onClick={onDownload}
-                    aria-label={downloaded ? "Downloaded" : "Download offline"}
-                  >
-                    <Download size={17} />
-                  </button>
-                </WarmTooltip>
-                <WarmTooltip label={liked ? "Remove from Liked" : "Save to Liked"}>
-                  <PulseHeart
-                    liked={liked}
-                    onToggle={onToggleLike}
-                    size={18}
-                    compactInline
-                    label={liked ? "Unlike" : "Like"}
-                  />
-                </WarmTooltip>
-              </div>
+              )}
             </div>
           </div>
 
@@ -557,33 +711,75 @@ export const FullscreenPlayer: React.FC<{
             )}
 
             {rightTab === "queue" && (
-              <div className="full-queue-scroll">
-                <div className="full-queue-heading">Up next · {queue.length} tracks</div>
-                {queue.map((t, i) => (
-                  <div
-                    key={`${t.id}-fs-${i}`}
-                    className={`queue-row full${i === queueIndex ? " active" : ""}`}
-                    onClick={() => onSelectQueueIndex(i)}
-                  >
-                    <span className="track-idx">{i === queueIndex ? "▶" : i + 1}</span>
-                    <CoverArt
-                      src={t.thumbnail_url}
-                      videoId={t.id}
-                      fallbackArtist={t.artist}
-                      title={t.title}
-                      className="queue-art"
-                      sizePx={180}
-                    />
-                    <div className="queue-meta">
-                      <div className="track-title">{t.title}</div>
-                      <div className="track-artist">{t.artist}</div>
+              <div className="full-queue-shell">
+                <div className="full-queue-header">
+                  <div className="full-queue-title">Queue</div>
+                  {queue.length > 0 && (
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      {onSaveQueuePlaylist && (
+                        <FuseButton
+                          size="sm"
+                          label="Save"
+                          doneLabel="Saved"
+                          icon={<ListPlus size={13} />}
+                          undoWindow={2000}
+                          onCommit={onSaveQueuePlaylist}
+                        />
+                      )}
+                      {onClearQueue && (
+                        <HoldButton
+                          size="sm"
+                          holdTime={550}
+                          doneLabel="Cleared"
+                          icon={<Trash2 size={13} />}
+                          onHold={onClearQueue}
+                        >
+                          Clear
+                        </HoldButton>
+                      )}
                     </div>
-                    <span className="track-dur">
-                      {t.duration_text ||
-                        (t.duration_ms ? formatDuration(Math.round(t.duration_ms / 1000)) : "")}
-                    </span>
-                  </div>
-                ))}
+                  )}
+                </div>
+
+                <div className="full-queue-scroll">
+                  <div className="full-queue-section-label">Now playing</div>
+                  {renderQueueRow(nowPlayingTrack, Math.max(0, queueIndex), true)}
+
+                  {onToggleAutoPlay && (
+                    <div className="full-queue-autoplay-card">
+                      <div className="full-queue-autoplay-left">
+                        <div className="full-queue-autoplay-icon">
+                          <InfinityIcon size={18} />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="settings-title">AutoPlay</div>
+                          <div className="settings-desc">Similar music, selected to play next</div>
+                        </div>
+                      </div>
+                      <SquishSwitch
+                        checked={autoPlayRadio}
+                        onChange={() => onToggleAutoPlay()}
+                        width={44}
+                        height={24}
+                        ariaLabel="AutoPlay similar music"
+                      />
+                    </div>
+                  )}
+
+                  {upcomingTracks.length > 0 && (
+                    <>
+                      <div className="full-queue-section-label">Next up · {upcomingTracks.length}</div>
+                      {upcomingTracks.map(({ track, index }) => renderQueueRow(track, index, false))}
+                    </>
+                  )}
+
+                  {earlierTracks.length > 0 && (
+                    <>
+                      <div className="full-queue-section-label">Earlier · {earlierTracks.length}</div>
+                      {earlierTracks.map(({ track, index }) => renderQueueRow(track, index, false))}
+                    </>
+                  )}
+                </div>
               </div>
             )}
           </div>

@@ -438,9 +438,16 @@ impl YtmClient {
             playlists_fut
         );
         let (top_track, top_item) = top_res.unwrap_or((None, None));
+        let mut videos_list = videos.unwrap_or_default();
+        for v in &mut videos_list {
+            v.is_video = true;
+            if v.queue_source.is_none() {
+                v.queue_source = Some("video".to_string());
+            }
+        }
         Ok(SearchBundle {
             songs: songs.unwrap_or_default(),
-            videos: videos.unwrap_or_default(),
+            videos: videos_list,
             albums: albums.unwrap_or_default(),
             artists: artists.unwrap_or_default(),
             playlists: playlists.unwrap_or_default(),
@@ -1026,12 +1033,19 @@ fn collect_section_nodes(
         let mut items = Vec::new();
         if let Some(contents) = carousel.get("contents").and_then(Value::as_array) {
             for entry in contents {
-                if let Some(two_row) = entry.get("musicTwoRowItemRenderer") {
+                    if let Some(two_row) = entry.get("musicTwoRowItemRenderer") {
                     if let Some(item) = parse_two_row_item(two_row, cover_px) {
                         items.push(item);
                     }
                 } else if let Some(row) = entry.get("musicResponsiveListItemRenderer") {
-                    if let Some(t) = parse_responsive_track(row, cover_px, Some(fallback)) {
+                    if let Some(mut t) = parse_responsive_track(row, cover_px, Some(fallback)) {
+                        if heading.to_lowercase().contains("video") && t.album_id.is_none() {
+                            t.is_video = true;
+                            if t.queue_source.is_none() {
+                                t.queue_source = Some("video".to_string());
+                            }
+                        }
+                        let is_vid = t.is_video;
                         tracks.push(t.clone());
                         items.push(ShelfItem {
                             title: t.title,
@@ -1043,6 +1057,7 @@ fn collect_section_nodes(
                             params: None,
                             playlist_id: None,
                             is_artist: false,
+                            is_video: is_vid,
                         });
                     } else if let Some(item) = parse_responsive_browse_item(row, cover_px) {
                         items.push(item);
@@ -1075,7 +1090,14 @@ fn collect_section_nodes(
         if let Some(contents) = shelf.get("contents").and_then(Value::as_array) {
             for entry in contents {
                 if let Some(row) = entry.get("musicResponsiveListItemRenderer") {
-                    if let Some(t) = parse_responsive_track(row, cover_px, Some(fallback)) {
+                    if let Some(mut t) = parse_responsive_track(row, cover_px, Some(fallback)) {
+                        if heading.to_lowercase().contains("video") && t.album_id.is_none() {
+                            t.is_video = true;
+                            if t.queue_source.is_none() {
+                                t.queue_source = Some("video".to_string());
+                            }
+                        }
+                        let is_vid = t.is_video;
                         tracks.push(t.clone());
                         items.push(ShelfItem {
                             title: t.title,
@@ -1087,6 +1109,7 @@ fn collect_section_nodes(
                             params: None,
                             playlist_id: None,
                             is_artist: false,
+                            is_video: is_vid,
                         });
                     } else if let Some(item) = parse_responsive_browse_item(row, cover_px) {
                         items.push(item);
@@ -1149,6 +1172,8 @@ pub fn parse_top_card_shelf(root: &Value, cover_px: u32) -> (Option<Track>, Opti
             subtitle_val.map(extract_credits).unwrap_or_default();
         let duration_text = subtitle_val.and_then(|s| extract_duration_from_runs(s.get("runs")));
         let duration_ms = duration_text.as_deref().and_then(parse_duration_ms);
+        let mvt = extract_music_video_type(card);
+        let is_video = music_video_type_is_video(mvt, album_id.as_deref());
         let track = Track {
             id: vid.to_string(),
             title,
@@ -1160,7 +1185,8 @@ pub fn parse_top_card_shelf(root: &Value, cover_px: u32) -> (Option<Track>, Opti
             duration_text,
             thumbnail_url: thumb,
             is_explicit: has_explicit_badge(card.get("subtitleBadges")),
-            queue_source: None,
+            queue_source: is_video.then(|| "video".to_string()),
+            is_video,
         };
         return (Some(track), None);
     }
@@ -1182,6 +1208,7 @@ pub fn parse_top_card_shelf(root: &Value, cover_px: u32) -> (Option<Track>, Opti
                     .and_then(Value::as_str)
                     == Some("MUSIC_PAGE_TYPE_ARTIST")
                     || browse_id.starts_with("UC"),
+                is_video: false,
             };
             return (None, Some(item));
         }
@@ -1303,6 +1330,7 @@ pub fn parse_next_tracks(root: &Value, cover_px: u32) -> Vec<Track> {
         let thumbnail_url = extract_best_thumbnail(item.pointer("/thumbnail/thumbnails"), cover_px)
             .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
         let is_explicit = has_explicit_badge(item.get("badges"));
+        let is_video = music_video_type_is_video(extract_music_video_type(item), album_id.as_deref());
         tracks.push(Track {
             id: video_id.to_string(),
             title,
@@ -1314,7 +1342,8 @@ pub fn parse_next_tracks(root: &Value, cover_px: u32) -> Vec<Track> {
             duration_text,
             thumbnail_url,
             is_explicit,
-            queue_source: None,
+            queue_source: is_video.then(|| "video".to_string()),
+            is_video,
         });
     }
     tracks
@@ -1402,6 +1431,8 @@ fn parse_two_row_item(item: &Value, cover_px: u32) -> Option<ShelfItem> {
         || (video_id.is_none()
             && playlist_id.is_none()
             && browse_id.as_deref().is_some_and(|b| b.starts_with("UC")));
+    let is_video = video_id.is_some()
+        && music_video_type_is_video(extract_music_video_type(item), None);
 
     Some(ShelfItem {
         title,
@@ -1413,6 +1444,7 @@ fn parse_two_row_item(item: &Value, cover_px: u32) -> Option<ShelfItem> {
         params,
         playlist_id,
         is_artist,
+        is_video,
     })
 }
 
@@ -1456,7 +1488,27 @@ fn parse_responsive_browse_item(row: &Value, cover_px: u32) -> Option<ShelfItem>
         params,
         playlist_id: None,
         is_artist,
+        is_video: false,
     })
+}
+
+fn extract_music_video_type(node: &Value) -> Option<&str> {
+    node.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+        .or_else(|| node.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType"))
+        .or_else(|| node.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType"))
+        .or_else(|| node.pointer("/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType"))
+        .or_else(|| node.pointer("/onTap/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType"))
+        .and_then(Value::as_str)
+}
+
+fn music_video_type_is_video(mvt: Option<&str>, album_id: Option<&str>) -> bool {
+    if album_id.is_some() {
+        return false;
+    }
+    matches!(
+        mvt,
+        Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_FOR_MUSIC")
+    )
 }
 
 fn dedup_trailing_parens(raw: &str) -> String {
@@ -1554,6 +1606,7 @@ fn parse_responsive_track(
     .or_else(|| fallback.and_then(|fb| fb.cover_url.clone()))
     .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
     let is_explicit = has_explicit_badge(row.get("badges"));
+    let is_video = music_video_type_is_video(extract_music_video_type(row), album_id.as_deref());
 
     Some(Track {
         id: video_id,
@@ -1566,7 +1619,8 @@ fn parse_responsive_track(
         duration_text,
         thumbnail_url,
         is_explicit,
-        queue_source: None,
+        queue_source: is_video.then(|| "video".to_string()),
+        is_video,
     })
 }
 
@@ -1959,6 +2013,7 @@ mod tests {
                 params: None,
                 playlist_id: None,
                 is_artist: true,
+                is_video: false,
             },
             ShelfItem {
                 title: "Anjulie".into(),
@@ -1970,6 +2025,7 @@ mod tests {
                 params: None,
                 playlist_id: None,
                 is_artist: true,
+                is_video: false,
             },
         ];
         let picked = pick_best_artist_match("Anjulie", candidates).unwrap();
@@ -2119,5 +2175,63 @@ mod tests {
         let mix_page = parse_browse_page(&song_mix_mock, 544);
         assert_eq!(mix_page.sections[0].items.len(), 1);
         assert!(!mix_page.sections[0].items[0].is_artist);
+        assert!(!page.tracks[0].is_video);
+    }
+
+    #[test]
+    fn marks_only_youtube_videos_not_catalogue_songs() {
+        let row_atv = json!({
+            "playlistItemData": {"videoId": "atvId11"},
+            "overlay": {
+                "musicItemThumbnailOverlayRenderer": {
+                    "content": {
+                        "musicPlayButtonRenderer": {
+                            "playNavigationEndpoint": {
+                                "watchEndpoint": {
+                                    "watchEndpointMusicSupportedConfigs": {
+                                        "watchEndpointMusicConfig": {
+                                            "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Catalogue Track"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Artist One"}]}}}
+            ]
+        });
+        let t_atv = parse_responsive_track(&row_atv, 544, None).unwrap();
+        assert!(!t_atv.is_video);
+
+        let row_omv_valid = json!({
+            "playlistItemData": {"videoId": "omvId22"},
+            "overlay": {
+                "musicItemThumbnailOverlayRenderer": {
+                    "content": {
+                        "musicPlayButtonRenderer": {
+                            "playNavigationEndpoint": {
+                                "watchEndpoint": {
+                                    "watchEndpointMusicSupportedConfigs": {
+                                        "watchEndpointMusicConfig": {
+                                            "musicVideoType": "MUSIC_VIDEO_TYPE_OMV"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Music Video Track"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Artist One"}]}}}
+            ]
+        });
+        let t_omv = parse_responsive_track(&row_omv_valid, 544, None).unwrap();
+        assert!(t_omv.is_video);
     }
 }

@@ -4,6 +4,7 @@ import { api } from "../api";
 import { SonoraMark } from "../SonoraMark";
 import type { AppConfig, GlassStyle } from "../types";
 import { PhoneQrCard } from "./PhoneQrCard";
+import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
 
 const REGIONS: Array<{ code: string; label: string }> = [
@@ -144,24 +145,17 @@ export const OnboardingView: React.FC<{
                 Choose frosted Windows Acrylic, specular Glass, or solid dark surfaces
               </div>
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-                <div className="seg-group">
-                  {(
-                    [
-                      ["Liquid", "Glass"],
-                      ["Frosted", "Acrylic"],
-                      ["Solid", "Solid"],
-                    ] as const
-                  ).map(([g, label]) => (
-                    <button
-                      key={g}
-                      type="button"
-                      className={`seg-btn${glassStyle === g ? " active" : ""}`}
-                      onClick={() => setGlassStyle(g)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <RubberSegment<GlassStyle>
+                  size="sm"
+                  aria-label="Desktop material"
+                  value={glassStyle}
+                  onChange={setGlassStyle}
+                  items={[
+                    { value: "Liquid", label: "Glass" },
+                    { value: "Frosted", label: "Acrylic" },
+                    { value: "Solid", label: "Solid" },
+                  ]}
+                />
                 <SquishSwitch
                   checked={pureBlack}
                   onChange={setPureBlack}

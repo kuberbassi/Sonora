@@ -14,6 +14,8 @@ pub struct Track {
     pub thumbnail_url: Option<String>,
     pub is_explicit: bool,
     pub queue_source: Option<String>,
+    #[serde(default)]
+    pub is_video: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +32,8 @@ pub struct ShelfItem {
     pub playlist_id: Option<String>,
     #[serde(default)]
     pub is_artist: bool,
+    #[serde(default)]
+    pub is_video: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

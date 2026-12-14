@@ -141,6 +141,7 @@ impl SonoraDb {
         )?;
 
         Self::ensure_columns(&conn, "songs", &["album", "album_id", "artist_id"], "TEXT")?;
+        Self::ensure_columns(&conn, "songs", &["is_video"], "INTEGER DEFAULT 0")?;
         Self::ensure_columns(&conn, "plays", &["heard"], "INTEGER")?;
         Self::ensure_columns(
             &conn,
@@ -177,8 +178,8 @@ impl SonoraDb {
 
     fn upsert_song_on(conn: &Connection, track: &Track) -> DbResult<()> {
         conn.execute(
-            "INSERT INTO songs(id, title, artist, cover, length, album, album_id, artist_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO songs(id, title, artist, cover, length, album, album_id, artist_id, is_video)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET
                title = excluded.title,
                artist = excluded.artist,
@@ -186,7 +187,8 @@ impl SonoraDb {
                length = COALESCE(excluded.length, songs.length),
                album = COALESCE(excluded.album, songs.album),
                album_id = COALESCE(excluded.album_id, songs.album_id),
-               artist_id = COALESCE(excluded.artist_id, songs.artist_id)",
+               artist_id = COALESCE(excluded.artist_id, songs.artist_id),
+               is_video = excluded.is_video",
             params![
                 track.id,
                 track.title,
@@ -196,6 +198,7 @@ impl SonoraDb {
                 track.album_name,
                 track.album_id,
                 track.artist_id,
+                if track.is_video { 1i64 } else { 0i64 },
             ],
         )?;
         Ok(())
@@ -224,7 +227,8 @@ impl SonoraDb {
 
     pub fn list_liked(&self) -> DbResult<Vec<Track>> {
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    COALESCE(s.is_video, 0) AS is_video
              FROM liked l JOIN songs s ON l.id = s.id
              ORDER BY l.at DESC",
         )?;
@@ -324,7 +328,8 @@ impl SonoraDb {
     pub fn list_recent(&self, limit: usize) -> DbResult<Vec<PlayEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
-                    MAX(p.at) AS latest_at, MAX(p.heard) AS latest_heard
+                    MAX(p.at) AS latest_at, MAX(p.heard) AS latest_heard,
+                    COALESCE(s.is_video, 0) AS is_video
              FROM plays p JOIN songs s ON p.id = s.id
              GROUP BY p.id
              ORDER BY latest_at DESC
@@ -344,7 +349,7 @@ impl SonoraDb {
     pub fn list_play_history(&self, limit: usize) -> DbResult<Vec<PlayEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
-                    p.at, p.heard
+                    p.at, p.heard, COALESCE(s.is_video, 0) AS is_video
              FROM plays p JOIN songs s ON p.id = s.id
              ORDER BY p.at DESC
              LIMIT ?1",
@@ -507,7 +512,8 @@ impl SonoraDb {
             return Ok(out);
         }
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    COALESCE(s.is_video, 0) AS is_video
              FROM spotify_track_cache c JOIN songs s ON c.track_id = s.id
              WHERE c.spotify_uri = ?1",
         )?;
@@ -545,7 +551,8 @@ impl SonoraDb {
 
     pub fn list_playlist_tracks(&self, playlist_id: &str) -> DbResult<Vec<Track>> {
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    COALESCE(s.is_video, 0) AS is_video
              FROM playlist_songs ps JOIN songs s ON ps.id = s.id
              WHERE ps.playlist = ?1
              ORDER BY ps.position ASC",
@@ -792,6 +799,10 @@ fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     let duration_ms = duration_text
         .as_deref()
         .and_then(sonora_model::parse_duration_ms);
+    let is_video = row
+        .get::<_, i64>("is_video")
+        .map(|v| v != 0)
+        .unwrap_or(false);
     Ok(Track {
         id: row.get(0)?,
         title: row.get(1)?,
@@ -803,7 +814,8 @@ fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         artist_id: row.get(7)?,
         duration_ms,
         is_explicit: false,
-        queue_source: None,
+        queue_source: is_video.then(|| "video".to_string()),
+        is_video,
     })
 }
 
@@ -824,6 +836,7 @@ mod tests {
             thumbnail_url: Some(format!("https://lh3.googleusercontent.com/{id}=w544-h544-l90-rj")),
             is_explicit: false,
             queue_source: None,
+            is_video: false,
         }
     }
 

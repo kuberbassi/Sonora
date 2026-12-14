@@ -14,6 +14,7 @@
     "@tauri-apps/api": "^2.4.0",
     "bgutils-js": "^4.0.3",
     "lucide-react": "^0.487.0",
+    "motion": "^15.0.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "youtubei.js": "^18.3.0"

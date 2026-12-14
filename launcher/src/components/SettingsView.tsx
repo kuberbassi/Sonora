@@ -6,12 +6,16 @@ import type {
   AppConfig,
   AudioQuality,
   ChannelOption,
+  GlassStyle,
   IntegrationsStatus,
+  ThemeMode,
   UpdateCheckResult,
+  WindowControlStyle,
 } from "../types";
 import { EqualizerPanel } from "./EqualizerPanel";
 import { GlideSelect } from "./GlideSelect";
 import { PhoneQrCard } from "./PhoneQrCard";
+import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
 
 export const SettingsView: React.FC<{
@@ -376,18 +380,17 @@ export const SettingsView: React.FC<{
             <div className="settings-title">Theme</div>
             <div className="settings-desc">System, light, or dark appearance</div>
           </div>
-          <div className="seg-group">
-            {(["System", "Light", "Dark"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                className={`seg-btn${config.theme_mode === m ? " active" : ""}`}
-                onClick={() => onUpdateConfig({ theme_mode: m })}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
+          <RubberSegment<ThemeMode>
+            size="sm"
+            aria-label="Theme"
+            value={config.theme_mode}
+            onChange={(m) => onUpdateConfig({ theme_mode: m })}
+            items={[
+              { value: "System", label: "System" },
+              { value: "Light", label: "Light" },
+              { value: "Dark", label: "Dark" },
+            ]}
+          />
         </div>
 
         <div className="settings-row">
@@ -423,22 +426,17 @@ export const SettingsView: React.FC<{
             <div className="settings-title">Window controls</div>
             <div className="settings-desc">Top-right macOS dots or Windows Glass buttons</div>
           </div>
-          <div className="seg-group">
-            <button
-              type="button"
-              className={`seg-btn${config.window_controls === "MacOsTrafficLights" ? " active" : ""}`}
-              onClick={() => onUpdateConfig({ window_controls: "MacOsTrafficLights" })}
-            >
-              macOS
-            </button>
-            <button
-              type="button"
-              className={`seg-btn${config.window_controls === "WindowsGlass" ? " active" : ""}`}
-              onClick={() => onUpdateConfig({ window_controls: "WindowsGlass" })}
-            >
-              Windows Glass
-            </button>
-          </div>
+          <RubberSegment<WindowControlStyle>
+            size="sm"
+            equalSlots={false}
+            aria-label="Window controls"
+            value={config.window_controls}
+            onChange={(wc) => onUpdateConfig({ window_controls: wc })}
+            items={[
+              { value: "MacOsTrafficLights", label: "macOS" },
+              { value: "WindowsGlass", label: "Windows Glass" },
+            ]}
+          />
         </div>
 
         <div className="settings-row">
@@ -446,24 +444,17 @@ export const SettingsView: React.FC<{
             <div className="settings-title">Surface material</div>
             <div className="settings-desc">Specular Liquid Glass, native Windows Acrylic, or opaque Solid</div>
           </div>
-          <div className="seg-group">
-            {(
-              [
-                ["Liquid", "Glass"],
-                ["Frosted", "Acrylic"],
-                ["Solid", "Solid"],
-              ] as const
-            ).map(([g, label]) => (
-              <button
-                key={g}
-                type="button"
-                className={`seg-btn${config.glass_style === g ? " active" : ""}`}
-                onClick={() => onUpdateConfig({ glass_style: g })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <RubberSegment<GlassStyle>
+            size="sm"
+            aria-label="Surface material"
+            value={config.glass_style}
+            onChange={(g) => onUpdateConfig({ glass_style: g })}
+            items={[
+              { value: "Liquid", label: "Glass" },
+              { value: "Frosted", label: "Acrylic" },
+              { value: "Solid", label: "Solid" },
+            ]}
+          />
         </div>
 
         <div className="settings-row">
@@ -514,18 +505,20 @@ export const SettingsView: React.FC<{
             <div className="settings-desc">Country code used for home shelves and discovery charts</div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <div className="seg-group">
-              {(["US", "IN", "GB", "CA", "JP", "DE"] as const).map((code) => (
-                <button
-                  key={code}
-                  type="button"
-                  className={`seg-btn${(config.country_code || "US") === code ? " active" : ""}`}
-                  onClick={() => onUpdateConfig({ country_code: code })}
-                >
-                  {code}
-                </button>
-              ))}
-            </div>
+            <RubberSegment
+              size="sm"
+              aria-label="Catalog region"
+              value={config.country_code || "US"}
+              onChange={(code) => onUpdateConfig({ country_code: code })}
+              items={[
+                { value: "US", label: "US" },
+                { value: "IN", label: "IN" },
+                { value: "GB", label: "GB" },
+                { value: "CA", label: "CA" },
+                { value: "JP", label: "JP" },
+                { value: "DE", label: "DE" },
+              ]}
+            />
             <button
               type="button"
               className="pill-btn"
@@ -548,18 +541,18 @@ export const SettingsView: React.FC<{
               {hardwareSampleRateHz ? ` · DAC output ${(hardwareSampleRateHz / 1000).toFixed(1)} kHz` : ""}
             </div>
           </div>
-          <div className="seg-group">
-            {(["Auto", "High", "Lossless"] as AudioQuality[]).map((q) => (
-              <button
-                key={q}
-                type="button"
-                className={`seg-btn${config.audio_quality === q ? " active" : ""}`}
-                onClick={() => onUpdateConfig({ audio_quality: q })}
-              >
-                {q === "Lossless" ? "Lossless FLAC" : q}
-              </button>
-            ))}
-          </div>
+          <RubberSegment<AudioQuality>
+            size="sm"
+            equalSlots={false}
+            aria-label="Streaming quality"
+            value={config.audio_quality}
+            onChange={(q) => onUpdateConfig({ audio_quality: q })}
+            items={[
+              { value: "Auto", label: "Auto" },
+              { value: "High", label: "High" },
+              { value: "Lossless", label: "Lossless FLAC" },
+            ]}
+          />
         </div>
 
         {outputDevices.length > 0 && (

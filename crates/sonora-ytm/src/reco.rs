@@ -895,6 +895,7 @@ mod tests {
             thumbnail_url: Some(thumb.into()),
             is_explicit: false,
             queue_source: None,
+            is_video: false,
         }
     }
 

@@ -2356,6 +2356,7 @@ mod tests {
             thumbnail_url: None,
             is_explicit: false,
             queue_source: None,
+            is_video: false,
         };
         let good = Track {
             id: "good1".into(),
@@ -2369,6 +2370,7 @@ mod tests {
             thumbnail_url: None,
             is_explicit: false,
             queue_source: None,
+            is_video: false,
         };
         let matched = pick_best_ytm_spotify_match(&sp, &[wrong_artist, good], true).unwrap();
         assert_eq!(matched.id, "good1");

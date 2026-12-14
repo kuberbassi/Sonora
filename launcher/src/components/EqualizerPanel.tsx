@@ -2,6 +2,7 @@ import React from "react";
 import { EQ_FREQUENCIES, EQ_PRESETS } from "../audio/AudioEngine";
 import type { AppConfig, NormalizationLevel, SpatialMode } from "../types";
 import { ElasticSlider } from "./ElasticSlider";
+import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
 
 function formatHz(hz: number): string {
@@ -87,18 +88,20 @@ export const EqualizerPanel: React.FC<{
             <div className="settings-title">Playback speed</div>
             <div className="settings-desc">Adjust tempo without restarting track</div>
           </div>
-          <div className="seg-group">
-            {[0.75, 1.0, 1.25, 1.5].map((spd) => (
-              <button
-                key={spd}
-                type="button"
-                className={`seg-btn${Math.abs(config.playback_speed - spd) < 0.02 ? " active" : ""}`}
-                onClick={() => onUpdateConfig({ playback_speed: spd })}
-              >
-                {spd}x
-              </button>
-            ))}
-          </div>
+          <RubberSegment
+            size="sm"
+            aria-label="Playback speed"
+            value={String(
+              [0.75, 1.0, 1.25, 1.5].find((s) => Math.abs((config.playback_speed || 1) - s) < 0.02) ?? 1.0
+            )}
+            onChange={(val) => onUpdateConfig({ playback_speed: Number(val) })}
+            items={[
+              { value: "0.75", label: "0.75x" },
+              { value: "1", label: "1x" },
+              { value: "1.25", label: "1.25x" },
+              { value: "1.5", label: "1.5x" },
+            ]}
+          />
         </div>
 
         <div className="settings-row">
@@ -128,18 +131,17 @@ export const EqualizerPanel: React.FC<{
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             {config.normalize_volume && (
-              <div className="seg-group">
-                {(["Quiet", "Normal", "Loud"] as NormalizationLevel[]).map((lvl) => (
-                  <button
-                    key={lvl}
-                    type="button"
-                    className={`seg-btn${config.normalization_level === lvl ? " active" : ""}`}
-                    onClick={() => onUpdateConfig({ normalization_level: lvl })}
-                  >
-                    {lvl}
-                  </button>
-                ))}
-              </div>
+              <RubberSegment<NormalizationLevel>
+                size="sm"
+                aria-label="Normalization level"
+                value={config.normalization_level || "Normal"}
+                onChange={(lvl) => onUpdateConfig({ normalization_level: lvl })}
+                items={[
+                  { value: "Quiet", label: "Quiet" },
+                  { value: "Normal", label: "Normal" },
+                  { value: "Loud", label: "Loud" },
+                ]}
+              />
             )}
             <SquishSwitch
               checked={config.normalize_volume}
@@ -156,24 +158,18 @@ export const EqualizerPanel: React.FC<{
             <div className="settings-title">Spatial soundstage</div>
             <div className="settings-desc">Binaural crossfeed and studio early reflections (Dolby-style stage)</div>
           </div>
-          <div className="seg-group">
-            {(
-              [
-                ["Off", "Off"],
-                ["Wide", "Wide"],
-                ["DolbyStage", "Dolby Stage"],
-              ] as [SpatialMode, string][]
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                className={`seg-btn${(config.spatial_mode ?? "Off") === mode ? " active" : ""}`}
-                onClick={() => onUpdateConfig({ spatial_mode: mode })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <RubberSegment<SpatialMode>
+            size="sm"
+            equalSlots={false}
+            aria-label="Spatial soundstage"
+            value={config.spatial_mode ?? "Off"}
+            onChange={(mode) => onUpdateConfig({ spatial_mode: mode })}
+            items={[
+              { value: "Off", label: "Off" },
+              { value: "Wide", label: "Wide" },
+              { value: "DolbyStage", label: "Dolby Stage" },
+            ]}
+          />
         </div>
 
         <div className="settings-row">
