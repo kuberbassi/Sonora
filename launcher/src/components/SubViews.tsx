@@ -151,7 +151,7 @@ export const ReplayView: React.FC<{
             </h2>
             <p className="settings-desc" style={{ maxWidth: 460 }}>
               {stats && stats.total_plays > 0
-                ? `${stats.total_plays} streams across ${stats.unique_tracks} unique songs — ${totalHours} hours tuned in.`
+                ? `${stats.total_plays} streams across ${stats.unique_tracks} unique songs (${totalHours} hours tuned in).`
                 : "Play tracks and sync your YouTube Music history to unlock personalized listening highlights."}
             </p>
             {tracksOnly.length > 0 && (

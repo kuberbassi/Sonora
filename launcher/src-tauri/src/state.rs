@@ -5,12 +5,15 @@ use sonora_db::SonoraDb;
 use sonora_ytm::YtmClient;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::menu::MenuItem;
+use tauri::image::Image;
+use tauri::menu::{IconMenuItem, MenuItem};
 use tokio::sync::{RwLock, watch};
 
 pub struct TrayItems {
     pub now_playing: MenuItem<tauri::Wry>,
-    pub toggle: MenuItem<tauri::Wry>,
+    pub toggle: IconMenuItem<tauri::Wry>,
+    pub play_icon: Image<'static>,
+    pub pause_icon: Image<'static>,
 }
 
 pub struct AppState {

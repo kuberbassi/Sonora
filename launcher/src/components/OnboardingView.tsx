@@ -102,8 +102,8 @@ export const OnboardingView: React.FC<{
               <h1 className="onboarding-title">Welcome to Sonora</h1>
               <div className="settings-desc">
                 {step === 1
-                  ? "Step 1 of 2 — Region, desktop surface, and music tastes"
-                  : "Step 2 of 2 — Pick favorite artists & connect services"}
+                  ? "Step 1 of 2: Region, desktop surface, and music tastes"
+                  : "Step 2 of 2: Pick favorite artists & connect services"}
               </div>
             </div>
           </div>
@@ -229,7 +229,7 @@ export const OnboardingView: React.FC<{
             <div className="onboarding-section">
               <div className="settings-title">Optional account sync</div>
               <div className="settings-desc" style={{ marginBottom: 10 }}>
-                Sign in anytime later in Settings — or connect now in one click
+                Sign in anytime later in Settings, or connect now in one click
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button

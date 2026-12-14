@@ -71,8 +71,8 @@ export const SettingsView: React.FC<{
                 <div className="settings-desc">
                   {integrations?.ytm_signed_in
                     ? profile?.handle
-                      ? `Connected (${profile.handle}) — personalized home & history sync`
-                      : "Signed in — private playlists and two-way listening history active"
+                      ? `Connected (${profile.handle}) - personalized home & history sync`
+                      : "Signed in - private playlists and two-way listening history active"
                     : "Sign in with Google or scan the pairing QR from Sonora on your phone"}
                 </div>
               </div>
@@ -118,7 +118,7 @@ export const SettingsView: React.FC<{
             <div className="settings-title">Spotify account</div>
             <div className="settings-desc">
               {integrations?.spotify_connected
-                ? "Connected via Spotify web session — playlists and personal mixes stay synced"
+                ? "Connected via Spotify web session - playlists and personal mixes stay synced"
                 : "Connect Spotify to mirror all your playlists and personalized mixes"}
             </div>
           </div>

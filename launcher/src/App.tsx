@@ -287,7 +287,7 @@ export const App: React.FC = () => {
     });
     const unlistenSp = listen<boolean>("sonora://spotify-connected", async () => {
       await refreshIntegrations();
-      showToast("Connected Spotify — syncing playlists");
+      showToast("Connected Spotify - syncing playlists");
       try {
         const [pls, links] = await api.syncSpotifyAccount();
         setPlaylists(pls);
@@ -2169,7 +2169,7 @@ export const App: React.FC = () => {
                     </section>
                   )}
 
-                  {/* Mobile Horizontal Shelves (Albums, Singles & EPs, Featured on, Related artists — NO Show More buttons) */}
+                  {/* Mobile Horizontal Shelves (Albums, Singles & EPs, Featured on, Related artists; NO Show More buttons) */}
                   {artistView.page?.sections.map((sec, i) => (
                     <section className="section-block" key={`${sec.title}-${i}`}>
                       <h2 className="section-heading">{sec.title || "Discography"}</h2>

@@ -103,7 +103,7 @@ export const EqualizerPanel: React.FC<{
           <div style={{ flex: 1 }}>
             <div className="settings-title">Crossfade tracks</div>
             <div className="settings-desc">
-              {crossfadeSec > 0 ? `Smooth ${crossfadeSec}s transition between songs` : "Off — gapless transition"}
+              {crossfadeSec > 0 ? `Smooth ${crossfadeSec}s transition between songs` : "Off - gapless transition"}
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 10, width: 190 }}>

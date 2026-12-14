@@ -3,6 +3,7 @@ mod discord_ipc;
 mod integrations;
 mod phone_pairing;
 mod state;
+mod tray;
 mod webview_opt;
 #[cfg(windows)]
 mod win32_taskbar;
@@ -14,12 +15,10 @@ use sonora_config::{AppConfig, GlassStyle, ThemeMode};
 use sonora_db::{PlayEntry, PlaylistSummary, SonoraDb, SpotifySyncLink};
 use sonora_model::Track;
 use sonora_ytm::{BrowsePage, YtmClient};
-use state::{AppState, TrayItems, err_str, now_ms, sync_proxy_settings};
+use state::{AppState, err_str, now_ms, sync_proxy_settings};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
@@ -355,30 +354,31 @@ async fn update_playback_metadata(
     state: State<'_, AppState>,
     args: UpdatePlaybackArgs,
 ) -> Result<(), String> {
-    let label = match (&args.title, &args.artist) {
-        (Some(t), Some(a)) if !t.is_empty() => format!("{t} · {a}"),
-        (Some(t), _) if !t.is_empty() => t.clone(),
-        _ => "Nothing playing".to_string(),
-    };
+    let title_ref = args.title.as_deref();
+    let artist_ref = args.artist.as_deref();
+    let win_title = tray::format_window_title(title_ref, artist_ref);
+    let tooltip = tray::format_tray_tooltip(title_ref, artist_ref);
+    let menu_header = tray::format_menu_now_playing(title_ref, artist_ref);
 
     if let Some(win) = app.get_webview_window("main") {
-        let win_title = if label == "Nothing playing" {
-            "Sonora".to_string()
-        } else {
-            format!("{label} — Sonora")
-        };
         let _ = win.set_title(&win_title);
     }
 
-    if let Some(tray) = app.tray_by_id("sonora-tray") {
-        let _ = tray.set_tooltip(Some(format!("Sonora — {label}")));
+    if let Some(tray_icon) = app.tray_by_id("sonora-tray") {
+        let _ = tray_icon.set_tooltip(Some(tooltip));
     }
     if let Ok(guard) = state.tray.lock() {
         if let Some(items) = guard.as_ref() {
-            let _ = items.now_playing.set_text(&label);
+            let _ = items.now_playing.set_text(&menu_header);
             let _ = items
                 .toggle
                 .set_text(if args.playing { "Pause" } else { "Play" });
+            let icon = if args.playing {
+                items.pause_icon.clone()
+            } else {
+                items.play_icon.clone()
+            };
+            let _ = items.toggle.set_icon(Some(icon));
         }
     }
 
@@ -484,83 +484,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            let now_playing = MenuItem::with_id(app, "now", "Sonora — Ready", false, None::<&str>)?;
-            let toggle = MenuItem::with_id(app, "toggle", "Play / Pause", true, None::<&str>)?;
-            let prev = MenuItem::with_id(app, "prev", "Previous", true, None::<&str>)?;
-            let next = MenuItem::with_id(app, "next", "Next", true, None::<&str>)?;
-            let show = MenuItem::with_id(app, "show", "Show Sonora", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit Sonora", true, None::<&str>)?;
-
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &now_playing,
-                    &PredefinedMenuItem::separator(app)?,
-                    &toggle,
-                    &prev,
-                    &next,
-                    &PredefinedMenuItem::separator(app)?,
-                    &show,
-                    &quit,
-                ],
-            )?;
-
-            if let Ok(mut guard) = app.state::<AppState>().tray.lock() {
-                *guard = Some(TrayItems {
-                    now_playing,
-                    toggle,
-                });
-            }
-
-            let tray_icon = app.default_window_icon().cloned();
-            let mut builder = TrayIconBuilder::with_id("sonora-tray")
-                .menu(&menu)
-                .tooltip("Sonora")
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "toggle" => {
-                        let _ = app.emit("sonora://media-action", "toggle");
-                    }
-                    "prev" => {
-                        let _ = app.emit("sonora://media-action", "previous");
-                    }
-                    "next" => {
-                        let _ = app.emit("sonora://media-action", "next");
-                    }
-                    "show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
-                    }
-                    "quit" => {
-                        #[cfg(windows)]
-                        win32_taskbar::cleanup();
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        if let Some(win) = tray.app_handle().get_webview_window("main") {
-                            if win.is_visible().unwrap_or(false) {
-                                let _ = win.hide();
-                            } else {
-                                let _ = win.show();
-                                let _ = win.set_focus();
-                            }
-                        }
-                    }
-                });
-            if let Some(ic) = tray_icon {
-                builder = builder.icon(ic);
-            }
-            let _ = builder.build(app)?;
+            tray::build_tray(app)?;
 
             #[cfg(windows)]
             {

@@ -227,7 +227,7 @@ pub async fn open_ytm_login(app: AppHandle) -> Result<(), String> {
     let music_origin: url::Url = "https://music.youtube.com".parse().map_err(err_str)?;
 
     let win = WebviewWindowBuilder::new(&app, "ytm-login", WebviewUrl::External(login_url))
-        .title("Sign in to YouTube Music — Sonora")
+        .title("Sign in to YouTube Music - Sonora")
         .inner_size(520.0, 720.0)
         .center()
         .build()
@@ -289,7 +289,7 @@ pub async fn open_spotify_login(app: AppHandle) -> Result<(), String> {
     let spotify_url: url::Url = "https://open.spotify.com/".parse().map_err(err_str)?;
 
     let win = WebviewWindowBuilder::new(&app, "spotify-login", WebviewUrl::External(spotify_url.clone()))
-        .title("Connect Spotify — Sonora")
+        .title("Connect Spotify - Sonora")
         .inner_size(520.0, 720.0)
         .center()
         .build()
