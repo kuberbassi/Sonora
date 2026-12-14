@@ -1,18 +1,20 @@
 import React from "react";
-import { Check, Download, Heart, ListPlus, Loader2, MoreHorizontal, Trash2 } from "lucide-react";
+import { Heart, Play, Trash2 } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration } from "../audio/AudioEngine";
 import type { Track } from "../types";
 import { CoverArt } from "./CoverArt";
+import { WarmTooltip } from "./WarmTooltip";
 
-export interface TrackRowProps {
-  track: Track;
+interface TrackRowProps {
   index?: number;
-  active: boolean;
-  liked: boolean;
+  track: Track;
+  active?: boolean;
+  liked?: boolean;
   downloaded?: boolean;
   downloading?: boolean;
   compact?: boolean;
+  showAlbum?: boolean;
   onPlay: () => void;
   onToggleLike: () => void;
   onOpenArtist: (name: string, id?: string | null) => void;
@@ -23,139 +25,131 @@ export interface TrackRowProps {
   onContextMenu?: (e: React.MouseEvent, track: Track, onRemove?: () => void) => void;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = React.memo(({
-  track,
+/**
+ * Spotify-styled track row with Artist links directly below the title, an optional Album column
+ * on full vertical lists, a clean hover Heart action, and extreme-right aligned duration.
+ */
+export const TrackRow: React.FC<TrackRowProps> = ({
   index,
+  track,
   active,
   liked,
-  downloaded,
-  downloading,
-  compact = false,
+  compact,
+  showAlbum,
   onPlay,
   onToggleLike,
   onOpenArtist,
   onOpenAlbum,
-  onDownload,
-  onAddToPlaylist,
   onRemove,
   onContextMenu,
 }) => {
+  const durationLabel =
+    track.duration_text ||
+    (track.duration_ms && track.duration_ms > 0
+      ? formatDuration(Math.round(track.duration_ms / 1000))
+      : "");
+
+  const rowClasses = [
+    "track-row",
+    active ? "playing" : "",
+    compact ? "compact" : "",
+    showAlbum ? "with-album" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div
-      className={`track-row${active ? " playing" : ""}${compact ? " compact" : ""}`}
+      className={rowClasses}
       onClick={onPlay}
       onContextMenu={(e) => {
-        if (onContextMenu) {
-          e.preventDefault();
-          onContextMenu(e, track, onRemove);
-        }
+        if (!onContextMenu) return;
+        e.preventDefault();
+        onContextMenu(e, track, onRemove);
       }}
     >
       {typeof index === "number" && (
-        <span className="track-idx">{active ? "▶" : index + 1}</span>
+        <span className="track-num">
+          {active ? (
+            <span className="eq-bars" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+          ) : (
+            <>
+              <span className="num-text">{index + 1}</span>
+              <Play size={13} fill="currentColor" className="num-play" />
+            </>
+          )}
+        </span>
       )}
+
       <CoverArt
         src={track.thumbnail_url}
         videoId={track.id}
         fallbackArtist={track.artist}
         title={track.title}
         className="track-art"
-        sizePx={180}
+        sizePx={160}
       />
+
       <div className="track-info">
-        <div className="track-title">
-          <span>{track.title}</span>
+        <div className="track-title-row">
+          <span className="track-title">{track.title}</span>
           {track.is_explicit && <span className="explicit-tag">E</span>}
         </div>
-        <div className="track-artist">
+        <div className="track-artist" onClick={(e) => e.stopPropagation()}>
           <ArtistLinks
             artist={track.artist}
             artistId={track.artist_id}
             onOpenArtist={onOpenArtist}
           />
-          {track.album_name && (
-            <>
-              <span className="track-album-sep"> · </span>
-              {track.album_id && onOpenAlbum ? (
-                <button
-                  type="button"
-                  className="artist-link"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenAlbum(track.album_name!, track.album_id!);
-                  }}
-                >
-                  {track.album_name}
-                </button>
-              ) : (
-                <span className="track-album-sep">{track.album_name}</span>
-              )}
-            </>
-          )}
         </div>
       </div>
 
-      <span className="track-dur">
-        {track.duration_text || (track.duration_ms ? formatDuration(Math.round(track.duration_ms / 1000)) : "")}
-      </span>
+      {showAlbum && (
+        <div className="track-album-col" onClick={(e) => e.stopPropagation()}>
+          {track.album_name && track.album_id && onOpenAlbum ? (
+            <button
+              type="button"
+              className="track-album-btn"
+              onClick={() => onOpenAlbum(track.album_name!, track.album_id!)}
+            >
+              {track.album_name}
+            </button>
+          ) : (
+            <span className="track-album-text">{track.album_name ?? ""}</span>
+          )}
+        </div>
+      )}
 
       <div className="track-row-actions" onClick={(e) => e.stopPropagation()}>
-        {onDownload && (
+        <WarmTooltip label={liked ? "Remove from Liked songs" : "Save to Liked songs"}>
           <button
             type="button"
-            className={`icon-btn${downloaded ? " lit" : ""}`}
-            title={downloaded ? "Downloaded" : "Download offline"}
-            onClick={onDownload}
-            disabled={downloading}
+            className={`icon-btn like-btn${liked ? " lit" : ""}`}
+            aria-label={liked ? "Unlike" : "Like"}
+            onClick={onToggleLike}
           >
-            {downloading ? (
-              <Loader2 size={15} className="spin" />
-            ) : downloaded ? (
-              <Check size={15} />
-            ) : (
-              <Download size={15} />
-            )}
+            <Heart size={15} fill={liked ? "currentColor" : "none"} />
           </button>
-        )}
-        {onAddToPlaylist && (
-          <button
-            type="button"
-            className="icon-btn"
-            title="Add to playlist"
-            onClick={onAddToPlaylist}
-          >
-            <ListPlus size={15} />
-          </button>
-        )}
-        <button
-          type="button"
-          className={`icon-btn${liked ? " lit" : ""}`}
-          title={liked ? "Unlike" : "Like"}
-          onClick={onToggleLike}
-        >
-          <Heart size={15} fill={liked ? "currentColor" : "none"} />
-        </button>
+        </WarmTooltip>
         {onRemove && (
-          <button
-            type="button"
-            className="icon-btn"
-            title="Remove"
-            onClick={onRemove}
-          >
-            <Trash2 size={14} />
-          </button>
-        )}
-        {onContextMenu && (
-          <button
-            type="button"
-            className="icon-btn"
-            title="More options"
-            onClick={(e) => onContextMenu(e, track, onRemove)}
-          >
-            <MoreHorizontal size={15} />
-          </button>
+          <WarmTooltip label="Remove">
+            <button
+              type="button"
+              className="icon-btn remove-btn"
+              aria-label="Remove"
+              onClick={onRemove}
+            >
+              <Trash2 size={14} />
+            </button>
+          </WarmTooltip>
         )}
       </div>
+
+      <span className="track-dur">{durationLabel}</span>
     </div>
   );
-});
+};

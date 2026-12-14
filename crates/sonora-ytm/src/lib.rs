@@ -1524,6 +1524,26 @@ pub fn parse_accessibility_duration(label: &str) -> Option<String> {
     (total > 0).then(|| sonora_model::format_duration_sec(total))
 }
 
+fn is_metadata_noise_segment(s: &str) -> bool {
+    let low = s.trim().to_lowercase();
+    if low.is_empty()
+        || matches!(
+            low.as_str(),
+            "song" | "video" | "single" | "ep" | "album" | "podcast" | "episode"
+        )
+    {
+        return true;
+    }
+    if (low.len() == 4 && low.chars().all(|c| c.is_ascii_digit())) || looks_like_duration(&low) {
+        return true;
+    }
+    low.ends_with(" views")
+        || low.ends_with(" plays")
+        || low.ends_with(" likes")
+        || low.ends_with(" listeners")
+        || low.ends_with(" subscribers")
+}
+
 fn extract_credits(text_obj: &Value) -> (String, Option<String>, Option<String>, Option<String>) {
     let Some(runs) = text_obj.get("runs").and_then(Value::as_array) else {
         return (String::new(), None, None, None);
@@ -1537,10 +1557,6 @@ fn extract_credits(text_obj: &Value) -> (String, Option<String>, Option<String>,
         let Some(txt) = run.get("text").and_then(Value::as_str) else {
             continue;
         };
-        let t = txt.trim();
-        if t.is_empty() || t == "•" || t == "," || t == "&" || looks_like_duration(t) {
-            continue;
-        }
         let browse_id = run
             .pointer("/navigationEndpoint/browseEndpoint/browseId")
             .and_then(Value::as_str);
@@ -1551,21 +1567,37 @@ fn extract_credits(text_obj: &Value) -> (String, Option<String>, Option<String>,
         if page_type == Some("MUSIC_PAGE_TYPE_ALBUM")
             || browse_id.is_some_and(|b| b.starts_with("MPREb_"))
         {
-            if album_name.is_none() {
+            let t = txt.trim();
+            if !t.is_empty() && album_name.is_none() {
                 album_name = Some(t.to_string());
                 album_id = browse_id.map(ToString::to_string);
             }
-        } else if page_type == Some("MUSIC_PAGE_TYPE_ARTIST")
+            continue;
+        }
+        if page_type == Some("MUSIC_PAGE_TYPE_ARTIST")
             || browse_id.is_some_and(|b| b.starts_with("UC"))
         {
-            artists.push(t.to_string());
-            if primary_artist_id.is_none() {
-                primary_artist_id = browse_id.map(ToString::to_string);
+            let t = txt.trim();
+            if !t.is_empty() && !is_metadata_noise_segment(t) {
+                if !artists.iter().any(|a: &String| a.eq_ignore_ascii_case(t)) {
+                    artists.push(t.to_string());
+                }
+                if primary_artist_id.is_none() {
+                    primary_artist_id = browse_id.map(ToString::to_string);
+                }
             }
-        } else if artists.is_empty()
-            && !matches!(t, "Song" | "Video" | "Single" | "EP" | "Album")
-        {
-            artists.push(t.to_string());
+            continue;
+        }
+
+        // Unlinked text run may carry `"TheFatRat & Anjulie • 62M views"` or `"Song • icxn"`
+        for seg in txt.split(['•', '·']) {
+            let clean = seg.trim().trim_matches(|c| c == ',' || c == '&').trim();
+            if clean.is_empty() || is_metadata_noise_segment(clean) {
+                continue;
+            }
+            if artists.is_empty() {
+                artists.push(clean.to_string());
+            }
         }
     }
 

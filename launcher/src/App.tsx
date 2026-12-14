@@ -60,6 +60,34 @@ import { PhoneQrCard } from "./components/PhoneQrCard";
 import { SettingsView } from "./components/SettingsView";
 import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
 import { TrackRow } from "./components/TrackRow";
+import { ElasticSlider } from "./components/ElasticSlider";
+import { WarmTooltip } from "./components/WarmTooltip";
+
+function cleanShelfArtist(raw?: string | null): string {
+  if (!raw) return "";
+  const parts = raw
+    .split(/\s*[•·]\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const filtered = parts.filter((seg) => {
+    const lower = seg.toLowerCase();
+    if (
+      ["song", "video", "single", "ep", "album", "playlist", "podcast", "episode", "artist"].includes(
+        lower
+      )
+    ) {
+      return false;
+    }
+    if (/^\d[\d.,]*\s*[kmb]?\+?\s*(views?|plays?|listeners?|subscribers?|songs?|tracks?)$/i.test(seg)) {
+      return false;
+    }
+    if (/^(19|20)\d{2}$/.test(seg) || /^\d{1,2}:\d{2}(:\d{2})?$/.test(seg)) {
+      return false;
+    }
+    return true;
+  });
+  return (filtered.length > 0 ? filtered.join(" · ") : raw).trim();
+}
 import type {
   AccountProfile,
   AppConfig,
@@ -1586,6 +1614,7 @@ export const App: React.FC = () => {
                           downloaded={downloadedIds.has(t.id)}
                           downloading={downloadingIds.has(t.id)}
                           compact={compactRows}
+                          showAlbum
                           onPlay={() => playFromList(likedTracks, idx)}
                           onToggleLike={() => handleToggleLike(t)}
                           onOpenArtist={openArtist}
@@ -1677,7 +1706,7 @@ export const App: React.FC = () => {
                                     {
                                       id: item.video_id,
                                       title: item.title,
-                                      artist: item.subtitle,
+                                      artist: cleanShelfArtist(item.subtitle),
                                       thumbnail_url: item.thumbnail_url,
                                       is_explicit: item.is_explicit,
                                     },
@@ -1802,7 +1831,7 @@ export const App: React.FC = () => {
                                   {
                                     id: item.video_id,
                                     title: item.title,
-                                    artist: item.subtitle,
+                                    artist: cleanShelfArtist(item.subtitle),
                                     thumbnail_url: item.thumbnail_url,
                                     is_explicit: item.is_explicit,
                                   },
@@ -1893,12 +1922,14 @@ export const App: React.FC = () => {
                   {recent.map((entry, idx) => (
                     <TrackRow
                       key={`${entry.track.id}-${entry.played_at_ms}-${idx}`}
+                      index={idx}
                       track={entry.track}
                       active={currentSong?.id === entry.track.id}
                       liked={likedIds.has(entry.track.id)}
                       downloaded={downloadedIds.has(entry.track.id)}
                       downloading={downloadingIds.has(entry.track.id)}
                       compact={compactRows}
+                      showAlbum
                       onPlay={() => playFromList(recent.map((r) => r.track), idx)}
                       onToggleLike={() => handleToggleLike(entry.track)}
                       onOpenArtist={openArtist}
@@ -1968,6 +1999,7 @@ export const App: React.FC = () => {
                       downloaded={downloadedIds.has(t.id)}
                       downloading={downloadingIds.has(t.id)}
                       compact={compactRows}
+                      showAlbum
                       onPlay={() => playFromList(likedTracks, idx)}
                       onToggleLike={() => handleToggleLike(t)}
                       onOpenArtist={openArtist}
@@ -2292,6 +2324,7 @@ export const App: React.FC = () => {
                       downloaded={downloadedIds.has(t.id)}
                       downloading={downloadingIds.has(t.id)}
                       compact={compactRows}
+                      showAlbum
                       onPlay={() => playFromList(activePlaylist.tracks, idx)}
                       onToggleLike={() => handleToggleLike(t)}
                       onOpenArtist={openArtist}
@@ -2408,6 +2441,7 @@ export const App: React.FC = () => {
                         downloaded={downloadedIds.has(t.id)}
                         downloading={downloadingIds.has(t.id)}
                         compact={compactRows}
+                        showAlbum
                         onPlay={() => playFromList(browseDetail.page!.tracks, idx)}
                         onToggleLike={() => handleToggleLike(t)}
                         onOpenArtist={openArtist}
@@ -2442,7 +2476,7 @@ export const App: React.FC = () => {
                                   {
                                     id: item.video_id,
                                     title: item.title,
-                                    artist: item.subtitle,
+                                    artist: cleanShelfArtist(item.subtitle),
                                     thumbnail_url: item.thumbnail_url,
                                     is_explicit: item.is_explicit,
                                   },
@@ -2509,11 +2543,14 @@ export const App: React.FC = () => {
             )}
 
             {tab === "artist" && artistView && (() => {
-              const pfpSrc =
-                artistView.page?.thumbnail_url ??
-                artistView.page?.tracks[0]?.thumbnail_url ??
-                artistView.heroUrl;
-              const bannerSrc = artistView.heroUrl ?? pfpSrc;
+              const pfpSrc = artistView.page
+                ? artistView.page.thumbnail_url ??
+                  artistView.heroUrl ??
+                  artistView.page.tracks[0]?.thumbnail_url ??
+                  null
+                : null;
+              const bannerSrc =
+                artistView.heroUrl ?? artistView.page?.thumbnail_url ?? null;
               const releaseShelf = artistView.page?.sections.find((s) => {
                 const l = s.title.toLowerCase();
                 return l.includes("single") || l.includes("album") || l.includes("release");
@@ -2701,7 +2738,7 @@ export const App: React.FC = () => {
                                       {
                                         id: item.video_id,
                                         title: item.title,
-                                        artist: item.subtitle,
+                                        artist: cleanShelfArtist(item.subtitle) || artistView.name,
                                         thumbnail_url: item.thumbnail_url,
                                         is_explicit: item.is_explicit,
                                       },
@@ -3031,22 +3068,26 @@ export const App: React.FC = () => {
                 </div>
               </div>
               <div className="dock-left-actions">
-                <button
-                  type="button"
-                  className={`icon-btn${currentLiked ? " lit" : ""}`}
-                  onClick={() => handleToggleLike(currentSong)}
-                  title={currentLiked ? "Unlike" : "Like"}
-                >
-                  <Heart size={16} fill={currentLiked ? "currentColor" : "none"} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setPlaylistPickerTrack(currentSong)}
-                  title="Add to playlist"
-                >
-                  <ListPlus size={15} />
-                </button>
+                <WarmTooltip label={currentLiked ? "Remove from Liked" : "Save to Liked"}>
+                  <button
+                    type="button"
+                    className={`icon-btn${currentLiked ? " lit" : ""}`}
+                    onClick={() => handleToggleLike(currentSong)}
+                    aria-label={currentLiked ? "Unlike" : "Like"}
+                  >
+                    <Heart size={16} fill={currentLiked ? "currentColor" : "none"} />
+                  </button>
+                </WarmTooltip>
+                <WarmTooltip label="Add to playlist">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setPlaylistPickerTrack(currentSong)}
+                    aria-label="Add to playlist"
+                  >
+                    <ListPlus size={15} />
+                  </button>
+                </WarmTooltip>
               </div>
             </>
           ) : (
@@ -3059,55 +3100,59 @@ export const App: React.FC = () => {
 
         <div className="dock-center">
           <div className="dock-transport">
-            <button
-              type="button"
-              className={`icon-btn${shuffled ? " lit" : ""}`}
-              onClick={() => setShuffled((s) => !s)}
-              title="Shuffle"
-            >
-              <Shuffle size={15} />
-            </button>
-            <button type="button" className="icon-btn" onClick={() => stepQueue(-1)} title="Previous">
-              <SkipBack size={18} />
-            </button>
-            <button type="button" className="play-btn-md" onClick={togglePlay} title={playing ? "Pause" : "Play"}>
-              {playing ? (
-                <Pause size={17} fill="currentColor" />
-              ) : (
-                <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />
-              )}
-            </button>
-            <button type="button" className="icon-btn" onClick={() => stepQueue(1)} title="Next">
-              <SkipForward size={18} />
-            </button>
-            <button
-              type="button"
-              className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-              onClick={() =>
-                setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))
-              }
-              title={`Repeat: ${repeatMode}`}
-            >
-              {repeatMode === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
-            </button>
+            <WarmTooltip label={shuffled ? "Disable shuffle" : "Shuffle"}>
+              <button
+                type="button"
+                className={`icon-btn${shuffled ? " lit" : ""}`}
+                onClick={() => setShuffled((s) => !s)}
+                aria-label="Shuffle"
+              >
+                <Shuffle size={15} />
+              </button>
+            </WarmTooltip>
+            <WarmTooltip label="Previous">
+              <button type="button" className="icon-btn" onClick={() => stepQueue(-1)} aria-label="Previous">
+                <SkipBack size={18} />
+              </button>
+            </WarmTooltip>
+            <WarmTooltip label={playing ? "Pause" : "Play"}>
+              <button type="button" className="play-btn-md" onClick={togglePlay} aria-label={playing ? "Pause" : "Play"}>
+                {playing ? (
+                  <Pause size={17} fill="currentColor" />
+                ) : (
+                  <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />
+                )}
+              </button>
+            </WarmTooltip>
+            <WarmTooltip label="Next">
+              <button type="button" className="icon-btn" onClick={() => stepQueue(1)} aria-label="Next">
+                <SkipForward size={18} />
+              </button>
+            </WarmTooltip>
+            <WarmTooltip label={`Repeat: ${repeatMode}`}>
+              <button
+                type="button"
+                className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
+                onClick={() =>
+                  setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))
+                }
+                aria-label={`Repeat: ${repeatMode}`}
+              >
+                {repeatMode === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
+              </button>
+            </WarmTooltip>
           </div>
 
           <div className="dock-scrub">
             <span className="scrub-time">{formatDuration(currentSec)}</span>
-            <input
-              type="range"
-              className="scrub-range"
+            <ElasticSlider
+              ariaLabel="Playback position"
               min={0}
               max={durationSec > 0 ? durationSec : 1}
               step={0.25}
               value={Math.min(currentSec, durationSec || 1)}
-              style={
-                {
-                  "--pct": `${durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0}%`,
-                } as React.CSSProperties
-              }
-              onChange={(e) => seekSecSynced(Number(e.target.value))}
               disabled={!currentSong}
+              onChange={(val) => seekSecSynced(val)}
             />
             <span className="scrub-time">{formatDuration(durationSec)}</span>
           </div>
@@ -3120,62 +3165,68 @@ export const App: React.FC = () => {
             </span>
           )}
 
-          <button
-            type="button"
-            className={`icon-btn${inspectorOpen && inspectorTab === "lyrics" ? " lit" : ""}`}
-            title="Lyrics"
-            onClick={() => {
-              setInspectorTab("lyrics");
-              setInspectorOpen((o) => (inspectorTab === "lyrics" ? !o : true));
-            }}
-          >
-            <Mic2 size={16} />
-          </button>
+          <WarmTooltip label="Lyrics">
+            <button
+              type="button"
+              className={`icon-btn${inspectorOpen && inspectorTab === "lyrics" ? " lit" : ""}`}
+              aria-label="Lyrics"
+              onClick={() => {
+                setInspectorTab("lyrics");
+                setInspectorOpen((o) => (inspectorTab === "lyrics" ? !o : true));
+              }}
+            >
+              <Mic2 size={16} />
+            </button>
+          </WarmTooltip>
 
-          <button
-            type="button"
-            className={`icon-btn${eqPopoverOpen ? " lit" : ""}`}
-            title="Equalizer & speed"
-            onClick={() => setEqPopoverOpen((o) => !o)}
-          >
-            <SlidersHorizontal size={16} />
-          </button>
+          <WarmTooltip label="Equalizer & speed">
+            <button
+              type="button"
+              className={`icon-btn${eqPopoverOpen ? " lit" : ""}`}
+              aria-label="Equalizer & speed"
+              onClick={() => setEqPopoverOpen((o) => !o)}
+            >
+              <SlidersHorizontal size={16} />
+            </button>
+          </WarmTooltip>
 
-          <button
-            type="button"
-            className={`icon-btn${sleepEndAt ? " lit" : ""}`}
-            title="Sleep timer"
-            onClick={() => setSleepPopoverOpen((o) => !o)}
-          >
-            <Moon size={16} />
-          </button>
+          <WarmTooltip label="Sleep timer">
+            <button
+              type="button"
+              className={`icon-btn${sleepEndAt ? " lit" : ""}`}
+              aria-label="Sleep timer"
+              onClick={() => setSleepPopoverOpen((o) => !o)}
+            >
+              <Moon size={16} />
+            </button>
+          </WarmTooltip>
 
           <div className="volume-wrap">
             <Volume2 size={15} color="var(--text-secondary)" />
-            <input
-              type="range"
+            <ElasticSlider
+              ariaLabel="Volume"
               min={0}
               max={100}
+              step={1}
               value={volume}
-              onChange={(e) => {
-                const v = Number(e.target.value);
+              onChange={(v) => {
                 setVolume(v);
                 engineRef.current?.setVolume(v / 100);
               }}
-              style={{ "--pct": `${volume}%` } as React.CSSProperties}
-              className="volume-range"
             />
           </div>
 
           {currentSong && (
-            <button
-              type="button"
-              className="icon-btn"
-              title="Fullscreen player"
-              onClick={() => setFullscreenOpen(true)}
-            >
-              <Maximize2 size={15} />
-            </button>
+            <WarmTooltip label="Fullscreen player">
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Fullscreen player"
+                onClick={() => setFullscreenOpen(true)}
+              >
+                <Maximize2 size={15} />
+              </button>
+            </WarmTooltip>
           )}
         </div>
       </footer>

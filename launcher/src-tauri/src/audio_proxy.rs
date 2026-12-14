@@ -302,14 +302,12 @@ async fn fetch_upstream_audio(
     resolved: &ResolvedStream,
     range_header: Option<&str>,
 ) -> Option<reqwest::Response> {
-    let mut req = state
+    let req = state
         .ytm
         .http_client()
         .get(&resolved.url)
-        .header("User-Agent", &resolved.user_agent);
-    if let Some(rng) = range_header {
-        req = req.header("Range", rng);
-    }
+        .header("User-Agent", &resolved.user_agent)
+        .header("Range", range_header.unwrap_or("bytes=0-"));
     let resp = req.send().await.ok()?;
     if resp.status().is_success() || resp.status().as_u16() == 206 {
         let ct = resp

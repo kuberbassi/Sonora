@@ -18,6 +18,8 @@ import { SonoraAudioEngine, formatDuration } from "../audio/AudioEngine";
 import type { AppConfig, LyricsBundle, StreamPlaybackInfo, Track } from "../types";
 import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
+import { ElasticSlider } from "./ElasticSlider";
+import { WarmTooltip } from "./WarmTooltip";
 
 export const FullscreenPlayer: React.FC<{
   song: Track;
@@ -93,15 +95,24 @@ export const FullscreenPlayer: React.FC<{
             <img className="backdrop-orb orb-a" src={heroArt} alt="" />
             <img className="backdrop-orb orb-b" src={heroArt} alt="" />
             <img className="backdrop-orb orb-c" src={heroArt} alt="" />
+            <img className="backdrop-orb orb-d" src={heroArt} alt="" />
           </>
         )}
+        <div className="backdrop-aurora-wash" />
         <div className="backdrop-scrim" />
       </div>
 
       <div className="player-sheet-topbar">
-        <button type="button" className="glass-circle-btn" onClick={onClose} title="Close">
-          <ChevronDown size={18} />
-        </button>
+        <WarmTooltip label="Collapse player" placement="bottom">
+          <button
+            type="button"
+            className="glass-circle-btn"
+            onClick={onClose}
+            aria-label="Collapse player"
+          >
+            <ChevronDown size={18} />
+          </button>
+        </WarmTooltip>
 
         <div className="seg-group">
           <button
@@ -218,19 +229,14 @@ export const FullscreenPlayer: React.FC<{
             </div>
 
             <div className="scrub-wrap">
-              <input
-                type="range"
-                className="scrub-range"
+              <ElasticSlider
+                ariaLabel="Playback position"
                 min={0}
                 max={durationSec > 0 ? durationSec : 1}
                 step={0.25}
                 value={Math.min(currentSec, durationSec || 1)}
-                style={
-                  {
-                    "--pct": `${durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0}%`,
-                  } as React.CSSProperties
-                }
-                onChange={(e) => onSeekSec(Number(e.target.value))}
+                disabled={durationSec <= 0}
+                onChange={onSeekSec}
               />
               <div className="scrub-times">
                 <span>{formatDuration(currentSec)}</span>
@@ -239,90 +245,105 @@ export const FullscreenPlayer: React.FC<{
             </div>
 
             <div className="pane-controls">
-              <button
-                type="button"
-                className={`icon-btn${shuffled ? " lit" : ""}`}
-                onClick={onToggleShuffle}
-                title="Shuffle"
-              >
-                <Shuffle size={18} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => onStepQueue(-1)}
-                title="Previous"
-              >
-                <SkipBack size={22} />
-              </button>
-              <button
-                type="button"
-                className="play-btn-lg"
-                onClick={onTogglePlay}
-                title={playing ? "Pause" : "Play"}
-              >
-                {playing ? (
-                  <Pause size={22} fill="currentColor" />
-                ) : (
-                  <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />
-                )}
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => onStepQueue(1)}
-                title="Next"
-              >
-                <SkipForward size={22} />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-                onClick={onCycleRepeat}
-                title={`Repeat: ${repeatMode}`}
-              >
-                {repeatMode === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
-              </button>
+              <WarmTooltip label={shuffled ? "Disable shuffle" : "Shuffle"}>
+                <button
+                  type="button"
+                  className={`icon-btn${shuffled ? " lit" : ""}`}
+                  onClick={onToggleShuffle}
+                  aria-label="Shuffle"
+                >
+                  <Shuffle size={18} />
+                </button>
+              </WarmTooltip>
+              <WarmTooltip label="Previous">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => onStepQueue(-1)}
+                  aria-label="Previous"
+                >
+                  <SkipBack size={22} />
+                </button>
+              </WarmTooltip>
+              <WarmTooltip label={playing ? "Pause" : "Play"}>
+                <button
+                  type="button"
+                  className="play-btn-lg"
+                  onClick={onTogglePlay}
+                  aria-label={playing ? "Pause" : "Play"}
+                >
+                  {playing ? (
+                    <Pause size={22} fill="currentColor" />
+                  ) : (
+                    <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />
+                  )}
+                </button>
+              </WarmTooltip>
+              <WarmTooltip label="Next">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => onStepQueue(1)}
+                  aria-label="Next"
+                >
+                  <SkipForward size={22} />
+                </button>
+              </WarmTooltip>
+              <WarmTooltip label={`Repeat: ${repeatMode}`}>
+                <button
+                  type="button"
+                  className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
+                  onClick={onCycleRepeat}
+                  aria-label={`Repeat: ${repeatMode}`}
+                >
+                  {repeatMode === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
+                </button>
+              </WarmTooltip>
             </div>
 
             <div className="player-sheet-footer-actions">
               <div className="volume-wrap">
                 <Volume2 size={15} color="var(--text-secondary)" />
-                <input
-                  type="range"
+                <ElasticSlider
+                  ariaLabel="Volume"
                   min={0}
                   max={100}
+                  step={1}
                   value={volume}
-                  style={{ "--pct": `${volume}%` } as React.CSSProperties}
-                  onChange={(e) => onVolumeChange(Number(e.target.value))}
-                  className="volume-range"
+                  onChange={onVolumeChange}
                 />
               </div>
               <div style={{ display: "flex", gap: 6 }}>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={onAddToPlaylist}
-                  title="Add to playlist"
-                >
-                  <ListPlus size={17} />
-                </button>
-                <button
-                  type="button"
-                  className={`icon-btn${downloaded ? " lit" : ""}`}
-                  onClick={onDownload}
-                  title={downloaded ? "Downloaded" : "Download offline"}
-                >
-                  <Download size={17} />
-                </button>
-                <button
-                  type="button"
-                  className={`icon-btn${liked ? " lit" : ""}`}
-                  onClick={onToggleLike}
-                  title={liked ? "Unlike" : "Like"}
-                >
-                  <Heart size={18} fill={liked ? "currentColor" : "none"} />
-                </button>
+                <WarmTooltip label="Add to playlist">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={onAddToPlaylist}
+                    aria-label="Add to playlist"
+                  >
+                    <ListPlus size={17} />
+                  </button>
+                </WarmTooltip>
+                <WarmTooltip label={downloaded ? "Downloaded" : "Download offline"}>
+                  <button
+                    type="button"
+                    className={`icon-btn${downloaded ? " lit" : ""}`}
+                    onClick={onDownload}
+                    aria-label={downloaded ? "Downloaded" : "Download offline"}
+                  >
+                    <Download size={17} />
+                  </button>
+                </WarmTooltip>
+                <WarmTooltip label={liked ? "Remove from Liked" : "Save to Liked"}>
+                  <button
+                    type="button"
+                    className={`icon-btn${liked ? " lit" : ""}`}
+                    onClick={onToggleLike}
+                    aria-label={liked ? "Unlike" : "Like"}
+                  >
+                    <Heart size={18} fill={liked ? "currentColor" : "none"} />
+                  </button>
+                </WarmTooltip>
               </div>
             </div>
           </div>

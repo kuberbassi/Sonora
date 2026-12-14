@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -55,7 +55,7 @@ export const ContextMenu: React.FC<{
   onOpenAlbum,
   onToggleLike,
   onDownload,
-  onOpenPlaylistPicker,
+  onOpenPlaylistPicker: _onOpenPlaylistPicker,
   onQuickAddPlaylist,
   onCreatePlaylistWithTrack,
   onCopyLink,
@@ -63,11 +63,16 @@ export const ContextMenu: React.FC<{
   const [showPlaylists, setShowPlaylists] = useState(false);
   const [newName, setNewName] = useState("");
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
+  const hoverTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setShowPlaylists(false);
     setNewName("");
     setAddedIds(new Set());
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
   }, [state]);
 
   useEffect(() => {
@@ -194,10 +199,18 @@ export const ContextMenu: React.FC<{
         <button
           type="button"
           className="ctx-item"
-          onMouseEnter={() => setShowPlaylists(true)}
+          onMouseEnter={() => {
+            if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+            hoverTimerRef.current = window.setTimeout(() => setShowPlaylists(true), 180);
+          }}
+          onMouseLeave={() => {
+            if (hoverTimerRef.current !== null) {
+              window.clearTimeout(hoverTimerRef.current);
+              hoverTimerRef.current = null;
+            }
+          }}
           onClick={() => {
-            onOpenPlaylistPicker(track);
-            onClose();
+            setShowPlaylists((v) => !v);
           }}
         >
           <ListPlus size={14} />

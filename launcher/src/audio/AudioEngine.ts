@@ -46,6 +46,13 @@ export class SonoraAudioEngine {
   private fadeTimer: number | null = null;
   private loadGen = 0;
 
+  private gainFromLinear(vol01: number): number {
+    const v = Math.max(0, Math.min(1, vol01));
+    return v <= 0.001 ? 0 : Math.pow(v, 2.0);
+  }
+
+  private retryingDirect = false;
+
   constructor(callbacks: {
     onTimeUpdate: (currentSec: number, durationSec: number) => void;
     onEnded: () => void;
@@ -82,6 +89,7 @@ export class SonoraAudioEngine {
       });
       el.addEventListener("error", () => {
         if (this.usingDirect !== isDirect || this.switching) return;
+        if (!isDirect && this.retryingDirect) return;
         if (!el.getAttribute("src")) return;
         callbacks.onError("Audio stream unavailable; retrying next source");
       });
@@ -158,7 +166,7 @@ export class SonoraAudioEngine {
     this.analyser.smoothingTimeConstant = 0.82;
 
     this.gainNode = this.ctx.createGain();
-    this.gainNode.gain.value = this.volumeValue;
+    this.gainNode.gain.value = this.gainFromLinear(this.volumeValue);
 
     let head: AudioNode = src;
     for (const f of this.filters) {
@@ -303,22 +311,27 @@ export class SonoraAudioEngine {
     if (this.sourceConnected && this.gainNode && this.ctx && this.crossfadeMs >= 500) {
       const rampSec = Math.min(12, this.crossfadeMs / 1000);
       const now = this.ctx.currentTime;
+      const g = this.gainFromLinear(this.volumeValue);
       this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.setValueAtTime(0.02 * this.volumeValue, now);
-      this.gainNode.gain.linearRampToValueAtTime(this.volumeValue, now + rampSec * 0.65);
+      this.gainNode.gain.setValueAtTime(0.02 * g, now);
+      this.gainNode.gain.linearRampToValueAtTime(g, now + rampSec * 0.65);
       this.primaryAudio.volume = 1;
     } else {
-      this.primaryAudio.volume = this.sourceConnected ? 1 : this.volumeValue;
+      const g = this.gainFromLinear(this.volumeValue);
+      this.primaryAudio.volume = this.sourceConnected ? 1 : g;
       if (this.gainNode && this.ctx) {
-        this.gainNode.gain.setValueAtTime(this.volumeValue, this.ctx.currentTime);
+        this.gainNode.gain.setValueAtTime(g, this.ctx.currentTime);
       }
     }
 
     this.switching = false;
+    this.retryingDirect = true;
     try {
       await this.primaryAudio.play();
+      this.retryingDirect = false;
     } catch (err) {
       if (gen !== this.loadGen || (err as { name?: string })?.name === "AbortError") {
+        this.retryingDirect = false;
         throw err;
       }
       // Automatic direct HTMLAudio fallback (bypasses crossOrigin CORS taint if primary fails)
@@ -328,8 +341,9 @@ export class SonoraAudioEngine {
       this.usingDirect = true;
       this.directAudio.src = url;
       this.directAudio.playbackRate = this.speedValue;
-      this.directAudio.volume = this.volumeValue;
+      this.directAudio.volume = this.gainFromLinear(this.volumeValue);
       this.switching = false;
+      this.retryingDirect = false;
       if (gen !== this.loadGen) return;
       await this.directAudio.play();
     }
@@ -353,9 +367,9 @@ export class SonoraAudioEngine {
     }
     if (this.gainNode && this.ctx && !this.usingDirect) {
       this.gainNode.gain.cancelScheduledValues(this.ctx.currentTime);
-      this.gainNode.gain.setValueAtTime(this.volumeValue, this.ctx.currentTime);
+      this.gainNode.gain.setValueAtTime(this.gainFromLinear(this.volumeValue), this.ctx.currentTime);
     } else {
-      el.volume = this.volumeValue;
+      el.volume = this.gainFromLinear(this.volumeValue);
     }
     el.currentTime = 0;
     if (el.readyState < 2) {
@@ -432,11 +446,12 @@ export class SonoraAudioEngine {
 
   setVolume(vol01: number) {
     this.volumeValue = Math.max(0, Math.min(1, vol01));
+    const g = this.gainFromLinear(this.volumeValue);
     if (this.gainNode && this.ctx && !this.usingDirect) {
-      this.gainNode.gain.setTargetAtTime(this.volumeValue, this.ctx.currentTime, 0.02);
+      this.gainNode.gain.setTargetAtTime(g, this.ctx.currentTime, 0.02);
       this.primaryAudio.volume = 1;
     } else {
-      this.activeAudio.volume = this.volumeValue;
+      this.activeAudio.volume = g;
     }
   }
 

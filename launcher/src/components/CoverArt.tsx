@@ -2,6 +2,9 @@ import React, { useEffect, useState } from "react";
 import { Disc3, User } from "lucide-react";
 import { api } from "../api";
 
+const resolvedCoverCache = new Map<string, string>();
+const deadCoverUrls = new Set<string>();
+
 export function upgradeThumbUrl(raw?: string | null, px = 544): string | null {
   if (!raw || !raw.trim()) return null;
   const trimmed = raw.trim();
@@ -25,11 +28,9 @@ export function upgradeThumbUrl(raw?: string | null, px = 544): string | null {
   }
   if (trimmed.includes("i.ytimg.com/vi/")) {
     const base = trimmed.split("?")[0];
-    for (const low of ["/hqdefault.jpg", "/mqdefault.jpg", "/default.jpg", "/sddefault.jpg"]) {
-      if (base.endsWith(low)) {
-        const stem = base.slice(0, base.length - low.length);
-        return px >= 640 ? `${stem}/maxresdefault.jpg` : `${stem}/sddefault.jpg`;
-      }
+    // Stay strictly on hqdefault/sddefault unless caller provided maxres, eliminating 404 hops/flicker
+    if (base.endsWith("/default.jpg") || base.endsWith("/mqdefault.jpg")) {
+      return `${base.slice(0, base.lastIndexOf("/")) }/hqdefault.jpg`;
     }
     return base;
   }
@@ -76,37 +77,44 @@ export const CoverArt: React.FC<{
     .map((u) => upgradeThumbUrl(u, 320))
     .filter((u): u is string => Boolean(u));
 
-  const initialSrc = upgradeThumbUrl(src, sizePx) ?? ytFallbackFromId(videoId);
+  const cacheKey = `${src ?? ""}::${videoId ?? ""}::${sizePx}`;
+  const candidateInitial =
+    resolvedCoverCache.get(cacheKey) ?? upgradeThumbUrl(src, sizePx) ?? ytFallbackFromId(videoId);
+  const initialSrc =
+    candidateInitial && !deadCoverUrls.has(candidateInitial) ? candidateInitial : ytFallbackFromId(videoId);
   const [activeSrc, setActiveSrc] = useState<string | null>(initialSrc);
+  const [loaded, setLoaded] = useState<boolean>(
+    Boolean(initialSrc && resolvedCoverCache.get(cacheKey) === initialSrc)
+  );
   const [itunesTried, setItunesTried] = useState(false);
   const [failed, setFailed] = useState(false);
 
   const tryNextOrItunes = (current: string | null) => {
-    if (current?.endsWith("/maxresdefault.jpg")) {
-      setActiveSrc(current.replace("/maxresdefault.jpg", "/sddefault.jpg"));
-      return;
-    }
-    if (current?.endsWith("/sddefault.jpg")) {
-      setActiveSrc(current.replace("/sddefault.jpg", "/hqdefault.jpg"));
-      return;
-    }
-    const rawTrimmed = src?.trim() || null;
-    if (rawTrimmed && current && rawTrimmed !== current && !current.includes("/hqdefault.jpg")) {
-      setActiveSrc(rawTrimmed);
-      return;
-    }
+    if (current) deadCoverUrls.add(current);
     const yt = ytFallbackFromId(videoId);
-    if (yt && current !== yt && !current?.endsWith("/hqdefault.jpg")) {
+    if (yt && current !== yt && !deadCoverUrls.has(yt)) {
+      setLoaded(false);
       setActiveSrc(yt);
       return;
     }
-    if (!itunesTried && title?.trim()) {
+    const rawTrimmed = src?.trim() || null;
+    if (rawTrimmed && current !== rawTrimmed && !deadCoverUrls.has(rawTrimmed)) {
+      setLoaded(false);
+      setActiveSrc(rawTrimmed);
+      return;
+    }
+    if (!itunesTried && title?.trim() && !artistFallback) {
       setItunesTried(true);
       api
         .resolveFallbackCover(title.trim(), fallbackArtist?.trim() || "")
         .then((url) => {
-          if (url) setActiveSrc(url);
-          else setFailed(true);
+          if (url && !deadCoverUrls.has(url)) {
+            resolvedCoverCache.set(cacheKey, url);
+            setLoaded(false);
+            setActiveSrc(url);
+          } else {
+            setFailed(true);
+          }
         })
         .catch(() => setFailed(true));
       return;
@@ -115,8 +123,11 @@ export const CoverArt: React.FC<{
   };
 
   useEffect(() => {
-    const next = upgradeThumbUrl(src, sizePx) ?? ytFallbackFromId(videoId);
+    const cached = resolvedCoverCache.get(cacheKey);
+    const rawCand = cached ?? upgradeThumbUrl(src, sizePx) ?? ytFallbackFromId(videoId);
+    const next = rawCand && !deadCoverUrls.has(rawCand) ? rawCand : ytFallbackFromId(videoId);
     setActiveSrc(next);
+    setLoaded(Boolean(next && cached === next));
     setItunesTried(false);
     setFailed(false);
     if (!next && title?.trim() && !artistFallback) {
@@ -124,12 +135,16 @@ export const CoverArt: React.FC<{
       api
         .resolveFallbackCover(title.trim(), fallbackArtist?.trim() || "")
         .then((url) => {
-          if (url) setActiveSrc(url);
-          else setFailed(true);
+          if (url) {
+            resolvedCoverCache.set(cacheKey, url);
+            setActiveSrc(url);
+          } else {
+            setFailed(true);
+          }
         })
         .catch(() => setFailed(true));
     }
-  }, [src, videoId, title, fallbackArtist, artistFallback, sizePx]);
+  }, [cacheKey, src, videoId, title, fallbackArtist, artistFallback, sizePx]);
 
   const cls = `${className}${round ? " round" : ""}`;
 
@@ -147,7 +162,7 @@ export const CoverArt: React.FC<{
   if (activeSrc && !failed) {
     return (
       <img
-        className={cls}
+        className={`${cls} cover-reveal${loaded ? " is-loaded" : ""}`}
         src={activeSrc}
         alt=""
         loading="lazy"
@@ -160,7 +175,10 @@ export const CoverArt: React.FC<{
             img.naturalHeight <= 90
           ) {
             tryNextOrItunes(activeSrc);
+            return;
           }
+          resolvedCoverCache.set(cacheKey, activeSrc);
+          setLoaded(true);
         }}
         onError={() => tryNextOrItunes(activeSrc)}
       />

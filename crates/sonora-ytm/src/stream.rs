@@ -24,6 +24,30 @@ struct ClientProfile {
 
 const STREAM_CLIENTS: &[ClientProfile] = &[
     ClientProfile {
+        name: "ANDROID_MUSIC",
+        version: "8.39.42",
+        client_id: "21",
+        user_agent: "com.google.android.apps.youtube.music/8.39.42 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip",
+        os_name: Some("Android"),
+        os_version: Some("15"),
+        device_make: Some("Google"),
+        device_model: Some("Pixel 9 Pro"),
+        android_sdk: Some(35),
+        origin: None,
+    },
+    ClientProfile {
+        name: "TVHTML5",
+        version: "7.20260707.07.00",
+        client_id: "7",
+        user_agent: "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
+        os_name: None,
+        os_version: None,
+        device_make: None,
+        device_model: None,
+        android_sdk: None,
+        origin: Some("https://www.youtube.com"),
+    },
+    ClientProfile {
         name: "ANDROID_VR",
         version: "1.65.10",
         client_id: "28",
@@ -58,30 +82,6 @@ const STREAM_CLIENTS: &[ClientProfile] = &[
         device_model: Some("Quest 3"),
         android_sdk: Some(32),
         origin: None,
-    },
-    ClientProfile {
-        name: "ANDROID_MUSIC",
-        version: "8.39.42",
-        client_id: "21",
-        user_agent: "com.google.android.apps.youtube.music/8.39.42 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip",
-        os_name: Some("Android"),
-        os_version: Some("15"),
-        device_make: Some("Google"),
-        device_model: Some("Pixel 9 Pro"),
-        android_sdk: Some(35),
-        origin: None,
-    },
-    ClientProfile {
-        name: "TVHTML5",
-        version: "7.20260707.07.00",
-        client_id: "7",
-        user_agent: "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
-        os_name: None,
-        os_version: None,
-        device_make: None,
-        device_model: None,
-        android_sdk: None,
-        origin: Some("https://www.youtube.com"),
     },
 ];
 
@@ -164,12 +164,17 @@ impl YtmClient {
         let mut last_err = String::from("No playable stream found");
 
         for profile in STREAM_CLIENTS {
-            // Anonymous first (exactly like Innertube.kt: device clients reject mismatched browser cookies)
+            // Verify actual audio bytes are retrievable before accepting YouTube client URL
             match self
                 .request_player_client(video_id, profile, visitor.as_deref(), None)
                 .await
             {
-                Ok((Some(stream), _)) => return Ok(stream),
+                Ok((Some(stream), _)) => {
+                    if self.verify_stream_url_playable(&stream.url, &stream.user_agent).await {
+                        return Ok(stream);
+                    }
+                    last_err = format!("{} (stream 403/empty)", profile.name);
+                }
                 Ok((None, reason)) => {
                     let age_gated = reason.to_lowercase().contains("age")
                         || reason.to_lowercase().contains("inappropriate");
@@ -178,7 +183,9 @@ impl YtmClient {
                             .request_player_client(video_id, profile, visitor.as_deref(), cookie)
                             .await
                         {
-                            return Ok(authed);
+                            if self.verify_stream_url_playable(&authed.url, &authed.user_agent).await {
+                                return Ok(authed);
+                            }
                         }
                     }
                     last_err = format!("{} ({})", profile.name, reason);
@@ -421,9 +428,9 @@ impl YtmClient {
         let Ok(resp) = self
             .http
             .get(media_url)
-            .timeout(Duration::from_secs(3))
+            .timeout(Duration::from_millis(2400))
             .header("User-Agent", ua)
-            .header("Range", "bytes=0-64")
+            .header("Range", "bytes=0-4095")
             .send()
             .await
         else {
@@ -438,7 +445,10 @@ impl YtmClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_lowercase();
-        !ct.starts_with("text/") && !ct.contains("json") && !ct.contains("xml")
+        if ct.starts_with("text/") || ct.contains("json") || ct.contains("xml") {
+            return false;
+        }
+        resp.bytes().await.is_ok_and(|b| !b.is_empty())
     }
 
     async fn try_lossless_addon(
@@ -456,7 +466,13 @@ impl YtmClient {
                 &[("q", q.as_str()), ("quality", "best")],
             )
             .map_err(|e| YtmError::Parse(e.to_string()))?;
-            let Ok(resp) = self.http.get(search_url).send().await else {
+            let Ok(resp) = self
+                .http
+                .get(search_url)
+                .timeout(Duration::from_millis(2500))
+                .send()
+                .await
+            else {
                 continue;
             };
             if !resp.status().is_success() {
@@ -476,7 +492,13 @@ impl YtmClient {
                 continue;
             }
             let stream_url = format!("{base_trimmed}/{source}/stream/{track_id}?quality=best");
-            let Ok(sr) = self.http.get(&stream_url).send().await else {
+            let Ok(sr) = self
+                .http
+                .get(&stream_url)
+                .timeout(Duration::from_millis(2500))
+                .send()
+                .await
+            else {
                 continue;
             };
             if !sr.status().is_success() {

@@ -284,6 +284,7 @@ export const ReplayView: React.FC<{
                 active={currentSongId === entry.track.id}
                 liked={likedIds.has(entry.track.id)}
                 compact={compact}
+                showAlbum
                 onPlay={() => onPlayList(tracksOnly, idx)}
                 onToggleLike={() => onToggleLike(entry.track)}
                 onOpenArtist={onOpenArtist}
@@ -357,6 +358,7 @@ export const DownloadsView: React.FC<{
               liked={likedIds.has(d.track.id)}
               downloaded
               compact={compact}
+              showAlbum
               onPlay={() => onPlayList(tracks, idx)}
               onToggleLike={() => onToggleLike(d.track)}
               onOpenArtist={onOpenArtist}
@@ -505,6 +507,7 @@ export const SearchView: React.FC<{
                 liked={likedIds.has(bundle.top_track.id)}
                 downloaded={downloadedIds.has(bundle.top_track.id)}
                 compact={compact}
+                showAlbum
                 onPlay={() => onPlayList([bundle.top_track!], 0)}
                 onToggleLike={() => onToggleLike(bundle.top_track!)}
                 onOpenArtist={onOpenArtist}
@@ -557,6 +560,7 @@ export const SearchView: React.FC<{
                 liked={likedIds.has(t.id)}
                 downloaded={downloadedIds.has(t.id)}
                 compact={compact}
+                showAlbum
                 onPlay={() => onPlayList(bundle.songs, idx)}
                 onToggleLike={() => onToggleLike(t)}
                 onOpenArtist={onOpenArtist}
@@ -581,6 +585,7 @@ export const SearchView: React.FC<{
                 liked={likedIds.has(t.id)}
                 downloaded={downloadedIds.has(t.id)}
                 compact={compact}
+                showAlbum
                 onPlay={() => onPlayList(bundle.videos!, idx)}
                 onToggleLike={() => onToggleLike(t)}
                 onOpenArtist={onOpenArtist}
