@@ -659,15 +659,23 @@ impl YtmClient {
                     &format!("{host}/json/stations/search"),
                     &[
                         ("name", q),
-                        ("limit", "36"),
+                        ("limit", "48"),
                         ("order", "votes"),
                         ("reverse", "true"),
                         ("hidebroken", "true"),
                     ],
                 )
                 .map_err(|e| YtmError::Parse(e.to_string()))?,
-                None => url::Url::parse(&format!("{host}/json/stations/topvote/36"))
-                    .map_err(|e| YtmError::Parse(e.to_string()))?,
+                None => url::Url::parse_with_params(
+                    &format!("{host}/json/stations/search"),
+                    &[
+                        ("limit", "48"),
+                        ("order", "clickcount"),
+                        ("reverse", "true"),
+                        ("hidebroken", "true"),
+                    ],
+                )
+                .map_err(|e| YtmError::Parse(e.to_string()))?,
             };
             let Ok(resp) = self.http.get(url).send().await else {
                 continue;
@@ -680,8 +688,12 @@ impl YtmClient {
                 continue;
             };
             let mut out = Vec::new();
+            let mut seen_names = std::collections::HashSet::new();
             if let Some(arr) = items.as_array() {
                 for s in arr {
+                    if s.get("lastcheckok").and_then(Value::as_u64) == Some(0) {
+                        continue;
+                    }
                     let Some(stream_url) = s
                         .get("url_resolved")
                         .or_else(|| s.get("url"))
@@ -690,9 +702,13 @@ impl YtmClient {
                     else {
                         continue;
                     };
+                    let name = s.get("name").and_then(Value::as_str).unwrap_or("Radio").trim().to_string();
+                    if name.is_empty() || !seen_names.insert(name.to_lowercase()) {
+                        continue;
+                    }
                     out.push(RadioStation {
                         id: s.get("stationuuid").and_then(Value::as_str).unwrap_or(stream_url).to_string(),
-                        name: s.get("name").and_then(Value::as_str).unwrap_or("Radio").trim().to_string(),
+                        name,
                         country: s.get("country").and_then(Value::as_str).unwrap_or("").to_string(),
                         tags: s.get("tags").and_then(Value::as_str).unwrap_or("").to_string(),
                         stream_url: stream_url.to_string(),

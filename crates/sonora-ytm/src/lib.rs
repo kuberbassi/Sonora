@@ -330,7 +330,17 @@ impl YtmClient {
             "params": "EgWKAQIIAWoMEAMQBBAJEAoQBRAV"
         });
         let raw = self.post_ytm(YTM_SEARCH_URL, payload, cookie).await?;
-        Ok(parse_search_tracks(&raw, 544))
+        let mut tracks = parse_search_tracks(&raw, 544);
+        let q_low = query.to_lowercase();
+        // Prioritize official studio tracks over fan slowed/reverb/8d/reaction uploads unless requested
+        let noise_tags = ["slowed", "reverb", "8d audio", "nightcore", "sped up", "reaction", "ringtone", "teaser"];
+        tracks.sort_by_key(|t| {
+            let tl = t.title.to_lowercase();
+            let has_noise = noise_tags.iter().any(|k| tl.contains(k) && !q_low.contains(k));
+            let has_album = t.album_id.is_some();
+            if has_noise { 2u8 } else if !has_album { 1u8 } else { 0u8 }
+        });
+        Ok(tracks)
     }
 
     /// Searches across Songs, Albums, Artists, and Playlists in parallel.

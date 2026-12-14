@@ -191,12 +191,14 @@ async fn handle_connection(
         fetch_upstream_audio(&state, &resolved, range_header.as_deref()).await;
     if upstream_opt.is_none() {
         state.evict_cached(&video_id);
-        if let Some(fresh) = resolve_for_proxy(
+        let fallback_lossless = !resolved.lossless;
+        if let Some(fresh) = resolve_for_proxy_mode(
             &state,
             &video_id,
             title_hint.as_deref(),
             artist_hint.as_deref(),
             true,
+            if resolved.lossless { false } else { fallback_lossless },
         )
         .await
         {
@@ -262,6 +264,18 @@ async fn resolve_for_proxy(
     artist: Option<&str>,
     bypass_cache: bool,
 ) -> Option<ResolvedStream> {
+    let lossless = state.prefer_lossless.lock().map(|g| *g).unwrap_or(false);
+    resolve_for_proxy_mode(state, video_id, title, artist, bypass_cache, lossless).await
+}
+
+async fn resolve_for_proxy_mode(
+    state: &StreamProxyState,
+    video_id: &str,
+    title: Option<&str>,
+    artist: Option<&str>,
+    bypass_cache: bool,
+    lossless: bool,
+) -> Option<ResolvedStream> {
     if !bypass_cache {
         if let Some(cached) = state.get_cached(video_id) {
             return Some(cached);
@@ -269,7 +283,6 @@ async fn resolve_for_proxy(
     }
     let cookie = state.cookie.lock().ok().and_then(|g| g.clone());
     let addon = state.lossless_url.lock().ok().and_then(|g| g.clone());
-    let lossless = state.prefer_lossless.lock().map(|g| *g).unwrap_or(false);
     let saavn = state.jiosaavn_enabled.lock().map(|g| *g).unwrap_or(true);
     let hint = match (title, artist) {
         (Some(t), Some(a)) if !t.is_empty() => Some((t, a)),
@@ -299,10 +312,40 @@ async fn fetch_upstream_audio(
     }
     let resp = req.send().await.ok()?;
     if resp.status().is_success() || resp.status().as_u16() == 206 {
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_lowercase();
+        if ct.starts_with("text/html") || ct.contains("application/json") {
+            return None;
+        }
         Some(resp)
     } else {
         None
     }
+}
+
+async fn resolve_radio_target_url(client: &reqwest::Client, url: &str) -> String {
+    let low = url.to_lowercase();
+    if low.ends_with(".pls") || low.ends_with(".m3u") || low.ends_with(".m3u8") {
+        if let Ok(r) = client.get(url).timeout(std::time::Duration::from_secs(4)).send().await {
+            if let Ok(body) = r.text().await {
+                for line in body.lines() {
+                    let t = line.trim();
+                    if let Some((_, val)) = t.split_once('=') {
+                        if val.trim().starts_with("http") {
+                            return val.trim().to_string();
+                        }
+                    } else if t.starts_with("http://") || t.starts_with("https://") {
+                        return t.to_string();
+                    }
+                }
+            }
+        }
+    }
+    url.to_string()
 }
 
 async fn handle_radio_proxy(
@@ -315,9 +358,10 @@ async fn handle_radio_proxy(
         .find_map(|(k, v)| (k == "url").then(|| v.into_owned()))
         .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
 
-    let Some(url) = target_url else {
+    let Some(raw_url) = target_url else {
         return write_empty_response(socket, "400 Bad Request").await;
     };
+    let url = resolve_radio_target_url(state.ytm.http_client(), &raw_url).await;
 
     let Ok(mut upstream) = state
         .ytm

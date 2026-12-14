@@ -7,6 +7,7 @@ import {
   Pause,
   Play,
   Repeat,
+  Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -17,7 +18,6 @@ import { SonoraAudioEngine, formatDuration } from "../audio/AudioEngine";
 import type { AppConfig, LyricsBundle, StreamPlaybackInfo, Track } from "../types";
 import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
-import { SpectrumCanvas } from "./SpectrumCanvas";
 
 export const FullscreenPlayer: React.FC<{
   song: Track;
@@ -145,6 +145,8 @@ export const FullscreenPlayer: React.FC<{
           <div className="cinema-mini-bar">
             <CoverArt
               src={song.thumbnail_url}
+              videoId={song.id}
+              fallbackArtist={song.artist}
               title={song.title}
               className="dock-cover"
               sizePx={240}
@@ -153,13 +155,6 @@ export const FullscreenPlayer: React.FC<{
               <div className="dock-title">{song.title}</div>
               <div className="dock-artist">{song.artist}</div>
             </div>
-            <SpectrumCanvas
-              engine={engine}
-              playing={playing}
-              enabled={config.visualizer_enabled}
-              bars={20}
-              height={24}
-            />
             <div className="pane-controls">
               <button type="button" className="icon-btn" onClick={() => onStepQueue(-1)}>
                 <SkipBack size={18} />
@@ -182,6 +177,8 @@ export const FullscreenPlayer: React.FC<{
           <div className="player-sheet-left">
             <CoverArt
               src={song.thumbnail_url}
+              videoId={song.id}
+              fallbackArtist={song.artist}
               title={song.title}
               className="player-sheet-cover"
               sizePx={800}
@@ -219,16 +216,6 @@ export const FullscreenPlayer: React.FC<{
                 </div>
               )}
             </div>
-
-            {config.visualizer_enabled && (
-              <SpectrumCanvas
-                engine={engine}
-                playing={playing}
-                enabled={config.visualizer_enabled}
-                bars={28}
-                height={30}
-              />
-            )}
 
             <div className="scrub-wrap">
               <input
@@ -294,7 +281,7 @@ export const FullscreenPlayer: React.FC<{
                 onClick={onCycleRepeat}
                 title={`Repeat: ${repeatMode}`}
               >
-                <Repeat size={18} />
+                {repeatMode === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
               </button>
             </div>
 
@@ -355,15 +342,19 @@ export const FullscreenPlayer: React.FC<{
             )}
 
             {rightTab === "queue" && (
-              <div className="full-lyrics-scroll">
+              <div className="full-queue-scroll">
+                <div className="full-queue-heading">Up next · {queue.length} tracks</div>
                 {queue.map((t, i) => (
                   <div
                     key={`${t.id}-fs-${i}`}
-                    className={`queue-row${i === queueIndex ? " active" : ""}`}
+                    className={`queue-row full${i === queueIndex ? " active" : ""}`}
                     onClick={() => onSelectQueueIndex(i)}
                   >
+                    <span className="track-idx">{i === queueIndex ? "▶" : i + 1}</span>
                     <CoverArt
                       src={t.thumbnail_url}
+                      videoId={t.id}
+                      fallbackArtist={t.artist}
                       title={t.title}
                       className="queue-art"
                       sizePx={180}
@@ -372,7 +363,10 @@ export const FullscreenPlayer: React.FC<{
                       <div className="track-title">{t.title}</div>
                       <div className="track-artist">{t.artist}</div>
                     </div>
-                    <span className="track-dur">{t.duration_text ?? ""}</span>
+                    <span className="track-dur">
+                      {t.duration_text ||
+                        (t.duration_ms ? formatDuration(Math.round(t.duration_ms / 1000)) : "")}
+                    </span>
                   </div>
                 ))}
               </div>

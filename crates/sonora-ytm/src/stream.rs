@@ -301,6 +301,30 @@ impl YtmClient {
         Ok((picked, msg))
     }
 
+    async fn verify_stream_url_playable(&self, media_url: &str, ua: &str) -> bool {
+        let Ok(resp) = self
+            .http
+            .get(media_url)
+            .timeout(Duration::from_secs(3))
+            .header("User-Agent", ua)
+            .header("Range", "bytes=0-64")
+            .send()
+            .await
+        else {
+            return false;
+        };
+        if !resp.status().is_success() && resp.status().as_u16() != 206 {
+            return false;
+        }
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_lowercase();
+        !ct.starts_with("text/") && !ct.contains("json") && !ct.contains("xml")
+    }
+
     async fn try_lossless_addon(
         &self,
         base: &str,
@@ -357,6 +381,9 @@ impl YtmClient {
                     .unwrap_or(950) as u32;
                 let lossless =
                     mime.contains("flac") || sjson.get("lossless").and_then(Value::as_bool) == Some(true);
+                if !self.verify_stream_url_playable(media_url, crate::USER_AGENT).await {
+                    continue;
+                }
                 return Ok(Some(ResolvedStream {
                     video_id: video_id.to_string(),
                     url: media_url.to_string(),
@@ -415,6 +442,9 @@ impl YtmClient {
                     .replace("_96_p.mp4", "_320.mp4")
             })
         {
+            if !self.verify_stream_url_playable(&media_url, crate::USER_AGENT).await {
+                return Ok(None);
+            }
             return Ok(Some(ResolvedStream {
                 video_id: video_id.to_string(),
                 url: media_url,

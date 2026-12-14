@@ -8,6 +8,7 @@ import type {
   IntegrationsStatus,
   UpdateCheckResult,
 } from "../types";
+import { CustomSelect } from "./CustomSelect";
 import { EqualizerPanel } from "./EqualizerPanel";
 import { PhoneQrCard } from "./PhoneQrCard";
 
@@ -425,20 +426,6 @@ export const SettingsView: React.FC<{
 
         <div className="settings-row">
           <div>
-            <div className="settings-title">Live audio spectrum visualizer</div>
-            <div className="settings-desc">Real-time FFT frequency bars in the player deck and stage</div>
-          </div>
-          <button
-            type="button"
-            className={`pill-btn${config.visualizer_enabled ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ visualizer_enabled: !config.visualizer_enabled })}
-          >
-            {config.visualizer_enabled ? "On" : "Off"}
-          </button>
-        </div>
-
-        <div className="settings-row">
-          <div>
             <div className="settings-title">Close window to system tray</div>
             <div className="settings-desc">Keep music playing in background tray when closing main window</div>
           </div>
@@ -525,19 +512,18 @@ export const SettingsView: React.FC<{
               <div className="settings-title">Audio output device</div>
               <div className="settings-desc">Route playback to an external USB DAC, headphones, or speakers</div>
             </div>
-            <select
-              className="field-input"
-              style={{ maxWidth: 260 }}
+            <CustomSelect
+              style={{ width: 260 }}
               value={config.output_device_id ?? ""}
-              onChange={(e) => onUpdateConfig({ output_device_id: e.target.value || null })}
-            >
-              <option value="">System default output</option>
-              {outputDevices.map((dev, idx) => (
-                <option key={dev.deviceId || idx} value={dev.deviceId}>
-                  {dev.label || `Audio Device ${idx + 1}`}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => onUpdateConfig({ output_device_id: val || null })}
+              options={[
+                { value: "", label: "System default output" },
+                ...outputDevices.map((dev, idx) => ({
+                  value: dev.deviceId,
+                  label: dev.label || `Audio Device ${idx + 1}`,
+                })),
+              ]}
+            />
           </div>
         )}
 

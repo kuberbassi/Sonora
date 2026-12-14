@@ -26,6 +26,7 @@ import {
   Radio,
   RefreshCw,
   Repeat,
+  Repeat1,
   Search,
   Settings,
   Shuffle,
@@ -47,13 +48,13 @@ import {
   formatDuration,
 } from "./audio/AudioEngine";
 import { CoverArt, upgradeThumbUrl } from "./components/CoverArt";
+import { ContextMenu, type TrackContextState } from "./components/ContextMenu";
 import { EqualizerPanel } from "./components/EqualizerPanel";
 import { FullscreenPlayer } from "./components/FullscreenPlayer";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
 import { OnboardingView } from "./components/OnboardingView";
 import { PhoneQrCard } from "./components/PhoneQrCard";
 import { SettingsView } from "./components/SettingsView";
-import { SpectrumCanvas } from "./components/SpectrumCanvas";
 import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
 import { TrackRow } from "./components/TrackRow";
 import type {
@@ -150,9 +151,11 @@ export const App: React.FC = () => {
   const [shuffled, setShuffled] = useState(false);
   const [repeatMode, setRepeatMode] = useState<"off" | "all" | "one">("off");
   const [volume, setVolume] = useState(80);
+  const preMuteVolumeRef = useRef<number>(80);
   const [seekEpoch, setSeekEpoch] = useState(0);
   const [streamInfo, setStreamInfo] = useState<StreamPlaybackInfo | null>(null);
   const [ambientHex, setAmbientHex] = useState<string | null>(null);
+  const [activeArtistPhoto, setActiveArtistPhoto] = useState<string | null>(null);
 
   const [lyrics, setLyrics] = useState<LyricsBundle | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
@@ -171,7 +174,9 @@ export const App: React.FC = () => {
   const [sleepEndAt, setSleepEndAt] = useState<number | null>(null);
   const [sleepRemainingMin, setSleepRemainingMin] = useState<number | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [playlistFilterDraft, setPlaylistFilterDraft] = useState("");
   const [newPlaylistDraft, setNewPlaylistDraft] = useState("");
+  const [ctxMenu, setCtxMenu] = useState<TrackContextState | null>(null);
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
   const pendingRemoveRef = useRef<(() => void) | null>(null);
 
@@ -310,29 +315,49 @@ export const App: React.FC = () => {
     root.setAttribute("data-amoled", isDark && config.pure_black ? "true" : "false");
     root.setAttribute("data-glass", config.glass_style.toLowerCase());
     root.setAttribute("data-reduce-motion", config.reduce_motion ? "true" : "false");
+    // Use extracted artwork tint strictly for ambient wash & glow; preserve high-contrast neutral --accent for crisp active icons!
     if (config.color_from_artwork && ambientHex) {
-      root.style.setProperty("--accent", ambientHex);
-      root.style.setProperty("--accent-soft", `${ambientHex}26`);
+      root.style.setProperty("--ambient-tint", ambientHex);
+      root.style.setProperty("--accent-soft", `${ambientHex}2e`);
     } else {
-      root.style.removeProperty("--accent");
+      root.style.removeProperty("--ambient-tint");
       root.style.removeProperty("--accent-soft");
     }
   }, [config, ambientHex]);
 
-  // Extract artwork tint cleanly on song change
+  // Extract artwork tint & real Apple artist portrait on song change
   useEffect(() => {
     if (!config?.color_from_artwork || !currentSong?.thumbnail_url) {
       setAmbientHex(null);
+    } else {
+      let cancelled = false;
+      extractArtworkAccent(currentSong.thumbnail_url).then((hex) => {
+        if (!cancelled) setAmbientHex(hex);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [currentSong?.id, currentSong?.thumbnail_url, config?.color_from_artwork]);
+
+  useEffect(() => {
+    if (!currentSong) {
+      setActiveArtistPhoto(null);
       return;
     }
     let cancelled = false;
-    extractArtworkAccent(currentSong.thumbnail_url).then((hex) => {
-      if (!cancelled) setAmbientHex(hex);
-    });
+    setActiveArtistPhoto(null);
+    const primary = currentSong.artist.split(",")[0]?.trim() || currentSong.artist;
+    api
+      .getArtistHeroArt(primary, currentSong.artist_id || primary, [currentSong.title])
+      .then((hero) => {
+        if (!cancelled && hero?.hero_url) setActiveArtistPhoto(hero.hero_url);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [currentSong?.id, currentSong?.thumbnail_url, config?.color_from_artwork]);
+  }, [currentSong?.id, currentSong?.artist]);
 
   // Seed personalized Home taste shelf from selected artists/genres
   const tasteKey = `${(config?.taste_artists ?? []).slice(0, 3).join("|")}::${(config?.taste_genres ?? []).slice(0, 2).join("|")}`;
@@ -496,6 +521,15 @@ export const App: React.FC = () => {
         setStreamInfo(info);
         if (info.duration_sec && info.duration_sec > 0) {
           setDurationSec(info.duration_sec);
+          const durMs = info.duration_sec * 1000;
+          const durText = formatDuration(info.duration_sec);
+          setQueue((prev) =>
+            prev.map((t) =>
+              t.id === currentSong.id && !t.duration_text && !t.duration_ms
+                ? { ...t, duration_ms: durMs, duration_text: durText }
+                : t
+            )
+          );
         }
         engineRef.current?.setTrackLoudnessDb(info.loudness_db ?? null);
         await engineRef.current?.loadAndPlay(info.stream_url, config?.playback_speed || 1.0);
@@ -684,8 +718,13 @@ export const App: React.FC = () => {
   const stepQueue = useCallback(
     async (delta: number, autoEnded = false) => {
       if (autoEnded && repeatMode === "one" && engineRef.current) {
-        engineRef.current.seek(0);
-        engineRef.current.play().catch(() => {});
+        scrobbledCurrentRef.current = null;
+        setCurrentSec(0);
+        engineRef.current
+          .restartCurrent()
+          .catch(() => {
+            if (currentSong) playFromList(queue, queueIndex);
+          });
         return;
       }
       if (queue.length === 0) return;
@@ -758,25 +797,76 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA");
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+
+      if (mod && k === "k") {
         e.preventDefault();
         navigate("search");
         setTimeout(() => searchInputRef.current?.focus(), 40);
         return;
       }
       if (typing) return;
+
       if (e.code === "Space") {
         e.preventDefault();
         togglePlay();
-      } else if (e.key === "ArrowRight" && e.altKey) {
+      } else if ((mod || e.altKey) && e.key === "ArrowRight") {
+        e.preventDefault();
         stepQueue(1);
-      } else if (e.key === "ArrowLeft" && e.altKey) {
+      } else if ((mod || e.altKey) && e.key === "ArrowLeft") {
+        e.preventDefault();
         stepQueue(-1);
-      } else if (e.key.toLowerCase() === "l" && !e.ctrlKey) {
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        seekSecSynced(Math.min(durationSec || 9999, currentSec + 5));
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        seekSecSynced(Math.max(0, currentSec - 5));
+      } else if (mod && e.key === "ArrowUp") {
+        e.preventDefault();
+        const nextV = Math.min(100, volume + 5);
+        setVolume(nextV);
+        engineRef.current?.setVolume(nextV / 100);
+      } else if (mod && e.key === "ArrowDown") {
+        e.preventDefault();
+        const nextV = Math.max(0, volume - 5);
+        setVolume(nextV);
+        engineRef.current?.setVolume(nextV / 100);
+      } else if (k === "m") {
+        e.preventDefault();
+        if (volume > 0) {
+          preMuteVolumeRef.current = volume;
+          setVolume(0);
+          engineRef.current?.setVolume(0);
+        } else {
+          const restore = preMuteVolumeRef.current > 0 ? preMuteVolumeRef.current : 80;
+          setVolume(restore);
+          engineRef.current?.setVolume(restore / 100);
+        }
+      } else if (mod && k === "s") {
+        e.preventDefault();
+        setShuffled((s) => !s);
+      } else if (mod && k === "r") {
+        e.preventDefault();
+        setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"));
+      } else if (mod && e.shiftKey && k === "l") {
+        e.preventDefault();
+        if (currentSong) handleToggleLike(currentSong);
+      } else if (k === "l") {
+        e.preventDefault();
         setInspectorTab("lyrics");
-        setInspectorOpen(true);
-      } else if (e.key === "Escape" && fullscreenOpen) {
-        setFullscreenOpen(false);
+        setInspectorOpen((o) => (inspectorTab === "lyrics" ? !o : true));
+      } else if (k === "q") {
+        e.preventDefault();
+        setInspectorTab("queue");
+        setInspectorOpen((o) => (inspectorTab === "queue" ? !o : true));
+      } else if (k === "f") {
+        e.preventDefault();
+        if (currentSong) setFullscreenOpen((o) => !o);
+      } else if (e.key === "Escape") {
+        if (ctxMenu) setCtxMenu(null);
+        else if (fullscreenOpen) setFullscreenOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -785,7 +875,20 @@ export const App: React.FC = () => {
       unlistenPromise.then((u) => u());
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [togglePlay, stepQueue, currentSong, handleToggleLike, fullscreenOpen, navigate]);
+  }, [
+    togglePlay,
+    stepQueue,
+    currentSong,
+    handleToggleLike,
+    fullscreenOpen,
+    ctxMenu,
+    navigate,
+    seekSecSynced,
+    currentSec,
+    durationSec,
+    volume,
+    inspectorTab,
+  ]);
 
   const openArtist = async (name: string, browseId?: string | null) => {
     navigate("artist");
@@ -874,16 +977,16 @@ export const App: React.FC = () => {
 
   const openTrackMenu = useCallback(
     (e: React.MouseEvent, track: Track, onRemove?: () => void) => {
+      e.preventDefault();
       e.stopPropagation();
-      pendingRemoveRef.current = onRemove ?? null;
-      api
-        .showTrackContextMenu({
-          track,
-          liked: likedIds.has(track.id),
-          downloaded: downloadedIds.has(track.id),
-          canRemove: Boolean(onRemove),
-        })
-        .catch(() => {});
+      setCtxMenu({
+        track,
+        x: e.clientX,
+        y: e.clientY,
+        liked: likedIds.has(track.id),
+        downloaded: downloadedIds.has(track.id),
+        onRemove,
+      });
     },
     [likedIds, downloadedIds]
   );
@@ -1756,14 +1859,45 @@ export const App: React.FC = () => {
                       <p className="settings-desc">{activePlaylist.tracks.length} songs</p>
                       <div className="detail-actions">
                         {activePlaylist.tracks.length > 0 && (
-                          <button
-                            type="button"
-                            className="pill-btn primary"
-                            onClick={() => playFromList(activePlaylist.tracks, 0)}
-                          >
-                            <Play size={14} fill="currentColor" />
-                            <span>Play</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="pill-btn primary"
+                              onClick={() => playFromList(activePlaylist.tracks, 0)}
+                            >
+                              <Play size={14} fill="currentColor" />
+                              <span>Play</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="pill-btn"
+                              onClick={() => {
+                                const shuffledList = [...activePlaylist.tracks].sort(() => Math.random() - 0.5);
+                                playFromList(shuffledList, 0);
+                              }}
+                            >
+                              <Shuffle size={14} />
+                              <span>Shuffle</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="pill-btn"
+                              onClick={async () => {
+                                const pending = activePlaylist.tracks.filter((t) => !downloadedIds.has(t.id));
+                                showToast(
+                                  pending.length === 0
+                                    ? "All songs already downloaded"
+                                    : `Downloading ${pending.length} songs offline`
+                                );
+                                for (const t of pending) {
+                                  await handleDownload(t);
+                                }
+                              }}
+                            >
+                              <Download size={14} />
+                              <span>Download all</span>
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -2289,6 +2423,7 @@ export const App: React.FC = () => {
             lyricsLoading={lyricsLoading}
             syncOffsetMs={lyricsOffsetMs}
             onSyncOffsetChange={setLyricsOffsetMs}
+            artistPhotoUrl={activeArtistPhoto}
             bio={bio}
             streamInfo={streamInfo}
             autoPlayRadio={config?.auto_play_radio ?? true}
@@ -2444,7 +2579,7 @@ export const App: React.FC = () => {
               }
               title={`Repeat: ${repeatMode}`}
             >
-              <Repeat size={15} />
+              {repeatMode === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
             </button>
           </div>
 
@@ -2470,17 +2605,6 @@ export const App: React.FC = () => {
         </div>
 
         <div className="dock-right">
-          {config?.visualizer_enabled && playing && (
-            <SpectrumCanvas
-              engine={engineRef.current}
-              playing={playing}
-              enabled={config.visualizer_enabled}
-              bars={14}
-              height={20}
-              className="dock-spectrum"
-            />
-          )}
-
           {streamInfo && (
             <span className={`quality-pill${streamInfo.lossless ? " lossless" : ""}`}>
               {streamInfo.offline ? "Offline" : streamInfo.lossless ? "FLAC" : `${streamInfo.bitrate_kbps || 128}k`}
@@ -2795,13 +2919,26 @@ export const App: React.FC = () => {
                 <span>Create</span>
               </button>
             </form>
+            <input
+              className="field-input"
+              style={{ marginBottom: 10, width: "100%" }}
+              placeholder="Find a playlist..."
+              value={playlistFilterDraft}
+              onChange={(e) => setPlaylistFilterDraft(e.target.value)}
+            />
             <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 260, overflowY: "auto" }}>
               {playlists.length === 0 ? (
                 <div className="settings-desc" style={{ padding: "8px 4px" }}>
                   No playlists yet. Create one above to add this track.
                 </div>
               ) : (
-                playlists.map((p) => (
+                playlists
+                  .filter(
+                    (p) =>
+                      !playlistFilterDraft.trim() ||
+                      p.name.toLowerCase().includes(playlistFilterDraft.trim().toLowerCase())
+                  )
+                  .map((p) => (
                   <button
                     key={p.id}
                     type="button"
@@ -2812,6 +2949,7 @@ export const App: React.FC = () => {
                       setPlaylists(updated);
                       showToast(`Added to ${p.name}`);
                       setPlaylistPickerTrack(null);
+                      setPlaylistFilterDraft("");
                     }}
                   >
                     <CoverArt
@@ -2834,6 +2972,45 @@ export const App: React.FC = () => {
           </div>
         </>
       )}
+
+      <ContextMenu
+        state={ctxMenu}
+        playlists={playlists}
+        onClose={() => setCtxMenu(null)}
+        onPlayNow={(t) => playFromList([t], 0)}
+        onPlayNext={insertPlayNext}
+        onAddQueue={appendToQueue}
+        onStartRadio={startRadioFor}
+        onOpenArtist={openArtist}
+        onOpenAlbum={openBrowse}
+        onToggleLike={handleToggleLike}
+        onDownload={handleDownload}
+        onOpenPlaylistPicker={(t) => {
+          setPlaylistFilterDraft("");
+          setPlaylistPickerTrack(t);
+        }}
+        onQuickAddPlaylist={async (pid, t) => {
+          const updated = await api.addTrackToPlaylist(pid, t);
+          setPlaylists(updated);
+          showToast("Added to playlist");
+        }}
+        onCreatePlaylistWithTrack={async (name, t) => {
+          const pls = await api.createPlaylist(name);
+          const created = pls.find((p) => p.name === name) ?? pls[pls.length - 1];
+          if (created) {
+            setPlaylists(await api.addTrackToPlaylist(created.id, t));
+            showToast(`Created "${name}" & added song`);
+          } else {
+            setPlaylists(pls);
+          }
+        }}
+        onCopyLink={(t) => {
+          navigator.clipboard
+            ?.writeText(`https://music.youtube.com/watch?v=${t.id}`)
+            .then(() => showToast("Copied YouTube Music link"))
+            .catch(() => {});
+        }}
+      />
 
       {config && !config.onboarding_done && (
         <OnboardingView

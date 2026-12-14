@@ -1,6 +1,7 @@
 import React from "react";
 import { Check, Download, Heart, ListPlus, Loader2, MoreHorizontal, Trash2 } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
+import { formatDuration } from "../audio/AudioEngine";
 import type { Track } from "../types";
 import { CoverArt } from "./CoverArt";
 
@@ -94,7 +95,9 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
         </div>
       </div>
 
-      <span className="track-dur">{track.duration_text ?? ""}</span>
+      <span className="track-dur">
+        {track.duration_text || (track.duration_ms ? formatDuration(Math.round(track.duration_ms / 1000)) : "")}
+      </span>
 
       <div className="track-row-actions" onClick={(e) => e.stopPropagation()}>
         {onDownload && (

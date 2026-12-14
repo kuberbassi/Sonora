@@ -1,7 +1,7 @@
 import React from "react";
 import { ArrowDown, ArrowUp, ListPlus, Radio, Trash2, X } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
-import type { SonoraAudioEngine } from "../audio/AudioEngine";
+import { formatDuration, type SonoraAudioEngine } from "../audio/AudioEngine";
 import type { LyricsBundle, SongBio, StreamPlaybackInfo, Track } from "../types";
 import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CoverArt } from "./CoverArt";
@@ -22,6 +22,7 @@ export const InspectorPane: React.FC<{
   lyricsLoading: boolean;
   syncOffsetMs?: number;
   onSyncOffsetChange?: (ms: number) => void;
+  artistPhotoUrl?: string | null;
   bio: SongBio | null;
   streamInfo: StreamPlaybackInfo | null;
   autoPlayRadio: boolean;
@@ -49,6 +50,7 @@ export const InspectorPane: React.FC<{
   lyricsLoading,
   syncOffsetMs,
   onSyncOffsetChange,
+  artistPhotoUrl,
   bio,
   streamInfo,
   autoPlayRadio,
@@ -152,6 +154,8 @@ export const InspectorPane: React.FC<{
                   >
                     <CoverArt
                       src={t.thumbnail_url}
+                      videoId={t.id}
+                      fallbackArtist={t.artist}
                       title={t.title}
                       className="queue-art"
                       sizePx={180}
@@ -166,6 +170,10 @@ export const InspectorPane: React.FC<{
                         />
                       </div>
                     </div>
+                    <span className="track-dur" style={{ fontSize: 11 }}>
+                      {t.duration_text ||
+                        (t.duration_ms ? formatDuration(Math.round(t.duration_ms / 1000)) : "")}
+                    </span>
                     <div className="queue-row-btns" onClick={(e) => e.stopPropagation()}>
                       {i > 0 && (
                         <button
@@ -222,6 +230,8 @@ export const InspectorPane: React.FC<{
               <div className="npv-card">
                 <CoverArt
                   src={currentSong.thumbnail_url}
+                  videoId={currentSong.id}
+                  fallbackArtist={currentSong.artist}
                   title={currentSong.title}
                   className="npv-cover"
                   sizePx={640}
@@ -268,9 +278,12 @@ export const InspectorPane: React.FC<{
               <div className="npv-artist-card">
                 <div className="npv-artist-media">
                   <CoverArt
-                    src={currentSong.thumbnail_url}
+                    src={artistPhotoUrl ?? currentSong.thumbnail_url}
+                    videoId={artistPhotoUrl ? null : currentSong.id}
+                    fallbackArtist={currentSong.artist}
                     title={currentSong.artist}
                     className="npv-artist-bg"
+                    artistFallback
                     sizePx={640}
                   />
                   <div className="npv-artist-scrim" />
@@ -337,6 +350,8 @@ export const InspectorPane: React.FC<{
                   >
                     <CoverArt
                       src={queue[queueIndex + 1].thumbnail_url}
+                      videoId={queue[queueIndex + 1].id}
+                      fallbackArtist={queue[queueIndex + 1].artist}
                       title={queue[queueIndex + 1].title}
                       className="queue-art"
                       sizePx={160}
@@ -345,6 +360,12 @@ export const InspectorPane: React.FC<{
                       <div className="track-title">{queue[queueIndex + 1].title}</div>
                       <div className="track-artist">{queue[queueIndex + 1].artist}</div>
                     </div>
+                    <span className="track-dur">
+                      {queue[queueIndex + 1].duration_text ||
+                        (queue[queueIndex + 1].duration_ms
+                          ? formatDuration(Math.round(queue[queueIndex + 1].duration_ms! / 1000))
+                          : "")}
+                    </span>
                   </div>
                 </div>
               )}

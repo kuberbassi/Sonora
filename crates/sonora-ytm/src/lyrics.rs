@@ -254,9 +254,24 @@ impl YtmClient {
             return None;
         }
         let arr: Value = resp.json().await.ok()?;
+        let want_t = normalize_lyric_key(title);
+        let want_a = normalize_lyric_key(artist);
         arr.as_array()?
             .iter()
-            .filter_map(|v| parse_lrclib_entry(v, duration_s))
+            .filter_map(|v| {
+                let tn = normalize_lyric_key(v.get("trackName").and_then(Value::as_str).unwrap_or(""));
+                let an = normalize_lyric_key(v.get("artistName").and_then(Value::as_str).unwrap_or(""));
+                let title_ok = !want_t.is_empty() && (tn == want_t || tn.contains(&want_t) || want_t.contains(&tn));
+                let artist_ok = want_a.is_empty()
+                    || an == want_a
+                    || an.contains(&want_a)
+                    || want_a.contains(&an)
+                    || an.split_whitespace().any(|w| w.len() >= 3 && want_a.split_whitespace().any(|pw| pw == w));
+                if !title_ok || !artist_ok {
+                    return None;
+                }
+                parse_lrclib_entry(v, duration_s)
+            })
             .max_by_key(bundle_rank)
     }
 
@@ -330,12 +345,22 @@ fn clean_track_title(raw: &str) -> String {
         " [Lyric",
         " (Audio",
         " (Video",
+        " (Music Video",
+        " (Visualizer",
+        " [Visualizer",
+        " (Slowed",
+        " (Super Slowed",
+        " [Slowed",
+        " - Slowed",
+        " - Super Slowed",
         " (with ",
         " (feat.",
         " (ft.",
         " [feat.",
         " [From ",
         " (From ",
+        " [Explicit",
+        " (Explicit",
     ] {
         let lower = base.to_lowercase();
         let needle = marker.to_lowercase();

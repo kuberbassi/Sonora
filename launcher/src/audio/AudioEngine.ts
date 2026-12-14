@@ -343,6 +343,27 @@ export class SonoraAudioEngine {
     await this.activeAudio.play();
   }
 
+  /** Reliably restarts the current track from 0:00 on Repeat One without dropping stream state. */
+  async restartCurrent() {
+    this.clearFade();
+    const el = this.activeAudio;
+    if (!el.getAttribute("src")) return;
+    if (!this.usingDirect && this.ctx?.state === "suspended") {
+      await this.ctx.resume().catch(() => {});
+    }
+    if (this.gainNode && this.ctx && !this.usingDirect) {
+      this.gainNode.gain.setValueAtTime(this.volumeValue, this.ctx.currentTime);
+    } else {
+      el.volume = this.volumeValue;
+    }
+    el.pause();
+    el.currentTime = 0;
+    if (el.readyState < 2) {
+      el.load();
+    }
+    await el.play();
+  }
+
   pause() {
     this.activeAudio.pause();
   }

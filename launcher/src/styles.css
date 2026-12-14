@@ -189,8 +189,8 @@ button {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  opacity: 0.14;
-  background: radial-gradient(820px circle at 35% 12%, var(--accent), transparent 68%);
+  opacity: 0.22;
+  background: radial-gradient(960px circle at 32% 10%, var(--ambient-tint, var(--accent)), transparent 68%);
   transition: opacity 280ms var(--ease);
   z-index: 0;
 }
@@ -503,7 +503,7 @@ button {
 }
 
 .nav-row.active .nav-icon-box {
-  color: var(--accent);
+  color: var(--text);
 }
 
 /* Fluid Main Stage */
@@ -837,7 +837,13 @@ button {
 }
 
 .icon-btn.lit {
-  color: var(--accent);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+:root[data-theme="light"] .icon-btn.lit {
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.08);
 }
 
 .pill-btn {
@@ -1034,7 +1040,7 @@ button {
 
 /* Right Inspector Pane */
 .inspector-pane {
-  width: 344px;
+  width: 392px;
   flex-shrink: 0;
   border-left: 1px solid var(--hairline);
   background: var(--glass-bg);
@@ -1116,17 +1122,17 @@ button {
 .lyrics-lines {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 16px 4px;
+  gap: 18px;
+  padding: 20px 10px 28px;
 }
 
 .lyric-line {
   text-align: left;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 1.4;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.42;
   color: var(--text-muted);
-  transition: color 180ms var(--ease), transform 180ms var(--ease);
+  transition: color 180ms var(--ease), transform 180ms var(--ease), filter 180ms var(--ease);
 }
 
 .lyric-line:hover {
@@ -1135,8 +1141,9 @@ button {
 
 .lyric-line.active {
   color: var(--text);
-  font-size: 18px;
-  font-weight: 600;
+  font-size: 21px;
+  font-weight: 700;
+  text-shadow: 0 0 18px rgba(255, 255, 255, 0.24);
 }
 
 .lyrics-plain {
@@ -1204,17 +1211,19 @@ button {
   gap: 8px;
 }
 
-/* Bottom Desktop Player Dock */
+/* Floating Mobile / Apple Music Glass Player Dock */
 .player-dock {
   position: relative;
   z-index: 25;
-  height: 82px;
+  height: 78px;
   flex-shrink: 0;
-  padding: 0 20px;
-  border-top: 1px solid var(--glass-border);
+  margin: 0 14px 12px;
+  padding: 0 18px;
+  border-radius: 18px;
+  border: 1px solid var(--glass-border);
   background: var(--glass-bg);
   backdrop-filter: var(--glass-blur);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  box-shadow: var(--glass-rim), 0 18px 44px rgba(0, 0, 0, 0.48);
   display: grid;
   grid-template-columns: minmax(240px, 1fr) minmax(380px, 1.45fr) minmax(240px, 1fr);
   align-items: center;
@@ -1488,11 +1497,11 @@ button {
   z-index: 2;
   flex: 1;
   min-height: 0;
-  max-width: 1240px;
+  max-width: 1360px;
   width: 100%;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(350px, 400px) minmax(0, 1fr);
+  grid-template-columns: minmax(340px, 388px) minmax(0, 1fr);
   gap: 64px;
   align-items: center;
 }
@@ -1582,30 +1591,61 @@ button {
 }
 
 .full-lyrics-scroll {
-  padding: 28vh 32px 36vh 20px;
+  padding: 20vh 40px 30vh 48px;
+}
+
+.full-queue-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 24px 28px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.full-queue-heading {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 0 12px 10px;
+}
+
+.queue-row.full {
+  padding: 10px 14px;
+  border-radius: 12px;
+}
+
+.queue-row.full .queue-art {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
 }
 
 .full-lyrics-scroll::-webkit-scrollbar,
-.lyrics-scroll::-webkit-scrollbar {
+.lyrics-scroll::-webkit-scrollbar,
+.full-queue-scroll::-webkit-scrollbar {
   display: none;
 }
 
 .full-lyrics-lines {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 28px;
+  padding-left: 12px;
   width: 100%;
 }
 
 .full-lyric-line {
   width: 100%;
   text-align: left;
-  font-size: 30px;
+  font-size: 34px;
   font-weight: 700;
-  line-height: 1.35;
+  line-height: 1.32;
   letter-spacing: -0.02em;
   word-break: break-word;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgba(255, 255, 255, 0.44);
+  transform-origin: 4px center;
   transition:
     color 180ms var(--ease),
     transform 240ms var(--ease),
@@ -1805,38 +1845,38 @@ button {
 
 .backdrop-orb {
   position: absolute;
-  width: 72vw;
-  height: 72vw;
+  width: 76vw;
+  height: 76vw;
   object-fit: cover;
   border-radius: 999px;
-  filter: blur(110px) saturate(1.9) brightness(0.66);
-  opacity: 0.34;
+  filter: blur(92px) saturate(2.5) brightness(0.88);
+  opacity: 0.72;
   will-change: transform;
 }
 
 .orb-a {
-  top: -18%;
-  left: -12%;
-  animation: orbDriftA 22s var(--ease) infinite;
+  top: -22%;
+  left: -14%;
+  animation: orbDriftA 18s var(--ease) infinite;
 }
 
 .orb-b {
-  bottom: -24%;
-  right: -10%;
-  animation: orbDriftB 26s var(--ease) infinite;
+  bottom: -26%;
+  right: -14%;
+  animation: orbDriftB 22s var(--ease) infinite;
 }
 
 .orb-c {
-  top: 22%;
-  left: 28%;
-  opacity: 0.24;
-  animation: orbDriftC 31s var(--ease) infinite;
+  top: 18%;
+  left: 26%;
+  opacity: 0.56;
+  animation: orbDriftC 26s var(--ease) infinite;
 }
 
 .backdrop-scrim {
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 30% 40%, transparent 0%, rgba(0, 0, 0, 0.56) 76%);
+  background: radial-gradient(circle at 35% 42%, rgba(8, 8, 12, 0.14) 0%, rgba(4, 4, 8, 0.52) 82%);
 }
 
 :root[data-theme="light"] .backdrop-scrim {
@@ -2189,7 +2229,7 @@ button {
   padding: 8px 0;
 }
 
-/* Spotify-style Right-Click Context Menu */
+/* Spotify-style Right-Click Context Menu & Custom Select Dropdown */
 .ctx-backdrop {
   position: fixed;
   inset: 0;
@@ -2199,22 +2239,113 @@ button {
 .ctx-menu {
   position: fixed;
   z-index: 70;
-  width: 224px;
   padding: 6px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--glass-bg);
   backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-border);
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--glass-rim), 0 22px 54px rgba(0, 0, 0, 0.58);
   animation: viewEnter 120ms var(--ease);
 }
 
 .ctx-header {
-  padding: 6px 10px 8px;
+  padding: 6px 8px 10px;
   border-bottom: 1px solid var(--hairline);
   margin-bottom: 4px;
   display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.ctx-head-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
   flex-direction: column;
+}
+
+.ctx-inline-create {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 8px;
+  border-bottom: 1px solid var(--hairline);
+  margin-bottom: 4px;
+}
+
+.custom-select-wrap {
+  position: relative;
+}
+
+.custom-select-trigger {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--surface-raised);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-rim);
+  color: var(--text);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.custom-select-trigger:hover,
+.custom-select-trigger.open {
+  background: var(--surface-hover);
+}
+
+.custom-select-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.custom-select-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 100%;
+  max-height: 240px;
+  overflow-y: auto;
+  z-index: 60;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-rim), 0 18px 42px rgba(0, 0, 0, 0.55);
+}
+
+.custom-select-option {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  transition: background-color 100ms var(--ease), color 100ms var(--ease);
+}
+
+.custom-select-option:hover,
+.custom-select-option.selected {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.custom-select-opt-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ctx-title {
