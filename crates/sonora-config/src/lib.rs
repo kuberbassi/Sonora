@@ -149,6 +149,8 @@ pub struct AppConfig {
     pub reduce_motion: bool,
     pub yt_history_two_way_sync: bool,
     pub spotify_auto_sync: bool,
+    #[serde(default = "default_true")]
+    pub spotify_save_likes: bool,
     #[serde(default = "default_playback_speed")]
     pub playback_speed: f32,
     #[serde(default)]
@@ -210,6 +212,7 @@ impl Default for AppConfig {
             reduce_motion: false,
             yt_history_two_way_sync: true,
             spotify_auto_sync: true,
+            spotify_save_likes: true,
             playback_speed: 1.0,
             crossfade_ms: 0,
             normalize_volume: true,

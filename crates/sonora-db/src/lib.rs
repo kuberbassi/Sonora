@@ -24,6 +24,14 @@ pub struct PlaylistSummary {
     pub cover_url: Option<String>,
     #[serde(default)]
     pub collage_urls: Vec<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub folder_name: Option<String>,
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    #[serde(default)]
+    pub spotify_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +50,14 @@ pub struct SpotifySyncLink {
     pub auto_sync: bool,
     pub last_synced_at_ms: i64,
     pub track_count: i64,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub folder_name: Option<String>,
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    #[serde(default)]
+    pub revision: Option<String>,
 }
 
 /// Persistent SQLite store binary-compatible with `~/.sonora/library.db`.
@@ -109,6 +125,11 @@ impl SonoraDb {
                 last_synced_at_ms INTEGER NOT NULL DEFAULT 0,
                 track_count INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS spotify_track_cache(
+                spotify_uri TEXT PRIMARY KEY,
+                track_id TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS downloads(
                 id TEXT PRIMARY KEY,
                 file_path TEXT NOT NULL,
@@ -121,6 +142,18 @@ impl SonoraDb {
 
         Self::ensure_columns(&conn, "songs", &["album", "album_id", "artist_id"], "TEXT")?;
         Self::ensure_columns(&conn, "plays", &["heard"], "INTEGER")?;
+        Self::ensure_columns(
+            &conn,
+            "playlists",
+            &["cover_url", "source", "folder_name", "owner_name", "spotify_revision"],
+            "TEXT",
+        )?;
+        Self::ensure_columns(
+            &conn,
+            "spotify_sync_links",
+            &["cover_url", "folder_name", "owner_name", "revision"],
+            "TEXT",
+        )?;
 
         Ok(Self { conn })
     }
@@ -307,6 +340,36 @@ impl SonoraDb {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Raw chronological listen log (newest first) used by the TasteModel and DailyMixes engine.
+    pub fn list_play_history(&self, limit: usize) -> DbResult<Vec<PlayEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    p.at, p.heard
+             FROM plays p JOIN songs s ON p.id = s.id
+             ORDER BY p.at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(PlayEntry {
+                track: row_to_track(row)?,
+                played_at_ms: row.get(8)?,
+                heard_ms: row.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn update_latest_play_heard(&self, video_id: &str, heard_ms: i64) -> DbResult<()> {
+        self.conn.execute(
+            "UPDATE plays SET heard = ?2
+             WHERE rowid = (
+                 SELECT rowid FROM plays WHERE id = ?1 ORDER BY at DESC LIMIT 1
+             )",
+            params![video_id, heard_ms],
+        )?;
+        Ok(())
+    }
+
     pub fn create_playlist(&mut self, id: &str, name: &str) -> DbResult<()> {
         let next_pos: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(position) + 1, 0) FROM playlists",
@@ -373,8 +436,14 @@ impl SonoraDb {
         let mut stmt = self.conn.prepare(
             "SELECT p.id, p.name, p.position,
                     (SELECT COUNT(*) FROM playlist_songs ps WHERE ps.playlist = p.id) AS cnt,
-                    (SELECT s.cover FROM playlist_songs ps JOIN songs s ON ps.id = s.id
-                     WHERE ps.playlist = p.id ORDER BY ps.position ASC LIMIT 1) AS cover_url
+                    COALESCE(NULLIF(p.cover_url, ''),
+                        (SELECT s.cover FROM playlist_songs ps JOIN songs s ON ps.id = s.id
+                         WHERE ps.playlist = p.id ORDER BY ps.position ASC LIMIT 1)
+                    ) AS cover_url,
+                    p.source,
+                    p.folder_name,
+                    p.owner_name,
+                    p.spotify_revision
              FROM playlists p
              ORDER BY p.position ASC",
         )?;
@@ -387,6 +456,10 @@ impl SonoraDb {
                     track_count: row.get::<_, i64>(3)?.max(0) as usize,
                     cover_url: row.get(4)?,
                     collage_urls: Vec::new(),
+                    source: row.get(5)?,
+                    folder_name: row.get(6)?,
+                    owner_name: row.get(7)?,
+                    spotify_revision: row.get(8)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -404,6 +477,70 @@ impl SonoraDb {
             }
         }
         Ok(summaries)
+    }
+
+    pub fn set_playlist_spotify_meta(
+        &self,
+        id: &str,
+        cover_url: Option<&str>,
+        source: Option<&str>,
+        folder_name: Option<&str>,
+        owner_name: Option<&str>,
+        spotify_revision: Option<&str>,
+    ) -> DbResult<()> {
+        self.conn.execute(
+            "UPDATE playlists SET
+               cover_url = COALESCE(?2, cover_url),
+               source = COALESCE(?3, source),
+               folder_name = ?4,
+               owner_name = COALESCE(?5, owner_name),
+               spotify_revision = ?6
+             WHERE id = ?1",
+            params![id, cover_url, source, folder_name, owner_name, spotify_revision],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_spotify_track_matches(&self, uris: &[String]) -> DbResult<HashMap<String, Track>> {
+        let mut out = HashMap::new();
+        if uris.is_empty() {
+            return Ok(out);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id
+             FROM spotify_track_cache c JOIN songs s ON c.track_id = s.id
+             WHERE c.spotify_uri = ?1",
+        )?;
+        for uri in uris {
+            if let Some(track) = stmt.query_row(params![uri], row_to_track).optional()? {
+                out.insert(uri.clone(), track);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn put_spotify_track_matches(
+        &mut self,
+        pairs: &[(String, Track)],
+        now_ms: i64,
+    ) -> DbResult<()> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for (uri, track) in pairs {
+            Self::upsert_song_on(&tx, track)?;
+            tx.execute(
+                "INSERT INTO spotify_track_cache(spotify_uri, track_id, updated_at_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(spotify_uri) DO UPDATE SET
+                   track_id = excluded.track_id,
+                   updated_at_ms = excluded.updated_at_ms",
+                params![uri, track.id, now_ms],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn list_playlist_tracks(&self, playlist_id: &str) -> DbResult<Vec<Track>> {
@@ -438,15 +575,22 @@ impl SonoraDb {
 
     pub fn upsert_spotify_sync(&self, link: &SpotifySyncLink) -> DbResult<()> {
         self.conn.execute(
-            "INSERT INTO spotify_sync_links(id, source_url, title, local_playlist_id, auto_sync, last_synced_at_ms, track_count)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO spotify_sync_links(
+                id, source_url, title, local_playlist_id, auto_sync, last_synced_at_ms, track_count,
+                cover_url, folder_name, owner_name, revision
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                source_url = excluded.source_url,
                title = excluded.title,
                local_playlist_id = excluded.local_playlist_id,
                auto_sync = excluded.auto_sync,
                last_synced_at_ms = excluded.last_synced_at_ms,
-               track_count = excluded.track_count",
+               track_count = excluded.track_count,
+               cover_url = COALESCE(excluded.cover_url, spotify_sync_links.cover_url),
+               folder_name = excluded.folder_name,
+               owner_name = COALESCE(excluded.owner_name, spotify_sync_links.owner_name),
+               revision = COALESCE(excluded.revision, spotify_sync_links.revision)",
             params![
                 link.id,
                 link.source_url,
@@ -455,6 +599,10 @@ impl SonoraDb {
                 if link.auto_sync { 1i64 } else { 0i64 },
                 link.last_synced_at_ms,
                 link.track_count,
+                link.cover_url,
+                link.folder_name,
+                link.owner_name,
+                link.revision,
             ],
         )?;
         Ok(())
@@ -462,9 +610,10 @@ impl SonoraDb {
 
     pub fn list_spotify_syncs(&self) -> DbResult<Vec<SpotifySyncLink>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, source_url, title, local_playlist_id, auto_sync, last_synced_at_ms, track_count
+            "SELECT id, source_url, title, local_playlist_id, auto_sync, last_synced_at_ms, track_count,
+                    cover_url, folder_name, owner_name, revision
              FROM spotify_sync_links
-             ORDER BY title ASC",
+             ORDER BY folder_name IS NULL, folder_name ASC, title ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(SpotifySyncLink {
@@ -475,6 +624,10 @@ impl SonoraDb {
                 auto_sync: row.get::<_, i64>(4)? != 0,
                 last_synced_at_ms: row.get(5)?,
                 track_count: row.get(6)?,
+                cover_url: row.get(7)?,
+                folder_name: row.get(8)?,
+                owner_name: row.get(9)?,
+                revision: row.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -482,6 +635,18 @@ impl SonoraDb {
 
     pub fn remove_spotify_sync(&self, id: &str) -> DbResult<()> {
         self.conn.execute("DELETE FROM spotify_sync_links WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn prune_spotify_syncs(&self, keep_ids: &HashSet<String>) -> DbResult<()> {
+        let existing = self.list_spotify_syncs()?;
+        for link in existing {
+            if !keep_ids.contains(&link.id) && !link.source_url.contains("open.spotify.com/album/") {
+                self.conn.execute("DELETE FROM spotify_sync_links WHERE id = ?1", params![link.id])?;
+                self.conn.execute("DELETE FROM playlist_songs WHERE playlist = ?1", params![link.local_playlist_id])?;
+                self.conn.execute("DELETE FROM playlists WHERE id = ?1", params![link.local_playlist_id])?;
+            }
+        }
         Ok(())
     }
 
@@ -724,6 +889,10 @@ mod tests {
             auto_sync: true,
             last_synced_at_ms: 55_000,
             track_count: 50,
+            cover_url: None,
+            folder_name: None,
+            owner_name: None,
+            revision: None,
         })
         .unwrap();
         assert_eq!(db.list_spotify_syncs().unwrap().len(), 1);

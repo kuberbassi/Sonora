@@ -6,6 +6,7 @@ import type {
   BrowsePage,
   ChannelOption,
   DownloadedTrack,
+  HomeRecommendationsBundle,
   IntegrationsStatus,
   LastFmTokenInit,
   LyricsBundle,
@@ -204,4 +205,22 @@ export const api = {
     invoke<void>("submit_yt_worker_result", { id, result }),
   resolveFallbackCover: (title: string, artist: string) =>
     invoke<string | null>("resolve_fallback_cover", { title, artist }),
+  fetchRecommendedUpNext: (seed: Track, queueContext: Track[]) =>
+    invoke<Track[]>("fetch_recommended_up_next", { seed, queueContext }),
+  recordListenOutcome: (
+    track: Track,
+    heardMs: number,
+    lengthMs: number | null,
+    fromAutoplay: boolean,
+    upcomingAutoplay: Track[]
+  ) =>
+    invoke<Track[] | null>("record_listen_outcome", {
+      track,
+      heardMs,
+      lengthMs,
+      fromAutoplay,
+      upcomingAutoplay,
+    }),
+  fetchHomeRecommendations: () =>
+    invoke<HomeRecommendationsBundle>("fetch_home_recommendations"),
 };

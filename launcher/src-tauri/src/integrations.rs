@@ -1,4 +1,4 @@
-use crate::state::{AppState, err_str, now_ms, sync_proxy_settings};
+use crate::state::{AppState, err_str, now_ms, save_taste_state, sync_proxy_settings};
 use serde::{Deserialize, Serialize};
 use sonora_db::{PlayEntry, PlaylistSummary, SpotifySyncLink};
 use sonora_model::{
@@ -8,6 +8,10 @@ use sonora_model::{
 };
 use sonora_ytm::BrowsePage;
 use sonora_ytm::crypto::extract_sapisid;
+use sonora_ytm::reco::{
+    GeneratedMix, ListenerTasteProfile, PlaySignal, SessionContext, TasteModelState, artist_key,
+    blend_radios, build_daily_mixes, distinct_song_identities, sequence_up_next,
+};
 use sonora_ytm::social::LastFmTokenInit;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -342,13 +346,82 @@ pub async fn open_spotify_login(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn sign_out_spotify(state: State<'_, AppState>) -> Result<bool, String> {
-    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.set_setting("spotify_sp_dc", "").map_err(err_str)?;
+    {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.set_setting("spotify_sp_dc", "").map_err(err_str)?;
+        let _ = db.set_setting("spotify_mixes_cache", "");
+    }
+    state.ytm.clear_spotify_session_cache().await;
     Ok(false)
+}
+
+pub(crate) async fn match_and_persist_spotify_playlist(
+    state: &AppState,
+    sp: &sonora_ytm::SpotifyPlaylist,
+    source_url: &str,
+    auto_sync: bool,
+) -> Result<(SpotifySyncLink, Vec<Track>, usize), String> {
+    let local_playlist_id = format!("sp-{}", sp.id);
+    let uris: Vec<String> = sp
+        .tracks
+        .iter()
+        .map(|t| t.uri.clone())
+        .filter(|u| !u.is_empty())
+        .collect();
+    let cached = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.get_spotify_track_matches(&uris).unwrap_or_default()
+    };
+
+    let (mut matched, newly_cached, unmatched_count) = state
+        .ytm
+        .match_spotify_tracks_concurrent(&sp.tracks, &cached, false)
+        .await;
+    fill_missing_track_durations(state, &mut matched).await;
+
+    let cover_fallback = sp
+        .cover_url
+        .clone()
+        .or_else(|| matched.first().and_then(|t| t.thumbnail_url.clone()));
+
+    let link = SpotifySyncLink {
+        id: format!("sync-{}", sp.id),
+        source_url: source_url.to_string(),
+        title: sp.title.clone(),
+        local_playlist_id: local_playlist_id.clone(),
+        auto_sync,
+        last_synced_at_ms: now_ms(),
+        track_count: matched.len() as i64,
+        cover_url: cover_fallback.clone(),
+        folder_name: sp.folder_name.clone(),
+        owner_name: sp.owner_name.clone(),
+        revision: sp.revision_id.clone(),
+    };
+
+    {
+        let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let _ = db.put_spotify_track_matches(&newly_cached, now_ms());
+        db.create_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
+        db.rename_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
+        db.replace_playlist_tracks(&local_playlist_id, &matched).map_err(err_str)?;
+        db.set_playlist_spotify_meta(
+            &local_playlist_id,
+            cover_fallback.as_deref(),
+            Some("Spotify"),
+            sp.folder_name.as_deref(),
+            sp.owner_name.as_deref(),
+            sp.revision_id.as_deref(),
+        )
+        .map_err(err_str)?;
+        db.upsert_spotify_sync(&link).map_err(err_str)?;
+    }
+
+    Ok((link, matched, unmatched_count))
 }
 
 #[tauri::command]
 pub async fn sync_spotify_account(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(Vec<PlaylistSummary>, Vec<SpotifySyncLink>), String> {
     let sp_dc = {
@@ -360,10 +433,10 @@ pub async fn sync_spotify_account(
     if sp_dc.trim().is_empty() {
         return Err("Connect your Spotify account first.".into());
     }
-    let remote = match state.ytm.fetch_spotify_user_playlists(&sp_dc).await {
+
+    let entries = match state.ytm.fetch_spotify_library_index(&sp_dc).await {
         Ok(list) => list,
         Err(err) => {
-            // If Spotify blocks `/api/token` externally, still refresh all saved embed sync links cleanly
             let links = {
                 let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
                 db.list_spotify_syncs().map_err(err_str)?
@@ -374,30 +447,18 @@ pub async fn sync_spotify_account(
                 ));
             }
             for link in links {
-                if let Ok(sp) = state.ytm.fetch_spotify_playlist(&link.source_url).await {
-                    let mut matched = Vec::new();
-                    let mut seen = HashSet::new();
-                    for item in sp.tracks.iter().take(40) {
-                        let q = format!("{} {}", item.title, item.artist);
-                        if let Ok(mut hits) = state.ytm.search_songs(&q, None).await {
-                            if !hits.is_empty() {
-                                let t = hits.remove(0);
-                                if seen.insert(t.id.clone()) {
-                                    matched.push(t);
-                                }
-                            }
-                        }
-                    }
-                    let updated = SpotifySyncLink {
-                        track_count: matched.len() as i64,
-                        last_synced_at_ms: now_ms(),
-                        title: sp.title.clone(),
-                        ..link
-                    };
-                    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-                    db.rename_playlist(&updated.local_playlist_id, &updated.title).map_err(err_str)?;
-                    db.replace_playlist_tracks(&updated.local_playlist_id, &matched).map_err(err_str)?;
-                    db.upsert_spotify_sync(&updated).map_err(err_str)?;
+                if let Ok(sp) = state
+                    .ytm
+                    .fetch_spotify_playlist_smart(&link.source_url, Some(&sp_dc))
+                    .await
+                {
+                    let _ = match_and_persist_spotify_playlist(
+                        &state,
+                        &sp,
+                        &link.source_url,
+                        link.auto_sync,
+                    )
+                    .await;
                 }
             }
             let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
@@ -408,81 +469,146 @@ pub async fn sync_spotify_account(
         }
     };
 
-    for sp in remote {
-        let local_playlist_id = format!("sp-{}", sp.id);
-        let mut matched = Vec::new();
-        let mut seen = HashSet::new();
-        for item in sp.tracks.iter().take(40) {
-            let q = format!("{} {}", item.title, item.artist);
-            if let Ok(mut hits) = state.ytm.search_songs(&q, None).await {
-                if !hits.is_empty() {
-                    let t = hits.remove(0);
-                    if seen.insert(t.id.clone()) {
-                        matched.push(t);
-                    }
-                }
+    let existing_by_id: HashMap<String, SpotifySyncLink> = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.list_spotify_syncs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|l| (l.id.clone(), l))
+            .collect()
+    };
+
+    let mut keep_ids = HashSet::new();
+    let total_entries = entries.len();
+
+    for (idx, entry) in entries.into_iter().enumerate() {
+        let sync_id = format!("sync-{}", entry.id);
+        keep_ids.insert(sync_id.clone());
+        let source_url = if entry.id == "liked" {
+            "liked".to_string()
+        } else {
+            format!("https://open.spotify.com/playlist/{}", entry.id)
+        };
+        let local_playlist_id = format!("sp-{}", entry.id);
+
+        let _ = app.emit(
+            "sonora://spotify-sync-progress",
+            serde_json::json!({
+                "current": entry.title,
+                "index": idx + 1,
+                "count": total_entries,
+            }),
+        );
+
+        let existing = existing_by_id.get(&sync_id);
+        let remote_rev = state
+            .ytm
+            .fetch_spotify_revision(&sp_dc, &entry.id)
+            .await
+            .ok()
+            .flatten();
+
+        // Revision unchanged -> only update metadata/folder/title cleanly without re-searching tracks!
+        if let (Some(prev), Some(rev)) = (existing, remote_rev.as_ref()) {
+            if prev.revision.as_deref() == Some(rev.as_str()) && prev.track_count > 0 {
+                let updated = SpotifySyncLink {
+                    title: entry.title.clone(),
+                    cover_url: entry.cover_url.clone().or_else(|| prev.cover_url.clone()),
+                    folder_name: entry.folder_name.clone(),
+                    owner_name: entry.owner_name.clone().or_else(|| prev.owner_name.clone()),
+                    last_synced_at_ms: now_ms(),
+                    ..prev.clone()
+                };
+                let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+                db.rename_playlist(&local_playlist_id, &entry.title)
+                    .map_err(err_str)?;
+                db.set_playlist_spotify_meta(
+                    &local_playlist_id,
+                    updated.cover_url.as_deref(),
+                    Some("Spotify"),
+                    updated.folder_name.as_deref(),
+                    updated.owner_name.as_deref(),
+                    Some(rev.as_str()),
+                )
+                .map_err(err_str)?;
+                db.upsert_spotify_sync(&updated).map_err(err_str)?;
+                continue;
             }
         }
-        let link = SpotifySyncLink {
-            id: format!("sync-{}", sp.id),
-            source_url: format!("https://open.spotify.com/playlist/{}", sp.id),
-            title: sp.title.clone(),
-            local_playlist_id: local_playlist_id.clone(),
-            auto_sync: true,
-            last_synced_at_ms: now_ms(),
-            track_count: matched.len() as i64,
-        };
-        let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.create_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
-        db.rename_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
-        db.replace_playlist_tracks(&local_playlist_id, &matched).map_err(err_str)?;
-        db.upsert_spotify_sync(&link).map_err(err_str)?;
+
+        if let Ok(mut sp) = state
+            .ytm
+            .fetch_spotify_pathfinder_playlist(&sp_dc, &entry.id)
+            .await
+        {
+            sp.title = entry.title;
+            if sp.cover_url.is_none() {
+                sp.cover_url = entry.cover_url;
+            }
+            sp.folder_name = entry.folder_name;
+            sp.owner_name = sp.owner_name.or(entry.owner_name);
+            sp.is_owned = entry.is_owned;
+            if sp.revision_id.is_none() {
+                sp.revision_id = remote_rev;
+            }
+            let _ = match_and_persist_spotify_playlist(&state, &sp, &source_url, true).await;
+        }
     }
 
-    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    Ok((
-        db.list_playlists().map_err(err_str)?,
-        db.list_spotify_syncs().map_err(err_str)?,
-    ))
+    {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        if !keep_ids.is_empty() {
+            let _ = db.prune_spotify_syncs(&keep_ids);
+        }
+        Ok((
+            db.list_playlists().map_err(err_str)?,
+            db.list_spotify_syncs().map_err(err_str)?,
+        ))
+    }
 }
 
 #[tauri::command]
 pub async fn sync_due_spotify_playlists(
     state: State<'_, AppState>,
 ) -> Result<(Vec<PlaylistSummary>, Vec<SpotifySyncLink>), String> {
-    let links = {
+    let (sp_dc, links) = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.list_spotify_syncs().map_err(err_str)?
+        let dc = db
+            .get_setting("spotify_sp_dc")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
+        let l = db.list_spotify_syncs().map_err(err_str)?;
+        (dc, l)
     };
     let cutoff = now_ms() - 6 * 60 * 60 * 1000;
     for link in links {
         if !link.auto_sync || link.last_synced_at_ms > cutoff {
             continue;
         }
-        if let Ok(sp) = state.ytm.fetch_spotify_playlist(&link.source_url).await {
-            let mut matched = Vec::new();
-            let mut seen = HashSet::new();
-            for item in sp.tracks.iter().take(40) {
-                let q = format!("{} {}", item.title, item.artist);
-                if let Ok(mut hits) = state.ytm.search_songs(&q, None).await {
-                    if !hits.is_empty() {
-                        let t = hits.remove(0);
-                        if seen.insert(t.id.clone()) {
-                            matched.push(t);
+        if let Some(ref dc) = sp_dc {
+            if let Some(sp_id) = link.local_playlist_id.strip_prefix("sp-") {
+                if let Ok(Some(rev)) = state.ytm.fetch_spotify_revision(dc, sp_id).await {
+                    if link.revision.as_deref() == Some(rev.as_str()) && link.track_count > 0 {
+                        let updated = SpotifySyncLink {
+                            last_synced_at_ms: now_ms(),
+                            ..link
+                        };
+                        if let Ok(db) = state.db.lock() {
+                            let _ = db.upsert_spotify_sync(&updated);
                         }
+                        continue;
                     }
                 }
             }
-            let updated = SpotifySyncLink {
-                track_count: matched.len() as i64,
-                last_synced_at_ms: now_ms(),
-                title: sp.title.clone(),
-                ..link
-            };
-            let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-            db.rename_playlist(&updated.local_playlist_id, &updated.title).map_err(err_str)?;
-            db.replace_playlist_tracks(&updated.local_playlist_id, &matched).map_err(err_str)?;
-            db.upsert_spotify_sync(&updated).map_err(err_str)?;
+        }
+        if let Ok(mut sp) = state
+            .ytm
+            .fetch_spotify_playlist_smart(&link.source_url, sp_dc.as_deref())
+            .await
+        {
+            sp.folder_name = link.folder_name.clone();
+            let _ = match_and_persist_spotify_playlist(&state, &sp, &link.source_url, true).await;
         }
     }
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
@@ -981,20 +1107,32 @@ pub async fn get_account_profile(
 
 #[tauri::command]
 pub async fn get_spotify_mixes(state: State<'_, AppState>) -> Result<Vec<SpotifyMix>, String> {
-    let sp_dc = {
+    let (sp_dc, cached) = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.get_setting("spotify_sp_dc")
+        let dc = db
+            .get_setting("spotify_sp_dc")
             .map_err(err_str)?
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let c: Vec<SpotifyMix> = db
+            .get_setting("spotify_mixes_cache")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        (dc, c)
     };
     if sp_dc.trim().is_empty() {
         return Ok(Vec::new());
     }
-    Ok(state
-        .ytm
-        .fetch_spotify_personal_mixes(&sp_dc)
-        .await
-        .unwrap_or_default())
+    match state.ytm.fetch_spotify_personal_mixes(&sp_dc).await {
+        Ok(list) if !list.is_empty() => {
+            if let (Ok(db), Ok(raw)) = (state.db.lock(), serde_json::to_string(&list)) {
+                let _ = db.set_setting("spotify_mixes_cache", &raw);
+            }
+            Ok(list)
+        }
+        _ => Ok(cached),
+    }
 }
 
 #[tauri::command]
@@ -1471,6 +1609,393 @@ pub async fn submit_yt_worker_result(
         let _ = tx.send(result);
     }
     Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct HomeRecommendationsBundle {
+    pub daily_mixes: Vec<GeneratedMix>,
+    pub taste_picks: Vec<Track>,
+}
+
+fn build_profile_snapshot(
+    state: &AppState,
+    history_entries: &[PlayEntry],
+    liked_tracks: &[Track],
+    liked_ids: &HashSet<String>,
+) -> (ListenerTasteProfile, SessionContext, TasteModelState) {
+    let signals: Vec<PlaySignal<'_>> = history_entries
+        .iter()
+        .map(|p| PlaySignal {
+            track: &p.track,
+            played_at_ms: p.played_at_ms,
+            heard_ms: p.heard_ms,
+        })
+        .collect();
+    let profile = ListenerTasteProfile::build(&signals, liked_tracks, liked_ids, now_ms());
+    let sess = state
+        .taste_session
+        .lock()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let model = state
+        .taste_state
+        .lock()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    (profile, sess, model)
+}
+
+pub(crate) async fn recommend_up_next_internal(
+    state: &AppState,
+    seed: &Track,
+    queue_context: &[Track],
+) -> Result<Vec<Track>, String> {
+    let (cookie, sp_dc, history_entries, liked_tracks, liked_ids) = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        (
+            db.get_setting("ytm_cookie").ok().flatten(),
+            db.get_setting("spotify_sp_dc")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty()),
+            db.list_play_history(600).unwrap_or_default(),
+            db.list_liked().unwrap_or_default(),
+            db.liked_ids().unwrap_or_default(),
+        )
+    };
+    let (profile, session, model_state) =
+        build_profile_snapshot(state, &history_entries, &liked_tracks, &liked_ids);
+
+    // Choose up to 3 diverse seeds (primary seed + recent distinct non-skipped artists from queue)
+    let mut seeds = vec![seed.clone()];
+    let mut used_artists = HashSet::from([artist_key(&seed.artist)]);
+    for q in queue_context.iter().rev().take(12) {
+        if seeds.len() >= 3 {
+            break;
+        }
+        if session.skipped_ids.contains(&q.id) || q.id == seed.id {
+            continue;
+        }
+        let ak = artist_key(&q.artist);
+        if !ak.is_empty() && used_artists.insert(ak) {
+            seeds.push(q.clone());
+        }
+    }
+
+    // Fetch YTM radios in parallel + Spotify radio picks for the primary seed
+    let dur_ms = seed
+        .duration_ms
+        .or_else(|| seed.duration_text.as_deref().and_then(parse_duration_ms))
+        .unwrap_or(0);
+    let sp_fut = state.ytm.spotify_song_radio(
+        &seed.title,
+        &seed.artist,
+        seed.album_name.as_deref(),
+        dur_ms,
+        sp_dc.as_deref(),
+    );
+    let primary_fut = state.ytm.next_up(&seeds[0].id, None, cookie.as_deref());
+    let extra1_fut = async {
+        if seeds.len() > 1 {
+            state.ytm.next_up(&seeds[1].id, None, cookie.as_deref()).await.ok()
+        } else {
+            None
+        }
+    };
+    let extra2_fut = async {
+        if seeds.len() > 2 {
+            state.ytm.next_up(&seeds[2].id, None, cookie.as_deref()).await.ok()
+        } else {
+            None
+        }
+    };
+
+    let (primary_res, sp_picks, extra1, extra2) =
+        tokio::join!(primary_fut, sp_fut, extra1_fut, extra2_fut);
+
+    let mut radios: Vec<Vec<Track>> = Vec::new();
+    if let Ok(primary) = primary_res {
+        radios.push(primary);
+    }
+
+    if !sp_picks.is_empty() {
+        let top_sp: Vec<_> = sp_picks.into_iter().take(10).collect();
+        let uris: Vec<String> = top_sp.iter().map(|i| i.uri.clone()).collect();
+        let sp_cache = state
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.get_spotify_track_matches(&uris).ok())
+            .unwrap_or_default();
+        let (matched_sp, newly_cached, _) = state
+            .ytm
+            .match_spotify_tracks_concurrent(&top_sp, &sp_cache, dur_ms > 0)
+            .await;
+        if !newly_cached.is_empty() {
+            if let Ok(mut db) = state.db.lock() {
+                let _ = db.put_spotify_track_matches(&newly_cached, now_ms());
+            }
+        }
+        if !matched_sp.is_empty() {
+            radios.push(matched_sp);
+        }
+    }
+
+    if let Some(e1) = extra1 {
+        radios.push(e1);
+    }
+    if let Some(e2) = extra2 {
+        radios.push(e2);
+    }
+
+    let blended = blend_radios(radios, queue_context);
+    let mut before: Vec<Track> = queue_context.to_vec();
+    if !before.iter().any(|t| t.id == seed.id) {
+        before.push(seed.clone());
+    }
+    let mut ordered = sequence_up_next(blended, &before, &profile, &session, &model_state);
+    fill_missing_track_durations(state, &mut ordered).await;
+    Ok(ordered)
+}
+
+#[tauri::command]
+pub async fn fetch_recommended_up_next(
+    state: State<'_, AppState>,
+    seed: Track,
+    queue_context: Vec<Track>,
+) -> Result<Vec<Track>, String> {
+    recommend_up_next_internal(&state, &seed, &queue_context).await
+}
+
+#[tauri::command]
+pub async fn record_listen_outcome(
+    state: State<'_, AppState>,
+    track: Track,
+    heard_ms: i64,
+    length_ms: Option<i64>,
+    from_autoplay: bool,
+    upcoming_autoplay: Vec<Track>,
+) -> Result<Option<Vec<Track>>, String> {
+    if heard_ms < 1_000 {
+        return Ok(None);
+    }
+    let dur = length_ms
+        .filter(|&d| d > 0)
+        .or_else(|| {
+            track
+                .duration_ms
+                .or_else(|| track.duration_text.as_deref().and_then(parse_duration_ms))
+                .map(|d| d as i64)
+        });
+    let skipped = heard_ms < 30_000;
+    let played_through = match dur {
+        Some(len) if len > 0 => heard_ms >= (len * 6 / 10).min(120_000),
+        _ => !skipped && heard_ms >= 60_000,
+    };
+
+    let (history_entries, liked_tracks, liked_ids) = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let _ = db.update_latest_play_heard(&track.id, heard_ms);
+        (
+            db.list_play_history(600).unwrap_or_default(),
+            db.list_liked().unwrap_or_default(),
+            db.liked_ids().unwrap_or_default(),
+        )
+    };
+
+    let signals: Vec<PlaySignal<'_>> = history_entries
+        .iter()
+        .map(|p| PlaySignal {
+            track: &p.track,
+            played_at_ms: p.played_at_ms,
+            heard_ms: p.heard_ms,
+        })
+        .collect();
+    let profile = ListenerTasteProfile::build(&signals, &liked_tracks, &liked_ids, now_ms());
+    let familiar = profile.knows_artist(&track.artist);
+
+    {
+        if let Ok(mut sess) = state.taste_session.lock() {
+            let ak = artist_key(&track.artist);
+            if skipped {
+                sess.skipped_ids.insert(track.id.clone());
+                if !ak.is_empty() {
+                    *sess.skipped_artists.entry(ak).or_insert(0) += 1;
+                }
+            } else if played_through && !ak.is_empty() {
+                sess.played_through_artists.insert(ak);
+            }
+        }
+    }
+
+    if skipped || played_through {
+        let sess_snap = state
+            .taste_session
+            .lock()
+            .ok()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        if let Ok(mut model) = state.taste_state.lock() {
+            let step = if from_autoplay { 1.0 } else { 0.4 };
+            profile.learn(&mut model, &track, played_through, &sess_snap, 0.5, step);
+            if from_autoplay {
+                model.observe_habit(familiar, played_through);
+            }
+            if let Ok(db) = state.db.lock() {
+                save_taste_state(&db, &model);
+            }
+        }
+    }
+
+    if skipped && upcoming_autoplay.len() >= 2 {
+        let sess_snap = state
+            .taste_session
+            .lock()
+            .ok()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let model_snap = state
+            .taste_state
+            .lock()
+            .ok()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let ordered =
+            sequence_up_next(upcoming_autoplay, &[track], &profile, &sess_snap, &model_snap);
+        return Ok(Some(ordered));
+    }
+
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn fetch_home_recommendations(
+    state: State<'_, AppState>,
+) -> Result<HomeRecommendationsBundle, String> {
+    let (cookie, history_entries, liked_tracks, liked_ids) = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        (
+            db.get_setting("ytm_cookie").ok().flatten(),
+            db.list_play_history(800).unwrap_or_default(),
+            db.list_liked().unwrap_or_default(),
+            db.liked_ids().unwrap_or_default(),
+        )
+    };
+    let cfg = state.config.read().await.clone();
+
+    let signals: Vec<PlaySignal<'_>> = history_entries
+        .iter()
+        .map(|p| PlaySignal {
+            track: &p.track,
+            played_at_ms: p.played_at_ms,
+            heard_ms: p.heard_ms,
+        })
+        .collect();
+    let daily_mixes = build_daily_mixes(&signals, now_ms());
+    let (profile, session, model_state) =
+        build_profile_snapshot(&state, &history_entries, &liked_tracks, &liked_ids);
+
+    // Pick top history seed tracks or onboarding taste artists/genres to generate fresh recommendations
+    let mut seed_tracks: Vec<Track> = Vec::new();
+    let mut seed_artists = HashSet::new();
+    for mix in daily_mixes.iter().take(2) {
+        if let Some(t) = mix.tracks.first() {
+            let ak = artist_key(&t.artist);
+            if seed_artists.insert(ak) {
+                seed_tracks.push(t.clone());
+            }
+        }
+    }
+    for p in history_entries.iter().take(25) {
+        if seed_tracks.len() >= 3 {
+            break;
+        }
+        if p.heard_ms.is_some_and(|h| h > 0 && h < 30_000) {
+            continue;
+        }
+        let ak = artist_key(&p.track.artist);
+        if !ak.is_empty() && seed_artists.insert(ak) {
+            seed_tracks.push(p.track.clone());
+        }
+    }
+    for t in &liked_tracks {
+        if seed_tracks.len() >= 3 {
+            break;
+        }
+        let ak = artist_key(&t.artist);
+        if !ak.is_empty() && seed_artists.insert(ak) {
+            seed_tracks.push(t.clone());
+        }
+    }
+
+    let mut radios = Vec::new();
+    if !seed_tracks.is_empty() {
+        let mut set = tokio::task::JoinSet::new();
+        for st in seed_tracks.iter().take(3).cloned() {
+            let ytm = state.ytm.clone();
+            let ck = cookie.clone();
+            set.spawn(async move { ytm.next_up(&st.id, None, ck.as_deref()).await.ok() });
+        }
+        while let Some(res) = set.join_next().await {
+            if let Ok(Some(list)) = res {
+                radios.push(list);
+            }
+        }
+    }
+
+    // Supplement with onboarding taste seeds so cold-start & explicit taste always contribute
+    let taste_queries: Vec<String> = cfg
+        .taste_artists
+        .iter()
+        .take(2)
+        .chain(cfg.taste_genres.iter().take(1))
+        .cloned()
+        .collect();
+    if !taste_queries.is_empty() {
+        let mut set = tokio::task::JoinSet::new();
+        for q in taste_queries {
+            let ytm = state.ytm.clone();
+            let ck = cookie.clone();
+            set.spawn(async move { ytm.search_songs(&q, ck.as_deref()).await.ok() });
+        }
+        while let Some(res) = set.join_next().await {
+            if let Ok(Some(list)) = res {
+                radios.push(list.into_iter().take(8).collect());
+            }
+        }
+    }
+
+    let known_recent: Vec<Track> = history_entries
+        .iter()
+        .take(8)
+        .map(|p| p.track.clone())
+        .collect();
+    let blended = blend_radios(radios, &known_recent);
+    let mut ranked = sequence_up_next(blended, &[], &profile, &session, &model_state);
+    // Deprioritize tracks played in the last 3 hours unless list gets too short
+    let recent_ids: HashSet<String> = history_entries
+        .iter()
+        .take_while(|p| now_ms() - p.played_at_ms < 3 * 60 * 60 * 1000)
+        .map(|p| p.track.id.clone())
+        .collect();
+    let fresh_only: Vec<Track> = ranked
+        .iter()
+        .filter(|t| !recent_ids.contains(&t.id))
+        .cloned()
+        .collect();
+    if fresh_only.len() >= 6 {
+        ranked = fresh_only;
+    }
+    ranked.truncate(15);
+    ranked = distinct_song_identities(ranked, &[]);
+    fill_missing_track_durations(&state, &mut ranked).await;
+
+    Ok(HomeRecommendationsBundle {
+        daily_mixes,
+        taste_picks: ranked,
+    })
 }
 
 #[allow(dead_code)]

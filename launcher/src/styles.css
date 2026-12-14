@@ -3813,6 +3813,24 @@ button {
   flex-shrink: 0;
 }
 
+.swipe-toast.is-error {
+  border-color: rgba(255, 92, 108, 0.42);
+}
+
+.swipe-toast.is-error .swipe-toast-icon {
+  background: rgba(255, 92, 108, 0.2);
+  color: #ff8e99;
+}
+
+.swipe-toast.is-error .swipe-toast-fuse-fill {
+  background: linear-gradient(90deg, rgba(255, 92, 108, 0.55), rgba(255, 132, 146, 0.95));
+}
+
+.swipe-toast.is-info .swipe-toast-icon {
+  background: rgba(147, 197, 253, 0.18);
+  color: #bfdbfe;
+}
+
 .swipe-toast-text {
   flex: 1;
   min-width: 0;

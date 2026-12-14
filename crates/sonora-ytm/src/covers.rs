@@ -224,32 +224,35 @@ impl crate::YtmClient {
     }
 
     /// Official 600x600 iTunes square artwork fallback for tracks/albums whose YTM cover is missing or failed.
+    /// Strict verification: never falls back to an unverified first search hit and refuses to guess without artist.
     pub async fn resolve_itunes_cover(&self, title: &str, artist: &str) -> Option<String> {
-        let primary_artist = sonora_model::split_artists(artist)
-            .into_iter()
-            .next()
+        let artists = sonora_model::split_artists(artist);
+        let primary_artist = artists
+            .first()
+            .copied()
             .unwrap_or(artist)
             .trim()
             .to_string();
+        let wanted_artists: Vec<String> = artists
+            .iter()
+            .map(|a| normalize_key(a))
+            .filter(|a| a.len() >= 2)
+            .collect();
         let norm_t = clean_title_for_match(title);
-        if norm_t.is_empty() {
+        if norm_t.is_empty() || wanted_artists.is_empty() {
             return None;
         }
-        let cache_key = format!("cover|{}|{}", norm_t, normalize_key(&primary_artist));
+        let cache_key = format!("v2|{}|{}", norm_t, normalize_key(&primary_artist));
         if let Ok(guard) = self.track_cover_cache.lock() {
             if let Some(cached) = guard.get(&cache_key) {
                 return cached.clone();
             }
         }
 
-        let term = if primary_artist.is_empty() {
-            title.trim().to_string()
-        } else {
-            format!("{} {}", title.trim(), primary_artist)
-        };
+        let term = format!("{} {}", title.trim(), primary_artist);
         let search_url = url::Url::parse_with_params(
             "https://itunes.apple.com/search",
-            &[("term", term.as_str()), ("entity", "song"), ("limit", "5")],
+            &[("term", term.as_str()), ("entity", "song"), ("limit", "15")],
         )
         .ok()?;
         let resp = self
@@ -263,34 +266,7 @@ impl crate::YtmClient {
         let mut best: Option<String> = None;
         if resp.status().is_success() {
             if let Ok(body) = resp.json::<Value>().await {
-                if let Some(arr) = body.get("results").and_then(Value::as_array) {
-                    for item in arr {
-                        let tn = item.get("trackName").and_then(Value::as_str).unwrap_or("");
-                        let match_title = clean_title_for_match(tn);
-                        if match_title == norm_t
-                            || match_title.contains(&norm_t)
-                            || norm_t.contains(&match_title)
-                        {
-                            if let Some(raw) = item.get("artworkUrl100").and_then(Value::as_str) {
-                                best = Some(
-                                    raw.replace("100x100bb", "600x600bb")
-                                        .replace("100x100", "600x600"),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                    if best.is_none() {
-                        best = arr
-                            .first()
-                            .and_then(|i| i.get("artworkUrl100"))
-                            .and_then(Value::as_str)
-                            .map(|raw| {
-                                raw.replace("100x100bb", "600x600bb")
-                                    .replace("100x100", "600x600")
-                            });
-                    }
-                }
+                best = select_verified_itunes_artwork(&body, &norm_t, &wanted_artists);
             }
         }
 
@@ -302,6 +278,45 @@ impl crate::YtmClient {
         }
         best
     }
+}
+
+pub(crate) fn select_verified_itunes_artwork(
+    body: &Value,
+    norm_title: &str,
+    wanted_artists: &[String],
+) -> Option<String> {
+    if norm_title.is_empty() || wanted_artists.is_empty() {
+        return None;
+    }
+    let arr = body.get("results").and_then(Value::as_array)?;
+    for item in arr {
+        let tn = item.get("trackName").and_then(Value::as_str).unwrap_or("");
+        let cn = item.get("collectionName").and_then(Value::as_str).unwrap_or("");
+        let an = item.get("artistName").and_then(Value::as_str).unwrap_or("");
+        let match_title = clean_title_for_match(tn);
+        let match_collection = clean_title_for_match(cn);
+        let title_ok = match_title == norm_title || match_collection == norm_title;
+        if !title_ok {
+            continue;
+        }
+        let cand_artist = normalize_key(an);
+        if cand_artist.is_empty() {
+            continue;
+        }
+        let artist_ok = wanted_artists
+            .iter()
+            .any(|w| cand_artist == *w || cand_artist.contains(w) || w.contains(&cand_artist));
+        if !artist_ok {
+            continue;
+        }
+        if let Some(raw) = item.get("artworkUrl100").and_then(Value::as_str) {
+            return Some(
+                raw.replace("100x100bb", "600x600bb")
+                    .replace("100x100", "600x600"),
+            );
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -317,5 +332,43 @@ mod tests {
             "https://is1-ssl.mzstatic.com/image/thumb/1280x533bb.jpg"
         );
         assert!((hero.hero_aspect - 2.4).abs() < 0.01);
+    }
+
+    #[test]
+    fn rejects_mismatched_artist_cover_results() {
+        let body = serde_json::json!({
+            "results": [
+                {
+                    "trackName": "Making Memories of Us",
+                    "collectionName": "Be Here",
+                    "artistName": "Keith Urban",
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/keith/100x100bb.jpg"
+                },
+                {
+                    "trackName": "Softly",
+                    "collectionName": "Making Memories",
+                    "artistName": "Karan Aujla & Ikky",
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/aujla/100x100bb.jpg"
+                }
+            ]
+        });
+        let wrong = select_verified_itunes_artwork(&body, "makingmemories", &["karanaujla".to_string()]);
+        assert_eq!(
+            wrong.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/image/thumb/aujla/600x600bb.jpg")
+        );
+        let keith_rejected = select_verified_itunes_artwork(
+            &serde_json::json!({
+                "results": [{
+                    "trackName": "Making Memories",
+                    "collectionName": "Be Here",
+                    "artistName": "Keith Urban",
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/keith/100x100bb.jpg"
+                }]
+            }),
+            "makingmemories",
+            &["karanaujla".to_string()],
+        );
+        assert!(keith_rejected.is_none());
     }
 }

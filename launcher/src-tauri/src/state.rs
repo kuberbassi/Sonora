@@ -32,6 +32,22 @@ pub struct AppState {
     pub ctx_track_json: Mutex<Option<String>>,
     pub worker_pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
     pub worker_seq: Arc<AtomicU64>,
+    pub taste_session: Mutex<sonora_ytm::reco::SessionContext>,
+    pub taste_state: Mutex<sonora_ytm::reco::TasteModelState>,
+}
+
+pub fn load_taste_state(db: &SonoraDb) -> sonora_ytm::reco::TasteModelState {
+    db.get_setting("taste_model_v1")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_taste_state(db: &SonoraDb, model: &sonora_ytm::reco::TasteModelState) {
+    if let Ok(raw) = serde_json::to_string(model) {
+        let _ = db.set_setting("taste_model_v1", &raw);
+    }
 }
 
 pub fn now_ms() -> i64 {

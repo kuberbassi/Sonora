@@ -28,6 +28,8 @@ pub struct ShelfItem {
     pub params: Option<String>,
     #[serde(default)]
     pub playlist_id: Option<String>,
+    #[serde(default)]
+    pub is_artist: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

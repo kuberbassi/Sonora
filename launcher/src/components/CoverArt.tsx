@@ -91,22 +91,22 @@ export const CoverArt: React.FC<{
 
   const tryNextOrItunes = (current: string | null) => {
     if (current) deadCoverUrls.add(current);
-    const yt = ytFallbackFromId(videoId);
-    if (yt && current !== yt && !deadCoverUrls.has(yt)) {
-      setLoaded(false);
-      setActiveSrc(yt);
-      return;
-    }
     const rawTrimmed = src?.trim() || null;
     if (rawTrimmed && current !== rawTrimmed && !deadCoverUrls.has(rawTrimmed)) {
       setLoaded(false);
       setActiveSrc(rawTrimmed);
       return;
     }
-    if (!itunesTried && title?.trim() && !artistFallback) {
+    const yt = ytFallbackFromId(videoId);
+    if (yt && current !== yt && !deadCoverUrls.has(yt)) {
+      setLoaded(false);
+      setActiveSrc(yt);
+      return;
+    }
+    if (!itunesTried && title?.trim() && fallbackArtist?.trim() && !artistFallback) {
       setItunesTried(true);
       api
-        .resolveFallbackCover(title.trim(), fallbackArtist?.trim() || "")
+        .resolveFallbackCover(title.trim(), fallbackArtist.trim())
         .then((url) => {
           if (url && !deadCoverUrls.has(url)) {
             resolvedCoverCache.set(cacheKey, url);
@@ -123,28 +123,41 @@ export const CoverArt: React.FC<{
   };
 
   useEffect(() => {
+    let cancelled = false;
     const cached = resolvedCoverCache.get(cacheKey);
-    const rawCand = cached ?? upgradeThumbUrl(src, sizePx) ?? ytFallbackFromId(videoId);
+    const rawTrimmed = src?.trim() || null;
+    const upgraded = upgradeThumbUrl(rawTrimmed, sizePx);
+    const rawCand = cached ?? (upgraded && !deadCoverUrls.has(upgraded) ? upgraded : rawTrimmed) ?? ytFallbackFromId(videoId);
     const next = rawCand && !deadCoverUrls.has(rawCand) ? rawCand : ytFallbackFromId(videoId);
     setActiveSrc(next);
     setLoaded(Boolean(next && cached === next));
     setItunesTried(false);
     setFailed(false);
-    if (!next && title?.trim() && !artistFallback) {
+
+    // Replace raw YouTube video frames (`i.ytimg.com`) on songs only when we have a verified artist + title match,
+    // while strictly preserving YouTube Music's own `googleusercontent.com` catalogue art.
+    const isVideoFrame = Boolean(next && next.includes("i.ytimg.com/vi/"));
+    if ((!next || isVideoFrame) && title?.trim() && fallbackArtist?.trim() && !artistFallback && !round) {
       setItunesTried(true);
       api
-        .resolveFallbackCover(title.trim(), fallbackArtist?.trim() || "")
+        .resolveFallbackCover(title.trim(), fallbackArtist.trim())
         .then((url) => {
-          if (url) {
+          if (cancelled) return;
+          if (url && !deadCoverUrls.has(url)) {
             resolvedCoverCache.set(cacheKey, url);
             setActiveSrc(url);
-          } else {
+          } else if (!next) {
             setFailed(true);
           }
         })
-        .catch(() => setFailed(true));
+        .catch(() => {
+          if (!cancelled && !next) setFailed(true);
+        });
     }
-  }, [cacheKey, src, videoId, title, fallbackArtist, artistFallback, sizePx]);
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheKey, src, videoId, title, fallbackArtist, artistFallback, round, sizePx]);
 
   const cls = `${className}${round ? " round" : ""}`;
 

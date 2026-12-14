@@ -1,6 +1,7 @@
 pub mod covers;
 pub mod crypto;
 pub mod lyrics;
+pub mod reco;
 pub mod social;
 pub mod stream;
 pub mod ytm_api;
@@ -88,6 +89,14 @@ pub struct SpotifyPlaylist {
     pub title: String,
     pub cover_url: Option<String>,
     pub tracks: Vec<SpotifyTrackItem>,
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    #[serde(default)]
+    pub folder_name: Option<String>,
+    #[serde(default)]
+    pub revision_id: Option<String>,
+    #[serde(default)]
+    pub is_owned: bool,
 }
 
 /// Upgrades low-resolution Google / YouTube thumbnail URLs (`w60-h60`, `s120`, `hqdefault`) to
@@ -236,6 +245,10 @@ pub fn parse_spotify_embed_html(html: &str) -> YtmResult<SpotifyPlaylist> {
         title,
         cover_url,
         tracks,
+        owner_name: None,
+        folder_name: None,
+        revision_id: None,
+        is_owned: false,
     })
 }
 
@@ -253,6 +266,9 @@ pub struct YtmClient {
     pub(crate) last_working_client: StdMutex<Option<&'static str>>,
     pub(crate) js_prep: StdMutex<Option<stream::YtPrepFn>>,
     pub(crate) js_decipher: StdMutex<Option<stream::YtDecipherFn>>,
+    pub(crate) spotify_bundle_cache: AsyncMutex<Option<social::CachedWebBundle>>,
+    pub(crate) spotify_token_cache: AsyncMutex<Option<social::CachedSpotifyTokens>>,
+    pub(crate) spotify_radio_cache: StdMutex<HashMap<String, (Instant, Vec<SpotifyTrackItem>)>>,
 }
 
 impl YtmClient {
@@ -277,6 +293,9 @@ impl YtmClient {
             last_working_client: StdMutex::new(None),
             js_prep: StdMutex::new(None),
             js_decipher: StdMutex::new(None),
+            spotify_bundle_cache: AsyncMutex::new(None),
+            spotify_token_cache: AsyncMutex::new(None),
+            spotify_radio_cache: StdMutex::new(HashMap::new()),
         })
     }
 
@@ -522,20 +541,7 @@ impl YtmClient {
     }
 
     pub async fn fetch_spotify_playlist(&self, url_or_id: &str) -> YtmResult<SpotifyPlaylist> {
-        let id = extract_spotify_playlist_id(url_or_id)
-            .ok_or_else(|| YtmError::InvalidSpotifyUrl(url_or_id.to_string()))?;
-        let embed_url = format!("https://open.spotify.com/embed/playlist/{id}");
-        let html = self
-            .http
-            .get(&embed_url)
-            .timeout(Duration::from_secs(10))
-            .header("Accept", "text/html,application/xhtml+xml")
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?;
-        parse_spotify_embed_html(&html)
+        self.fetch_spotify_playlist_smart(url_or_id, None).await
     }
 }
 
@@ -596,6 +602,7 @@ struct PageCredit {
     artist_id: Option<String>,
     album_name: Option<String>,
     album_id: Option<String>,
+    cover_url: Option<String>,
 }
 
 pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
@@ -649,10 +656,17 @@ pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
                 h.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
                 cover_px.max(720),
             )
+            .or_else(|| {
+                extract_best_thumbnail(
+                    h.pointer("/thumbnail/croppedSquareThumbnailRenderer/thumbnail/thumbnails"),
+                    cover_px.max(720),
+                )
+            })
         })
     });
 
-    // Extract album/artist header fallback credit so album tracks never miss artist/album links
+    // Extract album/artist header fallback credit so album tracks share the official square album cover
+    // instead of video frame thumbnails and never miss artist/album links
     let mut fallback = PageCredit::default();
     let hdr_browse_id = root
         .pointer("/responseContext/serviceTrackingParams/0/params")
@@ -663,6 +677,17 @@ pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
                 .and_then(|p| p.get("value"))
                 .and_then(Value::as_str)
         });
+    let subtitle_low = subtitle.as_deref().unwrap_or("").to_lowercase();
+    let looks_like_album_sub = subtitle_low.starts_with("album")
+        || subtitle_low.starts_with("ep")
+        || subtitle_low.starts_with("single")
+        || subtitle_low.contains("• album")
+        || subtitle_low.contains("• ep")
+        || subtitle_low.contains("• single");
+    let is_album_page = hdr_browse_id.is_some_and(|b| b.starts_with("MPREb_"))
+        || (detail_hdr.is_some() && looks_like_album_sub)
+        || (responsive_hdr.is_some() && looks_like_album_sub);
+
     if let Some(bid) = hdr_browse_id {
         if bid.starts_with("MPREb_") {
             fallback.album_id = Some(bid.to_string());
@@ -671,6 +696,9 @@ pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
             fallback.artist_id = Some(bid.to_string());
             fallback.artist_name = title.clone();
         }
+    }
+    if is_album_page {
+        fallback.cover_url = header_thumb.clone();
     }
     for hdr in [detail_hdr, responsive_hdr].into_iter().flatten() {
         for key in ["subtitle", "straplineTextOne", "secondSubtitle"] {
@@ -1014,6 +1042,7 @@ fn collect_section_nodes(
                             is_explicit: t.is_explicit,
                             params: None,
                             playlist_id: None,
+                            is_artist: false,
                         });
                     } else if let Some(item) = parse_responsive_browse_item(row, cover_px) {
                         items.push(item);
@@ -1057,6 +1086,7 @@ fn collect_section_nodes(
                             is_explicit: t.is_explicit,
                             params: None,
                             playlist_id: None,
+                            is_artist: false,
                         });
                     } else if let Some(item) = parse_responsive_browse_item(row, cover_px) {
                         items.push(item);
@@ -1147,6 +1177,11 @@ pub fn parse_top_card_shelf(root: &Value, cover_px: u32) -> (Option<Track>, Opti
                 is_explicit: has_explicit_badge(card.get("subtitleBadges")),
                 params,
                 playlist_id: None,
+                is_artist: ep
+                    .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+                    .and_then(Value::as_str)
+                    == Some("MUSIC_PAGE_TYPE_ARTIST")
+                    || browse_id.starts_with("UC"),
             };
             return (None, Some(item));
         }
@@ -1344,6 +1379,9 @@ fn parse_two_row_item(item: &Value, cover_px: u32) -> Option<ShelfItem> {
         .and_then(|e| e.get("browseId"))
         .and_then(Value::as_str)
         .map(ToString::to_string);
+    let page_type = ep_browse
+        .and_then(|e| e.pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType"))
+        .and_then(Value::as_str);
     let params = ep_browse
         .and_then(|e| e.get("params"))
         .and_then(Value::as_str)
@@ -1355,10 +1393,15 @@ fn parse_two_row_item(item: &Value, cover_px: u32) -> Option<ShelfItem> {
         .map(ToString::to_string);
     let playlist_id = watch_ep
         .and_then(|e| e.get("playlistId"))
+        .or_else(|| item.pointer("/navigationEndpoint/watchPlaylistEndpoint/playlistId"))
         .or_else(|| item.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchPlaylistEndpoint/playlistId"))
         .or_else(|| item.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/playlistId"))
         .and_then(Value::as_str)
         .map(ToString::to_string);
+    let is_artist = page_type == Some("MUSIC_PAGE_TYPE_ARTIST")
+        || (video_id.is_none()
+            && playlist_id.is_none()
+            && browse_id.as_deref().is_some_and(|b| b.starts_with("UC")));
 
     Some(ShelfItem {
         title,
@@ -1369,6 +1412,7 @@ fn parse_two_row_item(item: &Value, cover_px: u32) -> Option<ShelfItem> {
         is_explicit: has_explicit_badge(item.get("subtitleBadges")),
         params,
         playlist_id,
+        is_artist,
     })
 }
 
@@ -1392,10 +1436,15 @@ fn parse_responsive_browse_item(row: &Value, cover_px: u32) -> Option<ShelfItem>
         .and_then(|e| e.get("browseId"))
         .and_then(Value::as_str)
         .map(ToString::to_string);
+    let page_type = ep_browse
+        .and_then(|e| e.pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType"))
+        .and_then(Value::as_str);
     let params = ep_browse
         .and_then(|e| e.get("params"))
         .and_then(Value::as_str)
         .map(ToString::to_string);
+    let is_artist = page_type == Some("MUSIC_PAGE_TYPE_ARTIST")
+        || browse_id.as_deref().is_some_and(|b| b.starts_with("UC"));
 
     Some(ShelfItem {
         title,
@@ -1406,7 +1455,26 @@ fn parse_responsive_browse_item(row: &Value, cover_px: u32) -> Option<ShelfItem>
         is_explicit: has_explicit_badge(row.get("badges")),
         params,
         playlist_id: None,
+        is_artist,
     })
+}
+
+fn dedup_trailing_parens(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    loop {
+        if let Some(last_open) = s.rfind('(') {
+            if s.ends_with(')') {
+                let tail = &s[last_open..];
+                let before = s[..last_open].trim_end();
+                if tail.len() >= 4 && before.to_lowercase().ends_with(&tail.to_lowercase()) {
+                    s = before.to_string();
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    s
 }
 
 fn parse_responsive_track(
@@ -1428,10 +1496,12 @@ fn parse_responsive_track(
         .to_string();
 
     let cols = row.get("flexColumns").and_then(Value::as_array)?;
-    let title = cols
-        .first()
-        .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"))
-        .and_then(runs_text)?;
+    let title = dedup_trailing_parens(
+        &cols
+            .first()
+            .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"))
+            .and_then(runs_text)?,
+    );
 
     let second_text = cols
         .get(1)
@@ -1481,6 +1551,7 @@ fn parse_responsive_track(
         row.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
         cover_px,
     )
+    .or_else(|| fallback.and_then(|fb| fb.cover_url.clone()))
     .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
     let is_explicit = has_explicit_badge(row.get("badges"));
 
@@ -1887,6 +1958,7 @@ mod tests {
                 is_explicit: false,
                 params: None,
                 playlist_id: None,
+                is_artist: true,
             },
             ShelfItem {
                 title: "Anjulie".into(),
@@ -1897,6 +1969,7 @@ mod tests {
                 is_explicit: false,
                 params: None,
                 playlist_id: None,
+                is_artist: true,
             },
         ];
         let picked = pick_best_artist_match("Anjulie", candidates).unwrap();
@@ -1949,5 +2022,102 @@ mod tests {
             parse_music_video_counterpart(&next_mock, "atvSong1").as_deref(),
             Some("omvVid1")
         );
+    }
+
+    #[test]
+    fn album_tracks_inherit_album_cover_and_song_mix_cards_are_not_artists() {
+        let album_mock = json!({
+            "responseContext": {
+                "serviceTrackingParams": [{
+                    "params": [{"key": "browse_id", "value": "MPREb_u6urJltihzT"}]
+                }]
+            },
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicResponsiveHeaderRenderer": {
+                                            "title": {"runs": [{"text": "Making Memories"}]},
+                                            "subtitle": {"runs": [{"text": "Album"}, {"text": " • "}, {"text": "2023"}]},
+                                            "straplineTextOne": {"runs": [{"text": "Karan Aujla", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCaujla"}}}]},
+                                            "thumbnail": {
+                                                "musicThumbnailRenderer": {
+                                                    "thumbnail": {
+                                                        "thumbnails": [{"url": "https://yt3.googleusercontent.com/album=w544-h544-l90-rj", "width": 544}]
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }],
+                    "secondaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [{
+                                "musicShelfRenderer": {
+                                    "contents": [{
+                                        "musicResponsiveListItemRenderer": {
+                                            "playlistItemData": {"videoId": "k85UB5b6pJU"},
+                                            "flexColumns": [{
+                                                "musicResponsiveListItemFlexColumnRenderer": {
+                                                    "text": {"runs": [{"text": "Admirin' You (feat. Preston Pablo) (feat. Preston Pablo)"}]}
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+        let page = parse_browse_page(&album_mock, 720);
+        assert_eq!(page.tracks.len(), 1);
+        assert_eq!(
+            page.tracks[0].title,
+            "Admirin' You (feat. Preston Pablo)"
+        );
+        assert_eq!(
+            page.tracks[0].thumbnail_url.as_deref(),
+            Some("https://yt3.googleusercontent.com/album=w720-h720-l90-rj")
+        );
+
+        let song_mix_mock = json!({
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicCarouselShelfRenderer": {
+                                            "header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"runs": [{"text": "Song mixes"}]}}},
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "playlistItemData": {"videoId": "songMixVid1"},
+                                                    "flexColumns": [
+                                                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Ashke"}]}}},
+                                                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Karan Aujla", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCaujla"}}}]}}}
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let mix_page = parse_browse_page(&song_mix_mock, 544);
+        assert_eq!(mix_page.sections[0].items.len(), 1);
+        assert!(!mix_page.sections[0].items[0].is_artist);
     }
 }

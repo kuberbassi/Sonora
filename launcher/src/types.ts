@@ -18,6 +18,18 @@ export interface AccountProfile {
   avatar_url?: string | null;
 }
 
+export interface GeneratedMix {
+  id: string;
+  title: string;
+  subtitle: string;
+  tracks: Track[];
+}
+
+export interface HomeRecommendationsBundle {
+  daily_mixes: GeneratedMix[];
+  taste_picks: Track[];
+}
+
 export interface SpotifyMix {
   id: string;
   title: string;
@@ -41,6 +53,7 @@ export interface ShelfItem {
   is_explicit: boolean;
   params?: string | null;
   playlist_id?: string | null;
+  is_artist?: boolean;
 }
 
 export interface BrowseChip {
@@ -251,6 +264,7 @@ export interface AppConfig {
   reduce_motion: boolean;
   yt_history_two_way_sync: boolean;
   spotify_auto_sync: boolean;
+  spotify_save_likes?: boolean;
   playback_speed: number;
   crossfade_ms: number;
   normalize_volume: boolean;
@@ -284,6 +298,10 @@ export interface PlaylistSummary {
   track_count: number;
   cover_url?: string | null;
   collage_urls?: string[];
+  source?: string | null;
+  folder_name?: string | null;
+  owner_name?: string | null;
+  spotify_revision?: string | null;
 }
 
 export interface PlayEntry {
@@ -300,6 +318,10 @@ export interface SpotifySyncLink {
   auto_sync: boolean;
   last_synced_at_ms: number;
   track_count: number;
+  cover_url?: string | null;
+  folder_name?: string | null;
+  owner_name?: string | null;
+  revision?: string | null;
 }
 
 export interface BootstrapPayload {

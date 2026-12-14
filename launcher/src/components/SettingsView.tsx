@@ -212,6 +212,20 @@ export const SettingsView: React.FC<{
 
         <div className="settings-row">
           <div>
+            <div className="settings-title">Sync likes with Spotify</div>
+            <div className="settings-desc">Save or remove tracks in your Spotify Liked Songs when toggling likes here</div>
+          </div>
+          <SquishSwitch
+            checked={config.spotify_save_likes ?? true}
+            onChange={(next) => onUpdateConfig({ spotify_save_likes: next })}
+            ariaLabel="Sync likes with Spotify"
+            width={44}
+            height={24}
+          />
+        </div>
+
+        <div className="settings-row">
+          <div>
             <div className="settings-title">Last.fm scrobbling</div>
             <div className="settings-desc">
               {integrations?.lastfm_user

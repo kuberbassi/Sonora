@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
-import { Check, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Info, Undo2, X } from "lucide-react";
+
+export type SwipeToastVariant = "success" | "info" | "error";
 
 export interface SwipeToastProps {
   toastKey?: number | string;
   title: string;
   description?: string;
+  variant?: SwipeToastVariant;
   icon?: ReactNode;
   undoLabel?: string;
   onUndo?: () => void;
@@ -20,6 +23,7 @@ export function SwipeToast({
   toastKey,
   title,
   description,
+  variant = "success",
   icon,
   undoLabel = "Undo",
   onUndo,
@@ -34,6 +38,12 @@ export function SwipeToast({
   const fuseRef = useRef<HTMLDivElement | null>(null);
   const fuseAnimRef = useRef<Animation | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const remainingRef = useRef(duration);
+  const startedAtRef = useRef(0);
+  const pausedRef = useRef(false);
   const offsetYRef = useRef(0);
   const snapRafRef = useRef<number | null>(null);
   const dragRef = useRef<{
@@ -49,13 +59,27 @@ export function SwipeToast({
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
-    onClose();
-  }, [onClose]);
+    fuseAnimRef.current?.cancel();
+    fuseAnimRef.current = null;
+    onCloseRef.current();
+  }, []);
 
   useEffect(() => {
     if (!open || !duration || duration <= 0) return;
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+
+    offsetYRef.current = 0;
+    pausedRef.current = false;
+    remainingRef.current = duration;
+    startedAtRef.current = performance.now();
+
+    const cardEl = cardRef.current;
+    if (cardEl) {
+      cardEl.style.transform = "translate3d(-50%, 0, 0)";
+      cardEl.style.opacity = "1";
     }
 
     const fuseEl = fuseRef.current;
@@ -96,11 +120,11 @@ export function SwipeToast({
       vel += accel * dt;
       y += vel * dt;
       offsetYRef.current = y;
-      el.style.transform = `translate3d(0, ${y.toFixed(1)}px, 0)`;
+      el.style.transform = `translate3d(-50%, ${y.toFixed(1)}px, 0)`;
       el.style.opacity = `${Math.max(0.35, 1 - Math.max(0, y) / 96).toFixed(3)}`;
       if (Math.abs(y) < 0.3 && Math.abs(vel) < 2) {
         offsetYRef.current = 0;
-        el.style.transform = "translate3d(0, 0, 0)";
+        el.style.transform = "translate3d(-50%, 0, 0)";
         el.style.opacity = "1";
         snapRafRef.current = null;
         return;
@@ -112,23 +136,39 @@ export function SwipeToast({
 
   if (!open) return null;
 
+  const defaultIcon =
+    variant === "error" ? (
+      <AlertCircle size={14} />
+    ) : variant === "info" ? (
+      <Info size={14} />
+    ) : (
+      <Check size={14} />
+    );
+
   return (
     <div
       ref={cardRef}
-      role="status"
-      aria-live="polite"
-      className={`swipe-toast ${compact ? "is-compact" : ""} ${className}`}
+      role={variant === "error" ? "alert" : "status"}
+      aria-live={variant === "error" ? "assertive" : "polite"}
+      className={`swipe-toast is-${variant} ${compact ? "is-compact" : ""} ${className}`}
       onMouseEnter={() => {
-        fuseAnimRef.current?.pause();
-        if (closeTimerRef.current !== null) {
-          window.clearTimeout(closeTimerRef.current);
-          closeTimerRef.current = null;
+        if (!pausedRef.current && duration > 0) {
+          pausedRef.current = true;
+          const elapsed = performance.now() - startedAtRef.current;
+          remainingRef.current = Math.max(400, remainingRef.current - elapsed);
+          fuseAnimRef.current?.pause();
+          if (closeTimerRef.current !== null) {
+            window.clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = null;
+          }
         }
       }}
       onMouseLeave={() => {
-        fuseAnimRef.current?.play();
-        if (duration > 0) {
-          closeTimerRef.current = window.setTimeout(dismiss, 1800);
+        if (pausedRef.current && duration > 0) {
+          pausedRef.current = false;
+          startedAtRef.current = performance.now();
+          fuseAnimRef.current?.play();
+          closeTimerRef.current = window.setTimeout(dismiss, remainingRef.current);
         }
       }}
       onPointerDown={(e) => {
@@ -154,7 +194,7 @@ export function SwipeToast({
         drag.lastY = e.clientY;
         drag.lastT = now;
         offsetYRef.current = dampedY;
-        el.style.transform = `translate3d(0, ${dampedY.toFixed(1)}px, 0)`;
+        el.style.transform = `translate3d(-50%, ${dampedY.toFixed(1)}px, 0)`;
         el.style.opacity = `${Math.max(0.25, 1 - Math.max(0, dampedY) / 96).toFixed(3)}`;
       }}
       onPointerUp={(e) => {
@@ -175,7 +215,7 @@ export function SwipeToast({
     >
       <div className="swipe-toast-body">
         <span className="swipe-toast-icon" aria-hidden="true">
-          {icon ?? <Check size={14} />}
+          {icon ?? defaultIcon}
         </span>
         <div className="swipe-toast-text">
           <div className="swipe-toast-title">{title}</div>

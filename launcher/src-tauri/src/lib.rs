@@ -15,8 +15,8 @@ use sonora_config::{AppConfig, GlassStyle, ThemeMode};
 use sonora_db::{PlayEntry, PlaylistSummary, SonoraDb, SpotifySyncLink};
 use sonora_model::Track;
 use sonora_ytm::{BrowsePage, YtmClient};
-use state::{AppState, err_str, now_ms, sync_proxy_settings};
-use std::collections::{HashMap, HashSet};
+use state::{AppState, err_str, load_taste_state, now_ms, sync_proxy_settings};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -213,16 +213,27 @@ async fn toggle_like(
     track: Track,
     liked: bool,
 ) -> Result<Vec<String>, String> {
-    let cookie = {
+    let (cookie, sp_dc) = {
         let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         db.set_liked(&track, liked, now_ms()).map_err(err_str)?;
-        db.get_setting("ytm_cookie").ok().flatten().unwrap_or_default()
+        (
+            db.get_setting("ytm_cookie").ok().flatten().unwrap_or_default(),
+            db.get_setting("spotify_sp_dc").ok().flatten().unwrap_or_default(),
+        )
     };
     if !cookie.trim().is_empty() {
         let ytm = state.ytm.clone();
         let vid = track.id.clone();
         tauri::async_runtime::spawn(async move {
             let _ = ytm.rate_ytm_track(&vid, liked, &cookie).await;
+        });
+    }
+    let save_spotify_likes = state.config.read().await.spotify_save_likes;
+    if save_spotify_likes && !sp_dc.trim().is_empty() {
+        let ytm = state.ytm.clone();
+        let tr = track.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = ytm.sync_spotify_like(&sp_dc, &tr, liked).await;
         });
     }
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
@@ -307,52 +318,36 @@ async fn sync_spotify_playlist(
     source_url: String,
     auto_sync: bool,
 ) -> Result<SpotifySyncResult, String> {
+    let sp_dc = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.get_setting("spotify_sp_dc")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+    };
     let sp = state
         .ytm
-        .fetch_spotify_playlist(&source_url)
+        .fetch_spotify_playlist_smart(&source_url, sp_dc.as_deref())
         .await
         .map_err(err_str)?;
-    let local_playlist_id = format!("sp-{}", sp.id);
-
-    let mut matched = Vec::new();
-    let mut unmatched_count = 0usize;
-    let mut seen = HashSet::new();
-    for item in sp.tracks.iter().take(40) {
-        let q = format!("{} {}", item.title, item.artist);
-        match state.ytm.search_songs(&q, None).await {
-            Ok(mut hits) if !hits.is_empty() => {
-                let t = hits.remove(0);
-                if seen.insert(t.id.clone()) {
-                    matched.push(t);
-                }
-            }
-            _ => {
-                unmatched_count += 1;
-            }
-        }
-    }
-
-    let link = SpotifySyncLink {
-        id: format!("sync-{}", sp.id),
-        source_url,
-        title: sp.title.clone(),
-        local_playlist_id: local_playlist_id.clone(),
-        auto_sync,
-        last_synced_at_ms: now_ms(),
-        track_count: matched.len() as i64,
+    let normalized_url = if sp.id == "liked" {
+        "liked".to_string()
+    } else if source_url.contains("open.spotify.com/album/") || source_url.starts_with("spotify:album:") {
+        format!("https://open.spotify.com/album/{}", sp.id)
+    } else {
+        format!("https://open.spotify.com/playlist/{}", sp.id)
     };
-
-    {
-        let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.create_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
-        db.rename_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
-        db.replace_playlist_tracks(&local_playlist_id, &matched).map_err(err_str)?;
-        db.upsert_spotify_sync(&link).map_err(err_str)?;
-    }
+    let (link, matched_tracks, unmatched_count) = integrations::match_and_persist_spotify_playlist(
+        &state,
+        &sp,
+        &normalized_url,
+        auto_sync,
+    )
+    .await?;
 
     Ok(SpotifySyncResult {
         link,
-        matched_tracks: matched,
+        matched_tracks,
         unmatched_count,
     })
 }
@@ -458,6 +453,8 @@ pub fn run() {
         Arc::new(Mutex::new(HashMap::new()));
     let worker_seq = Arc::new(AtomicU64::new(1));
 
+    let taste_state = Mutex::new(load_taste_state(&db));
+
     tauri::Builder::default()
         .manage(AppState {
             db: Mutex::new(db),
@@ -473,6 +470,8 @@ pub fn run() {
             ctx_track_json: Mutex::new(None),
             worker_pending: worker_pending.clone(),
             worker_seq: worker_seq.clone(),
+            taste_session: Mutex::new(Default::default()),
+            taste_state,
         })
         .on_menu_event(|app, event| {
             let id = event.id.as_ref();
@@ -665,6 +664,9 @@ pub fn run() {
             integrations::resolve_artist,
             integrations::resolve_video_info,
             integrations::submit_yt_worker_result,
+            integrations::fetch_recommended_up_next,
+            integrations::record_listen_outcome,
+            integrations::fetch_home_recommendations,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

@@ -523,7 +523,10 @@ export const SearchView: React.FC<{
                 className="latest-release-card"
                 onClick={() => {
                   const ti = bundle.top_item!;
-                  if (ti.browse_id?.startsWith("UC")) {
+                  const isArtist =
+                    Boolean(ti.is_artist) ||
+                    (!ti.video_id && !ti.playlist_id && Boolean(ti.browse_id?.startsWith("UC")));
+                  if (isArtist && ti.browse_id) {
                     onOpenArtist(ti.title, ti.browse_id);
                   } else if (ti.browse_id) {
                     onOpenBrowse(ti.title, ti.browse_id);
@@ -533,9 +536,20 @@ export const SearchView: React.FC<{
                 <CoverArt
                   src={bundle.top_item.thumbnail_url}
                   title={bundle.top_item.title}
+                  fallbackArtist={bundle.top_item.subtitle}
                   className="latest-release-art"
-                  round={Boolean(bundle.top_item.browse_id?.startsWith("UC"))}
-                  artistFallback={Boolean(bundle.top_item.browse_id?.startsWith("UC"))}
+                  round={
+                    Boolean(bundle.top_item.is_artist) ||
+                    (!bundle.top_item.video_id &&
+                      !bundle.top_item.playlist_id &&
+                      Boolean(bundle.top_item.browse_id?.startsWith("UC")))
+                  }
+                  artistFallback={
+                    Boolean(bundle.top_item.is_artist) ||
+                    (!bundle.top_item.video_id &&
+                      !bundle.top_item.playlist_id &&
+                      Boolean(bundle.top_item.browse_id?.startsWith("UC")))
+                  }
                   sizePx={320}
                 />
                 <div className="latest-release-meta">
