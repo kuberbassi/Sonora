@@ -581,3 +581,74 @@ export function extractArtworkAccent(url: string): Promise<string | null> {
     img.src = url;
   });
 }
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) => Math.max(12, Math.min(242, Math.round(v))).toString(16).padStart(2, "0");
+  return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
+}
+
+/** Extracts 3 distinct dominant hex stops from artwork to drive the WebGL2 Aurora shader. */
+export function extractArtworkPalette(url: string): Promise<string[] | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 12;
+        canvas.height = 12;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0, 12, 12);
+        const data = ctx.getImageData(0, 0, 12, 12).data;
+        const samples: Array<{ r: number; g: number; b: number; weight: number }> = [];
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const lum = (max + min) / 510;
+          if (lum < 0.06 || lum > 0.96) continue;
+          const sat = max === 0 ? 0 : (max - min) / max;
+          samples.push({ r, g, b, weight: 0.3 + sat * 2.8 });
+        }
+        if (samples.length === 0) return resolve(null);
+        samples.sort((a, b) => b.weight - a.weight);
+
+        const picked: Array<{ r: number; g: number; b: number }> = [samples[0]];
+        for (const s of samples) {
+          if (picked.length >= 3) break;
+          const distinct = picked.every((p) => {
+            const dr = p.r - s.r;
+            const dg = p.g - s.g;
+            const db = p.b - s.b;
+            return Math.sqrt(dr * dr + dg * dg + db * db) >= 48;
+          });
+          if (distinct) picked.push(s);
+        }
+
+        const primary = picked[0];
+        const second = picked[1] ?? {
+          r: Math.min(235, primary.r * 0.72 + 42),
+          g: Math.min(235, primary.g * 0.85 + 24),
+          b: Math.min(242, primary.b * 1.15 + 36),
+        };
+        const third = picked[2] ?? {
+          r: Math.max(20, primary.r * 0.55 + 18),
+          g: Math.max(20, second.g * 0.68 + 26),
+          b: Math.min(238, second.b * 0.9 + 44),
+        };
+        resolve([
+          rgbToHex(primary.r, primary.g, primary.b),
+          rgbToHex(second.r, second.g, second.b),
+          rgbToHex(third.r, third.g, third.b),
+        ]);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}

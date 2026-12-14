@@ -1,8 +1,43 @@
 use crate::crypto::sapisid_hash_header;
-use crate::{YtmClient, YtmError, YtmResult};
+use crate::{YTM_NEXT_URL, YtmClient, YtmError, YtmResult, parse_music_video_counterpart};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sonora_model::ResolvedStream;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtPrepResult {
+    pub signature_timestamp: Option<u32>,
+    pub session_pot: Option<String>,
+    pub stream_pot: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtCipherInput {
+    pub url: Option<String>,
+    pub signature_cipher: Option<String>,
+}
+
+pub type YtPrepFn = Arc<
+    dyn Fn(String, Option<String>) -> Pin<Box<dyn Future<Output = Option<YtPrepResult>> + Send>>
+        + Send
+        + Sync,
+>;
+pub type YtDecipherFn = Arc<
+    dyn Fn(Vec<YtCipherInput>) -> Pin<Box<dyn Future<Output = Option<Vec<String>>> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeReachability {
+    Unreachable,
+    ShortRangeOnly,
+    FullRange,
+}
 
 /// Device clients MUST hit `www.youtube.com/youtubei/v1/player` (not `music.youtube.com`),
 /// matching `Innertube.kt`'s `PlayerClient.apiBase()`.
@@ -66,6 +101,18 @@ const STREAM_CLIENTS: &[ClientProfile] = &[
         user_agent: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
         os_name: Some("iPhone"),
         os_version: Some("18.3.2.22D82"),
+        device_make: Some("Apple"),
+        device_model: Some("iPhone16,2"),
+        android_sdk: None,
+        origin: None,
+    },
+    ClientProfile {
+        name: "IOS",
+        version: "21.29.1",
+        client_id: "5",
+        user_agent: "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
+        os_name: Some("iPhone"),
+        os_version: Some("18.5.22F70"),
         device_make: Some("Apple"),
         device_model: Some("iPhone16,2"),
         android_sdk: None,
@@ -160,41 +207,150 @@ impl YtmClient {
             }
         }
 
-        let visitor = self.get_or_fetch_visitor_data().await;
-        let mut last_err = String::from("No playable stream found");
+        // Prefer session-bound visitorData when signed in, falling back to sw.js_data anonymous ID.
+        let mut visitor = if cookie.is_some_and(|c| !c.trim().is_empty()) {
+            let scope = self.ensure_session_scope(cookie).await;
+            if scope.visitor_data.is_some() {
+                scope.visitor_data
+            } else {
+                self.get_or_fetch_visitor_data().await
+            }
+        } else {
+            self.get_or_fetch_visitor_data().await
+        };
 
-        for profile in STREAM_CLIENTS {
-            // Verify actual audio bytes are retrievable before accepting YouTube client URL
-            match self
-                .request_player_client(video_id, profile, visitor.as_deref(), None)
+        let last_winner = self.last_working_client.lock().ok().and_then(|g| *g);
+        let mut ordered: Vec<&ClientProfile> = Vec::with_capacity(STREAM_CLIENTS.len());
+        if let Some(winner) = last_winner {
+            for p in STREAM_CLIENTS {
+                if p.name == winner {
+                    ordered.push(p);
+                }
+            }
+        }
+        for p in STREAM_CLIENTS {
+            if last_winner != Some(p.name) {
+                ordered.push(p);
+            }
+        }
+
+        let mut last_err = String::from("No playable stream found");
+        let mut refreshed_visitor = false;
+        let has_cookie = cookie.is_some_and(|s| !s.trim().is_empty());
+        let mut short_fallback: Option<ResolvedStream> = None;
+        let mut mux_fallback: Option<ResolvedStream> = None;
+
+        // Try WEB_REMIX with BotGuard PoToken + JS cipher solver first when desktop bridge is active,
+        // so full-track audio streams bypass the unauthenticated 1 MB byte cap.
+        if self.has_js_bridge() {
+            if let Ok((candidates, _)) = self
+                .request_web_remix_player(video_id, visitor.as_deref(), cookie, false)
                 .await
             {
-                Ok((Some(stream), _)) => {
-                    if self.verify_stream_url_playable(&stream.url, &stream.user_agent).await {
+                for stream in candidates {
+                    if stream.mime_type.starts_with("video/") {
+                        if mux_fallback.is_none() {
+                            mux_fallback = Some(stream);
+                        }
+                        continue;
+                    }
+                    let probe = self
+                        .probe_stream_reachability(
+                            &stream.url,
+                            &stream.user_agent,
+                            stream.origin.as_deref(),
+                            stream.duration_sec,
+                        )
+                        .await;
+                    if probe == ProbeReachability::FullRange {
                         return Ok(stream);
                     }
-                    last_err = format!("{} (stream 403/empty)", profile.name);
+                    if probe == ProbeReachability::ShortRangeOnly && short_fallback.is_none() {
+                        short_fallback = Some(stream);
+                    }
                 }
-                Ok((None, reason)) => {
-                    let age_gated = reason.to_lowercase().contains("age")
-                        || reason.to_lowercase().contains("inappropriate");
-                    if age_gated && cookie.is_some() {
-                        if let Ok((Some(authed), _)) = self
-                            .request_player_client(video_id, profile, visitor.as_deref(), cookie)
-                            .await
-                        {
-                            if self.verify_stream_url_playable(&authed.url, &authed.user_agent).await {
-                                return Ok(authed);
+            }
+        }
+
+        for profile in ordered {
+            let mut try_cookie: Option<&str> = None;
+            let mut attempt_res = self
+                .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
+                .await;
+
+            // If anonymous call failed with bot/login/age gate, mint a fresh visitor ID once OR retry with session cookie.
+            if let Ok((ref candidates, ref reason)) = attempt_res {
+                if candidates.is_empty() {
+                    let r_low = reason.to_lowercase();
+                    let looks_auth_or_bot = r_low.contains("sign in")
+                        || r_low.contains("login")
+                        || r_low.contains("bot")
+                        || r_low.contains("age")
+                        || r_low.contains("inappropriate")
+                        || r_low.contains("reloaded");
+                    if looks_auth_or_bot && has_cookie {
+                        try_cookie = cookie;
+                        attempt_res = self
+                            .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
+                            .await;
+                    }
+                    if let Ok((ref c2, _)) = attempt_res {
+                        if c2.is_empty() && !refreshed_visitor && (r_low.contains("bot") || r_low.contains("reloaded")) {
+                            refreshed_visitor = true;
+                            if let Some(fresh) = self.fetch_visitor_data_fresh().await {
+                                let mut g = self.visitor_cache.write().await;
+                                *g = Some((Instant::now(), fresh.clone()));
+                                visitor = Some(fresh);
+                                attempt_res = self
+                                    .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
+                                    .await;
                             }
                         }
                     }
+                }
+            }
+
+            match attempt_res {
+                Ok((candidates, reason)) if !candidates.is_empty() => {
+                    for stream in candidates {
+                        let probe = self
+                            .probe_stream_reachability(
+                                &stream.url,
+                                &stream.user_agent,
+                                stream.origin.as_deref(),
+                                stream.duration_sec,
+                            )
+                            .await;
+                        if probe == ProbeReachability::FullRange {
+                            if let Ok(mut g) = self.last_working_client.lock() {
+                                *g = Some(profile.name);
+                            }
+                            return Ok(stream);
+                        }
+                        if probe == ProbeReachability::ShortRangeOnly && short_fallback.is_none() {
+                            if let Ok(mut g) = self.last_working_client.lock() {
+                                *g = Some(profile.name);
+                            }
+                            short_fallback = Some(stream);
+                        }
+                    }
+                    if short_fallback.is_some() {
+                        break;
+                    }
+                    last_err = format!("{} (all candidate chunks rejected)", profile.name);
+                    if !reason.is_empty() && reason != "OK" {
+                        last_err = format!("{} ({})", profile.name, reason);
+                    }
+                }
+                Ok((_, reason)) => {
                     last_err = format!("{} ({})", profile.name, reason);
                 }
                 Err(e) => last_err = format!("{}: {e}", profile.name),
             }
         }
 
-        // Try lossless add-on as fallback if YouTube streams were unavailable
+        // If adaptive YouTube streams stopped past 1 MB on this CDN POP, prefer full-length
+        // lossless / JioSaavn 320 kbps sources before settling for a short-range adaptive stream.
         if !prefer_lossless {
             if let (Some(base), Some((title, artist))) = (
                 lossless_addon_url.map(str::trim).filter(|u| u.starts_with("https://")),
@@ -214,7 +370,390 @@ impl YtmClient {
             }
         }
 
+        if let Some(mux) = mux_fallback {
+            if self
+                .probe_stream_reachability(
+                    &mux.url,
+                    &mux.user_agent,
+                    mux.origin.as_deref(),
+                    mux.duration_sec,
+                )
+                .await
+                == ProbeReachability::FullRange
+            {
+                return Ok(mux);
+            }
+        }
+
+        if let Some(short) = short_fallback {
+            return Ok(short);
+        }
+
         Err(YtmError::Parse(last_err))
+    }
+
+    /// Resolves an Official Music Video (or direct video ID) MP4/WebM video stream for fullscreen Video mode.
+    pub async fn resolve_video_stream(
+        &self,
+        video_id: &str,
+        cookie: Option<&str>,
+    ) -> YtmResult<ResolvedStream> {
+        let target_id = self
+            .fetch_video_counterpart(video_id, cookie)
+            .await
+            .unwrap_or_else(|| video_id.to_string());
+        let visitor = if cookie.is_some_and(|c| !c.trim().is_empty()) {
+            let scope = self.ensure_session_scope(cookie).await;
+            if scope.visitor_data.is_some() {
+                scope.visitor_data
+            } else {
+                self.get_or_fetch_visitor_data().await
+            }
+        } else {
+            self.get_or_fetch_visitor_data().await
+        };
+
+        if self.has_js_bridge() {
+            if let Ok((candidates, _)) = self
+                .request_web_remix_player(&target_id, visitor.as_deref(), cookie, true)
+                .await
+            {
+                for stream in candidates {
+                    if self
+                        .verify_stream_url_playable(
+                            &stream.url,
+                            &stream.user_agent,
+                            stream.origin.as_deref(),
+                        )
+                        .await
+                    {
+                        return Ok(stream);
+                    }
+                }
+            }
+        }
+
+        let mut last_err = String::from("No playable video stream found");
+        for profile in STREAM_CLIENTS {
+            let mut root_opt = None;
+            let gl = self.get_country_code();
+            let mut client_obj = json!({
+                "clientName": profile.name,
+                "clientVersion": profile.version,
+                "hl": "en",
+                "gl": gl
+            });
+            if let Some(os) = profile.os_name {
+                client_obj["osName"] = Value::String(os.to_string());
+            }
+            if let Some(ov) = profile.os_version {
+                client_obj["osVersion"] = Value::String(ov.to_string());
+            }
+            if let Some(sdk) = profile.android_sdk {
+                client_obj["androidSdkVersion"] = Value::Number(sdk.into());
+            }
+            if let Some(ref vd) = visitor {
+                client_obj["visitorData"] = Value::String(vd.clone());
+            }
+            let payload = json!({
+                "context": { "client": client_obj },
+                "videoId": target_id,
+                "contentCheckOk": true,
+                "racyCheckOk": true,
+            });
+            let mut req = self
+                .http
+                .post(YT_PLAYER_URL)
+                .timeout(Duration::from_secs(7))
+                .header("User-Agent", profile.user_agent)
+                .header("X-YouTube-Client-Name", profile.client_id)
+                .header("X-YouTube-Client-Version", profile.version)
+                .header("Content-Type", "application/json")
+                .json(&payload);
+            if let Some(ref vd) = visitor {
+                req = req.header("X-Goog-Visitor-Id", vd);
+            }
+            if let Some(orig) = profile.origin {
+                req = req.header("Origin", orig).header("Referer", format!("{orig}/"));
+            }
+            if let Ok(resp) = req.send().await {
+                if resp.status().is_success() {
+                    root_opt = resp.json::<Value>().await.ok();
+                }
+            }
+            let Some(root) = root_opt else { continue };
+            let candidates = pick_video_candidates(&target_id, &root, profile.user_agent, profile.origin);
+            if candidates.is_empty() {
+                last_err = format!("{} (no direct video formats)", profile.name);
+                continue;
+            }
+            for stream in candidates {
+                if self
+                    .verify_stream_url_playable(&stream.url, &stream.user_agent, stream.origin.as_deref())
+                    .await
+                {
+                    return Ok(stream);
+                }
+            }
+        }
+        Err(YtmError::Parse(last_err))
+    }
+
+    async fn fetch_video_counterpart(&self, video_id: &str, cookie: Option<&str>) -> Option<String> {
+        let payload = json!({
+            "context": self.scoped_context_opt(cookie).await,
+            "videoId": video_id,
+            "isAudioOnly": false,
+        });
+        let raw = tokio::time::timeout(
+            Duration::from_secs(4),
+            self.post_ytm(YTM_NEXT_URL, payload, cookie),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        parse_music_video_counterpart(&raw, video_id)
+    }
+
+    async fn request_web_remix_player(
+        &self,
+        video_id: &str,
+        visitor_data: Option<&str>,
+        cookie: Option<&str>,
+        for_video: bool,
+    ) -> YtmResult<(Vec<ResolvedStream>, String)> {
+        let prep_fn = self.js_prep.lock().ok().and_then(|g| g.clone());
+        let decipher_fn = self.js_decipher.lock().ok().and_then(|g| g.clone());
+        let (Some(prep_fn), Some(decipher_fn)) = (prep_fn, decipher_fn) else {
+            return Ok((Vec::new(), "no js bridge".to_string()));
+        };
+
+        let prep = tokio::time::timeout(
+            Duration::from_millis(3200),
+            prep_fn(video_id.to_string(), visitor_data.map(ToString::to_string)),
+        )
+        .await
+        .ok()
+        .flatten();
+        let Some(prep) = prep else {
+            return Ok((Vec::new(), "js worker prep timeout".to_string()));
+        };
+
+        let mut client_obj = json!({
+            "clientName": "WEB_REMIX",
+            "clientVersion": crate::DEFAULT_WEB_REMIX_VERSION,
+            "hl": "en",
+            "gl": self.get_country_code(),
+        });
+        if let Some(vd) = visitor_data {
+            client_obj["visitorData"] = Value::String(vd.to_string());
+        }
+        let mut payload = json!({
+            "context": { "client": client_obj },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        if let Some(sts) = prep.signature_timestamp {
+            payload["playbackContext"] = json!({
+                "contentPlaybackContext": {
+                    "html5Preference": "HTML5_PREF_WANTS",
+                    "signatureTimestamp": sts,
+                }
+            });
+        }
+        if let Some(ref pot) = prep.session_pot {
+            payload["serviceIntegrityDimensions"] = json!({ "poToken": pot });
+        }
+
+        let mut req = self
+            .http
+            .post("https://music.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .timeout(Duration::from_secs(7))
+            .header("User-Agent", crate::USER_AGENT)
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", crate::DEFAULT_WEB_REMIX_VERSION)
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .header("Content-Type", "application/json")
+            .json(&payload);
+        if let Some(vd) = visitor_data {
+            req = req.header("X-Goog-Visitor-Id", vd);
+        }
+        if let Some(c) = cookie.filter(|s| !s.trim().is_empty()) {
+            req = req.header("Cookie", c);
+            if let Some(auth) = sapisid_hash_header(c, "https://music.youtube.com") {
+                req = req.header("Authorization", auth).header("X-Goog-AuthUser", "0");
+            }
+        }
+        let resp = req.send().await?.error_for_status()?;
+        let root: Value = resp.json().await?;
+        let status = root
+            .pointer("/playabilityStatus/status")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let reason = root
+            .pointer("/playabilityStatus/reason")
+            .and_then(Value::as_str)
+            .unwrap_or(status)
+            .to_string();
+        if !status.is_empty() && status != "OK" {
+            return Ok((Vec::new(), reason));
+        }
+
+        let adaptive = root.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array);
+        let progressive = root.pointer("/streamingData/formats").and_then(Value::as_array);
+        let global_loudness = root
+            .pointer("/playerConfig/audioConfig/loudnessDb")
+            .and_then(Value::as_f64);
+        let duration_sec = extract_player_duration_sec(&root);
+
+        struct RawCand {
+            rank: (u8, u32),
+            input: YtCipherInput,
+            stream: ResolvedStream,
+        }
+        let mut raws: Vec<RawCand> = Vec::new();
+        for (is_prog, list) in [(false, adaptive), (true, progressive)] {
+            let Some(arr) = list else { continue };
+            for fmt in arr {
+                let raw_url = fmt.get("url").and_then(Value::as_str).map(ToString::to_string);
+                let cipher = fmt
+                    .get("signatureCipher")
+                    .or_else(|| fmt.get("cipher"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                if raw_url.is_none() && cipher.is_none() {
+                    continue;
+                }
+                let mime = fmt.get("mimeType").and_then(Value::as_str).unwrap_or("");
+                let mime_low = mime.to_lowercase();
+                let clean_mime = mime.split(';').next().unwrap_or("audio/mp4").trim().to_string();
+
+                if for_video {
+                    if !mime_low.starts_with("video/") {
+                        continue;
+                    }
+                    let height = fmt.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    if height > 1080 || height == 0 {
+                        continue;
+                    }
+                    let codec_rank = if mime_low.contains("avc1") && !is_prog {
+                        3u8
+                    } else if mime_low.contains("avc1") {
+                        2u8
+                    } else if mime_low.contains("vp9") {
+                        1u8
+                    } else {
+                        0u8
+                    };
+                    let bitrate = fmt.get("bitrate").and_then(Value::as_u64).unwrap_or(800_000) as u32;
+                    raws.push(RawCand {
+                        rank: (codec_rank, height),
+                        input: YtCipherInput { url: raw_url, signature_cipher: cipher },
+                        stream: ResolvedStream {
+                            video_id: video_id.to_string(),
+                            url: String::new(),
+                            mime_type: clean_mime,
+                            bitrate_kbps: bitrate / 1000,
+                            user_agent: crate::USER_AGENT.to_string(),
+                            source_label: format!("{height}p MP4"),
+                            lossless: false,
+                            loudness_db: None,
+                            duration_sec,
+                            sample_rate_hz: None,
+                            origin: Some("https://music.youtube.com".to_string()),
+                        },
+                    });
+                } else {
+                    let is_audio = mime_low.starts_with("audio/");
+                    let itag = fmt.get("itag").and_then(Value::as_u64).unwrap_or(0);
+                    let is_fallback_mux = is_prog && itag == 18 && mime_low.starts_with("video/mp4");
+                    if !is_audio && !is_fallback_mux {
+                        continue;
+                    }
+                    if mime_low.contains("ec-3") || mime_low.contains("ac-3") || mime_low.contains("dtse") {
+                        continue;
+                    }
+                    let bitrate = fmt
+                        .get("bitrate")
+                        .or_else(|| fmt.get("averageBitrate"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(128_000) as u32;
+                    let codec_rank = if is_fallback_mux {
+                        0u8
+                    } else if clean_mime.contains("webm") && mime_low.contains("opus") {
+                        3u8
+                    } else if clean_mime.contains("mp4") {
+                        2u8
+                    } else {
+                        1u8
+                    };
+                    let fmt_loudness = fmt.get("loudnessDb").and_then(Value::as_f64).or(global_loudness);
+                    let sample_rate = fmt.get("audioSampleRate").and_then(|v| {
+                        v.as_str()
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .or_else(|| v.as_u64().map(|n| n as u32))
+                    });
+                    let kbps = (bitrate / 1000).max(64);
+                    let tag = if is_fallback_mux {
+                        "MP4"
+                    } else if clean_mime.contains("webm") {
+                        "OPUS"
+                    } else {
+                        "AAC"
+                    };
+                    raws.push(RawCand {
+                        rank: (codec_rank, bitrate),
+                        input: YtCipherInput { url: raw_url, signature_cipher: cipher },
+                        stream: ResolvedStream {
+                            video_id: video_id.to_string(),
+                            url: String::new(),
+                            mime_type: clean_mime,
+                            bitrate_kbps: kbps,
+                            user_agent: crate::USER_AGENT.to_string(),
+                            source_label: format!("{tag} · {kbps} kbps"),
+                            lossless: false,
+                            loudness_db: fmt_loudness,
+                            duration_sec,
+                            sample_rate_hz: sample_rate,
+                            origin: Some("https://music.youtube.com".to_string()),
+                        },
+                    });
+                }
+            }
+        }
+
+        if raws.is_empty() {
+            return Ok((Vec::new(), "no web formats".to_string()));
+        }
+        raws.sort_by(|a, b| b.rank.cmp(&a.rank));
+        let inputs: Vec<YtCipherInput> = raws.iter().map(|r| r.input.clone()).collect();
+        let solved_opt = tokio::time::timeout(Duration::from_millis(2200), decipher_fn(inputs))
+            .await
+            .ok()
+            .flatten();
+        let Some(solved_urls) = solved_opt else {
+            return Ok((Vec::new(), "cipher solve failed".to_string()));
+        };
+
+        let mut out = Vec::new();
+        for (mut cand, mut url) in raws.into_iter().zip(solved_urls.into_iter()) {
+            if url.is_empty() {
+                continue;
+            }
+            if let Some(ref spot) = prep.stream_pot {
+                if !url.contains("&pot=") && !url.contains("?pot=") {
+                    if let Ok(mut parsed) = url::Url::parse(&url) {
+                        parsed.query_pairs_mut().append_pair("pot", spot);
+                        url = parsed.into();
+                    }
+                }
+            }
+            cand.stream.url = url;
+            out.push(cand.stream);
+        }
+        Ok((out, "OK".to_string()))
     }
 
     /// Lightweight metadata-only duration lookup via YouTube's device `/player` endpoint,
@@ -339,7 +878,7 @@ impl YtmClient {
         profile: &ClientProfile,
         visitor_data: Option<&str>,
         cookie: Option<&str>,
-    ) -> YtmResult<(Option<ResolvedStream>, String)> {
+    ) -> YtmResult<(Vec<ResolvedStream>, String)> {
         let gl = self.get_country_code();
         let mut client_obj = json!({
             "clientName": profile.name,
@@ -376,6 +915,7 @@ impl YtmClient {
         let mut req = self
             .http
             .post(YT_PLAYER_URL)
+            .timeout(Duration::from_secs(7))
             .header("User-Agent", profile.user_agent)
             .header("X-YouTube-Client-Name", profile.client_id)
             .header("X-YouTube-Client-Version", profile.version)
@@ -408,15 +948,16 @@ impl YtmClient {
             .unwrap_or(status)
             .to_string();
         if !status.is_empty() && status != "OK" {
-            return Ok((None, reason));
+            return Ok((Vec::new(), reason));
         }
 
-            let picked = pick_best_audio_format(
+        let picked = pick_audio_candidates(
             video_id,
             &root,
             profile.user_agent,
+            profile.origin,
         );
-        let msg = if picked.is_some() {
+        let msg = if !picked.is_empty() {
             "OK".to_string()
         } else {
             "ciphered or missing progressive URL".to_string()
@@ -424,16 +965,57 @@ impl YtmClient {
         Ok((picked, msg))
     }
 
-    async fn verify_stream_url_playable(&self, media_url: &str, ua: &str) -> bool {
-        let Ok(resp) = self
+    /// Probes head (`0-262143`) and past-1MB (`1048576-1052671` when duration > 55s) in parallel
+    /// with 0ms added latency so edge-capped tracks fall back cleanly before playing.
+    async fn probe_stream_reachability(
+        &self,
+        media_url: &str,
+        ua: &str,
+        origin: Option<&str>,
+        duration_sec: Option<u32>,
+    ) -> ProbeReachability {
+        let head_fut = self.verify_stream_url_playable(media_url, ua, origin);
+        if duration_sec.unwrap_or(0) <= 55 {
+            return if head_fut.await {
+                ProbeReachability::FullRange
+            } else {
+                ProbeReachability::Unreachable
+            };
+        }
+        let mut tail_req = self
             .http
             .get(media_url)
-            .timeout(Duration::from_millis(2400))
+            .timeout(Duration::from_millis(3000))
             .header("User-Agent", ua)
-            .header("Range", "bytes=0-4095")
-            .send()
-            .await
-        else {
+            .header("Range", "bytes=1048576-1052671");
+        if let Some(orig) = origin {
+            tail_req = tail_req.header("Origin", orig).header("Referer", format!("{orig}/"));
+        }
+        let (head_ok, tail_res) = tokio::join!(head_fut, tail_req.send());
+        if !head_ok {
+            return ProbeReachability::Unreachable;
+        }
+        match tail_res {
+            Ok(r) if r.status().is_success() || r.status().as_u16() == 206 => {
+                ProbeReachability::FullRange
+            }
+            _ => ProbeReachability::ShortRangeOnly,
+        }
+    }
+
+    /// Probes a 256 KB chunk (`0-262143`) reading real audio bytes so begrudged URLs that pass
+    /// 4 KB probes and return 403 on real listening ranges fail immediately before reaching playback.
+    async fn verify_stream_url_playable(&self, media_url: &str, ua: &str, origin: Option<&str>) -> bool {
+        let mut req = self
+            .http
+            .get(media_url)
+            .timeout(Duration::from_millis(4500))
+            .header("User-Agent", ua)
+            .header("Range", "bytes=0-262143");
+        if let Some(orig) = origin {
+            req = req.header("Origin", orig).header("Referer", format!("{orig}/"));
+        }
+        let Ok(mut resp) = req.send().await else {
             return false;
         };
         if !resp.status().is_success() && resp.status().as_u16() != 206 {
@@ -445,10 +1027,13 @@ impl YtmClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_lowercase();
-        if ct.starts_with("text/") || ct.contains("json") || ct.contains("xml") {
+        if ct.starts_with("text/") || ct.contains("json") || ct.contains("xml") || ct.contains("html") {
             return false;
         }
-        resp.bytes().await.is_ok_and(|b| !b.is_empty())
+        let Ok(Some(first_chunk)) = resp.chunk().await else {
+            return false;
+        };
+        !first_chunk.is_empty()
     }
 
     async fn try_lossless_addon(
@@ -481,16 +1066,33 @@ impl YtmClient {
             let Ok(json_val) = resp.json::<Value>().await else {
                 continue;
             };
-            let Some(track_id) = json_val.pointer("/tracks/0/id").and_then(Value::as_str) else {
+            let Some(tracks_arr) = json_val.get("tracks").and_then(Value::as_array) else {
                 continue;
             };
-            let matched_title = json_val
-                .pointer("/tracks/0/title")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !loose_match(title, matched_title) {
+            let picked = tracks_arr.iter().take(10).find(|cand| {
+                let matched_title = cand.get("title").and_then(Value::as_str).unwrap_or("");
+                let matched_artist = cand
+                    .get("artist")
+                    .or_else(|| cand.get("artists"))
+                    .and_then(|v| {
+                        v.as_str().map(ToString::to_string).or_else(|| {
+                            v.as_array().map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().or_else(|| x.get("name").and_then(Value::as_str)))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                        })
+                    })
+                    .unwrap_or_default();
+                strict_track_match(title, artist, matched_title, &matched_artist)
+            });
+            let Some(cand) = picked else {
                 continue;
-            }
+            };
+            let Some(track_id) = cand.get("id").and_then(Value::as_str) else {
+                continue;
+            };
             let stream_url = format!("{base_trimmed}/{source}/stream/{track_id}?quality=best");
             let Ok(sr) = self
                 .http
@@ -519,7 +1121,7 @@ impl YtmClient {
                     .unwrap_or(950) as u32;
                 let lossless =
                     mime.contains("flac") || sjson.get("lossless").and_then(Value::as_bool) == Some(true);
-                if !self.verify_stream_url_playable(media_url, crate::USER_AGENT).await {
+                if !self.verify_stream_url_playable(media_url, crate::USER_AGENT, None).await {
                     continue;
                 }
                 return Ok(Some(ResolvedStream {
@@ -540,6 +1142,7 @@ impl YtmClient {
                         .get("sampleRateHz")
                         .and_then(Value::as_u64)
                         .map(|r| r as u32),
+                    origin: None,
                 }));
             }
         }
@@ -565,13 +1168,26 @@ impl YtmClient {
         .map_err(|e| YtmError::Parse(e.to_string()))?;
         let resp = self.http.get(url).send().await?.error_for_status()?;
         let body: Value = resp.json().await?;
-        let Some(first) = body.pointer("/results/0") else {
+        let Some(results) = body.get("results").and_then(Value::as_array) else {
             return Ok(None);
         };
-        let song_title = first.get("song").and_then(Value::as_str).unwrap_or("");
-        if !loose_match(title, song_title) {
+        let Some(first) = results.iter().take(6).find(|cand| {
+            let song_title = cand.get("song").and_then(Value::as_str).unwrap_or("");
+            let song_artist = cand
+                .pointer("/more_info/artistMap/primary_artists")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.get("name").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .or_else(|| cand.get("subtitle").and_then(Value::as_str).map(ToString::to_string))
+                .unwrap_or_default();
+            strict_track_match(title, artist, song_title, &song_artist)
+        }) else {
             return Ok(None);
-        }
+        };
         if let Some(media_url) = first
             .get("media_preview_url")
             .and_then(Value::as_str)
@@ -580,7 +1196,7 @@ impl YtmClient {
                     .replace("_96_p.mp4", "_320.mp4")
             })
         {
-            if !self.verify_stream_url_playable(&media_url, crate::USER_AGENT).await {
+            if !self.verify_stream_url_playable(&media_url, crate::USER_AGENT, None).await {
                 return Ok(None);
             }
             return Ok(Some(ResolvedStream {
@@ -594,6 +1210,7 @@ impl YtmClient {
                 loudness_db: None,
                 duration_sec: None,
                 sample_rate_hz: Some(44100),
+                origin: None,
             }));
         }
         Ok(None)
@@ -639,6 +1256,15 @@ pub fn pick_best_audio_format(
     root: &Value,
     user_agent: &str,
 ) -> Option<ResolvedStream> {
+    pick_audio_candidates(video_id, root, user_agent, None).into_iter().next()
+}
+
+pub fn pick_audio_candidates(
+    video_id: &str,
+    root: &Value,
+    user_agent: &str,
+    origin: Option<&str>,
+) -> Vec<ResolvedStream> {
     let adaptive = root
         .pointer("/streamingData/adaptiveFormats")
         .and_then(Value::as_array);
@@ -651,7 +1277,7 @@ pub fn pick_best_audio_format(
         .and_then(Value::as_f64);
     let duration_sec = extract_player_duration_sec(root);
 
-    let mut best: Option<(u8, u32, String, String, Option<f64>, Option<u32>)> = None;
+    let mut ranked: Vec<(u8, u32, ResolvedStream)> = Vec::new();
     for list in [adaptive, progressive].into_iter().flatten() {
         for fmt in list {
             let Some(url) = fmt.get("url").and_then(Value::as_str) else {
@@ -661,62 +1287,218 @@ pub fn pick_best_audio_format(
             if !mime.starts_with("audio/") {
                 continue;
             }
+            let mime_low = mime.to_lowercase();
+            // Skip surround/exotic codecs unsupported by desktop HTML5 WebView2 audio
+            if mime_low.contains("ec-3") || mime_low.contains("ac-3") || mime_low.contains("dtse") {
+                continue;
+            }
             let bitrate = fmt
                 .get("bitrate")
                 .or_else(|| fmt.get("averageBitrate"))
                 .and_then(Value::as_u64)
                 .unwrap_or(128_000) as u32;
             let clean_mime = mime.split(';').next().unwrap_or("audio/webm").trim().to_string();
-            let codec_rank = if clean_mime.contains("webm") || mime.contains("opus") {
+            let codec_rank = if clean_mime.contains("webm") && mime_low.contains("opus") {
                 2u8
-            } else {
+            } else if clean_mime.contains("mp4") {
                 1u8
+            } else {
+                0u8
             };
             let fmt_loudness = fmt.get("loudnessDb").and_then(Value::as_f64).or(global_loudness);
             let sample_rate = fmt
                 .get("audioSampleRate")
-                .and_then(|v| v.as_str().and_then(|s| s.parse::<u32>().ok()).or_else(|| v.as_u64().map(|n| n as u32)));
-            let replace = match &best {
-                None => true,
-                Some((r, br, _, _, _, _)) => (codec_rank, bitrate) > (*r, *br),
-            };
-            if replace {
-                best = Some((codec_rank, bitrate, url.to_string(), clean_mime, fmt_loudness, sample_rate));
-            }
+                .and_then(|v| {
+                    v.as_str()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .or_else(|| v.as_u64().map(|n| n as u32))
+                });
+            let kbps = (bitrate / 1000).max(64);
+            let codec_tag = if clean_mime.contains("webm") { "OPUS" } else { "AAC" };
+            ranked.push((
+                codec_rank,
+                bitrate,
+                ResolvedStream {
+                    video_id: video_id.to_string(),
+                    url: url.to_string(),
+                    mime_type: clean_mime,
+                    bitrate_kbps: kbps,
+                    user_agent: user_agent.to_string(),
+                    source_label: format!("{codec_tag} · {kbps} kbps"),
+                    lossless: false,
+                    loudness_db: fmt_loudness,
+                    duration_sec,
+                    sample_rate_hz: sample_rate,
+                    origin: origin.map(ToString::to_string),
+                },
+            ));
         }
     }
 
-    best.map(|(_, bps, url, mime_type, loudness_db, sample_rate_hz)| {
-        let kbps = (bps / 1000).max(64);
-        let codec_tag = if mime_type.contains("webm") { "OPUS" } else { "AAC" };
-        ResolvedStream {
-            video_id: video_id.to_string(),
-            url,
-            mime_type,
-            bitrate_kbps: kbps,
-            user_agent: user_agent.to_string(),
-            source_label: format!("{codec_tag} · {kbps} kbps"),
-            lossless: false,
-            loudness_db,
-            duration_sec,
-            sample_rate_hz,
-        }
-    })
+    ranked.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    ranked.into_iter().map(|(_, _, s)| s).collect()
 }
 
-fn loose_match(expected: &str, candidate: &str) -> bool {
-    let norm = |s: &str| -> String {
-        s.to_lowercase()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || c.is_ascii_whitespace())
+pub fn pick_video_candidates(
+    video_id: &str,
+    root: &Value,
+    user_agent: &str,
+    origin: Option<&str>,
+) -> Vec<ResolvedStream> {
+    let adaptive = root
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array);
+    let progressive = root
+        .pointer("/streamingData/formats")
+        .and_then(Value::as_array);
+    let duration_sec = extract_player_duration_sec(root);
+
+    let mut ranked: Vec<(u8, u32, ResolvedStream)> = Vec::new();
+    for (is_prog, list) in [(false, adaptive), (true, progressive)] {
+        let Some(arr) = list else { continue };
+        for fmt in arr {
+            let Some(url) = fmt.get("url").and_then(Value::as_str) else {
+                continue;
+            };
+            let mime = fmt.get("mimeType").and_then(Value::as_str).unwrap_or("");
+            let mime_low = mime.to_lowercase();
+            if !mime_low.starts_with("video/") {
+                continue;
+            }
+            let height = fmt.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+            if height == 0 || height > 1080 {
+                continue;
+            }
+            let codec_rank = if mime_low.contains("avc1") && !is_prog {
+                3u8
+            } else if mime_low.contains("avc1") {
+                2u8
+            } else if mime_low.contains("vp9") {
+                1u8
+            } else {
+                0u8
+            };
+            let clean_mime = mime.split(';').next().unwrap_or("video/mp4").trim().to_string();
+            let bitrate = fmt.get("bitrate").and_then(Value::as_u64).unwrap_or(800_000) as u32;
+            ranked.push((
+                codec_rank,
+                height,
+                ResolvedStream {
+                    video_id: video_id.to_string(),
+                    url: url.to_string(),
+                    mime_type: clean_mime,
+                    bitrate_kbps: bitrate / 1000,
+                    user_agent: user_agent.to_string(),
+                    source_label: format!("{height}p Video"),
+                    lossless: false,
+                    loudness_db: None,
+                    duration_sec,
+                    sample_rate_hz: None,
+                    origin: origin.map(ToString::to_string),
+                },
+            ));
+        }
+    }
+    ranked.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    ranked.into_iter().map(|(_, _, s)| s).collect()
+}
+
+fn title_variant_tags(s: &str) -> std::collections::BTreeSet<&'static str> {
+    let low = s.to_lowercase();
+    let padded = format!(
+        " {} ",
+        low.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
             .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let a = norm(expected);
-    let b = norm(candidate);
-    !a.is_empty() && (a == b || b.contains(&a) || a.contains(&b))
+    );
+    let mut tags = std::collections::BTreeSet::new();
+    for tag in [
+        "super",
+        "slowed",
+        "sped",
+        "speed",
+        "reverb",
+        "nightcore",
+        "instrumental",
+        "karaoke",
+        "acoustic",
+        "live",
+        "remix",
+        "lofi",
+        "8d",
+        "mashup",
+        "cover",
+        "unplugged",
+        "extended",
+        "acapella",
+        "stripped",
+    ] {
+        let needle = format!(" {tag} ");
+        if padded.contains(&needle) {
+            tags.insert(tag);
+        }
+    }
+    tags
+}
+
+fn core_track_title(s: &str) -> String {
+    let mut cleaned = s.to_lowercase();
+    for open_c in ['(', '['] {
+        let close_c = if open_c == '(' { ')' } else { ']' };
+        while let Some(a) = cleaned.find(open_c) {
+            if let Some(rel_b) = cleaned[a..].find(close_c) {
+                let inner = &cleaned[a + 1..a + rel_b];
+                if title_variant_tags(inner).is_empty() {
+                    cleaned.replace_range(a..=a + rel_b, " ");
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+    cleaned
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || c.is_ascii_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Ensures external lossless/Hi-Fi sources NEVER substitute a slowed/sped-up/remix/live
+/// variant when matching a track, and rejects mismatched artists.
+pub fn strict_track_match(
+    expected_title: &str,
+    expected_artist: &str,
+    cand_title: &str,
+    cand_artist: &str,
+) -> bool {
+    if title_variant_tags(expected_title) != title_variant_tags(cand_title) {
+        return false;
+    }
+    let a = core_track_title(expected_title);
+    let b = core_track_title(cand_title);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let title_ok = a == b
+        || (a.len() >= 4 && b.contains(&a) && b.len() <= a.len() + 12)
+        || (b.len() >= 4 && a.contains(&b) && a.len() <= b.len() + 12);
+    if !title_ok {
+        return false;
+    }
+    let exp_artists: Vec<String> = sonora_model::split_artists(expected_artist)
+        .into_iter()
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if exp_artists.is_empty() || cand_artist.trim().is_empty() {
+        return true;
+    }
+    let cand_low = cand_artist.to_lowercase();
+    exp_artists
+        .iter()
+        .any(|ea| cand_low.contains(ea) || ea.contains(cand_low.trim()))
 }
 
 #[cfg(test)]
@@ -738,6 +1520,40 @@ mod tests {
         assert_eq!(picked.url, "https://example.com/opus");
         assert_eq!(picked.mime_type, "audio/webm");
         assert_eq!(picked.bitrate_kbps, 162);
+    }
+
+    #[test]
+    fn rejects_slowed_and_sped_up_version_mismatches() {
+        assert!(!strict_track_match(
+            "Stereo Love",
+            "icxn",
+            "Stereo Love (Super Slowed)",
+            "icxn"
+        ));
+        assert!(!strict_track_match(
+            "Stereo Love (Slowed)",
+            "icxn",
+            "Stereo Love (Super Slowed)",
+            "icxn"
+        ));
+        assert!(!strict_track_match(
+            "Stereo Love (Slowed)",
+            "icxn",
+            "Stereo Love (Sped Up)",
+            "icxn"
+        ));
+        assert!(strict_track_match(
+            "Stereo Love (Super Slowed)",
+            "icxn",
+            "Stereo Love (Super Slowed)",
+            "icxn"
+        ));
+        assert!(strict_track_match(
+            "Starboy (feat. Daft Punk)",
+            "The Weeknd, Daft Punk",
+            "Starboy",
+            "The Weeknd"
+        ));
     }
 
     #[tokio::test]

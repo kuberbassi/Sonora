@@ -5,15 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build:worker": "esbuild src/yt-worker/main.ts --bundle --minify --platform=browser --format=iife --outfile=src-tauri/assets/yt_worker.js",
+    "build": "npm run build:worker && tsc --noEmit && vite build",
     "tauri": "tauri",
     "tauri:dev": "tauri dev --config src-tauri/tauri.dev.conf.json"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.4.0",
+    "bgutils-js": "^4.0.3",
     "lucide-react": "^0.487.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "youtubei.js": "^18.3.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.4.0",

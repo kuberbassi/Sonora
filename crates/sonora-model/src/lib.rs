@@ -126,6 +126,8 @@ pub struct ResolvedStream {
     pub duration_sec: Option<u32>,
     #[serde(default)]
     pub sample_rate_hz: Option<u32>,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,11 +3,13 @@ use crate::discord_ipc::DiscordIpc;
 use sonora_config::AppConfig;
 use sonora_db::SonoraDb;
 use sonora_ytm::YtmClient;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{IconMenuItem, MenuItem};
-use tokio::sync::{RwLock, watch};
+use tokio::sync::{RwLock, oneshot, watch};
 
 pub struct TrayItems {
     pub now_playing: MenuItem<tauri::Wry>,
@@ -28,6 +30,8 @@ pub struct AppState {
     pub discord: Mutex<DiscordIpc>,
     pub pairing_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub ctx_track_json: Mutex<Option<String>>,
+    pub worker_pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+    pub worker_seq: Arc<AtomicU64>,
 }
 
 pub fn now_ms() -> i64 {

@@ -18,10 +18,11 @@ use sonora_ytm::{BrowsePage, YtmClient};
 use state::{AppState, err_str, now_ms, sync_proxy_settings};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, oneshot};
 
 #[derive(Debug, Serialize)]
 struct BootstrapPayload {
@@ -453,6 +454,10 @@ pub fn run() {
     };
     let proxy_port = spawn_stream_proxy(proxy.clone()).unwrap_or(0);
 
+    let worker_pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let worker_seq = Arc::new(AtomicU64::new(1));
+
     tauri::Builder::default()
         .manage(AppState {
             db: Mutex::new(db),
@@ -466,6 +471,8 @@ pub fn run() {
             discord: Mutex::new(DiscordIpc::default()),
             pairing_cancel: Mutex::new(None),
             ctx_track_json: Mutex::new(None),
+            worker_pending: worker_pending.clone(),
+            worker_seq: worker_seq.clone(),
         })
         .on_menu_event(|app, event| {
             let id = event.id.as_ref();
@@ -512,6 +519,78 @@ pub fn run() {
 
             if let Ok(cfg) = app.state::<AppState>().config.try_read() {
                 apply_window_material(app.handle(), &cfg);
+            }
+
+            {
+                let app_for_prep = app.handle().clone();
+                let pending_for_prep = app.state::<AppState>().worker_pending.clone();
+                let seq_for_prep = app.state::<AppState>().worker_seq.clone();
+
+                let prep_fn: sonora_ytm::stream::YtPrepFn = Arc::new(move |video_id, visitor_data| {
+                    let handle = app_for_prep.clone();
+                    let pending = pending_for_prep.clone();
+                    let seq = seq_for_prep.clone();
+                    Box::pin(async move {
+                        let id = format!("jw-{}", seq.fetch_add(1, Ordering::Relaxed));
+                        let (tx, rx) = oneshot::channel();
+                        if let Ok(mut g) = pending.lock() {
+                            g.insert(id.clone(), tx);
+                        }
+                        let _ = handle.emit(
+                            "sonora://yt-worker",
+                            serde_json::json!({
+                                "id": id,
+                                "action": "prep",
+                                "video_id": video_id,
+                                "visitor_data": visitor_data,
+                            }),
+                        );
+                        let val = tokio::time::timeout(
+                            std::time::Duration::from_millis(3200),
+                            rx,
+                        )
+                        .await
+                        .ok()?
+                        .ok()?;
+                        serde_json::from_value::<sonora_ytm::stream::YtPrepResult>(val).ok()
+                    })
+                });
+
+                let app_for_dec = app.handle().clone();
+                let pending_for_dec = app.state::<AppState>().worker_pending.clone();
+                let seq_for_dec = app.state::<AppState>().worker_seq.clone();
+
+                let dec_fn: sonora_ytm::stream::YtDecipherFn = Arc::new(move |inputs| {
+                    let handle = app_for_dec.clone();
+                    let pending = pending_for_dec.clone();
+                    let seq = seq_for_dec.clone();
+                    Box::pin(async move {
+                        let id = format!("jw-{}", seq.fetch_add(1, Ordering::Relaxed));
+                        let (tx, rx) = oneshot::channel();
+                        if let Ok(mut g) = pending.lock() {
+                            g.insert(id.clone(), tx);
+                        }
+                        let _ = handle.emit(
+                            "sonora://yt-worker",
+                            serde_json::json!({
+                                "id": id,
+                                "action": "decipher",
+                                "inputs": inputs,
+                            }),
+                        );
+                        let val = tokio::time::timeout(
+                            std::time::Duration::from_millis(2200),
+                            rx,
+                        )
+                        .await
+                        .ok()?
+                        .ok()?;
+                        val.get("urls")
+                            .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+                    })
+                });
+
+                app.state::<AppState>().ytm.set_js_bridge(prep_fn, dec_fn);
             }
 
             Ok(())
@@ -583,6 +662,9 @@ pub fn run() {
             integrations::report_ytm_play,
             integrations::get_ytm_channels,
             integrations::select_ytm_channel,
+            integrations::resolve_artist,
+            integrations::resolve_video_info,
+            integrations::submit_yt_worker_result,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

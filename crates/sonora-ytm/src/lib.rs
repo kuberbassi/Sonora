@@ -250,12 +250,17 @@ pub struct YtmClient {
     pub(crate) duration_cache: StdMutex<HashMap<String, u32>>,
     pub(crate) artist_hero_cache: StdMutex<HashMap<String, Option<covers::AppleArtistHero>>>,
     pub(crate) track_cover_cache: StdMutex<HashMap<String, Option<String>>>,
+    pub(crate) last_working_client: StdMutex<Option<&'static str>>,
+    pub(crate) js_prep: StdMutex<Option<stream::YtPrepFn>>,
+    pub(crate) js_decipher: StdMutex<Option<stream::YtDecipherFn>>,
 }
 
 impl YtmClient {
     pub fn new(client_version: Option<String>) -> YtmResult<Self> {
+        // Connect timeout only: global request timeout would abort long audio streams and lossless downloads.
         let http = Client::builder()
-            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(30))
             .user_agent(USER_AGENT)
             .build()?;
         Ok(Self {
@@ -269,7 +274,24 @@ impl YtmClient {
             duration_cache: StdMutex::new(HashMap::new()),
             artist_hero_cache: StdMutex::new(HashMap::new()),
             track_cover_cache: StdMutex::new(HashMap::new()),
+            last_working_client: StdMutex::new(None),
+            js_prep: StdMutex::new(None),
+            js_decipher: StdMutex::new(None),
         })
+    }
+
+    pub fn set_js_bridge(&self, prep: stream::YtPrepFn, decipher: stream::YtDecipherFn) {
+        if let Ok(mut g) = self.js_prep.lock() {
+            *g = Some(prep);
+        }
+        if let Ok(mut g) = self.js_decipher.lock() {
+            *g = Some(decipher);
+        }
+    }
+
+    pub fn has_js_bridge(&self) -> bool {
+        self.js_prep.lock().map(|g| g.is_some()).unwrap_or(false)
+            && self.js_decipher.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
     pub fn set_country_code(&self, gl: &str) {
@@ -313,6 +335,7 @@ impl YtmClient {
         let mut req = self
             .http
             .post(url)
+            .timeout(Duration::from_secs(12))
             .header("X-Origin", "https://music.youtube.com")
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
@@ -450,6 +473,30 @@ impl YtmClient {
         Ok(parse_search_shelf_items(&raw, 544))
     }
 
+    /// Resolves an exact or closest matching YouTube Music artist card (`UC...`) by name
+    /// so clicking a secondary or featured artist in multi-artist lines never picks a random uploader.
+    pub async fn resolve_artist_by_name(
+        &self,
+        artist_name: &str,
+        cookie: Option<&str>,
+    ) -> YtmResult<Option<ShelfItem>> {
+        let clean = artist_name.trim();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        let (artists_res, top_res) = tokio::join!(
+            self.search_shelf(clean, "EgWKAQIgAWoMEAMQBBAJEAoQBRAV", cookie),
+            self.search_top_card(clean, cookie)
+        );
+        let mut candidates = artists_res.unwrap_or_default();
+        if let Ok((_, Some(top_item))) = top_res {
+            if top_item.browse_id.as_deref().is_some_and(|b| b.starts_with("UC")) {
+                candidates.insert(0, top_item);
+            }
+        }
+        Ok(pick_best_artist_match(clean, candidates))
+    }
+
     pub fn http_client(&self) -> &Client {
         &self.http
     }
@@ -481,6 +528,7 @@ impl YtmClient {
         let html = self
             .http
             .get(&embed_url)
+            .timeout(Duration::from_secs(10))
             .header("Accept", "text/html,application/xhtml+xml")
             .send()
             .await?
@@ -1253,6 +1301,37 @@ fn panel_item_looks_like_video(item: &Value) -> bool {
         .is_some_and(|s| s.to_lowercase().contains("views"))
 }
 
+/// Extracts an Official Music Video (`MUSIC_VIDEO_TYPE_OMV`) counterpart ID for `video_id`
+/// from a `/youtubei/v1/next` response when an audio art track (`ATV`) links to one.
+pub fn parse_music_video_counterpart(root: &Value, video_id: &str) -> Option<String> {
+    let contents = root
+        .pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs/0/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer/contents")
+        .and_then(Value::as_array)?;
+    for entry in contents {
+        let Some(wrapper) = entry.get("playlistPanelVideoWrapperRenderer") else {
+            continue;
+        };
+        let primary = wrapper.pointer("/primaryRenderer/playlistPanelVideoRenderer");
+        let alt = wrapper.pointer("/counterpart/0/counterpartRenderer/playlistPanelVideoRenderer");
+        let p_id = primary.and_then(|v| v.get("videoId")).and_then(Value::as_str);
+        let a_id = alt.and_then(|v| v.get("videoId")).and_then(Value::as_str);
+        if p_id == Some(video_id) {
+            if let (Some(a), Some(aid)) = (alt, a_id) {
+                if panel_item_looks_like_video(a) {
+                    return Some(aid.to_string());
+                }
+            }
+        } else if a_id == Some(video_id) {
+            if let (Some(p), Some(pid)) = (primary, p_id) {
+                if panel_item_looks_like_video(p) {
+                    return Some(pid.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn parse_two_row_item(item: &Value, cover_px: u32) -> Option<ShelfItem> {
     let title = item.get("title").and_then(runs_text)?;
     let subtitle = item.get("subtitle").and_then(runs_text).unwrap_or_default();
@@ -1637,6 +1716,38 @@ fn looks_like_duration(s: &str) -> bool {
     parse_duration_ms(s).is_some()
 }
 
+pub(crate) fn pick_best_artist_match(target: &str, candidates: Vec<ShelfItem>) -> Option<ShelfItem> {
+    let norm = |s: &str| -> String {
+        s.to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let want = norm(target);
+    let mut uc_items: Vec<ShelfItem> = candidates
+        .into_iter()
+        .filter(|i| i.browse_id.as_deref().is_some_and(|b| b.starts_with("UC")))
+        .collect();
+    if uc_items.is_empty() {
+        return None;
+    }
+    if !want.is_empty() {
+        if let Some(pos) = uc_items.iter().position(|i| norm(&i.title) == want) {
+            return Some(uc_items.remove(pos));
+        }
+        if let Some(pos) = uc_items
+            .iter()
+            .position(|i| norm(&i.title).starts_with(&want) || want.starts_with(&norm(&i.title)))
+        {
+            return Some(uc_items.remove(pos));
+        }
+    }
+    uc_items.into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1762,5 +1873,81 @@ mod tests {
         assert_eq!(tracks[0].id, "vidATV00001");
         assert_eq!(tracks[0].duration_text.as_deref(), Some("3:32"));
         assert_eq!(tracks[0].duration_ms, Some(212_000));
+    }
+
+    #[test]
+    fn resolves_exact_artist_match_over_partial_hits() {
+        let candidates = vec![
+            ShelfItem {
+                title: "Anjulie Remix".into(),
+                subtitle: "Artist".into(),
+                thumbnail_url: None,
+                video_id: None,
+                browse_id: Some("UCwrong999".into()),
+                is_explicit: false,
+                params: None,
+                playlist_id: None,
+            },
+            ShelfItem {
+                title: "Anjulie".into(),
+                subtitle: "Artist".into(),
+                thumbnail_url: None,
+                video_id: None,
+                browse_id: Some("UCexact123".into()),
+                is_explicit: false,
+                params: None,
+                playlist_id: None,
+            },
+        ];
+        let picked = pick_best_artist_match("Anjulie", candidates).unwrap();
+        assert_eq!(picked.browse_id.as_deref(), Some("UCexact123"));
+    }
+
+    #[test]
+    fn extracts_official_music_video_counterpart_from_wrapper() {
+        let next_mock = json!({
+            "contents": {
+                "singleColumnMusicWatchNextResultsRenderer": {
+                    "tabbedRenderer": {
+                        "watchNextTabbedResultsRenderer": {
+                            "tabs": [{
+                                "tabRenderer": {
+                                    "content": {
+                                        "musicQueueRenderer": {
+                                            "content": {
+                                                "playlistPanelRenderer": {
+                                                    "contents": [{
+                                                        "playlistPanelVideoWrapperRenderer": {
+                                                            "primaryRenderer": {
+                                                                "playlistPanelVideoRenderer": {
+                                                                    "videoId": "atvSong1",
+                                                                    "navigationEndpoint": { "watchEndpoint": { "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } } } }
+                                                                }
+                                                            },
+                                                            "counterpart": [{
+                                                                "counterpartRenderer": {
+                                                                    "playlistPanelVideoRenderer": {
+                                                                        "videoId": "omvVid1",
+                                                                        "navigationEndpoint": { "watchEndpoint": { "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } }
+                                                                    }
+                                                                }
+                                                            }]
+                                                        }
+                                                    }]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            parse_music_video_counterpart(&next_mock, "atvSong1").as_deref(),
+            Some("omvVid1")
+        );
     }
 }

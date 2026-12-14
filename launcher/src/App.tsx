@@ -47,18 +47,23 @@ import {
   EQ_PRESETS,
   SonoraAudioEngine,
   extractArtworkAccent,
+  extractArtworkPalette,
   formatDuration,
 } from "./audio/AudioEngine";
+import { Aurora } from "./components/Aurora";
 import { CoverArt, upgradeThumbUrl } from "./components/CoverArt";
 import { ContextMenu, type TrackContextState } from "./components/ContextMenu";
-import { CustomSelect } from "./components/CustomSelect";
 import { EqualizerPanel } from "./components/EqualizerPanel";
 import { FullscreenPlayer } from "./components/FullscreenPlayer";
+import { GlideSelect } from "./components/GlideSelect";
+import { HoldButton } from "./components/HoldButton";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
 import { OnboardingView } from "./components/OnboardingView";
 import { PhoneQrCard } from "./components/PhoneQrCard";
+import { PulseHeart } from "./components/PulseHeart";
 import { SettingsView } from "./components/SettingsView";
 import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
+import { SwipeToast } from "./components/SwipeToast";
 import { TrackRow } from "./components/TrackRow";
 import { ElasticSlider } from "./components/ElasticSlider";
 import { WarmTooltip } from "./components/WarmTooltip";
@@ -100,6 +105,7 @@ import type {
   RadioStation,
   ReplayStats,
   SearchBundle,
+  ShelfItem,
   SkipSegment,
   SongBio,
   SpotifyMix,
@@ -124,6 +130,13 @@ type TabKey =
   | "playlist"
   | "artist"
   | "browse";
+
+type ToastItem = {
+  key: number;
+  message: string;
+  undoLabel?: string;
+  onUndo?: () => void;
+};
 
 function parseDurationTextSec(text?: string | null): number | null {
   if (!text) return null;
@@ -150,7 +163,7 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<TabKey>("home");
   const [homeChip, setHomeChip] = useState<"all" | "recents" | "playlists" | "liked">("all");
   const [historyStack, setHistoryStack] = useState<TabKey[]>(["home"]);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastItem | null>(null);
 
   const [homePage, setHomePage] = useState<BrowsePage | null>(null);
   const [filteredHomePage, setFilteredHomePage] = useState<BrowsePage | null>(null);
@@ -195,7 +208,11 @@ export const App: React.FC = () => {
   const [seekEpoch, setSeekEpoch] = useState(0);
   const [streamInfo, setStreamInfo] = useState<StreamPlaybackInfo | null>(null);
   const [ambientHex, setAmbientHex] = useState<string | null>(null);
+  const [auroraPalette, setAuroraPalette] = useState<string[] | null>(null);
   const [activeArtistPhoto, setActiveArtistPhoto] = useState<string | null>(null);
+  const ytWorkerRef = useRef<HTMLIFrameElement | null>(null);
+  const ytWorkerReadyRef = useRef(false);
+  const ytWorkerQueueRef = useRef<unknown[]>([]);
 
   const [lyrics, setLyrics] = useState<LyricsBundle | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
@@ -236,15 +253,17 @@ export const App: React.FC = () => {
   const downloadedIds = useMemo(() => new Set(downloads.map((d) => d.track.id)), [downloads]);
   const compactRows = config?.compact_rows ?? false;
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-  }, []);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3600);
-    return () => window.clearTimeout(t);
-  }, [toast]);
+  const showToast = useCallback(
+    (msg: string, undo?: { label?: string; onUndo: () => void }) => {
+      setToast({
+        key: Date.now() + Math.random(),
+        message: msg,
+        undoLabel: undo?.label ?? "Undo",
+        onUndo: undo?.onUndo,
+      });
+    },
+    []
+  );
 
   const navigate = useCallback((next: TabKey) => {
     setTab(next);
@@ -368,6 +387,31 @@ export const App: React.FC = () => {
     })();
   }, [showToast]);
 
+  // Isolated WebView2 YouTube BotGuard & cipher worker bridge (0% CPU when idle)
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      const d = ev.data as { __sonora_yt_worker_res?: boolean; id?: string; result?: unknown } | undefined;
+      if (d?.__sonora_yt_worker_res && d.id) {
+        api.submitYtWorkerResult(d.id, d.result).catch(() => {});
+      }
+    };
+    window.addEventListener("message", onMessage);
+
+    const unlistenPromise = listen<unknown>("sonora://yt-worker", (event) => {
+      const win = ytWorkerRef.current?.contentWindow;
+      if (win && ytWorkerReadyRef.current) {
+        win.postMessage(event.payload, "*");
+      } else {
+        ytWorkerQueueRef.current.push(event.payload);
+      }
+    });
+
+    return () => {
+      window.removeEventListener("message", onMessage);
+      unlistenPromise.then((u) => u());
+    };
+  }, []);
+
   // Native Google YTM, Spotify & Phone QR Pairing event listeners
   useEffect(() => {
     const unlistenYtm = listen<boolean>("sonora://ytm-signed-in", async () => {
@@ -424,14 +468,18 @@ export const App: React.FC = () => {
     }
   }, [config, ambientHex]);
 
-  // Extract artwork tint & real Apple artist portrait on song change
+  // Extract artwork tint & Aurora stops + real Apple artist portrait on song change
   useEffect(() => {
     if (!config?.color_from_artwork || !currentSong?.thumbnail_url) {
       setAmbientHex(null);
+      setAuroraPalette(null);
     } else {
       let cancelled = false;
       extractArtworkAccent(currentSong.thumbnail_url).then((hex) => {
         if (!cancelled) setAmbientHex(hex);
+      });
+      extractArtworkPalette(currentSong.thumbnail_url).then((pal) => {
+        if (!cancelled) setAuroraPalette(pal);
       });
       return () => {
         cancelled = true;
@@ -677,8 +725,26 @@ export const App: React.FC = () => {
           .catch(() => {});
       } catch (e) {
         const msg = String(e);
-        if (!cancelled && !msg.includes("AbortError")) {
-          showToast(`Playback failed: ${msg}`);
+        if (cancelled || msg.includes("AbortError")) return;
+        try {
+          const retryInfo = await api.resolveStreamInfo(
+            currentSong.id,
+            currentSong.title,
+            currentSong.artist,
+            true
+          );
+          if (cancelled) return;
+          setStreamInfo(retryInfo);
+          engineRef.current?.setTrackLoudnessDb(retryInfo.loudness_db ?? null);
+          await engineRef.current?.loadAndPlay(retryInfo.stream_url, config?.playback_speed || 1.0);
+          api
+            .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
+            .catch(() => {});
+        } catch (retryErr) {
+          const retryMsg = String(retryErr);
+          if (!cancelled && !retryMsg.includes("AbortError")) {
+            showToast(`Playback failed: ${retryMsg}`);
+          }
         }
       }
     })();
@@ -1036,13 +1102,13 @@ export const App: React.FC = () => {
       if (resolvedId) {
         page = await api.browseYtm(resolvedId);
       } else {
-        const hits = await api.searchSongs(name);
-        const hitBrowse = hits.find((h) => h.artist_id)?.artist_id ?? null;
-        if (hitBrowse) {
-          resolvedId = hitBrowse;
-          page = await api.browseYtm(hitBrowse);
+        const artistMatch = await api.resolveArtist(name);
+        if (artistMatch?.browse_id) {
+          resolvedId = artistMatch.browse_id;
+          page = await api.browseYtm(resolvedId);
         } else {
-          page = { title: name, sections: [], tracks: hits };
+          const all = await api.searchAll(name);
+          page = { title: name, sections: [], tracks: all.songs };
         }
       }
       const displayName = page.title || name;
@@ -1306,8 +1372,77 @@ export const App: React.FC = () => {
     }
   };
 
+  const openShelfItem = (item: ShelfItem, fallbackArtist?: string) => {
+    if (item.browse_id?.startsWith("UC")) {
+      openArtist(item.title, item.browse_id);
+    } else if (item.browse_id) {
+      openBrowse(item.title, item.browse_id, item.params, item.playlist_id);
+    } else if (item.video_id) {
+      playFromList(
+        [
+          {
+            id: item.video_id,
+            title: item.title,
+            artist: cleanShelfArtist(item.subtitle) || fallbackArtist || "",
+            thumbnail_url: item.thumbnail_url,
+            is_explicit: item.is_explicit,
+          },
+        ],
+        0
+      );
+    } else if (item.playlist_id) {
+      openBrowse(item.title, `VL${item.playlist_id}`, null, item.playlist_id);
+    }
+  };
+
+  const addTrackWithUndoToast = async (playlistId: string, playlistName: string, track: Track) => {
+    const before = await api.getPlaylistTracks(playlistId).catch(() => []);
+    const updated = await api.addTrackToPlaylist(playlistId, track);
+    setPlaylists(updated);
+    const removeIdx = before.length;
+    showToast(`Added to ${playlistName}`, {
+      label: "Undo",
+      onUndo: () => {
+        api
+          .removePlaylistTrack(playlistId, removeIdx)
+          .then((nextTracks) => {
+            setActivePlaylist((prev) =>
+              prev && prev.summary.id === playlistId ? { ...prev, tracks: nextTracks } : prev
+            );
+            api
+              .bootstrap()
+              .then((b) => setPlaylists(b.playlists))
+              .catch(() => {});
+          })
+          .catch(() => {});
+      },
+    });
+  };
+
   return (
     <div className="desktop-shell">
+      {proxyPort > 0 && (
+        <iframe
+          ref={ytWorkerRef}
+          src={`http://127.0.0.1:${proxyPort}/yt-worker.html`}
+          title="Sonora Stream Worker"
+          style={{ display: "none" }}
+          onLoad={() => {
+            ytWorkerReadyRef.current = true;
+            const win = ytWorkerRef.current?.contentWindow;
+            if (win && ytWorkerQueueRef.current.length > 0) {
+              for (const req of ytWorkerQueueRef.current.splice(0)) {
+                win.postMessage(req, "*");
+              }
+            }
+          }}
+        />
+      )}
+      {config?.color_from_artwork && auroraPalette && !fullscreenOpen && (
+        <div className="app-aurora-ambient" aria-hidden="true">
+          <Aurora colorStops={auroraPalette} blend={0.48} amplitude={0.85} speed={0.35} />
+        </div>
+      )}
       {config?.color_from_artwork && <div className="ambient-wash" />}
 
       {/* Top Desktop Header Strip */}
@@ -1693,28 +1828,7 @@ export const App: React.FC = () => {
                             type="button"
                             key={`${item.title}-${j}`}
                             className={`shelf-card${item.browse_id?.startsWith("UC") ? " is-artist" : ""}`}
-                            onClick={() => {
-                              if (item.browse_id?.startsWith("UC")) {
-                                openArtist(item.title, item.browse_id);
-                              } else if (item.browse_id) {
-                                openBrowse(item.title, item.browse_id, item.params, item.playlist_id);
-                              } else if (item.playlist_id) {
-                                openBrowse(item.title, `VL${item.playlist_id}`, null, item.playlist_id);
-                              } else if (item.video_id) {
-                                playFromList(
-                                  [
-                                    {
-                                      id: item.video_id,
-                                      title: item.title,
-                                      artist: cleanShelfArtist(item.subtitle),
-                                      thumbnail_url: item.thumbnail_url,
-                                      is_explicit: item.is_explicit,
-                                    },
-                                  ],
-                                  0
-                                );
-                              }
-                            }}
+                            onClick={() => openShelfItem(item)}
                           >
                             <CoverArt
                               src={item.thumbnail_url}
@@ -1754,7 +1868,8 @@ export const App: React.FC = () => {
                     >
                       Mixed for you
                     </button>
-                    <CustomSelect
+                    <GlideSelect
+                      align="right"
                       value={chartsCountry}
                       options={[
                         { value: "US", label: "Charts: United States" },
@@ -1818,28 +1933,7 @@ export const App: React.FC = () => {
                           key={`${item.title}-${j}`}
                           type="button"
                           className={`shelf-card${item.browse_id?.startsWith("UC") ? " is-artist" : ""}`}
-                          onClick={() => {
-                            if (item.browse_id?.startsWith("UC")) {
-                              openArtist(item.title, item.browse_id);
-                            } else if (item.browse_id) {
-                              openBrowse(item.title, item.browse_id, item.params, item.playlist_id);
-                            } else if (item.playlist_id) {
-                              openBrowse(item.title, `VL${item.playlist_id}`, null, item.playlist_id);
-                            } else if (item.video_id) {
-                              playFromList(
-                                [
-                                  {
-                                    id: item.video_id,
-                                    title: item.title,
-                                    artist: cleanShelfArtist(item.subtitle),
-                                    thumbnail_url: item.thumbnail_url,
-                                    is_explicit: item.is_explicit,
-                                  },
-                                ],
-                                0
-                              );
-                            }
-                          }}
+                          onClick={() => openShelfItem(item)}
                         >
                           <CoverArt
                             src={item.thumbnail_url}
@@ -2298,16 +2392,17 @@ export const App: React.FC = () => {
                         >
                           Rename
                         </button>
-                        <button
-                          type="button"
-                          className="pill-btn"
-                          onClick={async () => {
+                        <HoldButton
+                          size="sm"
+                          holdTime={650}
+                          doneLabel="Deleted"
+                          onHold={async () => {
                             setPlaylists(await api.deletePlaylist(activePlaylist.summary.id));
                             navigate("library");
                           }}
                         >
                           Delete
-                        </button>
+                        </HoldButton>
                       </div>
                     </div>
                   </div>
@@ -2463,28 +2558,7 @@ export const App: React.FC = () => {
                           key={`${item.title}-${j}`}
                           type="button"
                           className={`shelf-card${item.browse_id?.startsWith("UC") ? " is-artist" : ""}`}
-                          onClick={() => {
-                            if (item.browse_id?.startsWith("UC")) {
-                              openArtist(item.title, item.browse_id);
-                            } else if (item.browse_id) {
-                              openBrowse(item.title, item.browse_id, item.params, item.playlist_id);
-                            } else if (item.playlist_id) {
-                              openBrowse(item.title, `VL${item.playlist_id}`, null, item.playlist_id);
-                            } else if (item.video_id) {
-                              playFromList(
-                                [
-                                  {
-                                    id: item.video_id,
-                                    title: item.title,
-                                    artist: cleanShelfArtist(item.subtitle),
-                                    thumbnail_url: item.thumbnail_url,
-                                    is_explicit: item.is_explicit,
-                                  },
-                                ],
-                                0
-                              );
-                            }
-                          }}
+                          onClick={() => openShelfItem(item)}
                         >
                           <CoverArt
                             src={item.thumbnail_url}
@@ -2727,26 +2801,7 @@ export const App: React.FC = () => {
                               key={`${item.title}-${j}`}
                               type="button"
                               className={`shelf-card${isArtistItem ? " is-artist" : ""}`}
-                              onClick={() => {
-                                if (isArtistItem) {
-                                  openArtist(item.title, item.browse_id);
-                                } else if (item.browse_id) {
-                                  openBrowse(item.title, item.browse_id);
-                                } else if (item.video_id) {
-                                  playFromList(
-                                    [
-                                      {
-                                        id: item.video_id,
-                                        title: item.title,
-                                        artist: cleanShelfArtist(item.subtitle) || artistView.name,
-                                        thumbnail_url: item.thumbnail_url,
-                                        is_explicit: item.is_explicit,
-                                      },
-                                    ],
-                                    0
-                                  );
-                                }
-                              }}
+                              onClick={() => openShelfItem(item, artistView.name)}
                             >
                               <CoverArt
                                 src={item.thumbnail_url}
@@ -2925,13 +2980,14 @@ export const App: React.FC = () => {
                           >
                             Open
                           </button>
-                          <button
-                            type="button"
-                            className="pill-btn"
-                            onClick={async () => setSpotifySyncs(await api.removeSpotifySync(s.id))}
+                          <HoldButton
+                            size="sm"
+                            holdTime={600}
+                            doneLabel="Removed"
+                            onHold={async () => setSpotifySyncs(await api.removeSpotifySync(s.id))}
                           >
                             Remove
-                          </button>
+                          </HoldButton>
                         </div>
                       </div>
                     ))
@@ -3069,14 +3125,13 @@ export const App: React.FC = () => {
               </div>
               <div className="dock-left-actions">
                 <WarmTooltip label={currentLiked ? "Remove from Liked" : "Save to Liked"}>
-                  <button
-                    type="button"
-                    className={`icon-btn${currentLiked ? " lit" : ""}`}
-                    onClick={() => handleToggleLike(currentSong)}
-                    aria-label={currentLiked ? "Unlike" : "Like"}
-                  >
-                    <Heart size={16} fill={currentLiked ? "currentColor" : "none"} />
-                  </button>
+                  <PulseHeart
+                    liked={currentLiked}
+                    onToggle={() => handleToggleLike(currentSong)}
+                    size={16}
+                    compactInline
+                    label={currentLiked ? "Unlike" : "Like"}
+                  />
                 </WarmTooltip>
                 <WarmTooltip label="Add to playlist">
                   <button
@@ -3269,6 +3324,7 @@ export const App: React.FC = () => {
           }}
           onSelectQueueIndex={(idx) => playFromList(queue, idx)}
           onOpenArtist={openArtist}
+          auroraStops={auroraPalette ?? undefined}
         />
       )}
 
@@ -3505,9 +3561,7 @@ export const App: React.FC = () => {
                     className="nav-row"
                     style={{ height: 46 }}
                     onClick={async () => {
-                      const updated = await api.addTrackToPlaylist(p.id, playlistPickerTrack);
-                      setPlaylists(updated);
-                      showToast(`Added to ${p.name}`);
+                      await addTrackWithUndoToast(p.id, p.name, playlistPickerTrack);
                       setPlaylistPickerTrack(null);
                       setPlaylistFilterDraft("");
                     }}
@@ -3550,9 +3604,8 @@ export const App: React.FC = () => {
           setPlaylistPickerTrack(t);
         }}
         onQuickAddPlaylist={async (pid, t) => {
-          const updated = await api.addTrackToPlaylist(pid, t);
-          setPlaylists(updated);
-          showToast("Added to playlist");
+          const plName = playlists.find((p) => p.id === pid)?.name ?? "playlist";
+          await addTrackWithUndoToast(pid, plName, t);
         }}
         onCreatePlaylistWithTrack={async (name, t) => {
           const pls = await api.createPlaylist(name);
@@ -3581,7 +3634,16 @@ export const App: React.FC = () => {
         />
       )}
 
-      {toast && <div className="toast-pill">{toast}</div>}
+      {toast && (
+        <SwipeToast
+          toastKey={toast.key}
+          title={toast.message}
+          undoLabel={toast.undoLabel}
+          onUndo={toast.onUndo}
+          compact
+          onClose={() => setToast(null)}
+        />
+      )}
     </div>
   );
 };

@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   Download,
-  Heart,
+  Film,
   ListPlus,
+  Music,
   Pause,
   Play,
   Repeat,
@@ -13,12 +14,15 @@ import {
   SkipForward,
   Volume2,
 } from "lucide-react";
+import { api } from "../api";
 import { ArtistLinks } from "../ArtistLinks";
 import { SonoraAudioEngine, formatDuration } from "../audio/AudioEngine";
 import type { AppConfig, LyricsBundle, StreamPlaybackInfo, Track } from "../types";
+import { Aurora } from "./Aurora";
 import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
 import { ElasticSlider } from "./ElasticSlider";
+import { PulseHeart } from "./PulseHeart";
 import { WarmTooltip } from "./WarmTooltip";
 
 export const FullscreenPlayer: React.FC<{
@@ -52,6 +56,7 @@ export const FullscreenPlayer: React.FC<{
   onVolumeChange: (v: number) => void;
   onSelectQueueIndex: (idx: number) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
+  auroraStops?: string[];
 }> = ({
   song,
   playing,
@@ -83,9 +88,59 @@ export const FullscreenPlayer: React.FC<{
   onVolumeChange,
   onSelectQueueIndex,
   onOpenArtist,
+  auroraStops,
 }) => {
   const [rightTab, setRightTab] = useState<"lyrics" | "cinema" | "queue">("lyrics");
+  const [mediaMode, setMediaMode] = useState<"audio" | "video">("audio");
+  const [videoInfo, setVideoInfo] = useState<StreamPlaybackInfo | null>(null);
+  const [videoLoading, setVideoLoading] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const heroArt = upgradeThumbUrl(song.thumbnail_url, 800);
+
+  useEffect(() => {
+    if (mediaMode !== "video") {
+      setVideoError(null);
+      return;
+    }
+    let cancelled = false;
+    setVideoLoading(true);
+    setVideoError(null);
+    setVideoInfo(null);
+    api
+      .resolveVideoInfo(song.id)
+      .then((res) => {
+        if (!cancelled) setVideoInfo(res);
+      })
+      .catch((e) => {
+        if (!cancelled) setVideoError(String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setVideoLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [song.id, mediaMode]);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || mediaMode !== "video" || !videoInfo) return;
+    vid.playbackRate = config.playback_speed || 1.0;
+    const targetSec = engine ? engine.getPreciseTimeMs() / 1000 : currentSec;
+    if (Math.abs((vid.currentTime || 0) - targetSec) > 0.45 && Number.isFinite(targetSec)) {
+      try {
+        vid.currentTime = targetSec;
+      } catch {
+        // wait for metadata load
+      }
+    }
+    if (playing) {
+      vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+  }, [mediaMode, videoInfo, playing, currentSec, config.playback_speed, engine]);
 
   return (
     <div className="player-sheet">
@@ -98,6 +153,12 @@ export const FullscreenPlayer: React.FC<{
             <img className="backdrop-orb orb-d" src={heroArt} alt="" />
           </>
         )}
+        <Aurora
+          colorStops={auroraStops ?? ["#1f2937", "#3b82f6", "#0f172a"]}
+          blend={0.62}
+          amplitude={1.05}
+          speed={0.48}
+        />
         <div className="backdrop-aurora-wash" />
         <div className="backdrop-scrim" />
       </div>
@@ -117,31 +178,165 @@ export const FullscreenPlayer: React.FC<{
         <div className="seg-group">
           <button
             type="button"
-            className={`seg-btn${rightTab === "lyrics" ? " active" : ""}`}
-            onClick={() => setRightTab("lyrics")}
+            className={`seg-btn${mediaMode === "audio" && rightTab === "lyrics" ? " active" : ""}`}
+            onClick={() => {
+              setMediaMode("audio");
+              setRightTab("lyrics");
+            }}
           >
             Lyrics
           </button>
           <button
             type="button"
-            className={`seg-btn${rightTab === "cinema" ? " active" : ""}`}
-            onClick={() => setRightTab("cinema")}
+            className={`seg-btn${mediaMode === "audio" && rightTab === "cinema" ? " active" : ""}`}
+            onClick={() => {
+              setMediaMode("audio");
+              setRightTab("cinema");
+            }}
           >
             Cinema
           </button>
           <button
             type="button"
-            className={`seg-btn${rightTab === "queue" ? " active" : ""}`}
-            onClick={() => setRightTab("queue")}
+            className={`seg-btn${mediaMode === "audio" && rightTab === "queue" ? " active" : ""}`}
+            onClick={() => {
+              setMediaMode("audio");
+              setRightTab("queue");
+            }}
           >
             Up next
           </button>
         </div>
 
-        <div style={{ width: 32 }} />
+        <div className="seg-group">
+          <button
+            type="button"
+            className={`seg-btn${mediaMode === "audio" ? " active" : ""}`}
+            onClick={() => setMediaMode("audio")}
+          >
+            <Music size={12} style={{ marginRight: 5 }} />
+            Audio
+          </button>
+          <button
+            type="button"
+            className={`seg-btn${mediaMode === "video" ? " active" : ""}`}
+            onClick={() => setMediaMode("video")}
+          >
+            <Film size={12} style={{ marginRight: 5 }} />
+            Video
+          </button>
+        </div>
       </div>
 
-      {rightTab === "cinema" ? (
+      {mediaMode === "video" ? (
+        <div className="fullscreen-video-stage">
+          <div className="fullscreen-video-frame">
+            {videoLoading ? (
+              <div className="fullscreen-video-empty">
+                <div className="loader-ring" />
+                <span>Loading music video...</span>
+              </div>
+            ) : videoInfo ? (
+              <video
+                ref={videoRef}
+                className="fullscreen-video-el"
+                src={videoInfo.stream_url}
+                muted
+                playsInline
+                autoPlay={playing}
+                preload="auto"
+                onLoadedMetadata={() => {
+                  const vid = videoRef.current;
+                  if (!vid) return;
+                  const targetSec = engine ? engine.getPreciseTimeMs() / 1000 : currentSec;
+                  if (Number.isFinite(targetSec) && targetSec > 0) {
+                    try {
+                      vid.currentTime = targetSec;
+                    } catch {
+                      // ignore seek before ready
+                    }
+                  }
+                  vid.playbackRate = config.playback_speed || 1.0;
+                  if (playing) vid.play().catch(() => {});
+                }}
+              />
+            ) : (
+              <div className="fullscreen-video-empty">
+                <span>{videoError ? "Video stream unavailable for this track." : "No music video found for this track."}</span>
+                <button
+                  type="button"
+                  className="pill-btn primary"
+                  onClick={() => setMediaMode("audio")}
+                >
+                  Switch back to Audio
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="fullscreen-video-controls">
+            <div className="fullscreen-video-meta">
+              <CoverArt
+                src={song.thumbnail_url}
+                videoId={song.id}
+                fallbackArtist={song.artist}
+                title={song.title}
+                className="dock-cover"
+                sizePx={200}
+              />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="dock-title">{song.title}</div>
+                <div className="dock-artist">
+                  <ArtistLinks
+                    artist={song.artist}
+                    artistId={song.artist_id}
+                    onOpenArtist={(n, id) => {
+                      onClose();
+                      onOpenArtist(n, id);
+                    }}
+                  />
+                </div>
+              </div>
+              {videoInfo && (
+                <span className="quality-pill">{videoInfo.source_label}</span>
+              )}
+            </div>
+
+            <div className="scrub-wrap" style={{ flex: 1, maxWidth: 460 }}>
+              <ElasticSlider
+                ariaLabel="Playback position"
+                min={0}
+                max={durationSec > 0 ? durationSec : 1}
+                step={0.25}
+                value={Math.min(currentSec, durationSec || 1)}
+                disabled={durationSec <= 0}
+                onChange={onSeekSec}
+              />
+              <div className="scrub-times">
+                <span>{formatDuration(currentSec)}</span>
+                <span>{formatDuration(durationSec)}</span>
+              </div>
+            </div>
+
+            <div className="pane-controls">
+              <button type="button" className="icon-btn" onClick={() => onStepQueue(-1)} aria-label="Previous">
+                <SkipBack size={18} />
+              </button>
+              <button type="button" className="play-btn-md" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}>
+                {playing ? (
+                  <Pause size={17} fill="currentColor" />
+                ) : (
+                  <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />
+                )}
+              </button>
+              <button type="button" className="icon-btn" onClick={() => onStepQueue(1)} aria-label="Next">
+                <SkipForward size={18} />
+              </button>
+              <PulseHeart liked={liked} onToggle={onToggleLike} size={17} compactInline label={liked ? "Unlike" : "Like"} />
+            </div>
+          </div>
+        </div>
+      ) : rightTab === "cinema" ? (
         <div className="cinema-stage">
           <div className="cinema-lyrics-wrap">
             <BeautifulLyrics
@@ -335,14 +530,13 @@ export const FullscreenPlayer: React.FC<{
                   </button>
                 </WarmTooltip>
                 <WarmTooltip label={liked ? "Remove from Liked" : "Save to Liked"}>
-                  <button
-                    type="button"
-                    className={`icon-btn${liked ? " lit" : ""}`}
-                    onClick={onToggleLike}
-                    aria-label={liked ? "Unlike" : "Like"}
-                  >
-                    <Heart size={18} fill={liked ? "currentColor" : "none"} />
-                  </button>
+                  <PulseHeart
+                    liked={liked}
+                    onToggle={onToggleLike}
+                    size={18}
+                    compactInline
+                    label={liked ? "Unlike" : "Like"}
+                  />
                 </WarmTooltip>
               </div>
             </div>

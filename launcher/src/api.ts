@@ -15,6 +15,7 @@ import type {
   RadioStation,
   ReplayStats,
   SearchBundle,
+  ShelfItem,
   SkipSegment,
   SongBio,
   SpotifyMix,
@@ -74,6 +75,7 @@ export const api = {
       authUser: authUser ?? null,
     }),
   searchSongs: (query: string) => invoke<Track[]>("search_songs", { query }),
+  resolveArtist: (name: string) => invoke<ShelfItem | null>("resolve_artist", { name }),
   searchAll: (query: string) => invoke<SearchBundle>("search_all", { query }),
   fetchNextUp: (videoId: string, playlistId?: string | null) =>
     invoke<Track[]>("fetch_next_up", { videoId, playlistId: playlistId ?? null }),
@@ -193,6 +195,13 @@ export const api = {
       browseId,
       titles,
     }),
+  resolveVideoInfo: (videoId: string, forceRefresh?: boolean) =>
+    invoke<StreamPlaybackInfo>("resolve_video_info", {
+      videoId,
+      forceRefresh: forceRefresh ?? false,
+    }),
+  submitYtWorkerResult: (id: string, result: unknown) =>
+    invoke<void>("submit_yt_worker_result", { id, result }),
   resolveFallbackCover: (title: string, artist: string) =>
     invoke<string | null>("resolve_fallback_cover", { title, artist }),
 };

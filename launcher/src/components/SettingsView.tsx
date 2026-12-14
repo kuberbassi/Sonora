@@ -9,9 +9,10 @@ import type {
   IntegrationsStatus,
   UpdateCheckResult,
 } from "../types";
-import { CustomSelect } from "./CustomSelect";
 import { EqualizerPanel } from "./EqualizerPanel";
+import { GlideSelect } from "./GlideSelect";
 import { PhoneQrCard } from "./PhoneQrCard";
+import { SquishSwitch } from "./SquishSwitch";
 
 export const SettingsView: React.FC<{
   config: AppConfig;
@@ -124,7 +125,7 @@ export const SettingsView: React.FC<{
           {channels.length > 1 && (
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 4 }}>
               <span className="settings-desc">Active YouTube Music channel</span>
-              <CustomSelect
+              <GlideSelect
                 value={channels.find((c) => c.selected)?.page_id ?? channels[0]?.page_id ?? ""}
                 options={channels.map((ch, idx) => ({
                   value: ch.page_id ?? `idx:${idx}`,
@@ -343,13 +344,13 @@ export const SettingsView: React.FC<{
                 : "Rich Presence enabled (active automatically in release builds)"}
             </div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.discord_rpc_enabled ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ discord_rpc_enabled: !config.discord_rpc_enabled })}
-          >
-            {config.discord_rpc_enabled ? "On" : "Off"}
-          </button>
+          <SquishSwitch
+            checked={config.discord_rpc_enabled}
+            onChange={(next) => onUpdateConfig({ discord_rpc_enabled: next })}
+            ariaLabel="Discord Rich Presence"
+            width={44}
+            height={24}
+          />
         </div>
       </div>
 
@@ -380,13 +381,13 @@ export const SettingsView: React.FC<{
             <div className="settings-title">AMOLED Black</div>
             <div className="settings-desc">True pixel-off #000000 black surfaces in dark mode</div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.pure_black ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ pure_black: !config.pure_black })}
-          >
-            {config.pure_black ? "On" : "Off"}
-          </button>
+          <SquishSwitch
+            checked={config.pure_black}
+            onChange={(next) => onUpdateConfig({ pure_black: next })}
+            ariaLabel="AMOLED Black"
+            width={44}
+            height={24}
+          />
         </div>
 
         <div className="settings-row">
@@ -394,13 +395,13 @@ export const SettingsView: React.FC<{
             <div className="settings-title">Ambient artwork tint</div>
             <div className="settings-desc">Soft color wash from the currently playing cover</div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.color_from_artwork ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ color_from_artwork: !config.color_from_artwork })}
-          >
-            {config.color_from_artwork ? "On" : "Off"}
-          </button>
+          <SquishSwitch
+            checked={config.color_from_artwork}
+            onChange={(next) => onUpdateConfig({ color_from_artwork: next })}
+            ariaLabel="Ambient artwork tint"
+            width={44}
+            height={24}
+          />
         </div>
 
         <div className="settings-row">
@@ -456,13 +457,13 @@ export const SettingsView: React.FC<{
             <div className="settings-title">Compact library rows</div>
             <div className="settings-desc">Spotify-style dense track lists to fit more songs on screen</div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.compact_rows ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ compact_rows: !config.compact_rows })}
-          >
-            {config.compact_rows ? "On" : "Off"}
-          </button>
+          <SquishSwitch
+            checked={config.compact_rows}
+            onChange={(next) => onUpdateConfig({ compact_rows: next })}
+            ariaLabel="Compact library rows"
+            width={44}
+            height={24}
+          />
         </div>
 
         <div className="settings-row">
@@ -470,13 +471,13 @@ export const SettingsView: React.FC<{
             <div className="settings-title">Close window to system tray</div>
             <div className="settings-desc">Keep music playing in background tray when closing main window</div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.close_to_tray ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ close_to_tray: !config.close_to_tray })}
-          >
-            {config.close_to_tray ? "On" : "Off"}
-          </button>
+          <SquishSwitch
+            checked={config.close_to_tray}
+            onChange={(next) => onUpdateConfig({ close_to_tray: next })}
+            ariaLabel="Close window to system tray"
+            width={44}
+            height={24}
+          />
         </div>
 
         <div className="settings-row">
@@ -484,13 +485,13 @@ export const SettingsView: React.FC<{
             <div className="settings-title">Reduce motion</div>
             <div className="settings-desc">Disable view transitions and animated surfaces</div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.reduce_motion ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ reduce_motion: !config.reduce_motion })}
-          >
-            {config.reduce_motion ? "On" : "Off"}
-          </button>
+          <SquishSwitch
+            checked={config.reduce_motion}
+            onChange={(next) => onUpdateConfig({ reduce_motion: next })}
+            ariaLabel="Reduce motion"
+            width={44}
+            height={24}
+          />
         </div>
 
         <div className="settings-row">
@@ -553,8 +554,10 @@ export const SettingsView: React.FC<{
               <div className="settings-title">Audio output device</div>
               <div className="settings-desc">Route playback to an external USB DAC, headphones, or speakers</div>
             </div>
-            <CustomSelect
+            <GlideSelect
               style={{ width: 260 }}
+              menuWidth={260}
+              align="right"
               value={config.output_device_id ?? ""}
               onChange={(val) => onUpdateConfig({ output_device_id: val || null })}
               options={[
@@ -573,20 +576,20 @@ export const SettingsView: React.FC<{
             <div className="settings-title">SponsorBlock skip segments</div>
             <div className="settings-desc">Skip non-music intros, outros, and off-topic breaks</div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.endpoints.sponsorblock_enabled ? " primary" : ""}`}
-            onClick={() =>
+          <SquishSwitch
+            checked={config.endpoints.sponsorblock_enabled}
+            onChange={(next) =>
               onUpdateConfig({
                 endpoints: {
                   ...config.endpoints,
-                  sponsorblock_enabled: !config.endpoints.sponsorblock_enabled,
+                  sponsorblock_enabled: next,
                 },
               })
             }
-          >
-            {config.endpoints.sponsorblock_enabled ? "On" : "Off"}
-          </button>
+            ariaLabel="SponsorBlock skip segments"
+            width={44}
+            height={24}
+          />
         </div>
 
         <div className="settings-row">
@@ -594,13 +597,13 @@ export const SettingsView: React.FC<{
             <div className="settings-title">AutoPlay similar radio</div>
             <div className="settings-desc">Keep playing related tracks when queue finishes</div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.auto_play_radio ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ auto_play_radio: !config.auto_play_radio })}
-          >
-            {config.auto_play_radio ? "On" : "Off"}
-          </button>
+          <SquishSwitch
+            checked={config.auto_play_radio}
+            onChange={(next) => onUpdateConfig({ auto_play_radio: next })}
+            ariaLabel="AutoPlay similar radio"
+            width={44}
+            height={24}
+          />
         </div>
       </div>
 

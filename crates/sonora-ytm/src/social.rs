@@ -12,17 +12,17 @@ const SPOTIFY_PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/
 const SPOTIFY_CLIENT_TOKEN: &str = "https://clienttoken.spotify.com/v1/clienttoken";
 const LIKED_COVER: &str = "https://misc.scdn.co/liked-songs/liked-songs-640.png";
 
-const KNOWN_TOTP_VERSION: i32 = 12;
+const KNOWN_TOTP_VERSION: i32 = 61;
 const KNOWN_TOTP_CODES: &[i32] = &[
-    107, 81, 49, 57, 67, 93, 87, 81, 69, 67, 40, 93, 48, 50, 46, 91, 94, 113, 41, 47,
+    44, 55, 47, 42, 70, 40, 34, 114, 76, 74, 50, 111, 120, 97, 75, 76, 94, 102, 43, 69, 49, 120, 118, 80, 64, 78,
 ];
 
 fn known_hashes() -> HashMap<&'static str, &'static str> {
     HashMap::from([
-        ("libraryV3", "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"),
-        ("fetchPlaylist", "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf"),
+        ("libraryV3", "83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c"),
+        ("fetchPlaylist", "9d10e82a075b6d371a5a8161fc8b1b802ca55971d52bb79d127a0251a432c57e"),
         ("fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"),
-        ("home", "5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1"),
+        ("home", "b15801631eddd11480e2ffff75f2e7e68678c3f2fa4e9893829ee6b7dff1ff0b"),
     ])
 }
 
@@ -237,6 +237,7 @@ impl YtmClient {
         let html = self
             .http
             .get(format!("{SPOTIFY_WEB}/"))
+            .timeout(std::time::Duration::from_secs(8))
             .header("User-Agent", crate::USER_AGENT)
             .send()
             .await
@@ -247,8 +248,8 @@ impl YtmClient {
             None => String::new(),
         };
 
-        let client_version = extract_app_server_client_version(&html_text)
-            .unwrap_or_else(|| "1.2.77.0".to_string());
+        let (client_version, html_server_time_s) = extract_app_server_config(&html_text);
+        let client_version = client_version.unwrap_or_else(|| "1.3.15.719.g439b41489abc".to_string());
         let mut hashes: HashMap<String, String> = known_hashes()
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -260,6 +261,7 @@ impl YtmClient {
             if let Ok(resp) = self
                 .http
                 .get(&bundle_url)
+                .timeout(std::time::Duration::from_secs(10))
                 .header("User-Agent", crate::USER_AGENT)
                 .send()
                 .await
@@ -282,15 +284,19 @@ impl YtmClient {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let code = spotify_totp(&secret_codes, now_ms);
+        let server_ms = html_server_time_s
+            .map(|s| s.saturating_mul(1000))
+            .unwrap_or(now_ms);
+        let code_client = spotify_totp(&secret_codes, now_ms);
+        let code_server = spotify_totp(&secret_codes, server_ms);
 
         let token_url = url::Url::parse_with_params(
             &format!("{SPOTIFY_WEB}/api/token"),
             &[
                 ("reason", "init"),
                 ("productType", "web-player"),
-                ("totp", code.as_str()),
-                ("totpServer", code.as_str()),
+                ("totp", code_client.as_str()),
+                ("totpServer", code_server.as_str()),
                 ("totpVer", &secret_ver.to_string()),
             ],
         )
@@ -299,6 +305,7 @@ impl YtmClient {
         let token_resp = self
             .http
             .get(token_url)
+            .timeout(std::time::Duration::from_secs(8))
             .header("Cookie", format!("sp_dc={}", sp_dc.trim()))
             .header("User-Agent", crate::USER_AGENT)
             .header("Accept", "application/json")
@@ -306,17 +313,27 @@ impl YtmClient {
             .send()
             .await?;
 
-        if token_resp.status().as_u16() == 401 {
+        let status = token_resp.status();
+        if status.as_u16() == 401 {
             return Err(YtmError::Parse("Your Spotify sign-in has expired. Reconnect Spotify.".into()));
         }
-        let body: Value = token_resp.json().await?;
+        let body: Value = token_resp.json().await.map_err(|_| {
+            YtmError::Parse(format!("Spotify rejected the web token request (HTTP {status})"))
+        })?;
         if body.get("isAnonymous").and_then(Value::as_bool) == Some(true) {
             return Err(YtmError::Parse("Spotify session is not signed in. Reconnect Spotify.".into()));
+        }
+        if let Some(err_msg) = body.pointer("/error/message").and_then(Value::as_str) {
+            return Err(YtmError::Parse(format!("Spotify account API unavailable ({err_msg})")));
         }
         let access_token = body
             .get("accessToken")
             .and_then(Value::as_str)
-            .ok_or_else(|| YtmError::Parse("Spotify did not issue a web player token".into()))?
+            .ok_or_else(|| {
+                YtmError::Parse(format!(
+                    "Spotify web player session unavailable (HTTP {status})"
+                ))
+            })?
             .to_string();
         let client_id = body.get("clientId").and_then(Value::as_str);
 
@@ -779,16 +796,26 @@ fn largest_spotify_image(sources: Option<&Value>) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn extract_app_server_client_version(html: &str) -> Option<String> {
-    let marker = "id=\"appServerConfig\"";
-    let idx = html.find(marker)?;
-    let start = html[idx..].find('>')? + idx + 1;
-    let end = html[start..].find("</script>")? + start;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(html[start..end].trim())
-        .ok()?;
-    let v: Value = serde_json::from_slice(&decoded).ok()?;
-    v.get("clientVersion").and_then(Value::as_str).map(ToString::to_string)
+fn extract_app_server_config(html: &str) -> (Option<String>, Option<u64>) {
+    let Some(idx) = html.find("id=\"appServerConfig\"") else {
+        return (None, None);
+    };
+    let Some(start) = html[idx..].find('>').map(|o| idx + o + 1) else {
+        return (None, None);
+    };
+    let Some(end) = html[start..].find("</script>").map(|o| start + o) else {
+        return (None, None);
+    };
+    let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(html[start..end].trim()) else {
+        return (None, None);
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&decoded) else {
+        return (None, None);
+    };
+    (
+        v.get("clientVersion").and_then(Value::as_str).map(ToString::to_string),
+        v.get("serverTime").and_then(Value::as_u64),
+    )
 }
 
 fn find_web_player_bundle_url(html: &str) -> Option<String> {

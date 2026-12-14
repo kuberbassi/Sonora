@@ -573,11 +573,11 @@ export const SearchView: React.FC<{
         </section>
       )}
 
-      {bundle && filter === "videos" && bundle.videos && bundle.videos.length > 0 && (
+      {bundle && (filter === "all" || filter === "videos") && bundle.videos && bundle.videos.length > 0 && (
         <section className="section-block">
           <h2 className="section-heading">Videos</h2>
           <div className="track-list">
-            {bundle.videos.map((t, idx) => (
+            {(filter === "all" ? bundle.videos.slice(0, 4) : bundle.videos).map((t, idx) => (
               <TrackRow
                 key={`vid-${t.id}-${idx}`}
                 track={t}

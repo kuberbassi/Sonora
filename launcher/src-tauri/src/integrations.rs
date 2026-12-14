@@ -360,11 +360,53 @@ pub async fn sync_spotify_account(
     if sp_dc.trim().is_empty() {
         return Err("Connect your Spotify account first.".into());
     }
-    let remote = state
-        .ytm
-        .fetch_spotify_user_playlists(&sp_dc)
-        .await
-        .map_err(err_str)?;
+    let remote = match state.ytm.fetch_spotify_user_playlists(&sp_dc).await {
+        Ok(list) => list,
+        Err(err) => {
+            // If Spotify blocks `/api/token` externally, still refresh all saved embed sync links cleanly
+            let links = {
+                let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+                db.list_spotify_syncs().map_err(err_str)?
+            };
+            if links.is_empty() {
+                return Err(format!(
+                    "{err}. Paste any public Spotify playlist URL below to sync directly."
+                ));
+            }
+            for link in links {
+                if let Ok(sp) = state.ytm.fetch_spotify_playlist(&link.source_url).await {
+                    let mut matched = Vec::new();
+                    let mut seen = HashSet::new();
+                    for item in sp.tracks.iter().take(40) {
+                        let q = format!("{} {}", item.title, item.artist);
+                        if let Ok(mut hits) = state.ytm.search_songs(&q, None).await {
+                            if !hits.is_empty() {
+                                let t = hits.remove(0);
+                                if seen.insert(t.id.clone()) {
+                                    matched.push(t);
+                                }
+                            }
+                        }
+                    }
+                    let updated = SpotifySyncLink {
+                        track_count: matched.len() as i64,
+                        last_synced_at_ms: now_ms(),
+                        title: sp.title.clone(),
+                        ..link
+                    };
+                    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+                    db.rename_playlist(&updated.local_playlist_id, &updated.title).map_err(err_str)?;
+                    db.replace_playlist_tracks(&updated.local_playlist_id, &matched).map_err(err_str)?;
+                    db.upsert_spotify_sync(&updated).map_err(err_str)?;
+                }
+            }
+            let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+            return Ok((
+                db.list_playlists().map_err(err_str)?,
+                db.list_spotify_syncs().map_err(err_str)?,
+            ));
+        }
+    };
 
     for sp in remote {
         let local_playlist_id = format!("sp-{}", sp.id);
@@ -566,11 +608,15 @@ pub async fn download_track(
         .collect();
     let dest = state.downloads_dir.join(format!("{safe_id}.{ext}"));
 
-    let mut resp = state
+    let mut dl_req = state
         .ytm
         .http_client()
         .get(&stream.url)
-        .header("User-Agent", &stream.user_agent)
+        .header("User-Agent", &stream.user_agent);
+    if let Some(ref orig) = stream.origin {
+        dl_req = dl_req.header("Origin", orig).header("Referer", format!("{orig}/"));
+    }
+    let mut resp = dl_req
         .send()
         .await
         .map_err(err_str)?
@@ -944,9 +990,22 @@ pub async fn get_spotify_mixes(state: State<'_, AppState>) -> Result<Vec<Spotify
     if sp_dc.trim().is_empty() {
         return Ok(Vec::new());
     }
-    state
+    Ok(state
         .ytm
         .fetch_spotify_personal_mixes(&sp_dc)
+        .await
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn resolve_artist(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Option<sonora_model::ShelfItem>, String> {
+    let cookie = read_ytm_cookie(&state);
+    state
+        .ytm
+        .resolve_artist_by_name(&name, cookie.as_deref())
         .await
         .map_err(err_str)
 }
@@ -1358,6 +1417,59 @@ pub async fn select_ytm_channel(
     auth_user: Option<String>,
 ) -> Result<(), String> {
     state.ytm.select_channel(page_id, data_sync_id, auth_user);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn resolve_video_info(
+    state: State<'_, AppState>,
+    video_id: String,
+    force_refresh: Option<bool>,
+) -> Result<StreamPlaybackInfo, String> {
+    let cache_key = format!("video:{video_id}");
+    if force_refresh.unwrap_or(false) {
+        state.proxy.evict_cached(&cache_key);
+    }
+    let resolved = match state.proxy.get_cached(&cache_key) {
+        Some(s) => s,
+        None => {
+            let cookie = read_ytm_cookie(&state);
+            let s = state
+                .ytm
+                .resolve_video_stream(&video_id, cookie.as_deref())
+                .await
+                .map_err(err_str)?;
+            state.proxy.put_cached(&cache_key, s.clone());
+            s
+        }
+    };
+    Ok(StreamPlaybackInfo {
+        stream_url: format!("http://127.0.0.1:{}/video/{}", state.proxy_port, video_id),
+        mime_type: resolved.mime_type,
+        bitrate_kbps: resolved.bitrate_kbps,
+        source_label: resolved.source_label,
+        lossless: false,
+        offline: false,
+        loudness_db: resolved.loudness_db,
+        duration_sec: resolved.duration_sec,
+        sample_rate_hz: resolved.sample_rate_hz,
+    })
+}
+
+#[tauri::command]
+pub async fn submit_yt_worker_result(
+    state: State<'_, AppState>,
+    id: String,
+    result: serde_json::Value,
+) -> Result<(), String> {
+    let sender = state
+        .worker_pending
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(&id));
+    if let Some(tx) = sender {
+        let _ = tx.send(result);
+    }
     Ok(())
 }
 

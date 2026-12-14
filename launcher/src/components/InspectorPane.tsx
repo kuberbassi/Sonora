@@ -1,10 +1,13 @@
 import React from "react";
-import { ArrowDown, ArrowUp, ListPlus, Radio, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ListPlus, Trash2, X } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration, type SonoraAudioEngine } from "../audio/AudioEngine";
 import type { LyricsBundle, SongBio, StreamPlaybackInfo, Track } from "../types";
 import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CoverArt } from "./CoverArt";
+import { FuseButton } from "./FuseButton";
+import { HoldButton } from "./HoldButton";
+import { SquishSwitch } from "./SquishSwitch";
 
 export type InspectorTab = "queue" | "lyrics" | "about";
 
@@ -99,35 +102,33 @@ export const InspectorPane: React.FC<{
       {tab === "queue" && (
         <div className="inspector-body">
           <div className="queue-actions-bar">
-            <button
-              type="button"
-              className={`chip${autoPlayRadio ? " active" : ""}`}
-              onClick={onToggleAutoPlay}
-              title="Append similar tracks automatically when queue ends"
-            >
-              <Radio size={13} />
-              <span>AutoPlay</span>
-            </button>
+            <SquishSwitch
+              checked={autoPlayRadio}
+              onChange={() => onToggleAutoPlay()}
+              label="AutoPlay"
+              width={40}
+              height={22}
+              ariaLabel="AutoPlay similar radio when queue ends"
+            />
             {queue.length > 0 && (
               <div style={{ display: "flex", gap: 6 }}>
-                <button
-                  type="button"
-                  className="chip"
-                  onClick={onSaveQueuePlaylist}
-                  title="Save queue as playlist"
+                <FuseButton
+                  size="sm"
+                  label="Save"
+                  doneLabel="Saved"
+                  icon={<ListPlus size={13} />}
+                  undoWindow={2200}
+                  onCommit={() => onSaveQueuePlaylist()}
+                />
+                <HoldButton
+                  size="sm"
+                  holdTime={550}
+                  doneLabel="Cleared"
+                  icon={<Trash2 size={13} />}
+                  onHold={onClearQueue}
                 >
-                  <ListPlus size={13} />
-                  <span>Save</span>
-                </button>
-                <button
-                  type="button"
-                  className="chip"
-                  onClick={onClearQueue}
-                  title="Clear upcoming"
-                >
-                  <Trash2 size={13} />
-                  <span>Clear</span>
-                </button>
+                  Clear
+                </HoldButton>
               </div>
             )}
           </div>

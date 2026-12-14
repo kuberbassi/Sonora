@@ -1,9 +1,10 @@
 import React from "react";
-import { Heart, Play, Trash2 } from "lucide-react";
+import { Play, Trash2 } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration } from "../audio/AudioEngine";
 import type { Track } from "../types";
 import { CoverArt } from "./CoverArt";
+import { PulseHeart } from "./PulseHeart";
 import { WarmTooltip } from "./WarmTooltip";
 
 interface TrackRowProps {
@@ -126,14 +127,13 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
       <div className="track-row-actions" onClick={(e) => e.stopPropagation()}>
         <WarmTooltip label={liked ? "Remove from Liked songs" : "Save to Liked songs"}>
-          <button
-            type="button"
-            className={`icon-btn like-btn${liked ? " lit" : ""}`}
-            aria-label={liked ? "Unlike" : "Like"}
-            onClick={onToggleLike}
-          >
-            <Heart size={15} fill={liked ? "currentColor" : "none"} />
-          </button>
+          <PulseHeart
+            liked={Boolean(liked)}
+            onToggle={onToggleLike}
+            size={15}
+            compactInline
+            label={liked ? "Unlike" : "Like"}
+          />
         </WarmTooltip>
         {onRemove && (
           <WarmTooltip label="Remove">

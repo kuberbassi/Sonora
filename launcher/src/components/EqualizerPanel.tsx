@@ -1,6 +1,8 @@
 import React from "react";
 import { EQ_FREQUENCIES, EQ_PRESETS } from "../audio/AudioEngine";
 import type { AppConfig, NormalizationLevel, SpatialMode } from "../types";
+import { ElasticSlider } from "./ElasticSlider";
+import { SquishSwitch } from "./SquishSwitch";
 
 function formatHz(hz: number): string {
   return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
@@ -35,13 +37,13 @@ export const EqualizerPanel: React.FC<{
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className={`pill-btn${eqEnabled ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ eq_enabled: !eqEnabled })}
-          >
-            {eqEnabled ? "On" : "Off"}
-          </button>
+          <SquishSwitch
+            checked={eqEnabled}
+            onChange={(next) => onUpdateConfig({ eq_enabled: next })}
+            label={eqEnabled ? "On" : "Off"}
+            width={44}
+            height={24}
+          />
           <div className="chip-row" style={{ marginBottom: 0 }}>
             {Object.keys(EQ_PRESETS).map((name) => (
               <button
@@ -103,18 +105,17 @@ export const EqualizerPanel: React.FC<{
           <div style={{ flex: 1 }}>
             <div className="settings-title">Crossfade tracks</div>
             <div className="settings-desc">
-              {crossfadeSec > 0 ? `Smooth ${crossfadeSec}s transition between songs` : "Off - gapless transition"}
+              {crossfadeSec > 0 ? `Smooth ${crossfadeSec}s transition between songs` : "Off (gapless transition)"}
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 10, width: 190 }}>
-            <input
-              type="range"
-              className="scrub-range"
+            <ElasticSlider
+              ariaLabel="Crossfade duration in seconds"
               min={0}
               max={12}
               step={1}
               value={crossfadeSec}
-              onChange={(e) => onUpdateConfig({ crossfade_ms: Number(e.target.value) * 1000 })}
+              onChange={(val) => onUpdateConfig({ crossfade_ms: Math.round(val) * 1000 })}
             />
             <span className="track-dur" style={{ minWidth: 28 }}>{crossfadeSec}s</span>
           </div>
@@ -140,13 +141,13 @@ export const EqualizerPanel: React.FC<{
                 ))}
               </div>
             )}
-            <button
-              type="button"
-              className={`pill-btn${config.normalize_volume ? " primary" : ""}`}
-              onClick={() => onUpdateConfig({ normalize_volume: !config.normalize_volume })}
-            >
-              {config.normalize_volume ? "On" : "Off"}
-            </button>
+            <SquishSwitch
+              checked={config.normalize_volume}
+              onChange={(next) => onUpdateConfig({ normalize_volume: next })}
+              ariaLabel="Volume normalization"
+              width={44}
+              height={24}
+            />
           </div>
         </div>
 
@@ -180,13 +181,13 @@ export const EqualizerPanel: React.FC<{
             <div className="settings-title">DAC bit-accurate bypass</div>
             <div className="settings-desc">Bypass EQ, normalization, and spatial DSP for uncolored output</div>
           </div>
-          <button
-            type="button"
-            className={`pill-btn${config.dac_passthrough ? " primary" : ""}`}
-            onClick={() => onUpdateConfig({ dac_passthrough: !config.dac_passthrough })}
-          >
-            {config.dac_passthrough ? "On" : "Off"}
-          </button>
+          <SquishSwitch
+            checked={config.dac_passthrough}
+            onChange={(next) => onUpdateConfig({ dac_passthrough: next })}
+            ariaLabel="DAC bit-accurate bypass"
+            width={44}
+            height={24}
+          />
         </div>
       </div>
     </div>

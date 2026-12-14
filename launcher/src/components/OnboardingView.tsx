@@ -4,6 +4,7 @@ import { api } from "../api";
 import { SonoraMark } from "../SonoraMark";
 import type { AppConfig, GlassStyle } from "../types";
 import { PhoneQrCard } from "./PhoneQrCard";
+import { SquishSwitch } from "./SquishSwitch";
 
 const REGIONS: Array<{ code: string; label: string }> = [
   { code: "US", label: "United States" },
@@ -161,13 +162,13 @@ export const OnboardingView: React.FC<{
                     </button>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  className={`chip${pureBlack ? " active" : ""}`}
-                  onClick={() => setPureBlack((b) => !b)}
-                >
-                  AMOLED Black
-                </button>
+                <SquishSwitch
+                  checked={pureBlack}
+                  onChange={setPureBlack}
+                  label="AMOLED Black"
+                  width={42}
+                  height={22}
+                />
               </div>
             </div>
 
