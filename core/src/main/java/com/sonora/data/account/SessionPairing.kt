@@ -64,6 +64,7 @@ class PairingOffer private constructor(
     val also: List<String> = emptyList(),
     /** [Lan.steadyMs] when this end stops taking the code. */
     private val deadline: Long,
+    val kind: String? = null,
 ) {
     /** Every address the device gave, its main one first. */
     val hosts: List<String> get() = (listOf(host) + also).distinct()
@@ -72,6 +73,7 @@ class PairingOffer private constructor(
         val query = listOfNotNull(
             take.takeIf { it.isNotEmpty() }?.let { "take=" + it.sorted().joinToString(",") },
             also.takeIf { it.isNotEmpty() }?.let { "also=" + it.joinToString(",") },
+            kind?.takeIf { it.isNotEmpty() }?.let { "kind=$it" },
         )
         return "sonora://pair/" + (if (query.isEmpty()) "" else "?" + query.joinToString("&")) + "#" + payload
     }
@@ -88,6 +90,9 @@ class PairingOffer private constructor(
         private fun others(host: String, also: List<String>) =
             also.map { it.substringBefore('%') }.filter { it != host && Lan.accepts(it) }.distinct().take(MAX_ALSO)
 
+        private fun cleanKind(kind: String?): String? =
+            kind?.trim()?.lowercase()?.takeIf { it == "desktop" || it == "tv" }
+
         fun create(
             host: String,
             port: Int,
@@ -95,9 +100,10 @@ class PairingOffer private constructor(
             take: Set<String> = emptySet(),
             also: List<String> = emptyList(),
             steady: Long = Lan.steadyMs(),
+            kind: String? = null,
         ): PairingOffer {
             require(mainHost(host) && port in 1024..65535)
-            return PairingOffer(host, port, now + LIFETIME_MS, PairingCrypto.secret(), take intersect PairingExtras.KINDS, others(host, also), steady + LIFETIME_MS)
+            return PairingOffer(host, port, now + LIFETIME_MS, PairingCrypto.secret(), take intersect PairingExtras.KINDS, others(host, also), steady + LIFETIME_MS, cleanKind(kind))
         }
 
         /**
@@ -114,6 +120,7 @@ class PairingOffer private constructor(
             take: String? = null,
             also: String? = null,
             steady: Long = Lan.steadyMs(),
+            kind: String? = null,
         ): PairingOffer {
             require(payload.length in 40..512)
             val fields = String(PairingCrypto.decode(payload), UTF_8).split('|')
@@ -123,18 +130,19 @@ class PairingOffer private constructor(
             val expires = fields[3].toLong(); require(expires > 0)
             if (!mainHost(fields[1])) throw Lan.OffHomeNetwork(fields[1])
             val more = others(fields[1], also.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() })
-            return PairingOffer(fields[1], port, expires, key, PairingExtras.kinds(take), more, steady + LIFETIME_MS)
+            return PairingOffer(fields[1], port, expires, key, PairingExtras.kinds(take), more, steady + LIFETIME_MS, cleanKind(kind))
         }
     }
 }
 
 /**
  * Sign-ins the phone hands over after the YouTube Music session, each only when the person
- * ticked it for this scan: `{discord?:{token}, lastfm?:{session,username,apiKey?,secret?}}`.
+ * ticked it for this scan: `{discord?:{token}, lastfm?:{session,username,apiKey?,secret?}, spotify?:{sp_dc}}`.
  * Never printed: [toString] names only what's inside.
  */
-class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null) {
+class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null, val spotify: Spotify? = null) {
     class Discord(val token: String)
+    class Spotify(val spDc: String)
 
     /**
      * A Last.fm session key works only with the application key that made it. [apiKey] names
@@ -143,11 +151,19 @@ class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null) {
      */
     class LastFm(val session: String, val username: String, val apiKey: String? = null, val secret: String? = null)
 
-    val kinds: Set<String> get() = buildSet { if (discord != null) add(DISCORD); if (lastFm != null) add(LASTFM) }
-    val isEmpty: Boolean get() = discord == null && lastFm == null
+    val kinds: Set<String> get() = buildSet {
+        if (discord != null) add(DISCORD)
+        if (lastFm != null) add(LASTFM)
+        if (spotify != null) add(SPOTIFY)
+    }
+    val isEmpty: Boolean get() = discord == null && lastFm == null && spotify == null
 
     /** Just the ones among [allowed]. */
-    fun only(allowed: Set<String>) = PairingExtras(discord.takeIf { DISCORD in allowed }, lastFm.takeIf { LASTFM in allowed })
+    fun only(allowed: Set<String>) = PairingExtras(
+        discord.takeIf { DISCORD in allowed },
+        lastFm.takeIf { LASTFM in allowed },
+        spotify.takeIf { SPOTIFY in allowed },
+    )
 
     fun encode(): ByteArray = buildJsonObject {
         discord?.let { putJsonObject(DISCORD) { put("token", it.token) } }
@@ -159,6 +175,7 @@ class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null) {
                 l.secret?.let { put("secret", it) }
             }
         }
+        spotify?.let { putJsonObject(SPOTIFY) { put("sp_dc", it.spDc) } }
     }.toString().toByteArray(UTF_8)
 
     override fun toString() = "PairingExtras($kinds)"
@@ -166,7 +183,8 @@ class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null) {
     companion object {
         const val DISCORD = "discord"
         const val LASTFM = "lastfm"
-        val KINDS = setOf(DISCORD, LASTFM)
+        const val SPOTIFY = "spotify"
+        val KINDS = setOf(DISCORD, LASTFM, SPOTIFY)
 
         private val TOKEN = Regex("[A-Za-z0-9._-]{20,512}")
         private val KEY = Regex("[A-Za-z0-9_-]{1,128}")
@@ -185,7 +203,10 @@ class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null) {
                 val user = l.text("username")?.trim()?.takeIf { it.length in 1..64 && it.none { c -> c.isISOControl() } } ?: return@let null
                 LastFm(session, user, l.text("apiKey")?.takeIf { KEY.matches(it) }, l.text("secret")?.takeIf { KEY.matches(it) })
             }
-            return PairingExtras(discord, lastFm)
+            val spotify = (o[SPOTIFY] as? JsonObject)?.text("sp_dc")?.trim()
+                ?.takeIf { it.length in 10..8192 && it.none { c -> c.isISOControl() || c == ';' } }
+                ?.let(::Spotify)
+            return PairingExtras(discord, lastFm, spotify)
         }
     }
 }

@@ -203,6 +203,7 @@ object AccountStore {
         activeId = id
         fresh = false
         Innertube.cookie = cookie
+        com.sonora.core.RustCore.setYtmCookie(cookie)
         Innertube.selectChannel(null, null)
         _listeningAs.value = null
         // Verdicts and client stand-downs made under another session don't hold now.
@@ -244,6 +245,7 @@ object AccountStore {
         if (a == null) {
             activeId = null
             Innertube.cookie = null
+            com.sonora.core.RustCore.setYtmCookie(null)
             Innertube.selectChannel(null, null)
             _listeningAs.value = null
             if (announce) StreamResolver.onSessionChanged()
@@ -252,6 +254,7 @@ object AccountStore {
             return
         }
         Innertube.cookie = a.cookie
+        com.sonora.core.RustCore.setYtmCookie(a.cookie)
         // The account's chosen profile; its own when none was chosen.
         Innertube.selectChannel(a.pageId, a.dataSyncId)
         _listeningAs.value = a.channelName

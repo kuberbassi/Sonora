@@ -13,6 +13,27 @@ object NerdStats {
      * What the player itself reports about the decode and output stages: the
      * codec it opened, the PCM it hands on, and the AudioTrack it plays through.
      */
+    enum class AudioPolicyMode(val label: String) {
+        REFERENCE("Reference"),
+        SONORA_DSP("Sonora DSP"),
+        PLATFORM_SPATIALIZED("Platform Spatialized"),
+        NATIVE_IMMERSIVE("Native Immersive"),
+    }
+
+    data class SpatialCapabilityReport(
+        val apiSupported: Boolean = false,
+        val available: Boolean = false,
+        val enabled: Boolean = false,
+        val headTrackerAvailable: Boolean = false,
+        val immersiveLevelLabel: String = "Unavailable",
+        val canSpatializeCurrentStream: Boolean = false,
+        val eac3Supported: Boolean = false,
+        val eac3JocSupported: Boolean = false,
+        val alacDecoderAvailable: Boolean = false,
+        val routeLabel: String = "Default route",
+        val summary: String = "Not probed",
+    )
+
     data class Pipeline(
         val decoderName: String? = null,
         /** The decoder's PCM out, as "16-bit PCM", "24-bit PCM" or "Float32". */
@@ -21,13 +42,30 @@ object NerdStats {
         /** The AudioTrack's encoding, the same way. */
         val outputEncoding: String? = null,
         val outputChannels: Int? = null,
+        val outputChannelLayout: String? = null,
         val bufferMs: Int? = null,
         val bufferFrames: Int? = null,
         val offload: Boolean = false,
+        val underrunCount: Long = 0L,
+        val sinkErrorCount: Long = 0L,
+        val audioPolicy: AudioPolicyMode = AudioPolicyMode.REFERENCE,
+        val bitPerfectVerified: Boolean = false,
+        val bitPerfectReason: String? = null,
     )
     private val _pipeline = MutableStateFlow(Pipeline())
     val pipeline = _pipeline.asStateFlow()
     fun onPipeline(change: (Pipeline) -> Pipeline) { _pipeline.value = change(_pipeline.value) }
+
+    private val _spatialReport = MutableStateFlow<SpatialCapabilityReport?>(null)
+    val spatialReport = _spatialReport.asStateFlow()
+    fun onSpatialReport(report: SpatialCapabilityReport) { _spatialReport.value = report }
+
+    private val _spatialPolicy = MutableStateFlow(AudioPolicyMode.REFERENCE)
+    val spatialPolicy = _spatialPolicy.asStateFlow()
+    fun onSpatialPolicy(policy: AudioPolicyMode) {
+        _spatialPolicy.value = policy
+        onPipeline { it.copy(audioPolicy = policy) }
+    }
 
     private val _upgrading = MutableStateFlow<String?>(null)
     val upgrading = _upgrading.asStateFlow()

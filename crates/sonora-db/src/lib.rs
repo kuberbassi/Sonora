@@ -1,6 +1,9 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sonora_model::{DownloadedTrack, ReplayArtistCount, ReplayStats, ReplayTrackCount, Track};
+use sonora_model::{
+    DownloadedTrack, FollowedArtist, LocalFolderEntry, LocalTrackEntry, ReplayArtistCount,
+    ReplayStats, ReplayTrackCount, SubsonicServerConfig, Track,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use thiserror::Error;
@@ -136,6 +139,38 @@ impl SonoraDb {
                 size_bytes INTEGER NOT NULL DEFAULT 0,
                 format_label TEXT NOT NULL DEFAULT 'Audio',
                 downloaded_at_ms INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS local_folders(
+                path TEXT PRIMARY KEY,
+                added_at_ms INTEGER NOT NULL,
+                last_scan_ms INTEGER NOT NULL DEFAULT 0,
+                track_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS local_tracks(
+                id TEXT PRIMARY KEY,
+                folder_path TEXT NOT NULL,
+                file_path TEXT NOT NULL UNIQUE,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                modified_ms INTEGER NOT NULL DEFAULT 0,
+                format_label TEXT NOT NULL DEFAULT 'Audio',
+                mime_type TEXT NOT NULL DEFAULT 'audio/flac',
+                track_number INTEGER NOT NULL DEFAULT 0,
+                replaygain_db REAL
+            );
+            CREATE TABLE IF NOT EXISTS followed_artists (
+                browse_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                thumbnail_url TEXT,
+                known_release_ids TEXT NOT NULL DEFAULT '',
+                followed_at_ms INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS subsonic_servers (
+                slot INTEGER PRIMARY KEY CHECK(slot = 1),
+                url TEXT NOT NULL,
+                username TEXT NOT NULL,
+                token TEXT NOT NULL,
+                salt TEXT NOT NULL,
+                server_type TEXT
             );
             ",
         )?;
@@ -735,6 +770,139 @@ impl SonoraDb {
         Ok(())
     }
 
+    pub fn add_local_folder(&self, path: &str, now_ms: i64) -> DbResult<()> {
+        self.conn.execute(
+            "INSERT INTO local_folders(path, added_at_ms, last_scan_ms, track_count)
+             VALUES (?1, ?2, 0, 0)
+             ON CONFLICT(path) DO NOTHING",
+            params![path, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_local_folder(&mut self, path: &str) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM local_tracks WHERE folder_path = ?1", params![path])?;
+        tx.execute("DELETE FROM local_folders WHERE path = ?1", params![path])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_local_folders(&self) -> DbResult<Vec<LocalFolderEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, added_at_ms, last_scan_ms, track_count
+             FROM local_folders ORDER BY added_at_ms ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(LocalFolderEntry {
+                path: row.get(0)?,
+                added_at_ms: row.get(1)?,
+                last_scan_ms: row.get(2)?,
+                track_count: row.get::<_, i64>(3)?.max(0) as usize,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn replace_local_tracks_for_folder(
+        &mut self,
+        folder_path: &str,
+        items: &[LocalTrackEntry],
+        scanned_at_ms: i64,
+    ) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM local_tracks WHERE folder_path = ?1",
+            params![folder_path],
+        )?;
+        for item in items {
+            Self::upsert_song_on(&tx, &item.track)?;
+            tx.execute(
+                "INSERT INTO local_tracks(
+                    id, folder_path, file_path, size_bytes, modified_ms,
+                    format_label, mime_type, track_number, replaygain_db
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(id) DO UPDATE SET
+                   folder_path = excluded.folder_path,
+                   file_path = excluded.file_path,
+                   size_bytes = excluded.size_bytes,
+                   modified_ms = excluded.modified_ms,
+                   format_label = excluded.format_label,
+                   mime_type = excluded.mime_type,
+                   track_number = excluded.track_number,
+                   replaygain_db = excluded.replaygain_db",
+                params![
+                    item.track.id,
+                    folder_path,
+                    item.file_path,
+                    item.size_bytes as i64,
+                    item.modified_ms,
+                    item.format_label,
+                    item.mime_type,
+                    i64::from(item.track_number),
+                    item.replaygain_db.map(f64::from),
+                ],
+            )?;
+        }
+        tx.execute(
+            "UPDATE local_folders SET last_scan_ms = ?2, track_count = ?3 WHERE path = ?1",
+            params![folder_path, scanned_at_ms, items.len() as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_local_tracks(&self) -> DbResult<Vec<LocalTrackEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    l.folder_path, l.file_path, l.size_bytes, l.modified_ms,
+                    l.format_label, l.mime_type, l.track_number, l.replaygain_db
+             FROM local_tracks l JOIN songs s ON l.id = s.id
+             ORDER BY COALESCE(s.album, ''), l.track_number ASC, s.title ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(LocalTrackEntry {
+                track: row_to_track(row)?,
+                folder_path: row.get(8)?,
+                file_path: row.get(9)?,
+                size_bytes: row.get::<_, i64>(10)?.max(0) as u64,
+                modified_ms: row.get(11)?,
+                format_label: row.get(12)?,
+                mime_type: row.get(13)?,
+                track_number: row.get::<_, i64>(14)?.max(0) as u32,
+                replaygain_db: row.get::<_, Option<f64>>(15)?.map(|v| v as f32),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_local_track(&self, id: &str) -> DbResult<Option<LocalTrackEntry>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                        l.folder_path, l.file_path, l.size_bytes, l.modified_ms,
+                        l.format_label, l.mime_type, l.track_number, l.replaygain_db
+                 FROM local_tracks l JOIN songs s ON l.id = s.id
+                 WHERE l.id = ?1",
+                params![id],
+                |row| {
+                    Ok(LocalTrackEntry {
+                        track: row_to_track(row)?,
+                        folder_path: row.get(8)?,
+                        file_path: row.get(9)?,
+                        size_bytes: row.get::<_, i64>(10)?.max(0) as u64,
+                        modified_ms: row.get(11)?,
+                        format_label: row.get(12)?,
+                        mime_type: row.get(13)?,
+                        track_number: row.get::<_, i64>(14)?.max(0) as u32,
+                        replaygain_db: row.get::<_, Option<f64>>(15)?.map(|v| v as f32),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     pub fn replay_stats(&self, since_ms: i64) -> DbResult<ReplayStats> {
         let (total_plays_i, unique_tracks_i, total_heard_ms): (i64, i64, i64) = self.conn.query_row(
             "SELECT COUNT(*), COUNT(DISTINCT id), COALESCE(SUM(COALESCE(heard, 180000)), 0)
@@ -762,16 +930,96 @@ impl SonoraDb {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        let mut artist_counts: HashMap<String, (Option<String>, usize, Option<String>)> = HashMap::new();
-        for item in &top_tracks {
-            for artist in sonora_model::split_artists(&item.track.artist) {
-                let key = artist.to_string();
-                let entry = artist_counts
-                    .entry(key)
-                    .or_insert_with(|| (item.track.artist_id.clone(), 0, item.track.thumbnail_url.clone()));
-                entry.1 += item.play_count;
+        let mut hour_buckets = vec![0u32; 24];
+        let mut active_days = 0usize;
+        let mut longest_streak_days = 0usize;
+        let mut cur_streak = 0usize;
+        let mut prev_day: Option<i64> = None;
+        let mut time_stmt = self.conn.prepare(
+            "SELECT CAST(strftime('%H', at / 1000, 'unixepoch', 'localtime') AS INTEGER),
+                    CAST(julianday(date(at / 1000, 'unixepoch', 'localtime')) AS INTEGER)
+             FROM plays
+             WHERE at >= ?1
+             ORDER BY at ASC",
+        )?;
+        let time_rows = time_stmt.query_map(params![since_ms], |row| {
+            Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+        })?;
+        for r in time_rows {
+            let (hr_opt, day_opt) = r?;
+            if let Some(hr) = hr_opt
+                && (0..24).contains(&hr)
+            {
+                hour_buckets[hr as usize] += 1;
+            }
+            if let Some(day) = day_opt {
+                match prev_day {
+                    None => {
+                        active_days = 1;
+                        cur_streak = 1;
+                        longest_streak_days = 1;
+                    }
+                    Some(prev) if day != prev => {
+                        active_days += 1;
+                        if day == prev + 1 {
+                            cur_streak += 1;
+                        } else {
+                            cur_streak = 1;
+                        }
+                        longest_streak_days = longest_streak_days.max(cur_streak);
+                    }
+                    Some(_) => {}
+                }
+                prev_day = Some(day);
             }
         }
+
+        let mut agg_stmt = self.conn.prepare(
+            "SELECT s.artist, s.artist_id, s.cover, s.album, s.album_id, COUNT(*) AS cnt
+             FROM plays p JOIN songs s ON p.id = s.id
+             WHERE p.at >= ?1
+             GROUP BY p.id",
+        )?;
+        let mut artist_counts: HashMap<String, (Option<String>, usize, Option<String>)> = HashMap::new();
+        let mut album_counts: HashMap<String, (Option<String>, String, Option<String>, usize)> = HashMap::new();
+        let agg_rows = agg_stmt.query_map(params![since_ms], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)?.max(0) as usize,
+            ))
+        })?;
+        for r in agg_rows {
+            let (artist_raw, artist_id, cover, album_opt, album_id, cnt) = r?;
+            for artist in sonora_model::split_artists(&artist_raw) {
+                let entry = artist_counts
+                    .entry(artist.to_string())
+                    .or_insert_with(|| (artist_id.clone(), 0, cover.clone()));
+                entry.1 += cnt;
+                if entry.0.is_none() {
+                    entry.0 = artist_id.clone();
+                }
+                if entry.2.is_none() {
+                    entry.2 = cover.clone();
+                }
+            }
+            if let Some(alb) = album_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                let entry = album_counts
+                    .entry(alb)
+                    .or_insert_with(|| (album_id.clone(), artist_raw.clone(), cover.clone(), 0));
+                entry.3 += cnt;
+                if entry.0.is_none() {
+                    entry.0 = album_id.clone();
+                }
+                if entry.2.is_none() {
+                    entry.2 = cover.clone();
+                }
+            }
+        }
+        let unique_artists = artist_counts.len();
         let mut top_artists: Vec<ReplayArtistCount> = artist_counts
             .into_iter()
             .map(|(artist, (artist_id, play_count, thumbnail_url))| ReplayArtistCount {
@@ -784,14 +1032,168 @@ impl SonoraDb {
         top_artists.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| a.artist.cmp(&b.artist)));
         top_artists.truncate(12);
 
+        let mut top_albums: Vec<sonora_model::ReplayAlbumCount> = album_counts
+            .into_iter()
+            .map(|(title, (album_id, artist, thumbnail_url, play_count))| sonora_model::ReplayAlbumCount {
+                title,
+                album_id,
+                artist,
+                thumbnail_url,
+                play_count,
+            })
+            .collect();
+        top_albums.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| a.title.cmp(&b.title)));
+        top_albums.truncate(12);
+
         Ok(ReplayStats {
             total_plays: total_plays_i.max(0) as usize,
             unique_tracks: unique_tracks_i.max(0) as usize,
+            unique_artists,
+            active_days,
+            longest_streak_days,
             total_heard_ms,
+            hour_buckets,
             top_tracks,
             top_artists,
+            top_albums,
         })
     }
+
+    pub fn upsert_followed_artist(&self, artist: &FollowedArtist) -> DbResult<()> {
+        let joined = encode_release_ids(&artist.known_release_ids);
+        self.conn.execute(
+            "
+            INSERT INTO followed_artists (browse_id, name, thumbnail_url, known_release_ids, followed_at_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(browse_id) DO UPDATE SET
+                name = excluded.name,
+                thumbnail_url = COALESCE(excluded.thumbnail_url, followed_artists.thumbnail_url),
+                known_release_ids = CASE
+                    WHEN excluded.known_release_ids != '' THEN excluded.known_release_ids
+                    ELSE followed_artists.known_release_ids
+                END
+            ",
+            params![
+                artist.browse_id,
+                artist.name,
+                artist.thumbnail_url,
+                joined,
+                artist.followed_at_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_followed_artist(&self, browse_id: &str) -> DbResult<bool> {
+        let changed = self.conn.execute(
+            "DELETE FROM followed_artists WHERE browse_id = ?1",
+            params![browse_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn list_followed_artists(&self) -> DbResult<Vec<FollowedArtist>> {
+        let mut stmt = self.conn.prepare(
+            "
+            SELECT browse_id, name, thumbnail_url, known_release_ids, followed_at_ms
+            FROM followed_artists
+            ORDER BY followed_at_ms DESC, name COLLATE NOCASE ASC
+            ",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let raw_ids: String = row.get(3)?;
+            Ok(FollowedArtist {
+                browse_id: row.get(0)?,
+                name: row.get(1)?,
+                thumbnail_url: row.get(2)?,
+                known_release_ids: decode_release_ids(&raw_ids),
+                followed_at_ms: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn update_followed_known(
+        &self,
+        browse_id: &str,
+        known_release_ids: &[String],
+    ) -> DbResult<()> {
+        let joined = encode_release_ids(known_release_ids);
+        self.conn.execute(
+            "UPDATE followed_artists SET known_release_ids = ?2 WHERE browse_id = ?1",
+            params![browse_id, joined],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_subsonic_server(&self, cfg: &SubsonicServerConfig) -> DbResult<()> {
+        self.conn.execute(
+            "
+            INSERT INTO subsonic_servers (slot, url, username, token, salt, server_type)
+            VALUES (1, ?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(slot) DO UPDATE SET
+                url = excluded.url,
+                username = excluded.username,
+                token = excluded.token,
+                salt = excluded.salt,
+                server_type = excluded.server_type
+            ",
+            params![cfg.url, cfg.user, cfg.token, cfg.salt, cfg.server_type],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_subsonic_server(&self) -> DbResult<Option<SubsonicServerConfig>> {
+        self.conn
+            .query_row(
+                "SELECT url, username, token, salt, server_type FROM subsonic_servers WHERE slot = 1",
+                [],
+                |row| {
+                    Ok(SubsonicServerConfig {
+                        url: row.get(0)?,
+                        user: row.get(1)?,
+                        token: row.get(2)?,
+                        salt: row.get(3)?,
+                        server_type: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    pub fn clear_subsonic_server(&self) -> DbResult<()> {
+        self.conn
+            .execute("DELETE FROM subsonic_servers WHERE slot = 1", [])?;
+        Ok(())
+    }
+}
+
+fn encode_release_ids(ids: &[String]) -> String {
+    let mut seen = HashSet::new();
+    let mut kept = Vec::new();
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            kept.push(trimmed.to_string());
+        }
+    }
+    if kept.len() > 300 {
+        kept.drain(..kept.len() - 300);
+    }
+    kept.join("\n")
+}
+
+fn decode_release_ids(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn row_to_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
@@ -883,6 +1285,16 @@ mod tests {
         assert_eq!(added, 1);
         assert_eq!(db.list_recent(10).unwrap().len(), 2);
 
+        let stats = db.replay_stats(0).unwrap();
+        assert_eq!(stats.total_plays, 2);
+        assert_eq!(stats.unique_tracks, 2);
+        assert_eq!(stats.unique_artists, 2);
+        assert_eq!(stats.active_days, 1);
+        assert_eq!(stats.longest_streak_days, 1);
+        assert_eq!(stats.hour_buckets.len(), 24);
+        assert_eq!(stats.hour_buckets.iter().sum::<u32>(), 2);
+        assert_eq!(stats.top_albums.first().map(|a| a.title.as_str()), Some("NCS"));
+
         db.create_playlist("pl1", "Gym").unwrap();
         db.add_to_playlist("pl1", &a).unwrap();
         db.add_to_playlist("pl1", &b).unwrap();
@@ -909,5 +1321,75 @@ mod tests {
         })
         .unwrap();
         assert_eq!(db.list_spotify_syncs().unwrap().len(), 1);
+
+        let local_item = LocalTrackEntry {
+            track: Track {
+                id: "local_deadbeef".into(),
+                title: "Master Take".into(),
+                artist: "Studio Artist".into(),
+                artist_id: None,
+                album_name: Some("Masters Vol 1".into()),
+                album_id: None,
+                duration_ms: Some(212_000),
+                duration_text: Some("3:32".into()),
+                thumbnail_url: None,
+                is_explicit: false,
+                queue_source: Some("local".into()),
+                is_video: false,
+            },
+            folder_path: "C:\\Music".into(),
+            file_path: "C:\\Music\\01.flac".into(),
+            size_bytes: 42_000_000,
+            modified_ms: 99_000,
+            format_label: "FLAC · 24-bit · 96 kHz · Stereo".into(),
+            mime_type: "audio/flac".into(),
+            track_number: 1,
+            replaygain_db: Some(-4.2),
+        };
+        db.add_local_folder("C:\\Music", 1000).unwrap();
+        db.replace_local_tracks_for_folder("C:\\Music", &[local_item], 2000)
+            .unwrap();
+        assert_eq!(db.list_local_folders().unwrap()[0].track_count, 1);
+        assert_eq!(db.list_local_tracks().unwrap().len(), 1);
+        assert!(db.get_local_track("local_deadbeef").unwrap().is_some());
+        db.remove_local_folder("C:\\Music").unwrap();
+        assert!(db.list_local_tracks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn followed_artists_and_subsonic_server_roundtrip() {
+        let db = SonoraDb::open_in_memory().unwrap();
+        let artist = FollowedArtist {
+            browse_id: "UCartist1".into(),
+            name: "Karan Aujla".into(),
+            thumbnail_url: Some("https://img.example/a.jpg".into()),
+            known_release_ids: vec!["MPREb_1".into(), "MPREb_2".into()],
+            followed_at_ms: 123_456,
+        };
+        db.upsert_followed_artist(&artist).unwrap();
+        let listed = db.list_followed_artists().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].known_release_ids, vec!["MPREb_1", "MPREb_2"]);
+
+        db.update_followed_known("UCartist1", &["MPREb_1".into(), "MPREb_3".into()])
+            .unwrap();
+        assert_eq!(
+            db.list_followed_artists().unwrap()[0].known_release_ids,
+            vec!["MPREb_1", "MPREb_3"]
+        );
+        assert!(db.remove_followed_artist("UCartist1").unwrap());
+        assert!(db.list_followed_artists().unwrap().is_empty());
+
+        let cfg = SubsonicServerConfig {
+            url: "https://navidrome.example".into(),
+            user: "kuber".into(),
+            token: "deadbeef".into(),
+            salt: "salty".into(),
+            server_type: Some("navidrome".into()),
+        };
+        db.save_subsonic_server(&cfg).unwrap();
+        assert_eq!(db.get_subsonic_server().unwrap(), Some(cfg));
+        db.clear_subsonic_server().unwrap();
+        assert!(db.get_subsonic_server().unwrap().is_none());
     }
 }

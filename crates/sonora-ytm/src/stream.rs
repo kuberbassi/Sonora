@@ -279,7 +279,7 @@ impl YtmClient {
                 .await;
 
             // If anonymous call failed with bot/login/age gate, mint a fresh visitor ID once OR retry with session cookie.
-            if let Ok((ref candidates, ref reason)) = attempt_res {
+            if let Ok((ref candidates, ref reason, _)) = attempt_res {
                 if candidates.is_empty() {
                     let r_low = reason.to_lowercase();
                     let looks_auth_or_bot = r_low.contains("sign in")
@@ -294,7 +294,7 @@ impl YtmClient {
                             .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
                             .await;
                     }
-                    if let Ok((ref c2, _)) = attempt_res {
+                    if let Ok((ref c2, _, _)) = attempt_res {
                         if c2.is_empty() && !refreshed_visitor && (r_low.contains("bot") || r_low.contains("reloaded")) {
                             refreshed_visitor = true;
                             if let Some(fresh) = self.fetch_visitor_data_fresh().await {
@@ -311,39 +311,40 @@ impl YtmClient {
             }
 
             match attempt_res {
-                Ok((candidates, reason)) if !candidates.is_empty() => {
-                    for stream in candidates {
-                        let probe = self
-                            .probe_stream_reachability(
-                                &stream.url,
-                                &stream.user_agent,
-                                stream.origin.as_deref(),
-                                stream.duration_sec,
-                            )
-                            .await;
-                        if probe == ProbeReachability::FullRange {
-                            if let Ok(mut g) = self.last_working_client.lock() {
-                                *g = Some(profile.name);
-                            }
-                            return Ok(stream);
-                        }
-                        if probe == ProbeReachability::ShortRangeOnly && short_fallback.is_none() {
-                            if let Ok(mut g) = self.last_working_client.lock() {
-                                *g = Some(profile.name);
-                            }
-                            short_fallback = Some(stream);
-                        }
+                Ok((candidates, reason, client_mux)) => {
+                    if mux_fallback.is_none() {
+                        mux_fallback = client_mux;
                     }
-                    if short_fallback.is_some() {
-                        break;
-                    }
-                    last_err = format!("{} (all candidate chunks rejected)", profile.name);
-                    if !reason.is_empty() && reason != "OK" {
+                    if !candidates.is_empty() {
+                        for stream in candidates {
+                            let probe = self
+                                .probe_stream_reachability(
+                                    &stream.url,
+                                    &stream.user_agent,
+                                    stream.origin.as_deref(),
+                                    stream.duration_sec,
+                                )
+                                .await;
+                            if probe == ProbeReachability::FullRange {
+                                if let Ok(mut g) = self.last_working_client.lock() {
+                                    *g = Some(profile.name);
+                                }
+                                return Ok(stream);
+                            }
+                            if probe == ProbeReachability::ShortRangeOnly && short_fallback.is_none() {
+                                short_fallback = Some(stream);
+                            }
+                        }
+                        // Only prefer this client as winner right away if it gave FullRange;
+                        // continue checking subsequent clients so an edge-capped POP doesn't starve
+                        // a full-length stream from TVHTML5 / ANDROID_VR / IOS.
+                        last_err = format!("{} (all candidate chunks rejected)", profile.name);
+                        if !reason.is_empty() && reason != "OK" {
+                            last_err = format!("{} ({})", profile.name, reason);
+                        }
+                    } else {
                         last_err = format!("{} ({})", profile.name, reason);
                     }
-                }
-                Ok((_, reason)) => {
-                    last_err = format!("{} ({})", profile.name, reason);
                 }
                 Err(e) => last_err = format!("{}: {e}", profile.name),
             }
@@ -729,7 +730,7 @@ impl YtmClient {
         }
         raws.sort_by(|a, b| b.rank.cmp(&a.rank));
         let inputs: Vec<YtCipherInput> = raws.iter().map(|r| r.input.clone()).collect();
-        let solved_opt = tokio::time::timeout(Duration::from_millis(2200), decipher_fn(inputs))
+        let solved_opt = tokio::time::timeout(Duration::from_millis(3200), decipher_fn(inputs))
             .await
             .ok()
             .flatten();
@@ -878,7 +879,7 @@ impl YtmClient {
         profile: &ClientProfile,
         visitor_data: Option<&str>,
         cookie: Option<&str>,
-    ) -> YtmResult<(Vec<ResolvedStream>, String)> {
+    ) -> YtmResult<(Vec<ResolvedStream>, String, Option<ResolvedStream>)> {
         let gl = self.get_country_code();
         let mut client_obj = json!({
             "clientName": profile.name,
@@ -948,7 +949,7 @@ impl YtmClient {
             .unwrap_or(status)
             .to_string();
         if !status.is_empty() && status != "OK" {
-            return Ok((Vec::new(), reason));
+            return Ok((Vec::new(), reason, None));
         }
 
         let picked = pick_audio_candidates(
@@ -957,12 +958,15 @@ impl YtmClient {
             profile.user_agent,
             profile.origin,
         );
+        let mux = pick_mux_fallback(video_id, &root, profile.user_agent, profile.origin);
         let msg = if !picked.is_empty() {
             "OK".to_string()
+        } else if mux.is_some() {
+            "progressive mux fallback available".to_string()
         } else {
             "ciphered or missing progressive URL".to_string()
         };
-        Ok((picked, msg))
+        Ok((picked, msg, mux))
     }
 
     /// Probes head (`0-262143`) and past-1MB (`1048576-1052671` when duration > 55s) in parallel
@@ -996,7 +1000,7 @@ impl YtmClient {
             return ProbeReachability::Unreachable;
         }
         match tail_res {
-            Ok(r) if r.status().is_success() || r.status().as_u16() == 206 => {
+            Ok(r) if r.status().as_u16() == 200 || r.status().as_u16() == 206 => {
                 ProbeReachability::FullRange
             }
             _ => ProbeReachability::ShortRangeOnly,
@@ -1018,7 +1022,8 @@ impl YtmClient {
         let Ok(mut resp) = req.send().await else {
             return false;
         };
-        if !resp.status().is_success() && resp.status().as_u16() != 206 {
+        let status = resp.status().as_u16();
+        if status != 200 && status != 206 {
             return false;
         }
         let ct = resp
@@ -1166,7 +1171,13 @@ impl YtmClient {
             ],
         )
         .map_err(|e| YtmError::Parse(e.to_string()))?;
-        let resp = self.http.get(url).send().await?.error_for_status()?;
+        let resp = self
+            .http
+            .get(url)
+            .timeout(Duration::from_millis(3500))
+            .send()
+            .await?
+            .error_for_status()?;
         let body: Value = resp.json().await?;
         let Some(results) = body.get("results").and_then(Value::as_array) else {
             return Ok(None);
@@ -1337,6 +1348,44 @@ pub fn pick_audio_candidates(
 
     ranked.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
     ranked.into_iter().map(|(_, _, s)| s).collect()
+}
+
+pub fn pick_mux_fallback(
+    video_id: &str,
+    root: &Value,
+    user_agent: &str,
+    origin: Option<&str>,
+) -> Option<ResolvedStream> {
+    let progressive = root.pointer("/streamingData/formats").and_then(Value::as_array)?;
+    let duration_sec = extract_player_duration_sec(root);
+    progressive.iter().find_map(|fmt| {
+        let itag = fmt.get("itag").and_then(Value::as_u64).unwrap_or(0);
+        let url = fmt.get("url").and_then(Value::as_str)?;
+        let mime = fmt.get("mimeType").and_then(Value::as_str).unwrap_or("");
+        if itag != 18 && !mime.to_lowercase().starts_with("video/mp4") {
+            return None;
+        }
+        let clean_mime = mime.split(';').next().unwrap_or("video/mp4").trim().to_string();
+        let bitrate = fmt
+            .get("bitrate")
+            .or_else(|| fmt.get("averageBitrate"))
+            .and_then(Value::as_u64)
+            .unwrap_or(128_000) as u32;
+        let kbps = (bitrate / 1000).max(64);
+        Some(ResolvedStream {
+            video_id: video_id.to_string(),
+            url: url.to_string(),
+            mime_type: clean_mime,
+            bitrate_kbps: kbps,
+            user_agent: user_agent.to_string(),
+            source_label: format!("MP4 · {kbps} kbps"),
+            lossless: false,
+            loudness_db: None,
+            duration_sec,
+            sample_rate_hz: Some(44100),
+            origin: origin.map(ToString::to_string),
+        })
+    })
 }
 
 pub fn pick_video_candidates(
@@ -1554,6 +1603,26 @@ mod tests {
             "Starboy",
             "The Weeknd"
         ));
+    }
+
+    #[test]
+    fn extracts_progressive_mux_fallback_when_adaptive_missing() {
+        let mock = json!({
+            "videoDetails": { "lengthSeconds": "215" },
+            "streamingData": {
+                "adaptiveFormats": [
+                    { "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160000, "signatureCipher": "s=abc&url=https://example.com" }
+                ],
+                "formats": [
+                    { "itag": 18, "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", "bitrate": 500000, "url": "https://example.com/prog18.mp4" }
+                ]
+            }
+        });
+        assert!(pick_best_audio_format("vid2", &mock, "UA").is_none());
+        let mux = pick_mux_fallback("vid2", &mock, "UA", Some("https://www.youtube.com")).unwrap();
+        assert_eq!(mux.url, "https://example.com/prog18.mp4");
+        assert_eq!(mux.mime_type, "video/mp4");
+        assert_eq!(mux.duration_sec, Some(215));
     }
 
     #[tokio::test]

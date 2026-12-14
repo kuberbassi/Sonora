@@ -5,11 +5,15 @@ import type {
   BootstrapPayload,
   BrowsePage,
   ChannelOption,
+  DeviceCapabilities,
+  DeviceEndpointInfo,
   DownloadedTrack,
   HomeRecommendationsBundle,
   IntegrationsStatus,
   LastFmTokenInit,
+  LocalLibraryBundle,
   LyricsBundle,
+  NativeTransportState,
   PhonePairingOffer,
   PlayEntry,
   PlaylistSummary,
@@ -17,6 +21,7 @@ import type {
   ReplayStats,
   SearchBundle,
   ShelfItem,
+  SignalPathSnapshot,
   SkipSegment,
   SongBio,
   SpotifyMix,
@@ -223,4 +228,88 @@ export const api = {
     }),
   fetchHomeRecommendations: () =>
     invoke<HomeRecommendationsBundle>("fetch_home_recommendations"),
+  audioListDevices: () => invoke<DeviceEndpointInfo[]>("audio_list_devices"),
+  audioProbeDevice: (deviceId?: string | null) =>
+    invoke<DeviceCapabilities>("audio_probe_device", { deviceId: deviceId ?? null }),
+  audioStartTrack: (args: {
+    videoId: string;
+    streamUrl: string;
+    mimeType: string;
+    bitrateKbps: number;
+    sourceLabel: string;
+    loudnessDb?: number | null;
+    volume: number;
+  }) =>
+    invoke<NativeTransportState>("audio_start_track", {
+      args: {
+        video_id: args.videoId,
+        stream_url: args.streamUrl,
+        mime_type: args.mimeType,
+        bitrate_kbps: args.bitrateKbps,
+        source_label: args.sourceLabel,
+        loudness_db: args.loudnessDb ?? null,
+        volume: args.volume,
+      },
+    }),
+  audioQueueNext: (
+    args: {
+      videoId: string;
+      streamUrl: string;
+      mimeType: string;
+      bitrateKbps: number;
+      sourceLabel: string;
+      loudnessDb?: number | null;
+      volume: number;
+    } | null
+  ) =>
+    invoke<void>("audio_queue_next", {
+      args: args
+        ? {
+            video_id: args.videoId,
+            stream_url: args.streamUrl,
+            mime_type: args.mimeType,
+            bitrate_kbps: args.bitrateKbps,
+            source_label: args.sourceLabel,
+            loudness_db: args.loudnessDb ?? null,
+            volume: args.volume,
+          }
+        : null,
+    }),
+  listLocalLibrary: () => invoke<LocalLibraryBundle>("list_local_library"),
+  pickLocalFolder: () => invoke<string | null>("pick_local_folder"),
+  addLocalFolder: (path: string) => invoke<LocalLibraryBundle>("add_local_folder", { path }),
+  removeLocalFolder: (path: string) => invoke<LocalLibraryBundle>("remove_local_folder", { path }),
+  scanLocalFolders: () => invoke<LocalLibraryBundle>("scan_local_folders"),
+  audioControl: (action: "pause" | "resume" | "stop" | "seek" | "volume" | "state", valueF64?: number) =>
+    invoke<NativeTransportState>("audio_control", {
+      action,
+      valueF64: valueF64 ?? null,
+    }),
+  audioSyncProcessing: (volume: number, loudnessDb?: number | null) =>
+    invoke<NativeTransportState>("audio_sync_processing", {
+      loudnessDb: loudnessDb ?? null,
+      volume,
+    }),
+  audioGetSignalPath: (args: {
+    webaudioActive: boolean;
+    webaudioRateHz?: number | null;
+    sourceLabel?: string | null;
+    mimeType?: string | null;
+    bitrateKbps?: number | null;
+    lossless?: boolean | null;
+    durationSec?: number | null;
+    softwareVolume?: number | null;
+  }) =>
+    invoke<SignalPathSnapshot>("audio_get_signal_path", {
+      args: {
+        webaudio_active: args.webaudioActive,
+        webaudio_rate_hz: args.webaudioRateHz ?? null,
+        source_label: args.sourceLabel ?? null,
+        mime_type: args.mimeType ?? null,
+        bitrate_kbps: args.bitrateKbps ?? null,
+        lossless: args.lossless ?? null,
+        duration_sec: args.durationSec ?? null,
+        software_volume: args.softwareVolume ?? null,
+      },
+    }),
 };

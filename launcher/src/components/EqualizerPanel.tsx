@@ -12,20 +12,61 @@ function formatHz(hz: number): string {
 export const EqualizerPanel: React.FC<{
   config: AppConfig;
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
-}> = ({ config, onUpdateConfig }) => {
+  onOpenSignalPath?: () => void;
+}> = ({ config, onUpdateConfig, onOpenSignalPath }) => {
   const eqEnabled = config.eq_enabled ?? true;
   const bands = config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat;
   const crossfadeSec = Math.round((config.crossfade_ms ?? 0) / 1000);
 
   const setPreset = (name: string) => {
     const preset = EQ_PRESETS[name] ?? EQ_PRESETS.Flat;
-    onUpdateConfig({ eq_enabled: true, eq_preset: name, eq_bands: [...preset] });
+    const devKey = config.output_device_id || "default";
+    const nextProfiles =
+      config.auto_device_eq !== false
+        ? {
+            ...(config.device_eq_profiles ?? {}),
+            [devKey]: {
+              eq_enabled: true,
+              eq_preset: name,
+              eq_bands: [...preset],
+              bass_boost_db: config.bass_boost_db ?? 0,
+              stereo_width: config.stereo_width ?? 1.0,
+            },
+          }
+        : config.device_eq_profiles;
+    onUpdateConfig({
+      eq_enabled: true,
+      ab_bypass_matched: false,
+      eq_preset: name,
+      eq_bands: [...preset],
+      device_eq_profiles: nextProfiles,
+    });
   };
 
   const setBand = (index: number, db: number) => {
     const next = [...bands];
     next[index] = db;
-    onUpdateConfig({ eq_enabled: true, eq_preset: "Custom", eq_bands: next });
+    const devKey = config.output_device_id || "default";
+    const nextProfiles =
+      config.auto_device_eq !== false
+        ? {
+            ...(config.device_eq_profiles ?? {}),
+            [devKey]: {
+              eq_enabled: true,
+              eq_preset: "Custom",
+              eq_bands: next,
+              bass_boost_db: config.bass_boost_db ?? 0,
+              stereo_width: config.stereo_width ?? 1.0,
+            },
+          }
+        : config.device_eq_profiles;
+    onUpdateConfig({
+      eq_enabled: true,
+      ab_bypass_matched: false,
+      eq_preset: "Custom",
+      eq_bands: next,
+      device_eq_profiles: nextProfiles,
+    });
   };
 
   return (
@@ -155,35 +196,117 @@ export const EqualizerPanel: React.FC<{
 
         <div className="settings-row">
           <div>
-            <div className="settings-title">Spatial soundstage</div>
-            <div className="settings-desc">Binaural crossfeed and studio early reflections (Dolby-style stage)</div>
+            <div className="settings-title">Spatial Studio soundstage</div>
+            <div className="settings-desc">Binaural crossfeed, width, and early reflections (not Dolby Atmos decoding)</div>
           </div>
           <RubberSegment<SpatialMode>
             size="sm"
             equalSlots={false}
-            aria-label="Spatial soundstage"
-            value={config.spatial_mode ?? "Off"}
+            aria-label="Spatial Studio soundstage"
+            value={config.spatial_mode === "DolbyStage" ? "BinauralStage" : config.spatial_mode ?? "Off"}
             onChange={(mode) => onUpdateConfig({ spatial_mode: mode })}
             items={[
               { value: "Off", label: "Off" },
+              { value: "Crossfeed", label: "Crossfeed" },
               { value: "Wide", label: "Wide" },
-              { value: "DolbyStage", label: "Dolby Stage" },
+              { value: "StudioSpace", label: "Studio" },
+              { value: "ConcertHall", label: "Hall" },
+              { value: "BinauralStage", label: "Binaural" },
             ]}
           />
         </div>
 
         <div className="settings-row">
           <div>
-            <div className="settings-title">DAC bit-accurate bypass</div>
-            <div className="settings-desc">Bypass EQ, normalization, and spatial DSP for uncolored output</div>
+            <div className="settings-title">Studio Bass warmth &amp; width</div>
+            <div className="settings-desc">
+              {config.dac_passthrough
+                ? "Bypassed in DAC Reference mode"
+                : `Bass +${(config.bass_boost_db ?? 0).toFixed(1)} dB · Width ${Math.round((config.stereo_width ?? 1.0) * 100)}%`}
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 14, width: 280 }}>
+            <ElasticSlider
+              ariaLabel="Bass boost dB"
+              min={0}
+              max={9}
+              step={0.5}
+              disabled={config.dac_passthrough}
+              value={config.bass_boost_db ?? 0}
+              onChange={(v) => onUpdateConfig({ bass_boost_db: v })}
+            />
+            <ElasticSlider
+              ariaLabel="Stereo width"
+              min={0.6}
+              max={1.4}
+              step={0.05}
+              disabled={config.dac_passthrough}
+              value={config.stereo_width ?? 1.0}
+              onChange={(v) => onUpdateConfig({ stereo_width: v })}
+            />
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Instant A/B loudness-matched bypass</div>
+            <div className="settings-desc">
+              {config.dac_passthrough
+                ? "Disabled while strict bit-perfect DAC bypass is active"
+                : config.ab_bypass_matched
+                ? "Comparing flat dry output at matched perceived loudness (zero-click fade)"
+                : "Toggle seamlessly between processed DSP and matched dry output"}
+            </div>
+          </div>
+          <RubberSegment<"dsp" | "bypass">
+            size="sm"
+            aria-label="A/B Reference compare"
+            value={!config.dac_passthrough && config.ab_bypass_matched ? "bypass" : "dsp"}
+            onChange={(mode) => {
+              if (!config.dac_passthrough) {
+                onUpdateConfig({ ab_bypass_matched: mode === "bypass" });
+              }
+            }}
+            items={[
+              { value: "dsp", label: "A: DSP" },
+              { value: "bypass", label: "B: Bypass" },
+            ]}
+          />
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Remember EQ per output device</div>
+            <div className="settings-desc">Auto-save and restore EQ, bass boost, and width per DAC or speaker</div>
           </div>
           <SquishSwitch
-            checked={config.dac_passthrough}
-            onChange={(next) => onUpdateConfig({ dac_passthrough: next })}
-            ariaLabel="DAC bit-accurate bypass"
+            checked={config.auto_device_eq !== false}
+            onChange={(next) => onUpdateConfig({ auto_device_eq: next })}
+            ariaLabel="Remember EQ per output device"
             width={44}
             height={24}
           />
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Reference DAC bypass</div>
+            <div className="settings-desc">Bypass EQ, bass, loudness, and spatial DSP for uncolored output</div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            {onOpenSignalPath && (
+              <button type="button" className="pill-btn" onClick={onOpenSignalPath}>
+                Signal Path
+              </button>
+            )}
+            <SquishSwitch
+              checked={config.dac_passthrough}
+              onChange={(next) => onUpdateConfig({ dac_passthrough: next })}
+              ariaLabel="Reference DAC bypass"
+              width={44}
+              height={24}
+            />
+          </div>
         </div>
       </div>
     </div>

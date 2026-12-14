@@ -26,7 +26,7 @@ data class AppConfig(
     val sections: List<RemoteSection> = RemoteConfigProtocol.sectionIds.map { RemoteSection(it) },
     val banners: List<RemoteBanner> = emptyList(), val playlists: List<RemotePlaylist> = emptyList(),
     val sources: List<RemoteSource>? = null,
-    val github: String = "https://github.com/kuberbassi/Sonora", val discord: String = "",
+    val github: String = "https://github.com/kuberbassi/Sonora", val discord: String = "https://discord.gg/nt9EJJUxXy",
     val web: String = "https://sonora.kuberbassi.com/player/", val tv: String = "https://sonora.kuberbassi.com/",
     val timeoutMs: Long = 8000, val retries: Int = 2, val communityPrompts: Boolean = true,
     /** The optional links the dashboard set (website, privacy, donate and social accounts), by key; unset ones are absent. */
@@ -130,7 +130,7 @@ object RemoteConfigProtocol {
 
 /** Configuration is data, never executable code. Device verification has its own fixed trust policy. */
 object RemoteConfig {
-    const val ORIGIN = "https://addon-sonora.rethinknow.in"
+    const val ORIGIN = "https://sonora.kuberbassi.com"
 
     /**
      * The dashboard's signing keys this build trusts outright (SPKI, base64). A phone that pinned

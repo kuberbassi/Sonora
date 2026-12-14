@@ -251,12 +251,24 @@ export class SonoraAudioEngine {
       this.spatialDry.gain.setTargetAtTime(1.0, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(0.0, now, 0.04);
       this.spatialRoom.gain.setTargetAtTime(0.0, now, 0.04);
+    } else if (this.spatialMode === "Crossfeed") {
+      this.spatialDry.gain.setTargetAtTime(0.95, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(0.24, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.0, now, 0.04);
     } else if (this.spatialMode === "Wide") {
       this.spatialDry.gain.setTargetAtTime(0.94, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(-0.14, now, 0.04);
       this.spatialRoom.gain.setTargetAtTime(0.08, now, 0.04);
+    } else if (this.spatialMode === "StudioSpace") {
+      this.spatialDry.gain.setTargetAtTime(0.9, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(0.12, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.18, now, 0.04);
+    } else if (this.spatialMode === "ConcertHall") {
+      this.spatialDry.gain.setTargetAtTime(0.84, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(0.16, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.34, now, 0.04);
     } else {
-      // DolbyStage: warm binaural crossfeed + subtle studio stage ambience
+      // BinauralStage (and legacy DolbyStage config alias): binaural crossfeed + studio reflections
       this.spatialDry.gain.setTargetAtTime(0.88, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(0.22, now, 0.04);
       this.spatialRoom.gain.setTargetAtTime(0.24, now, 0.04);

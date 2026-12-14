@@ -6,23 +6,26 @@ mod state;
 mod tray;
 mod webview_opt;
 #[cfg(windows)]
+mod native_audio;
 mod win32_taskbar;
 
 use audio_proxy::{StreamProxyState, spawn_stream_proxy};
 use discord_ipc::DiscordIpc;
 use serde::{Deserialize, Serialize};
 use sonora_config::{AppConfig, GlassStyle, ThemeMode};
-use sonora_db::{PlayEntry, PlaylistSummary, SonoraDb, SpotifySyncLink};
+use sonora_core::SonoraCore;
+use sonora_db::{PlayEntry, PlaylistSummary, SpotifySyncLink};
 use sonora_model::Track;
-use sonora_ytm::{BrowsePage, YtmClient};
-use state::{AppState, err_str, load_taste_state, now_ms, sync_proxy_settings};
+use sonora_wasapi::WasapiEngine;
+use sonora_ytm::BrowsePage;
+use state::{AppState, err_str, now_ms, sync_proxy_settings};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::{RwLock, oneshot};
+use tokio::sync::oneshot;
 
 #[derive(Debug, Serialize)]
 struct BootstrapPayload {
@@ -404,13 +407,9 @@ async fn update_playback_metadata(
 
 pub fn run() {
     let dir = data_dir();
-    let config_path = dir.join("config.json");
     let downloads_dir = dir.join("downloads");
-    let config = AppConfig::load_or_default(&config_path).unwrap_or_default();
-    let db = SonoraDb::open(&dir.join("library.db")).expect("failed to open sonora library.db");
-    let ytm = Arc::new(YtmClient::new(None).expect("failed to initialize sonora-ytm HTTP client"));
-    ytm.set_country_code(&config.country_code);
-    let ytm_warm = ytm.clone();
+    let core = Arc::new(SonoraCore::open(&dir).expect("failed to initialize sonora-core"));
+    let ytm_warm = core.ytm.clone();
     std::thread::spawn(move || {
         if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
             rt.block_on(ytm_warm.warm_up());
@@ -418,34 +417,47 @@ pub fn run() {
     });
 
     let mut download_map = HashMap::new();
-    if let Ok(list) = db.list_downloads() {
-        for item in list {
-            let mime = if item.file_path.ends_with(".flac") {
-                "audio/flac"
-            } else if item.file_path.ends_with(".m4a") {
-                "audio/mp4"
-            } else {
-                "audio/webm"
-            };
-            download_map.insert(item.track.id, (PathBuf::from(item.file_path), mime.to_string()));
+    let mut cookie_init = None;
+    let mut subsonic_init = None;
+    if let Ok(db) = core.db.lock() {
+        if let Ok(list) = db.list_downloads() {
+            for item in list {
+                let mime = if item.file_path.ends_with(".flac") {
+                    "audio/flac"
+                } else if item.file_path.ends_with(".m4a") {
+                    "audio/mp4"
+                } else {
+                    "audio/webm"
+                };
+                download_map.insert(item.track.id, (PathBuf::from(item.file_path), mime.to_string()));
+            }
         }
+        cookie_init = db
+            .get_setting("ytm_cookie")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
+        subsonic_init = db.get_subsonic_server().ok().flatten();
     }
-    let cookie_init = db
-        .get_setting("ytm_cookie")
-        .ok()
-        .flatten()
-        .filter(|s| !s.trim().is_empty());
+
+    let (lossless_url, prefer_lossless, jiosaavn_enabled) = {
+        let cfg = core.config.blocking_read();
+        (
+            cfg.endpoints.lossless_addon_url.clone(),
+            cfg.audio_quality.eq_ignore_ascii_case("lossless"),
+            cfg.endpoints.jiosaavn_direct_enabled,
+        )
+    };
 
     let proxy = StreamProxyState {
-        ytm: ytm.clone(),
+        ytm: core.ytm.clone(),
         cache: Arc::new(Mutex::new(HashMap::new())),
         downloads: Arc::new(Mutex::new(download_map)),
         cookie: Arc::new(Mutex::new(cookie_init)),
-        lossless_url: Arc::new(Mutex::new(config.endpoints.lossless_addon_url.clone())),
-        prefer_lossless: Arc::new(Mutex::new(
-            config.audio_quality.eq_ignore_ascii_case("lossless"),
-        )),
-        jiosaavn_enabled: Arc::new(Mutex::new(config.endpoints.jiosaavn_direct_enabled)),
+        lossless_url: Arc::new(Mutex::new(lossless_url)),
+        prefer_lossless: Arc::new(Mutex::new(prefer_lossless)),
+        jiosaavn_enabled: Arc::new(Mutex::new(jiosaavn_enabled)),
+        subsonic_cfg: Arc::new(Mutex::new(subsonic_init)),
     };
     let proxy_port = spawn_stream_proxy(proxy.clone()).unwrap_or(0);
 
@@ -453,15 +465,10 @@ pub fn run() {
         Arc::new(Mutex::new(HashMap::new()));
     let worker_seq = Arc::new(AtomicU64::new(1));
 
-    let taste_state = Mutex::new(load_taste_state(&db));
-
     tauri::Builder::default()
         .manage(AppState {
-            db: Mutex::new(db),
-            config: RwLock::new(config),
-            config_path,
+            core,
             downloads_dir,
-            ytm,
             proxy,
             proxy_port,
             tray: Mutex::new(None),
@@ -470,8 +477,7 @@ pub fn run() {
             ctx_track_json: Mutex::new(None),
             worker_pending: worker_pending.clone(),
             worker_seq: worker_seq.clone(),
-            taste_session: Mutex::new(Default::default()),
-            taste_state,
+            audio_engine: Mutex::new(WasapiEngine::new()),
         })
         .on_menu_event(|app, event| {
             let id = event.id.as_ref();
@@ -667,6 +673,45 @@ pub fn run() {
             integrations::fetch_recommended_up_next,
             integrations::record_listen_outcome,
             integrations::fetch_home_recommendations,
+            native_audio::audio_list_devices,
+            native_audio::audio_probe_device,
+            native_audio::audio_start_track,
+            native_audio::audio_queue_next,
+            native_audio::audio_control,
+            native_audio::audio_sync_processing,
+            native_audio::audio_get_signal_path,
+            integrations::list_local_library,
+            integrations::pick_local_folder,
+            integrations::add_local_folder,
+            integrations::remove_local_folder,
+            integrations::scan_local_folders,
+            integrations::evaluate_queue_preload,
+            integrations::plan_automix,
+            integrations::evaluate_smart_downloads,
+            integrations::autoeq_search,
+            integrations::autoeq_load,
+            integrations::browse_podcast_show,
+            integrations::search_rss_podcasts,
+            integrations::open_comment_thread,
+            integrations::fetch_comment_page,
+            integrations::follow_artist,
+            integrations::unfollow_artist,
+            integrations::list_followed_artists,
+            integrations::check_followed_releases,
+            integrations::subsonic_connect,
+            integrations::subsonic_disconnect,
+            integrations::subsonic_status,
+            integrations::subsonic_search,
+            integrations::subsonic_albums,
+            integrations::subsonic_album,
+            integrations::subsonic_artists,
+            integrations::subsonic_playlists,
+            integrations::subsonic_stream_url,
+            integrations::subsonic_resolve_cover_url,
+            integrations::subsonic_scrobble,
+            integrations::search_audiobooks,
+            integrations::fetch_audiobook,
+            integrations::audiobook_chapter_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

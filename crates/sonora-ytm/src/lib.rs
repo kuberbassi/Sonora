@@ -1,10 +1,15 @@
+pub mod audiobooks;
+pub mod comments;
 pub mod covers;
 pub mod crypto;
 pub mod lyrics;
+pub mod podcasts;
 pub mod reco;
+pub mod releases;
 pub mod social;
 pub mod spotify_matcher;
 pub mod stream;
+pub mod subsonic;
 pub mod ytm_api;
 
 use crypto::sapisid_hash_header;
@@ -351,7 +356,12 @@ impl YtmClient {
         let _ = self.get_or_fetch_visitor_data().await;
     }
 
-    async fn post_ytm(&self, url: &str, body: Value, cookie: Option<&str>) -> YtmResult<Value> {
+    pub(crate) async fn post_ytm(
+        &self,
+        url: &str,
+        body: Value,
+        cookie: Option<&str>,
+    ) -> YtmResult<Value> {
         let scope = self.ensure_session_scope(cookie).await;
         let cver = if scope.client_version.is_empty() {
             &self.client_version

@@ -13,9 +13,14 @@ reqwest.workspace = true
 ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true
+sonora-audio-core = { path = "../../crates/sonora-audio-core" }
 sonora-config = { path = "../../crates/sonora-config" }
+sonora-core = { path = "../../crates/sonora-core" }
 sonora-db = { path = "../../crates/sonora-db" }
+sonora-dsp = { path = "../../crates/sonora-dsp" }
 sonora-model = { path = "../../crates/sonora-model" }
+sonora-spatial = { path = "../../crates/sonora-spatial" }
+sonora-wasapi = { path = "../../crates/sonora-wasapi" }
 sonora-ytm = { path = "../../crates/sonora-ytm" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 thiserror.workspace = true

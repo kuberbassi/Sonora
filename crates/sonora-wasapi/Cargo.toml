@@ -1,0 +1,21 @@
+[package]
+name = "sonora-wasapi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ringbuf = "0.6"
+serde.workspace = true
+sonora-audio-core = { path = "../sonora-audio-core" }
+sonora-dsp = { path = "../sonora-dsp" }
+sonora-spatial = { path = "../sonora-spatial" }
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+] }

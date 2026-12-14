@@ -9,6 +9,8 @@ const take = params.get('take');
 if (take && /^[a-z,]{1,40}$/.test(take)) kept.push(`take=${take}`);
 const also = params.get('also');
 if (also && /^[0-9A-Fa-f.:,]{1,300}$/.test(also)) kept.push(`also=${also}`);
+const kind = params.get('kind');
+if (kind === 'desktop' || kind === 'tv') kept.push(`kind=${kind}`);
 history.replaceState(null, '', location.pathname);
 if (/^[A-Za-z0-9_-]{40,512}$/.test(payload)) {
   const open = document.getElementById('open');

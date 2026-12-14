@@ -39,6 +39,7 @@ object Core {
             }
         })
         AppSettings.init(app)
+        com.sonora.core.RustCore.init(app)
         DataPolicy.init(app)
         com.sonora.data.lyrics.LyricsTranslator.init(app)
         com.sonora.data.config.RemoteConfig.init(app)
@@ -75,7 +76,6 @@ object Core {
             com.sonora.data.UpdateCheck.init(app)
             com.sonora.data.UpdateLock.init(app)
             com.sonora.data.UpdateCheck.schedule(app)
-            com.sonora.data.Usage.init(app)
         }
         // Spotify sign-in is gone; drop any tokens an earlier version kept.
         app.deleteSharedPreferences("spotify")

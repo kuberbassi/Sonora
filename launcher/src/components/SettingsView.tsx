@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from "react";
-import { ExternalLink, QrCode, RefreshCw } from "lucide-react";
+import { ExternalLink, MessageCircle, QrCode, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type {
   AccountProfile,
   AppConfig,
+  AudioBackend,
   AudioQuality,
   ChannelOption,
+  DeviceCapabilities,
+  DeviceEndpointInfo,
   GlassStyle,
   IntegrationsStatus,
   ThemeMode,
@@ -42,6 +45,9 @@ export const SettingsView: React.FC<{
   const [busy, setBusy] = useState(false);
   const [channels, setChannels] = useState<ChannelOption[]>([]);
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [wasapiDevices, setWasapiDevices] = useState<DeviceEndpointInfo[]>([]);
+  const [probedCaps, setProbedCaps] = useState<DeviceCapabilities | null>(null);
+  const [probingDevice, setProbingDevice] = useState(false);
 
   useEffect(() => {
     if (!integrations?.ytm_signed_in) {
@@ -52,12 +58,17 @@ export const SettingsView: React.FC<{
   }, [integrations?.ytm_signed_in]);
 
   useEffect(() => {
+    const loadWasapi = () => {
+      api.audioListDevices().then(setWasapiDevices).catch(() => {});
+    };
+    loadWasapi();
     if (!navigator.mediaDevices?.enumerateDevices) return;
     const loadDevices = () => {
       navigator.mediaDevices
         .enumerateDevices()
         .then((list) => setOutputDevices(list.filter((d) => d.kind === "audiooutput")))
         .catch(() => {});
+      loadWasapi();
     };
     loadDevices();
     navigator.mediaDevices.addEventListener?.("devicechange", loadDevices);
@@ -555,26 +566,114 @@ export const SettingsView: React.FC<{
           />
         </div>
 
-        {outputDevices.length > 0 && (
-          <div className="settings-row">
-            <div>
-              <div className="settings-title">Audio output device</div>
-              <div className="settings-desc">Route playback to an external USB DAC, headphones, or speakers</div>
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Windows audio output engine</div>
+            <div className="settings-desc">
+              Use native Symphonia + WASAPI Exclusive/Shared or Chromium WebAudio
             </div>
-            <GlideSelect
-              style={{ width: 260 }}
-              menuWidth={260}
-              align="right"
-              value={config.output_device_id ?? ""}
-              onChange={(val) => onUpdateConfig({ output_device_id: val || null })}
-              options={[
-                { value: "", label: "System default output" },
-                ...outputDevices.map((dev, idx) => ({
-                  value: dev.deviceId,
-                  label: dev.label || `Audio Device ${idx + 1}`,
-                })),
-              ]}
-            />
+          </div>
+          <RubberSegment<AudioBackend>
+            size="sm"
+            equalSlots={false}
+            aria-label="Windows audio output engine"
+            value={config.audio_backend ?? "Auto"}
+            onChange={(b) => onUpdateConfig({ audio_backend: b })}
+            items={[
+              { value: "Auto", label: "Auto WASAPI" },
+              { value: "WasapiShared", label: "WASAPI Shared" },
+              { value: "WasapiExclusive", label: "WASAPI Exclusive" },
+              { value: "WebAudio", label: "WebAudio" },
+            ]}
+          />
+        </div>
+
+        {(wasapiDevices.length > 0 || outputDevices.length > 0) && (
+          <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+              <div>
+                <div className="settings-title">Audio output device</div>
+                <div className="settings-desc">Route playback to USB DAC, headphones, HDMI receiver, or speakers</div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <GlideSelect
+                  style={{ width: 260 }}
+                  menuWidth={260}
+                  align="right"
+                  value={config.output_device_id ?? ""}
+                  onChange={(val) => {
+                    onUpdateConfig({ output_device_id: val || null });
+                    setProbedCaps(null);
+                  }}
+                  options={[
+                    { value: "", label: "System default output" },
+                    ...(wasapiDevices.length > 0
+                      ? wasapiDevices.map((dev) => ({
+                          value: dev.id,
+                          label: `${dev.name}${dev.is_default ? " (Default)" : ""}`,
+                        }))
+                      : outputDevices.map((dev, idx) => ({
+                          value: dev.deviceId,
+                          label: dev.label || `Audio Device ${idx + 1}`,
+                        }))),
+                  ]}
+                />
+                {wasapiDevices.length > 0 && (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    disabled={probingDevice}
+                    onClick={async () => {
+                      setProbingDevice(true);
+                      try {
+                        const caps = await api.audioProbeDevice(config.output_device_id ?? null);
+                        setProbedCaps(caps);
+                      } catch (e) {
+                        onNotify(`Probe failed: ${String(e)}`);
+                      } finally {
+                        setProbingDevice(false);
+                      }
+                    }}
+                  >
+                    <RefreshCw size={13} className={probingDevice ? "spin" : ""} />
+                    <span>{probingDevice ? "Probing" : "Probe hardware"}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            {probedCaps && (
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  background: "rgba(255,255,255,0.04)",
+                  border: "1px solid rgba(255,255,255,0.09)",
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                }}
+              >
+                <div>
+                  <strong>{probedCaps.endpoint.name}</strong> · Mix {probedCaps.endpoint.mix_sample_rate_hz / 1000} kHz ·{" "}
+                  {probedCaps.endpoint.mix_channel_layout} ·{" "}
+                  {probedCaps.exclusive_supported ? "WASAPI Exclusive Supported" : "Shared Mixer Only"}
+                </div>
+                <div style={{ opacity: 0.78 }}>{probedCaps.endpoint.spatial.detail}</div>
+                {probedCaps.supported_exclusive_formats.length > 0 && (
+                  <div style={{ opacity: 0.78, marginTop: 4 }}>
+                    Exclusive formats:{" "}
+                    {Array.from(
+                      new Set(
+                        probedCaps.supported_exclusive_formats.map(
+                          (f) => `${f.valid_bits}-bit/${(f.sample_rate_hz / 1000).toFixed(1).replace(".0", "")}k ${f.channel_layout}`
+                        )
+                      )
+                    )
+                      .slice(0, 8)
+                      .join(", ")}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -656,6 +755,66 @@ export const SettingsView: React.FC<{
               Check updates
             </button>
           </div>
+        </div>
+      </div>
+
+      {/* About & Community */}
+      <h2 className="section-heading" style={{ marginTop: 24 }}>About and community</h2>
+      <div className="settings-group">
+        <div className="settings-row">
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <img
+              className="account-avatar-lg"
+              src="https://avatars.githubusercontent.com/u/110771545?v=4"
+              alt="Kuber Bassi"
+            />
+            <div>
+              <div className="settings-title">Kuber Bassi</div>
+              <div className="settings-desc">Creator and maintainer of Sonora</div>
+            </div>
+          </div>
+          <a
+            className="pill-btn"
+            href="https://github.com/kuberbassi"
+            target="_blank"
+            rel="noreferrer"
+          >
+            <ExternalLink size={13} />
+            <span>GitHub</span>
+          </a>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Discord community</div>
+            <div className="settings-desc">Join the Sonora Discord server for updates, support, and feedback</div>
+          </div>
+          <a
+            className="pill-btn primary"
+            style={{ background: "#5865F2", color: "#fff", borderColor: "rgba(88,101,242,0.5)" }}
+            href="https://discord.gg/nt9EJJUxXy"
+            target="_blank"
+            rel="noreferrer"
+          >
+            <MessageCircle size={13} />
+            <span>Join Discord</span>
+          </a>
+        </div>
+
+        <div className="settings-row">
+          <div>
+            <div className="settings-title">Open source</div>
+            <div className="settings-desc">github.com/kuberbassi/Sonora · GNU GPL v3</div>
+          </div>
+          <a
+            className="pill-btn"
+            href="https://github.com/kuberbassi/Sonora"
+            target="_blank"
+            rel="noreferrer"
+          >
+            <ExternalLink size={13} />
+            <span>Source code</span>
+          </a>
         </div>
       </div>
     </div>

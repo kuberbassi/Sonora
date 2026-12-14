@@ -1,0 +1,22 @@
+[package]
+name = "sonora-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sonora-audio-core = { path = "../sonora-audio-core" }
+sonora-config = { path = "../sonora-config" }
+sonora-db = { path = "../sonora-db" }
+sonora-dsp = { path = "../sonora-dsp" }
+sonora-mix = { path = "../sonora-mix" }
+sonora-model = { path = "../sonora-model" }
+sonora-ytm = { path = "../sonora-ytm" }
+thiserror.workspace = true
+tokio.workspace = true

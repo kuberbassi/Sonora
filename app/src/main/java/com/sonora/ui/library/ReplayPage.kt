@@ -215,7 +215,7 @@ fun ReplayScreen(contentPadding: PaddingValues, actions: SongActions, onBack: ()
             item(key = "artists-head") { Section("Top artists", artistsWord(summary.artistCount)) }
             item(key = "artists") {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    itemsIndexed(shown.topArtists.take(12), key = { _, a -> "a:${a.key}" }) { i, a ->
+                    itemsIndexed(shown.topArtists.take(12), key = { _, a -> "a:${a.key}" }, contentType = { _, _ -> "artist-tile" }) { i, a ->
                         val open = a.song?.let { song -> songMenu?.viewArtistNamed?.let { { it(song, a.title) } } ?: songMenu?.viewArtist?.let { { it(song) } } }
                         ArtistTile(i, a, ink, open)
                     }
@@ -226,7 +226,7 @@ fun ReplayScreen(contentPadding: PaddingValues, actions: SongActions, onBack: ()
             item(key = "albums-head") { Section("Top albums", albumsWord(summary.albumCount)) }
             item(key = "albums") {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    itemsIndexed(summary.topAlbums.take(10), key = { _, a -> "l:${a.key}" }) { i, a ->
+                    itemsIndexed(summary.topAlbums.take(10), key = { _, a -> "l:${a.key}" }, contentType = { _, _ -> "album-tile" }) { i, a ->
                         val open = a.song?.let { song -> songMenu?.viewAlbum?.let { { it(song) } } }
                         AlbumTile(i, a, ink, open)
                     }

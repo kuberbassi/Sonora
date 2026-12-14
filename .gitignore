@@ -18,6 +18,7 @@ keystore.properties
 # Rust Cargo build artifacts
 /target/
 **/target/
+**/libsonora_core.so
 
 # Website check output (scripts/check-website.py), uploaded by CI, not committed.
 website-reports/

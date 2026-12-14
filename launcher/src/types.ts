@@ -191,12 +191,25 @@ export interface ReplayArtistCount {
   thumbnail_url?: string | null;
 }
 
+export interface ReplayAlbumCount {
+  title: string;
+  album_id?: string | null;
+  artist: string;
+  thumbnail_url?: string | null;
+  play_count: number;
+}
+
 export interface ReplayStats {
   total_plays: number;
   unique_tracks: number;
+  unique_artists: number;
+  active_days: number;
+  longest_streak_days: number;
   total_heard_ms: number;
+  hour_buckets: number[];
   top_tracks: ReplayTrackCount[];
   top_artists: ReplayArtistCount[];
+  top_albums: ReplayAlbumCount[];
 }
 
 export interface StreamPlaybackInfo {
@@ -236,7 +249,166 @@ export type WindowControlStyle = "WindowsGlass" | "MacOsTrafficLights";
 export type GlassStyle = "Liquid" | "Frosted" | "Solid";
 export type AudioQuality = "Auto" | "High" | "Lossless";
 export type NormalizationLevel = "Quiet" | "Normal" | "Loud";
-export type SpatialMode = "Off" | "Wide" | "DolbyStage";
+export type SpatialMode =
+  | "Off"
+  | "Crossfeed"
+  | "Wide"
+  | "StudioSpace"
+  | "ConcertHall"
+  | "BinauralStage"
+  | "DolbyStage";
+export type AudioBackend = "Auto" | "WasapiShared" | "WasapiExclusive" | "WebAudio";
+
+export interface SpatialEndpointInfo {
+  spatial_client_available: boolean;
+  spatial_sound_enabled: boolean;
+  max_dynamic_objects: number;
+  detail: string;
+}
+
+export interface DeviceEndpointInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+  mix_sample_rate_hz: number;
+  mix_channels: number;
+  mix_channel_layout: string;
+  mix_bits_per_sample: number;
+  mix_is_float: boolean;
+  spatial: SpatialEndpointInfo;
+}
+
+export interface SupportedFormatEntry {
+  sample_rate_hz: number;
+  store_bits: number;
+  valid_bits: number;
+  is_float: boolean;
+  channels: number;
+  channel_layout: string;
+}
+
+export interface DeviceCapabilities {
+  endpoint: DeviceEndpointInfo;
+  exclusive_supported: boolean;
+  supported_exclusive_formats: SupportedFormatEntry[];
+}
+
+export interface SourceFormatSnapshot {
+  codec: string | { Unknown: string };
+  profile?: string | null;
+  container: string;
+  sample_rate_hz: number;
+  bit_depth?: number | null;
+  channels: number;
+  channel_layout: string;
+  bitrate_kbps?: number | null;
+  duration_ms?: number | null;
+  lossless: boolean;
+  native_immersive: boolean;
+}
+
+export interface PcmFormatSnapshot {
+  sample_rate_hz: number;
+  channels: number;
+  channel_layout: string;
+  sample_format: string;
+  interleaved: boolean;
+}
+
+export type ResampleStatusSnapshot =
+  | "None"
+  | { Active: { from_hz: number; to_hz: number; resampler: string } };
+
+export type BitPerfectVerdictSnapshot =
+  | "VerifiedBitExact"
+  | { NotBitPerfect: { reason: string } };
+
+export interface DspStageSummary {
+  policy: string;
+  reference_bypass: boolean;
+  active_effects: string[];
+  gain_db: number;
+  software_volume_db: number;
+  resampling: ResampleStatusSnapshot;
+  downmix?: string | null;
+}
+
+export interface DeviceOutputSummary {
+  device_name: string;
+  backend: string;
+  share_mode: string;
+  sample_rate_hz: number;
+  bit_depth: number;
+  is_float: boolean;
+  channel_layout: string;
+  buffer_frames: number;
+  buffer_ms: number;
+  platform_spatial_active: boolean;
+}
+
+export interface PlaybackHealthMetrics {
+  underruns: number;
+  device_errors: number;
+  peak_dbfs: number;
+  short_term_lufs?: number | null;
+  stereo_correlation?: number | null;
+}
+
+export interface SignalPathSnapshot {
+  source_provider: string;
+  source?: SourceFormatSnapshot | null;
+  decoder_name: string;
+  decoded_pcm?: PcmFormatSnapshot | null;
+  dsp: DspStageSummary;
+  output?: DeviceOutputSummary | null;
+  health: PlaybackHealthMetrics;
+  immersion: string;
+  bit_perfect: BitPerfectVerdictSnapshot;
+}
+
+export interface NativeTransportState {
+  active: boolean;
+  paused: boolean;
+  ended: boolean;
+  current_track_id?: string;
+  gapless_transitions?: number;
+  position_ms: number;
+  duration_ms: number;
+  volume: number;
+  signal_path: SignalPathSnapshot;
+}
+
+export interface DeviceEqProfile {
+  eq_enabled: boolean;
+  eq_preset: string;
+  eq_bands: number[];
+  bass_boost_db: number;
+  stereo_width: number;
+}
+
+export interface LocalFolderEntry {
+  path: string;
+  added_at_ms: number;
+  last_scan_ms: number;
+  track_count: number;
+}
+
+export interface LocalTrackEntry {
+  track: Track;
+  folder_path: string;
+  file_path: string;
+  size_bytes: number;
+  modified_ms: number;
+  format_label: string;
+  mime_type: string;
+  track_number: number;
+  replaygain_db?: number | null;
+}
+
+export interface LocalLibraryBundle {
+  folders: LocalFolderEntry[];
+  tracks: LocalTrackEntry[];
+}
 
 export interface ServiceEndpoints {
   telemetry_enabled: boolean;
@@ -275,7 +447,14 @@ export interface AppConfig {
   eq_enabled: boolean;
   eq_preset: string;
   eq_bands: number[];
+  ab_bypass_matched?: boolean;
+  auto_device_eq?: boolean;
+  device_eq_profiles?: Record<string, DeviceEqProfile>;
   spatial_mode: SpatialMode;
+  audio_backend?: AudioBackend;
+  bass_boost_db?: number;
+  stereo_width?: number;
+  reverb_level?: number;
   output_device_id?: string | null;
   dac_passthrough: boolean;
   discord_rpc_enabled: boolean;

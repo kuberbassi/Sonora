@@ -1,22 +1,26 @@
-use crate::state::{AppState, err_str, now_ms, save_taste_state, sync_proxy_settings};
+use crate::state::{AppState, err_str, now_ms, sync_proxy_settings};
 use serde::{Deserialize, Serialize};
-use sonora_db::{PlayEntry, PlaylistSummary, SpotifySyncLink};
+use sonora_core::{
+    sonora_mix::{AutomixOptions, Ending, MixPlan, Opening},
+    HomeRecommendationsBundle, LocalLibraryBundle, QueuePreloadPlan, SubsonicAlbumPage,
+    SubsonicStatus,
+};
+use sonora_db::{PlaylistSummary, SpotifySyncLink};
+use sonora_dsp::{AutoEqEntry, AutoEqProfile};
 use sonora_model::{
-    AccountProfile, ChannelOption, DownloadedTrack, LyricsBundle, PhonePairingOffer, RadioStation,
-    ReplayStats, SearchBundle, SkipSegment, SongBio, SpotifyMix, Track, format_duration_sec,
-    parse_duration_ms,
+    AccountProfile, ArtistReleaseAlert, AudiobookItem, AudiobookPage, ChannelOption,
+    CommentPage, CommentThread, DownloadedTrack, FollowedArtist, LyricsBundle, PhonePairingOffer,
+    PodcastShow, PodcastShowPage, RadioStation, ReplayStats, SearchBundle, SkipSegment, SongBio,
+    SpotifyMix, SubsonicAlbum, SubsonicArtist, SubsonicPlaylist, SubsonicSearchResults, Track,
+    format_duration_sec,
 };
 use sonora_ytm::BrowsePage;
 use sonora_ytm::crypto::extract_sapisid;
-use sonora_ytm::reco::{
-    GeneratedMix, ListenerTasteProfile, PlaySignal, SessionContext, TasteModelState, artist_key,
-    blend_radios, build_daily_mixes, distinct_song_identities, sequence_up_next,
-};
 use sonora_ytm::social::LastFmTokenInit;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use tokio::io::AsyncWriteExt;
 
 #[derive(Debug, Serialize)]
 pub struct StreamPlaybackInfo {
@@ -136,33 +140,74 @@ pub async fn resolve_stream_info(
         }
     }
 
+    let local_item = {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.get_local_track(&video_id).map_err(err_str)?
+    };
+    if let Some(lt) = local_item {
+        let p = std::path::PathBuf::from(&lt.file_path);
+        if p.exists() {
+            if let Ok(mut map) = state.proxy.downloads.lock() {
+                map.insert(video_id.clone(), (p, lt.mime_type.clone()));
+            }
+            let lossless = lt.mime_type == "audio/flac"
+                || lt.mime_type == "audio/wav"
+                || lt.mime_type == "audio/aiff"
+                || lt.format_label.contains("ALAC");
+            let dur_s = lt.track.duration_ms.map(|m| (m / 1000) as u32);
+            return Ok(StreamPlaybackInfo {
+                stream_url: format!("http://127.0.0.1:{}/stream/{}", state.proxy_port, video_id),
+                mime_type: lt.mime_type,
+                bitrate_kbps: 0,
+                source_label: format!("Local · {}", lt.format_label),
+                lossless,
+                offline: true,
+                loudness_db: lt.replaygain_db.map(|rg| f64::from(-14.0 - rg)),
+                duration_sec: dur_s,
+                sample_rate_hz: None,
+            });
+        }
+    }
+
     let resolved = match state.proxy.get_cached(&video_id) {
         Some(s) => s,
         None => {
-            let cookie = state
+            let subsonic_cfg = state
                 .db
                 .lock()
                 .ok()
-                .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
-            let cfg = state.config.read().await.clone();
-            let hint = match (title.as_deref(), artist.as_deref()) {
-                (Some(t), Some(a)) if !t.is_empty() => Some((t, a)),
-                _ => None,
-            };
-            let s = state
-                .ytm
-                .resolve_stream_with_quality(
-                    &video_id,
-                    cookie.as_deref(),
-                    cfg.endpoints.lossless_addon_url.as_deref(),
-                    cfg.audio_quality.eq_ignore_ascii_case("lossless"),
-                    cfg.endpoints.jiosaavn_direct_enabled,
-                    hint,
-                )
-                .await
-                .map_err(err_str)?;
-            state.proxy.put_cached(&video_id, s.clone());
-            s
+                .and_then(|db| db.get_subsonic_server().ok().flatten());
+            if let Some(direct) =
+                crate::audio_proxy::resolve_direct_non_ytm_stream(&video_id, subsonic_cfg.as_ref())
+            {
+                state.proxy.put_cached(&video_id, direct.clone());
+                direct
+            } else {
+                let cookie = state
+                    .db
+                    .lock()
+                    .ok()
+                    .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+                let cfg = state.config.read().await.clone();
+                let hint = match (title.as_deref(), artist.as_deref()) {
+                    (Some(t), Some(a)) if !t.is_empty() => Some((t, a)),
+                    _ => None,
+                };
+                let s = state
+                    .ytm
+                    .resolve_stream_with_quality(
+                        &video_id,
+                        cookie.as_deref(),
+                        cfg.endpoints.lossless_addon_url.as_deref(),
+                        cfg.audio_quality.eq_ignore_ascii_case("lossless"),
+                        cfg.endpoints.jiosaavn_direct_enabled,
+                        hint,
+                    )
+                    .await
+                    .map_err(err_str)?;
+                state.proxy.put_cached(&video_id, s.clone());
+                s
+            }
         }
     };
 
@@ -716,77 +761,22 @@ pub async fn download_track(
     state: State<'_, AppState>,
     track: Track,
 ) -> Result<Vec<DownloadedTrack>, String> {
-    let cookie = state
-        .db
-        .lock()
-        .ok()
-        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
-    let cfg = state.config.read().await.clone();
-    let stream = state
-        .ytm
-        .resolve_stream_with_quality(
-            &track.id,
-            cookie.as_deref(),
-            cfg.endpoints.lossless_addon_url.as_deref(),
-            cfg.audio_quality.eq_ignore_ascii_case("lossless"),
-            cfg.endpoints.jiosaavn_direct_enabled,
-            Some((&track.title, &track.artist)),
-        )
+    let entry = state
+        .core
+        .download_track_to_dir(&track, &state.downloads_dir)
         .await
         .map_err(err_str)?;
-
-    tokio::fs::create_dir_all(&state.downloads_dir)
-        .await
-        .map_err(err_str)?;
-    let ext = if stream.mime_type.contains("flac") {
-        "flac"
-    } else if stream.mime_type.contains("mp4") {
-        "m4a"
+    let mime = if entry.file_path.ends_with(".flac") {
+        "audio/flac".to_string()
+    } else if entry.file_path.ends_with(".m4a") {
+        "audio/mp4".to_string()
     } else {
-        "webm"
-    };
-    let safe_id: String = track
-        .id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    let dest = state.downloads_dir.join(format!("{safe_id}.{ext}"));
-
-    let mut dl_req = state
-        .ytm
-        .http_client()
-        .get(&stream.url)
-        .header("User-Agent", &stream.user_agent);
-    if let Some(ref orig) = stream.origin {
-        dl_req = dl_req.header("Origin", orig).header("Referer", format!("{orig}/"));
-    }
-    let mut resp = dl_req
-        .send()
-        .await
-        .map_err(err_str)?
-        .error_for_status()
-        .map_err(err_str)?;
-
-    let mut file = tokio::fs::File::create(&dest).await.map_err(err_str)?;
-    let mut size_bytes = 0u64;
-    while let Some(chunk) = resp.chunk().await.map_err(err_str)? {
-        file.write_all(&chunk).await.map_err(err_str)?;
-        size_bytes += chunk.len() as u64;
-    }
-    file.flush().await.map_err(err_str)?;
-
-    let entry = DownloadedTrack {
-        track: track.clone(),
-        file_path: dest.to_string_lossy().to_string(),
-        size_bytes,
-        format_label: stream.source_label,
-        downloaded_at_ms: now_ms(),
+        "audio/webm".to_string()
     };
     if let Ok(mut map) = state.proxy.downloads.lock() {
-        map.insert(track.id.clone(), (dest, stream.mime_type));
+        map.insert(track.id.clone(), (PathBuf::from(&entry.file_path), mime));
     }
-    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.upsert_download(&entry).map_err(err_str)?;
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
     db.list_downloads().map_err(err_str)
 }
 
@@ -1275,64 +1265,7 @@ fn read_ytm_cookie(state: &AppState) -> Option<String> {
 
 /// Fills missing track durations from SQLite cache first, then fast bounded parallel `/player` lookups.
 pub async fn fill_missing_track_durations(state: &AppState, tracks: &mut [Track]) {
-    let missing_ids: Vec<String> = tracks
-        .iter()
-        .filter(|t| {
-            t.duration_text.as_deref().is_none_or(|s| s.trim().is_empty())
-                && !t.id.is_empty()
-                && t.id.len() == 11
-        })
-        .map(|t| t.id.clone())
-        .collect();
-    if missing_ids.is_empty() {
-        return;
-    }
-
-    let cached: HashMap<String, String> = state
-        .db
-        .lock()
-        .ok()
-        .and_then(|db| db.cached_durations(&missing_ids).ok())
-        .unwrap_or_default();
-
-    let mut still_missing = Vec::new();
-    for t in tracks.iter_mut() {
-        if t.duration_text.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-            if t.duration_ms.is_none() {
-                t.duration_ms = t.duration_text.as_deref().and_then(parse_duration_ms);
-            }
-            continue;
-        }
-        if let Some(len) = cached.get(&t.id) {
-            t.duration_text = Some(len.clone());
-            t.duration_ms = parse_duration_ms(len);
-        } else if t.id.len() == 11 && !still_missing.contains(&t.id) {
-            still_missing.push(t.id.clone());
-        }
-    }
-
-    if still_missing.is_empty() {
-        return;
-    }
-
-    let fetched = state.ytm.hydrate_durations_batch(&still_missing, 15).await;
-    if fetched.is_empty() {
-        return;
-    }
-    if let Ok(db) = state.db.lock() {
-        for (id, sec) in &fetched {
-            let txt = format_duration_sec(*sec);
-            let _ = db.fill_track_duration(id, &txt);
-        }
-    }
-    for t in tracks.iter_mut() {
-        if t.duration_text.as_deref().is_none_or(|s| s.trim().is_empty()) {
-            if let Some(&sec) = fetched.get(&t.id) {
-                t.duration_text = Some(format_duration_sec(sec));
-                t.duration_ms = Some((sec as u64) * 1000);
-            }
-        }
-    }
+    state.core.fill_missing_track_durations(tracks).await;
 }
 
 #[tauri::command]
@@ -1629,162 +1562,17 @@ pub async fn submit_yt_worker_result(
     Ok(())
 }
 
-#[derive(Debug, Serialize)]
-pub struct HomeRecommendationsBundle {
-    pub daily_mixes: Vec<GeneratedMix>,
-    pub taste_picks: Vec<Track>,
-}
-
-fn build_profile_snapshot(
-    state: &AppState,
-    history_entries: &[PlayEntry],
-    liked_tracks: &[Track],
-    liked_ids: &HashSet<String>,
-) -> (ListenerTasteProfile, SessionContext, TasteModelState) {
-    let signals: Vec<PlaySignal<'_>> = history_entries
-        .iter()
-        .map(|p| PlaySignal {
-            track: &p.track,
-            played_at_ms: p.played_at_ms,
-            heard_ms: p.heard_ms,
-        })
-        .collect();
-    let profile = ListenerTasteProfile::build(&signals, liked_tracks, liked_ids, now_ms());
-    let sess = state
-        .taste_session
-        .lock()
-        .ok()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let model = state
-        .taste_state
-        .lock()
-        .ok()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    (profile, sess, model)
-}
-
-pub(crate) async fn recommend_up_next_internal(
-    state: &AppState,
-    seed: &Track,
-    queue_context: &[Track],
-) -> Result<Vec<Track>, String> {
-    let (cookie, sp_dc, history_entries, liked_tracks, liked_ids) = {
-        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        (
-            db.get_setting("ytm_cookie").ok().flatten(),
-            db.get_setting("spotify_sp_dc")
-                .ok()
-                .flatten()
-                .filter(|s| !s.trim().is_empty()),
-            db.list_play_history(600).unwrap_or_default(),
-            db.list_liked().unwrap_or_default(),
-            db.liked_ids().unwrap_or_default(),
-        )
-    };
-    let (profile, session, model_state) =
-        build_profile_snapshot(state, &history_entries, &liked_tracks, &liked_ids);
-
-    // Choose up to 3 diverse seeds (primary seed + recent distinct non-skipped artists from queue)
-    let mut seeds = vec![seed.clone()];
-    let mut used_artists = HashSet::from([artist_key(&seed.artist)]);
-    for q in queue_context.iter().rev().take(12) {
-        if seeds.len() >= 3 {
-            break;
-        }
-        if session.skipped_ids.contains(&q.id) || q.id == seed.id {
-            continue;
-        }
-        let ak = artist_key(&q.artist);
-        if !ak.is_empty() && used_artists.insert(ak) {
-            seeds.push(q.clone());
-        }
-    }
-
-    // Fetch YTM radios in parallel + Spotify radio picks for the primary seed
-    let dur_ms = seed
-        .duration_ms
-        .or_else(|| seed.duration_text.as_deref().and_then(parse_duration_ms))
-        .unwrap_or(0);
-    let sp_fut = state.ytm.spotify_song_radio(
-        &seed.title,
-        &seed.artist,
-        seed.album_name.as_deref(),
-        dur_ms,
-        sp_dc.as_deref(),
-    );
-    let primary_fut = state.ytm.next_up(&seeds[0].id, None, cookie.as_deref());
-    let extra1_fut = async {
-        if seeds.len() > 1 {
-            state.ytm.next_up(&seeds[1].id, None, cookie.as_deref()).await.ok()
-        } else {
-            None
-        }
-    };
-    let extra2_fut = async {
-        if seeds.len() > 2 {
-            state.ytm.next_up(&seeds[2].id, None, cookie.as_deref()).await.ok()
-        } else {
-            None
-        }
-    };
-
-    let (primary_res, sp_picks, extra1, extra2) =
-        tokio::join!(primary_fut, sp_fut, extra1_fut, extra2_fut);
-
-    let mut radios: Vec<Vec<Track>> = Vec::new();
-    if let Ok(primary) = primary_res {
-        radios.push(primary);
-    }
-
-    if !sp_picks.is_empty() {
-        let top_sp: Vec<_> = sp_picks.into_iter().take(10).collect();
-        let uris: Vec<String> = top_sp.iter().map(|i| i.uri.clone()).collect();
-        let sp_cache = state
-            .db
-            .lock()
-            .ok()
-            .and_then(|db| db.get_spotify_track_matches(&uris).ok())
-            .unwrap_or_default();
-        let (matched_sp, newly_cached, _) = state
-            .ytm
-            .match_spotify_tracks_concurrent(&top_sp, &sp_cache, dur_ms > 0)
-            .await;
-        if !newly_cached.is_empty() {
-            if let Ok(mut db) = state.db.lock() {
-                let _ = db.put_spotify_track_matches(&newly_cached, now_ms());
-            }
-        }
-        if !matched_sp.is_empty() {
-            radios.push(matched_sp);
-        }
-    }
-
-    if let Some(e1) = extra1 {
-        radios.push(e1);
-    }
-    if let Some(e2) = extra2 {
-        radios.push(e2);
-    }
-
-    let blended = blend_radios(radios, queue_context);
-    let mut before: Vec<Track> = queue_context.to_vec();
-    if !before.iter().any(|t| t.id == seed.id) {
-        before.push(seed.clone());
-    }
-    let mut ordered = sequence_up_next(blended, &before, &profile, &session, &model_state);
-    fill_missing_track_durations(state, &mut ordered).await;
-    Ok(ordered)
-}
-
 #[tauri::command]
 pub async fn fetch_recommended_up_next(
     state: State<'_, AppState>,
     seed: Track,
     queue_context: Vec<Track>,
 ) -> Result<Vec<Track>, String> {
-    recommend_up_next_internal(&state, &seed, &queue_context).await
+    state
+        .core
+        .recommend_up_next(&seed, &queue_context)
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -1796,225 +1584,355 @@ pub async fn record_listen_outcome(
     from_autoplay: bool,
     upcoming_autoplay: Vec<Track>,
 ) -> Result<Option<Vec<Track>>, String> {
-    if heard_ms < 1_000 {
-        return Ok(None);
-    }
-    let dur = length_ms
-        .filter(|&d| d > 0)
-        .or_else(|| {
-            track
-                .duration_ms
-                .or_else(|| track.duration_text.as_deref().and_then(parse_duration_ms))
-                .map(|d| d as i64)
-        });
-    let skipped = heard_ms < 30_000;
-    let played_through = match dur {
-        Some(len) if len > 0 => heard_ms >= (len * 6 / 10).min(120_000),
-        _ => !skipped && heard_ms >= 60_000,
-    };
-
-    let (history_entries, liked_tracks, liked_ids) = {
-        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let _ = db.update_latest_play_heard(&track.id, heard_ms);
-        (
-            db.list_play_history(600).unwrap_or_default(),
-            db.list_liked().unwrap_or_default(),
-            db.liked_ids().unwrap_or_default(),
-        )
-    };
-
-    let signals: Vec<PlaySignal<'_>> = history_entries
-        .iter()
-        .map(|p| PlaySignal {
-            track: &p.track,
-            played_at_ms: p.played_at_ms,
-            heard_ms: p.heard_ms,
-        })
-        .collect();
-    let profile = ListenerTasteProfile::build(&signals, &liked_tracks, &liked_ids, now_ms());
-    let familiar = profile.knows_artist(&track.artist);
-
-    {
-        if let Ok(mut sess) = state.taste_session.lock() {
-            let ak = artist_key(&track.artist);
-            if skipped {
-                sess.skipped_ids.insert(track.id.clone());
-                if !ak.is_empty() {
-                    *sess.skipped_artists.entry(ak).or_insert(0) += 1;
-                }
-            } else if played_through && !ak.is_empty() {
-                sess.played_through_artists.insert(ak);
-            }
-        }
-    }
-
-    if skipped || played_through {
-        let sess_snap = state
-            .taste_session
-            .lock()
-            .ok()
-            .map(|s| s.clone())
-            .unwrap_or_default();
-        if let Ok(mut model) = state.taste_state.lock() {
-            let step = if from_autoplay { 1.0 } else { 0.4 };
-            profile.learn(&mut model, &track, played_through, &sess_snap, 0.5, step);
-            if from_autoplay {
-                model.observe_habit(familiar, played_through);
-            }
-            if let Ok(db) = state.db.lock() {
-                save_taste_state(&db, &model);
-            }
-        }
-    }
-
-    if skipped && upcoming_autoplay.len() >= 2 {
-        let sess_snap = state
-            .taste_session
-            .lock()
-            .ok()
-            .map(|s| s.clone())
-            .unwrap_or_default();
-        let model_snap = state
-            .taste_state
-            .lock()
-            .ok()
-            .map(|m| m.clone())
-            .unwrap_or_default();
-        let ordered =
-            sequence_up_next(upcoming_autoplay, &[track], &profile, &sess_snap, &model_snap);
-        return Ok(Some(ordered));
-    }
-
-    Ok(None)
+    state
+        .core
+        .record_listen_outcome(&track, heard_ms, length_ms, from_autoplay, upcoming_autoplay)
+        .map_err(err_str)
 }
 
 #[tauri::command]
 pub async fn fetch_home_recommendations(
     state: State<'_, AppState>,
 ) -> Result<HomeRecommendationsBundle, String> {
-    let (cookie, history_entries, liked_tracks, liked_ids) = {
-        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        (
-            db.get_setting("ytm_cookie").ok().flatten(),
-            db.list_play_history(800).unwrap_or_default(),
-            db.list_liked().unwrap_or_default(),
-            db.liked_ids().unwrap_or_default(),
-        )
-    };
-    let cfg = state.config.read().await.clone();
-
-    let signals: Vec<PlaySignal<'_>> = history_entries
-        .iter()
-        .map(|p| PlaySignal {
-            track: &p.track,
-            played_at_ms: p.played_at_ms,
-            heard_ms: p.heard_ms,
-        })
-        .collect();
-    let daily_mixes = build_daily_mixes(&signals, now_ms());
-    let (profile, session, model_state) =
-        build_profile_snapshot(&state, &history_entries, &liked_tracks, &liked_ids);
-
-    // Pick top history seed tracks or onboarding taste artists/genres to generate fresh recommendations
-    let mut seed_tracks: Vec<Track> = Vec::new();
-    let mut seed_artists = HashSet::new();
-    for mix in daily_mixes.iter().take(2) {
-        if let Some(t) = mix.tracks.first() {
-            let ak = artist_key(&t.artist);
-            if seed_artists.insert(ak) {
-                seed_tracks.push(t.clone());
-            }
-        }
-    }
-    for p in history_entries.iter().take(25) {
-        if seed_tracks.len() >= 3 {
-            break;
-        }
-        if p.heard_ms.is_some_and(|h| h > 0 && h < 30_000) {
-            continue;
-        }
-        let ak = artist_key(&p.track.artist);
-        if !ak.is_empty() && seed_artists.insert(ak) {
-            seed_tracks.push(p.track.clone());
-        }
-    }
-    for t in &liked_tracks {
-        if seed_tracks.len() >= 3 {
-            break;
-        }
-        let ak = artist_key(&t.artist);
-        if !ak.is_empty() && seed_artists.insert(ak) {
-            seed_tracks.push(t.clone());
-        }
-    }
-
-    let mut radios = Vec::new();
-    if !seed_tracks.is_empty() {
-        let mut set = tokio::task::JoinSet::new();
-        for st in seed_tracks.iter().take(3).cloned() {
-            let ytm = state.ytm.clone();
-            let ck = cookie.clone();
-            set.spawn(async move { ytm.next_up(&st.id, None, ck.as_deref()).await.ok() });
-        }
-        while let Some(res) = set.join_next().await {
-            if let Ok(Some(list)) = res {
-                radios.push(list);
-            }
-        }
-    }
-
-    // Supplement with onboarding taste seeds so cold-start & explicit taste always contribute
-    let taste_queries: Vec<String> = cfg
-        .taste_artists
-        .iter()
-        .take(2)
-        .chain(cfg.taste_genres.iter().take(1))
-        .cloned()
-        .collect();
-    if !taste_queries.is_empty() {
-        let mut set = tokio::task::JoinSet::new();
-        for q in taste_queries {
-            let ytm = state.ytm.clone();
-            let ck = cookie.clone();
-            set.spawn(async move { ytm.search_songs(&q, ck.as_deref()).await.ok() });
-        }
-        while let Some(res) = set.join_next().await {
-            if let Ok(Some(list)) = res {
-                radios.push(list.into_iter().take(8).collect());
-            }
-        }
-    }
-
-    let known_recent: Vec<Track> = history_entries
-        .iter()
-        .take(8)
-        .map(|p| p.track.clone())
-        .collect();
-    let blended = blend_radios(radios, &known_recent);
-    let mut ranked = sequence_up_next(blended, &[], &profile, &session, &model_state);
-    // Deprioritize tracks played in the last 3 hours unless list gets too short
-    let recent_ids: HashSet<String> = history_entries
-        .iter()
-        .take_while(|p| now_ms() - p.played_at_ms < 3 * 60 * 60 * 1000)
-        .map(|p| p.track.id.clone())
-        .collect();
-    let fresh_only: Vec<Track> = ranked
-        .iter()
-        .filter(|t| !recent_ids.contains(&t.id))
-        .cloned()
-        .collect();
-    if fresh_only.len() >= 6 {
-        ranked = fresh_only;
-    }
-    ranked.truncate(15);
-    ranked = distinct_song_identities(ranked, &[]);
-    fill_missing_track_durations(&state, &mut ranked).await;
-
-    Ok(HomeRecommendationsBundle {
-        daily_mixes,
-        taste_picks: ranked,
-    })
+    state.core.fetch_home_recommendations().await.map_err(err_str)
 }
 
-#[allow(dead_code)]
-pub type _UnusedRecent = Vec<PlayEntry>;
+#[tauri::command]
+pub async fn list_local_library(state: State<'_, AppState>) -> Result<LocalLibraryBundle, String> {
+    state.core.list_local_library().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn pick_local_folder() -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let res = tokio::task::spawn_blocking(|| -> Option<String> {
+            use windows::Win32::System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize,
+            };
+            use windows::Win32::UI::Shell::{
+                FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
+                SIGDN_FILESYSPATH,
+            };
+            unsafe {
+                let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let init_ok = hr.is_ok();
+                let picked = (|| -> windows::core::Result<Option<String>> {
+                    let dialog: IFileOpenDialog =
+                        CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+                    let opts = dialog.GetOptions()?;
+                    dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+                    if dialog.Show(None).is_err() {
+                        return Ok(None);
+                    }
+                    let item = dialog.GetResult()?;
+                    let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+                    let s = pwstr.to_string().ok();
+                    CoTaskMemFree(Some(pwstr.as_ptr() as *const _));
+                    Ok(s)
+                })()
+                .ok()
+                .flatten();
+                if init_ok {
+                    CoUninitialize();
+                }
+                picked
+            }
+        })
+        .await
+        .map_err(err_str)?;
+        Ok(res)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn add_local_folder(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<LocalLibraryBundle, String> {
+    state.core.add_local_folder(&path).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn remove_local_folder(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<LocalLibraryBundle, String> {
+    state.core.remove_local_folder(&path).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn scan_local_folders(state: State<'_, AppState>) -> Result<LocalLibraryBundle, String> {
+    state.core.scan_local_folders().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub fn evaluate_queue_preload(
+    state: State<'_, AppState>,
+    unmetered: bool,
+    boost: bool,
+) -> Result<QueuePreloadPlan, String> {
+    state
+        .core
+        .evaluate_queue_preload(unmetered, boost)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn plan_automix(
+    state: State<'_, AppState>,
+    duration_ms: i64,
+    ending: Option<Ending>,
+    opening: Option<Opening>,
+    options: Option<AutomixOptions>,
+) -> MixPlan {
+    state.core.plan_automix(
+        duration_ms,
+        ending.as_ref(),
+        opening.as_ref(),
+        &options.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub fn evaluate_smart_downloads(
+    state: State<'_, AppState>,
+    mix_tracks: Vec<Vec<Track>>,
+    limit: usize,
+    hide_explicit: bool,
+) -> Result<Vec<Track>, String> {
+    state
+        .core
+        .evaluate_smart_download_candidates(&mix_tracks, limit, hide_explicit)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn autoeq_search(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<AutoEqEntry>, String> {
+    state
+        .core
+        .search_autoeq(&query, limit.unwrap_or(60))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn autoeq_load(
+    state: State<'_, AppState>,
+    entry: AutoEqEntry,
+) -> Result<AutoEqProfile, String> {
+    state.core.load_autoeq_profile(&entry).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn browse_podcast_show(
+    state: State<'_, AppState>,
+    show_id: String,
+) -> Result<PodcastShowPage, String> {
+    state.core.browse_podcast_show(&show_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn search_rss_podcasts(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<PodcastShow>, String> {
+    state.core.search_rss_podcasts(&query).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn open_comment_thread(
+    state: State<'_, AppState>,
+    video_id: String,
+) -> Result<CommentThread, String> {
+    state.core.open_comment_thread(&video_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn fetch_comment_page(
+    state: State<'_, AppState>,
+    continuation_token: String,
+) -> Result<CommentPage, String> {
+    state
+        .core
+        .fetch_comment_page(&continuation_token)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn follow_artist(
+    state: State<'_, AppState>,
+    browse_id: String,
+    name: String,
+    thumbnail_url: Option<String>,
+    known_release_ids: Option<Vec<String>>,
+) -> Result<Vec<FollowedArtist>, String> {
+    state
+        .core
+        .follow_artist(
+            &browse_id,
+            &name,
+            thumbnail_url,
+            known_release_ids.unwrap_or_default(),
+        )
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn unfollow_artist(
+    state: State<'_, AppState>,
+    browse_id: String,
+) -> Result<Vec<FollowedArtist>, String> {
+    state.core.unfollow_artist(&browse_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn list_followed_artists(state: State<'_, AppState>) -> Result<Vec<FollowedArtist>, String> {
+    state.core.list_followed_artists().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn check_followed_releases(
+    state: State<'_, AppState>,
+) -> Result<Vec<ArtistReleaseAlert>, String> {
+    state.core.check_followed_releases().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_connect(
+    state: State<'_, AppState>,
+    address: String,
+    user: String,
+    password: String,
+) -> Result<SubsonicStatus, String> {
+    let status = state
+        .core
+        .subsonic_connect(&address, &user, &password)
+        .await
+        .map_err(err_str)?;
+    sync_proxy_settings(&state);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn subsonic_disconnect(state: State<'_, AppState>) -> Result<SubsonicStatus, String> {
+    let status = state.core.subsonic_disconnect().map_err(err_str)?;
+    sync_proxy_settings(&state);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn subsonic_status(state: State<'_, AppState>) -> Result<SubsonicStatus, String> {
+    state.core.subsonic_status().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_search(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<SubsonicSearchResults, String> {
+    state.core.subsonic_search(&query).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_albums(
+    state: State<'_, AppState>,
+    list_type: Option<String>,
+    size: Option<usize>,
+) -> Result<Vec<SubsonicAlbum>, String> {
+    state
+        .core
+        .subsonic_albums(list_type.as_deref().unwrap_or("newest"), size.unwrap_or(40))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_album(
+    state: State<'_, AppState>,
+    album_id: String,
+) -> Result<SubsonicAlbumPage, String> {
+    state.core.subsonic_album(&album_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_artists(state: State<'_, AppState>) -> Result<Vec<SubsonicArtist>, String> {
+    state.core.subsonic_artists().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_playlists(
+    state: State<'_, AppState>,
+) -> Result<Vec<SubsonicPlaylist>, String> {
+    state.core.subsonic_playlists().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub fn subsonic_stream_url(
+    state: State<'_, AppState>,
+    song_id: String,
+) -> Result<String, String> {
+    state.core.subsonic_stream_url(&song_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn subsonic_resolve_cover_url(
+    state: State<'_, AppState>,
+    cover_ref: String,
+    size: Option<u32>,
+) -> Result<String, String> {
+    state
+        .core
+        .subsonic_resolve_cover_url(&cover_ref, size.unwrap_or(600))
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_scrobble(
+    state: State<'_, AppState>,
+    song_id: String,
+    time_ms: i64,
+    submission: bool,
+) -> Result<(), String> {
+    state
+        .core
+        .subsonic_scrobble(&song_id, time_ms, submission)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn search_audiobooks(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    page: Option<usize>,
+) -> Result<Vec<AudiobookItem>, String> {
+    state
+        .core
+        .search_audiobooks(query.as_deref(), page.unwrap_or(1))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn fetch_audiobook(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AudiobookPage, String> {
+    state.core.fetch_audiobook(&id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub fn audiobook_chapter_url(state: State<'_, AppState>, chapter_id: String) -> Option<String> {
+    state.core.audiobook_chapter_url(&chapter_id)
+}

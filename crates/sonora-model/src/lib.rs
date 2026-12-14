@@ -167,6 +167,27 @@ pub struct DownloadedTrack {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalFolderEntry {
+    pub path: String,
+    pub added_at_ms: i64,
+    pub last_scan_ms: i64,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalTrackEntry {
+    pub track: Track,
+    pub folder_path: String,
+    pub file_path: String,
+    pub size_bytes: u64,
+    pub modified_ms: i64,
+    pub format_label: String,
+    pub mime_type: String,
+    pub track_number: u32,
+    pub replaygain_db: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayTrackCount {
     pub track: Track,
     pub play_count: usize,
@@ -182,12 +203,26 @@ pub struct ReplayArtistCount {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayAlbumCount {
+    pub title: String,
+    pub album_id: Option<String>,
+    pub artist: String,
+    pub thumbnail_url: Option<String>,
+    pub play_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayStats {
     pub total_plays: usize,
     pub unique_tracks: usize,
+    pub unique_artists: usize,
+    pub active_days: usize,
+    pub longest_streak_days: usize,
     pub total_heard_ms: i64,
+    pub hour_buckets: Vec<u32>,
     pub top_tracks: Vec<ReplayTrackCount>,
     pub top_artists: Vec<ReplayArtistCount>,
+    pub top_albums: Vec<ReplayAlbumCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +256,161 @@ pub struct SpotifyMix {
     pub title: String,
     pub description: String,
     pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodcastShow {
+    pub browse_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    pub thumbnail_url: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodcastEpisode {
+    pub video_id: String,
+    pub title: String,
+    pub show_title: String,
+    pub show_browse_id: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub description: Option<String>,
+    pub published: Option<String>,
+    pub duration_text: Option<String>,
+    #[serde(default)]
+    pub played_percent: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodcastShowPage {
+    pub show: PodcastShow,
+    pub episodes: Vec<PodcastEpisode>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SongComment {
+    pub id: String,
+    pub author: String,
+    pub avatar_url: Option<String>,
+    pub text: String,
+    pub published: Option<String>,
+    pub likes: Option<String>,
+    pub replies: Option<String>,
+    #[serde(default)]
+    pub by_creator: bool,
+    #[serde(default)]
+    pub mine: bool,
+    pub likes_with_mine: Option<String>,
+    #[serde(default)]
+    pub liked: bool,
+    pub like_action: Option<String>,
+    pub unlike_action: Option<String>,
+    pub reply_params: Option<String>,
+    pub delete_action: Option<String>,
+    pub replies_token: Option<String>,
+    #[serde(default)]
+    pub is_reply: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentPage {
+    pub comments: Vec<SongComment>,
+    pub next: Option<String>,
+    pub create_params: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentThread {
+    pub video_id: String,
+    pub first_token: Option<String>,
+    pub turned_off: bool,
+    pub from_video: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubsonicServerConfig {
+    pub url: String,
+    pub user: String,
+    pub token: String,
+    pub salt: String,
+    pub server_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubsonicAlbum {
+    pub id: String,
+    pub name: String,
+    pub artist: String,
+    pub artist_id: Option<String>,
+    pub cover: Option<String>,
+    pub song_count: u32,
+    pub year: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubsonicArtist {
+    pub id: String,
+    pub name: String,
+    pub cover: Option<String>,
+    pub album_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubsonicPlaylist {
+    pub id: String,
+    pub name: String,
+    pub song_count: u32,
+    pub cover: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubsonicSearchResults {
+    pub artists: Vec<SubsonicArtist>,
+    pub albums: Vec<SubsonicAlbum>,
+    pub songs: Vec<Track>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedArtist {
+    pub browse_id: String,
+    pub name: String,
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub known_release_ids: Vec<String>,
+    pub followed_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistReleaseAlert {
+    pub artist_browse_id: String,
+    pub artist_name: String,
+    pub item: ShelfItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudiobookItem {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub runtime: Option<String>,
+    pub cover_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudiobookChapter {
+    pub id: String,
+    pub number: u32,
+    pub title: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudiobookPage {
+    pub book: AudiobookItem,
+    pub description: Option<String>,
+    pub chapters: Vec<AudiobookChapter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

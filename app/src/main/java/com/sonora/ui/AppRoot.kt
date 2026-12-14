@@ -204,7 +204,6 @@ fun AppRoot(vm: PlayerViewModel) {
     var update by remember { mutableStateOf<com.sonora.data.UpdateCheck.Release?>(null) }
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            com.sonora.data.Usage.active()
             com.sonora.ui.components.Support.usedToday(appContext)
             // The opening comes first: these checks wait a few seconds, so they
             // never compete with the first frames and the entry motion.

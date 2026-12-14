@@ -104,6 +104,7 @@ fun SignalPathDialog(format: AudioFormatInfo?, onDismiss: () -> Unit, song: com.
     val rate = format?.sampleRateHz ?: source?.sampleRate
     val channels = format?.channels
     val measured by com.sonora.playback.MeasuredBitrate.kbps.collectAsState()
+    val spatialReport by NerdStats.spatialReport.collectAsState()
     val kbps = com.sonora.playback.bestKbps(format, measured, source?.kbps)
     val pcmKbps = if (isLossless && bits != null && rate != null && channels != null) bits.toLong() * rate * channels / 1000 else null
     val trackRate = pipe.outputSampleRateHz ?: rate
@@ -171,6 +172,10 @@ fun SignalPathDialog(format: AudioFormatInfo?, onDismiss: () -> Unit, song: com.
                 },
                 "Dither" to if (pb.floatOutput) "Bypassed (float)" else "TPDF, noise shaped",
                 "System effects" to if (pb.systemEffects) "Open" else "Closed",
+                "Audio Policy" to pipe.audioPolicy.label,
+                spatialReport?.summary?.let { "Spatial & Codecs" to it },
+                pipe.outputChannelLayout?.let { "Channel Layout" to it },
+                if (pipe.underrunCount > 0 || pipe.sinkErrorCount > 0) "Buffer Health" to "${pipe.underrunCount} underruns, ${pipe.sinkErrorCount} errors" else "Buffer Health" to "0 underruns",
                 pipe.bufferMs?.let { ms -> "Buffer" to com.sonora.i18n.Tr.f("{0} ms", ms) + (pipe.bufferFrames?.let { com.sonora.i18n.Tr.f(" ({0} frames)", it) } ?: "") },
             ),
         ),
@@ -186,7 +191,7 @@ fun SignalPathDialog(format: AudioFormatInfo?, onDismiss: () -> Unit, song: com.
                     is BitPerfectUsb.Status.NoMatch -> "Bit-perfect" to com.sonora.i18n.Tr.f("DAC lacks {0}", khz(bp.sampleRate))
                     BitPerfectUsb.Status.NoDac -> "Bit-perfect" to "Waiting for a USB DAC"
                     BitPerfectUsb.Status.Unsupported -> "Bit-perfect" to "Needs Android 14"
-                    BitPerfectUsb.Status.Off -> null
+                    is BitPerfectUsb.Status.Off -> if (pipe.bitPerfectVerified) "Bit-perfect" to "Bit-Exact Active" else pipe.bitPerfectReason?.let { r -> "Bit-perfect" to "Inactive ($r)" }
                 },
                 if (volume != null && maxVolume != null) "Volume" to com.sonora.i18n.Tr.f("{0} of {1}", volume, maxVolume) else null,
             ),

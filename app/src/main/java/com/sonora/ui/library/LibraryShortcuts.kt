@@ -60,9 +60,9 @@ internal fun songCount(n: Int): String = if (n == 1) Tr.t("1 song") else Tr.f("{
 /** "1 show", "2 shows". */
 internal fun showCount(n: Int): String = if (n == 1) Tr.t("1 show") else Tr.f("{0} shows", n)
 
-/** Liked Music's own colours, as on its cover: a violet that warms to pink. */
-private val LIKED_VIOLET = Color(0xFF8C6AF0)
-private val LIKED_PINK = Color(0xFFF95AAE)
+/** Liked Music's own colours, refined for Sonora's wave identity. */
+private val LIKED_VIOLET = Color(0xFF6B7AFF)
+private val LIKED_PINK = Color(0xFFB56BF5)
 
 private val GAP = 8.dp
 private val LEAD_HEIGHT = 112.dp

@@ -425,7 +425,7 @@ fun HomeScreen(
                                     modifier = Modifier.padding(top = if (firstName != null) 6.dp else 0.dp),
                                 )
                             } else if (firstName != null) {
-                                Text(com.sonora.ui.theme.tr(greeting), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                                Text("${com.sonora.ui.theme.tr(greeting)} · Sonora", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                                 Text(
                                     firstName,
                                     style = MaterialTheme.typography.displaySmall,
@@ -553,7 +553,7 @@ private fun Recents(songs: List<Song>, asGrid: Boolean, actions: SongActions, on
                     flingBehavior = rememberSnapFlingBehavior(rowState, snapPosition = SnapPosition.Start),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                 ) {
-                    itemsIndexed(songs, key = { _, song -> song.videoId }) { _, song ->
+                    itemsIndexed(songs, key = { _, song -> song.videoId }, contentType = { _, _ -> "recent-card" }) { _, song ->
                         ItemCard(song.title, song.artist, song.thumbnailUrl, null, onClick = { actions.playSong(song, "Recents") }, explicit = song.isExplicit == true, menu = com.sonora.ui.components.CardMenu.ForSong(song))
                     }
                 }

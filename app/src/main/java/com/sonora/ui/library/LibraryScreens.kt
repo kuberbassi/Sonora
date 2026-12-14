@@ -295,7 +295,7 @@ fun LocalMusicScreen(contentPadding: PaddingValues, actions: SongActions, onBack
                                     }
                                     shown.isEmpty() -> item { Text(com.sonora.ui.theme.tr("No matching songs"), Modifier.padding(24.dp)) }
                                     else -> {
-                                        itemsIndexed(shown.take(shownCount), key = { _, s -> s.videoId }) { i, song ->
+                                        itemsIndexed(shown.take(shownCount), key = { _, s -> s.videoId }, contentType = { _, _ -> "local-song-row" }) { i, song ->
                                             SongListItem(
                                                 song = song,
                                                 onClick = { actions.playAll(shown, i, false, "On this device") },

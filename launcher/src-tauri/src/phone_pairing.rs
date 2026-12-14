@@ -6,7 +6,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 use sonora_model::PhonePairingOffer;
 use sonora_ytm::crypto::extract_sapisid;
-use std::net::UdpSocket;
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,6 +15,14 @@ use tokio::sync::watch;
 
 const LIFETIME_SEC: u64 = 120;
 const ACK_MSG: &[u8] = b"signed-in";
+
+#[derive(Default, Clone, serde::Serialize)]
+struct PairingOutcome {
+    ytm: bool,
+    spotify: bool,
+    lastfm: bool,
+    discord: bool,
+}
 
 fn aad_for(purpose: &str) -> Aad<Vec<u8>> {
     Aad::from(format!("Sonora pairing v1/{purpose}").into_bytes())
@@ -56,14 +64,70 @@ pub fn open_packet(key_bytes: &[u8; 32], packet: &[u8], purpose: &str) -> Result
     Ok(plain.to_vec())
 }
 
-fn detect_private_lan_ip() -> Result<String, String> {
-    let sock = UdpSocket::bind("0.0.0.0:0").map_err(err_str)?;
-    sock.connect("1.1.1.1:80").map_err(err_str)?;
-    let ip = sock.local_addr().map_err(err_str)?.ip();
-    match ip {
-        std::net::IpAddr::V4(v4) if v4.is_private() => Ok(v4.to_string()),
-        _ => Err("Connect your laptop to Wi-Fi or LAN on the same home network as your phone.".into()),
+fn lan_priority(ip: Ipv4Addr) -> u8 {
+    let [a, b, _, _] = ip.octets();
+    // Prioritize standard home/hotspot Wi-Fi/LAN subnets over virtual/Docker 172.17-31 adapters.
+    if a == 192 && b == 168 {
+        0
+    } else if a == 10 {
+        1
+    } else {
+        2
     }
+}
+
+fn push_unique_private_v4(out: &mut Vec<Ipv4Addr>, addr: IpAddr) {
+    if let IpAddr::V4(v4) = addr
+        && v4.is_private()
+        && !v4.is_loopback()
+        && !v4.is_link_local()
+        && !out.contains(&v4)
+    {
+        out.push(v4);
+    }
+}
+
+fn detect_private_lan_ips() -> Result<(String, Vec<String>), String> {
+    let mut found: Vec<Ipv4Addr> = Vec::new();
+    for probe in [
+        "1.1.1.1:80",
+        "192.168.1.1:80",
+        "192.168.0.1:80",
+        "192.168.43.1:80",
+        "192.168.137.1:80",
+        "10.0.0.1:80",
+        "172.20.10.1:80",
+    ] {
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
+            && sock.connect(probe).is_ok()
+            && let Ok(local) = sock.local_addr()
+        {
+            push_unique_private_v4(&mut found, local.ip());
+        }
+    }
+    if let Some(host) = std::env::var_os("COMPUTERNAME")
+        .or_else(|| std::env::var_os("HOSTNAME"))
+        .and_then(|s| s.into_string().ok())
+    {
+        let clean = host.trim();
+        if !clean.is_empty()
+            && let Ok(addrs) = (clean, 0).to_socket_addrs()
+        {
+            for sa in addrs {
+                push_unique_private_v4(&mut found, sa.ip());
+            }
+        }
+    }
+    if found.is_empty() {
+        return Err(
+            "Connect your laptop to Wi-Fi or LAN on the same home network as your phone.".into(),
+        );
+    }
+    found.sort_by_key(|ip| lan_priority(*ip));
+    let mut iter = found.into_iter().map(|ip| ip.to_string());
+    let primary = iter.next().unwrap();
+    let also: Vec<String> = iter.take(5).collect();
+    Ok((primary, also))
 }
 
 async fn read_framed(stream: &mut TcpStream, max_len: usize) -> Result<Vec<u8>, String> {
@@ -84,7 +148,7 @@ async fn write_framed(stream: &mut TcpStream, data: &[u8]) -> Result<(), String>
 }
 
 pub async fn begin_pairing(app: AppHandle) -> Result<PhonePairingOffer, String> {
-    let host = detect_private_lan_ip()?;
+    let (host, also) = detect_private_lan_ips()?;
     let listener = TcpListener::bind("0.0.0.0:0").await.map_err(err_str)?;
     let port = listener.local_addr().map_err(err_str)?.port();
 
@@ -96,7 +160,12 @@ pub async fn begin_pairing(app: AppHandle) -> Result<PhonePairingOffer, String> 
     let key_b64 = URL_SAFE_NO_PAD.encode(key);
     let raw_payload = format!("1|{host}|{port}|{expires}|{key_b64}");
     let payload = URL_SAFE_NO_PAD.encode(raw_payload.as_bytes());
-    let link = format!("sonora://pair/?take=discord,lastfm#{payload}");
+    let also_part = if also.is_empty() {
+        String::new()
+    } else {
+        format!("&also={}", also.join(","))
+    };
+    let link = format!("sonora://pair/?take=discord,lastfm,spotify&kind=desktop{also_part}#{payload}");
 
     let (tx, mut rx) = watch::channel(false);
     {
@@ -120,8 +189,11 @@ pub async fn begin_pairing(app: AppHandle) -> Result<PhonePairingOffer, String> 
                 _ = tokio::time::sleep(remaining) => break,
                 accepted = listener.accept() => {
                     let Ok((mut socket, _)) = accepted else { continue };
-                    if handle_phone_socket(&app, &mut socket, &key, deadline).await.is_ok() {
-                        let _ = app.emit("sonora://phone-paired", true);
+                    if let Ok(outcome) = handle_phone_socket(&app, &mut socket, &key, deadline).await {
+                        let _ = app.emit("sonora://phone-paired", &outcome);
+                        if outcome.spotify {
+                            let _ = app.emit("sonora://spotify-connected", true);
+                        }
                         break;
                     }
                 }
@@ -142,7 +214,7 @@ async fn handle_phone_socket(
     socket: &mut TcpStream,
     key: &[u8; 32],
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<PairingOutcome, String> {
     let packet = tokio::time::timeout(Duration::from_millis(2500), read_framed(socket, 65536))
         .await
         .map_err(|_| "timeout reading session".to_string())??;
@@ -177,49 +249,69 @@ async fn handle_phone_socket(
     let ack = seal_packet(key, ACK_MSG, "ack")?;
     write_framed(socket, &ack).await?;
 
-    // Wait up to 2s for optional Last.fm & Discord extras
+    // Wait up to 2s for optional Spotify, Last.fm & Discord extras
+    let mut outcome = PairingOutcome {
+        ytm: true,
+        ..Default::default()
+    };
     if let Ok(Ok(extras_pkt)) =
         tokio::time::timeout(Duration::from_millis(2000), read_framed(socket, 65536)).await
+        && let Ok(plain) = open_packet(key, &extras_pkt, "extras")
+        && let Ok(root) = serde_json::from_slice::<Value>(&plain)
     {
-        if let Ok(plain) = open_packet(key, &extras_pkt, "extras") {
-            if let Ok(root) = serde_json::from_slice::<Value>(&plain) {
-                let mut took = Vec::new();
-                if let Some(lfm) = root.get("lastfm") {
-                    let sess = lfm.get("session").and_then(Value::as_str).unwrap_or("").trim();
-                    let user = lfm.get("username").and_then(Value::as_str).unwrap_or("").trim();
-                    if !sess.is_empty() && !user.is_empty() {
-                        if let Ok(db) = st.db.lock() {
-                            let _ = db.set_setting("lastfm_session", sess);
-                            let _ = db.set_setting("lastfm_user", user);
-                            if let Some(k) = lfm.get("apiKey").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                                let _ = db.set_setting("lastfm_key", k.trim());
-                            }
-                            if let Some(sec) = lfm.get("secret").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                                let _ = db.set_setting("lastfm_secret", sec.trim());
-                            }
-                            took.push("lastfm");
-                        }
-                    }
+        let mut took = Vec::new();
+        if let Some(dc) = root
+            .pointer("/spotify/sp_dc")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 8192 && !s.contains(['\n', '\r', ';']))
+            && let Ok(db) = st.db.lock()
+            && db.set_setting("spotify_sp_dc", dc).is_ok()
+        {
+            took.push("spotify");
+            outcome.spotify = true;
+        }
+        if let Some(lfm) = root.get("lastfm") {
+            let sess = lfm.get("session").and_then(Value::as_str).unwrap_or("").trim();
+            let user = lfm.get("username").and_then(Value::as_str).unwrap_or("").trim();
+            if !sess.is_empty()
+                && !user.is_empty()
+                && let Ok(db) = st.db.lock()
+            {
+                let _ = db.set_setting("lastfm_session", sess);
+                let _ = db.set_setting("lastfm_user", user);
+                if let Some(k) = lfm.get("apiKey").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    let _ = db.set_setting("lastfm_key", k.trim());
                 }
-                if root
-                    .pointer("/discord/token")
-                    .and_then(Value::as_str)
-                    .is_some_and(|t| !t.trim().is_empty())
-                {
-                    let mut cfg = st.config.write().await;
-                    cfg.discord_rpc_enabled = true;
-                    let _ = cfg.save(&st.config_path);
-                    took.push("discord");
+                if let Some(sec) = lfm.get("secret").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    let _ = db.set_setting("lastfm_secret", sec.trim());
                 }
-                took.sort_unstable();
-                if let Ok(eack) = seal_packet(key, took.join(",").as_bytes(), "extras-ack") {
-                    let _ = write_framed(socket, &eack).await;
-                }
+                took.push("lastfm");
+                outcome.lastfm = true;
             }
+        }
+        if let Some(tok) = root
+            .pointer("/discord/token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && t.len() <= 512)
+        {
+            if let Ok(db) = st.db.lock() {
+                let _ = db.set_setting("discord_token", tok);
+            }
+            let mut cfg = st.config.write().await;
+            cfg.discord_rpc_enabled = true;
+            let _ = cfg.save(&st.config_path);
+            took.push("discord");
+            outcome.discord = true;
+        }
+        took.sort_unstable();
+        if let Ok(eack) = seal_packet(key, took.join(",").as_bytes(), "extras-ack") {
+            let _ = write_framed(socket, &eack).await;
         }
     }
 
-    Ok(())
+    Ok(outcome)
 }
 
 #[cfg(test)]

@@ -458,6 +458,7 @@ object LibraryStore {
         }
         // And in Spotify's Liked Songs, when Spotify is connected.
         com.sonora.data.spotify.SpotifyLikes.liked(song, liked)
+        com.sonora.core.RustCore.setLiked(song, liked)
     }
 
     // Every change to a playlist below is made here at once and, for one kept

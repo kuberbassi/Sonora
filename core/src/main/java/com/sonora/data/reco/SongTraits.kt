@@ -197,6 +197,14 @@ object SongTraitStore {
             val before = songs[videoId]?.takeIf { now - it.seenAt < KEEP_MS }?.traits
             songs[videoId] = Kept(before?.merge(traits) ?: traits, now)
         }
+        com.sonora.core.RustCore.recordSongTraits(
+            videoId = videoId,
+            bpm = traits.bpm,
+            camelot = traits.camelot,
+            minor = traits.minor,
+            energy = traits.energy,
+            reads = traits.reads,
+        )
         changed()
     }
 

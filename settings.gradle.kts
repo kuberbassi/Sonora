@@ -25,4 +25,3 @@ rootProject.name = "Sonora"
 include(":app")
 include(":shared")
 include(":core")
-include(":desktop")

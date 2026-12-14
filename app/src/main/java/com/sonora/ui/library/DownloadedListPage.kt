@@ -325,7 +325,7 @@ fun DownloadedListScreen(
                         return@ListPageList
                     }
                     if (shown.isEmpty()) item { Text(com.sonora.ui.theme.tr("No matching songs"), Modifier.padding(24.dp)) }
-                    itemsIndexed(shown, key = { _, r -> r.song.videoId }) { _, r ->
+                    itemsIndexed(shown, key = { _, r -> r.song.videoId }, contentType = { _, _ -> "download-row" }) { _, r ->
                         val song = r.song
                         SongListItem(
                             song = song,

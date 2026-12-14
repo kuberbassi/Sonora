@@ -1,15 +1,15 @@
 use crate::audio_proxy::StreamProxyState;
 use crate::discord_ipc::DiscordIpc;
-use sonora_config::AppConfig;
-use sonora_db::SonoraDb;
-use sonora_ytm::YtmClient;
+use sonora_core::SonoraCore;
+use sonora_wasapi::WasapiEngine;
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{IconMenuItem, MenuItem};
-use tokio::sync::{RwLock, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 
 pub struct TrayItems {
     pub now_playing: MenuItem<tauri::Wry>,
@@ -19,11 +19,8 @@ pub struct TrayItems {
 }
 
 pub struct AppState {
-    pub db: Mutex<SonoraDb>,
-    pub config: RwLock<AppConfig>,
-    pub config_path: PathBuf,
+    pub core: Arc<SonoraCore>,
     pub downloads_dir: PathBuf,
-    pub ytm: Arc<YtmClient>,
     pub proxy: StreamProxyState,
     pub proxy_port: u16,
     pub tray: Mutex<Option<TrayItems>>,
@@ -32,21 +29,14 @@ pub struct AppState {
     pub ctx_track_json: Mutex<Option<String>>,
     pub worker_pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
     pub worker_seq: Arc<AtomicU64>,
-    pub taste_session: Mutex<sonora_ytm::reco::SessionContext>,
-    pub taste_state: Mutex<sonora_ytm::reco::TasteModelState>,
+    pub audio_engine: Mutex<WasapiEngine>,
 }
 
-pub fn load_taste_state(db: &SonoraDb) -> sonora_ytm::reco::TasteModelState {
-    db.get_setting("taste_model_v1")
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
+impl Deref for AppState {
+    type Target = SonoraCore;
 
-pub fn save_taste_state(db: &SonoraDb, model: &sonora_ytm::reco::TasteModelState) {
-    if let Ok(raw) = serde_json::to_string(model) {
-        let _ = db.set_setting("taste_model_v1", &raw);
+    fn deref(&self) -> &Self::Target {
+        &self.core
     }
 }
 
@@ -70,6 +60,10 @@ pub fn sync_proxy_settings(state: &AppState) {
             .filter(|s| !s.trim().is_empty());
         if let Ok(mut g) = state.proxy.cookie.lock() {
             *g = cookie;
+        }
+        let subsonic_cfg = db.get_subsonic_server().ok().flatten();
+        if let Ok(mut g) = state.proxy.subsonic_cfg.lock() {
+            *g = subsonic_cfg;
         }
     }
     if let Ok(cfg) = state.config.try_read() {

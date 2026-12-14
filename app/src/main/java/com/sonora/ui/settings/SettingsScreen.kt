@@ -171,14 +171,10 @@ fun SettingsScreen(
     val motion by AppSettings.ui.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
     var openKey by rememberSaveable { mutableStateOf(startPage) }
-    // Amazon Music's instructions, over the account page rather than in its animated content.
-    var amazonImportHelp by rememberSaveable { mutableStateOf(false) }
-    // The songs an import couldn't find, for matching by hand.
-    var amazonMatches by rememberSaveable { mutableStateOf(false) }
     val signedIn by AccountStore.signedIn.collectAsState()
     val account by AccountStore.account.collectAsState()
     val updatePending = com.sonora.ui.components.updatePending()
-    val sections = settingsSections(onOpenEqualizer, onOpenReplay, onOpenWrapped, onSignIn, onOpenDownloads, onOpenSpotify, onOpenDevices, onOpenDiscord, onOpenConnect, onOpenTelegram, onOpenAmazonImport = { amazonImportHelp = true })
+    val sections = settingsSections(onOpenEqualizer, onOpenReplay, onOpenWrapped, onSignIn, onOpenDownloads, onOpenSpotify, onOpenDevices, onOpenDiscord, onOpenConnect, onOpenTelegram)
     val placed = remember(sections) { place(sections) }
     var sourcesOpen by rememberSaveable { mutableStateOf(false) }
     if (sourcesOpen) AudioAddonsSheet { sourcesOpen = false }
@@ -190,18 +186,6 @@ fun SettingsScreen(
     val mainList = androidx.compose.foundation.lazy.rememberLazyListState()
     // Which folded subsections have been opened with "See more".
     var unfolded by rememberSaveable { mutableStateOf(emptySet<String>()) }
-    if (amazonMatches) {
-        AmazonMusicMatchesScreen(contentPadding, onBack = { amazonMatches = false })
-        return
-    }
-    if (amazonImportHelp) {
-        AmazonMusicImportScreen(
-            contentPadding,
-            onBack = { amazonImportHelp = false },
-            onOpenMatches = { amazonMatches = true },
-        )
-        return
-    }
 
     androidx.compose.animation.AnimatedContent(
         open,
@@ -407,62 +391,6 @@ private fun DeveloperCard(name: String, avatarUrl: String, profileUrl: String) {
     }
 }
 
-/**
- * The About page's Contributors sheet: the repo's contributors, read from
- * GitHub as the sheet opens (see [com.sonora.data.Contributors]), one row
- * per person, a tap opening their GitHub profile.
- */
-@Composable
-private fun ContributorsSheet(onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    var people by remember { mutableStateOf<List<com.sonora.data.Contributors.Person>?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        val loaded = com.sonora.data.Contributors.people()
-        if (loaded == null) failed = true else people = loaded
-    }
-    com.sonora.ui.components.FloatingCard(onDismiss = onDismiss, title = "Contributors", icon = ImageVector.vectorResource(AppIcons.People)) {
-        val list = people
-        when {
-            failed -> Text(
-                com.sonora.i18n.Tr.f("Couldn't load the contributors. Check your connection and try again."),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
-            )
-            list == null -> Box(Modifier.fillMaxWidth().padding(vertical = 22.dp), contentAlignment = Alignment.Center) {
-                androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp)
-            }
-            list.isEmpty() -> Text(
-                com.sonora.i18n.Tr.f("No contributors yet."),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
-            )
-            else -> list.forEach { person ->
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Artwork(person.avatarUrl, Modifier.size(44.dp), CircleShape)
-                    Text(person.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 14.dp).weight(1f))
-                    // Only the GitHub badge is the button, as on the developers' cards above.
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
-                            .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, person.profileUrl.toUri())) } },
-                    ) {
-                        Icon(githubLogo, "GitHub", Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-        }
-    }
-}
-
 /** The last row of a folded subsection: "See more" with how many are tucked away, or "See less". */
 @Composable
 private fun SeeMoreRow(open: Boolean, hidden: Int, onClick: () -> Unit) {
@@ -518,7 +446,6 @@ private fun settingsSections(
     onOpenDiscord: () -> Unit,
     onOpenConnect: () -> Unit,
     onOpenTelegram: () -> Unit,
-    onOpenAmazonImport: () -> Unit,
 ): List<Section> {
     // Read so a configuration pushed from the dashboard redraws the links below.
     com.sonora.data.config.RemoteConfig.state.collectAsState().value
@@ -542,8 +469,6 @@ private fun settingsSections(
     var update by remember { mutableStateOf<UpdateCheck.Release?>(null) }
     var showWhatsNew by remember { mutableStateOf(false) }
     var checkingUpdates by remember { mutableStateOf(false) }
-    var supportDialog by remember { mutableStateOf(false) }
-    var contributorsOpen by remember { mutableStateOf(false) }
     val pendingUpdate by UpdateCheck.pending.collectAsState()
     var updateBytes by remember { mutableStateOf(0L) }
     var playerStyleDialog by remember { mutableStateOf(false) }
@@ -688,8 +613,6 @@ private fun settingsSections(
         com.sonora.ui.components.WhatsNew.since(null, BuildConfig.VERSION_NAME, BuildConfig.CHANGELOG),
         BuildConfig.VERSION_NAME, onDismiss = { showWhatsNew = false },
     )
-    if (supportDialog) com.sonora.ui.components.SupportDialog(onDismiss = { supportDialog = false })
-    if (contributorsOpen) ContributorsSheet { contributorsOpen = false }
     if (followedDialog) FollowedArtistsDialog(onDismiss = { followedDialog = false })
     if (hiddenDialog) HiddenDialog(onDismiss = { hiddenDialog = false })
     if (appIconDialog) AppIconDialog { appIconDialog = false }
@@ -1054,21 +977,6 @@ private fun settingsSections(
                         CentredAction(if (accounts.size > 1) "Sign out of this account" else "Sign out", danger = true) { confirmSignOut = true }
                     }
                 } else null,
-            ),
-        ),
-        Section(
-            "Import data",
-            listOf(
-                Entry("Amazon Music", "amazon music import history saved songs followed artists playlists metadata personal data backup zip") {
-                    ServiceRow(
-                        ServiceKind.AmazonMusic, "Amazon Music",
-                        connectedAs = null,
-                        detail = "Import Amazon Music metadata from Personal Data backup",
-                        onClick = onOpenAmazonImport,
-                        trailing = { ServicePill("Instructions", onOpenAmazonImport) },
-                        chevron = false,
-                    )
-                },
             ),
         ),
         Section(
@@ -2397,35 +2305,15 @@ private fun settingsSections(
                 Entry("Check for updates automatically", "update new version release auto") {
                     ToggleRow("Check for updates automatically", ui.checkForUpdates, { v -> AppSettings.updateUi { it.copy(checkForUpdates = v) }; com.sonora.data.UpdateCheck.schedule(context) }, summary = "Checks GitHub for new versions and offers updates", icon = ImageVector.vectorResource(AppIcons.Autorenew))
                 },
-                Entry("Count this phone in usage numbers", "anonymous usage statistics analytics counter privacy telemetry") {
-                    ToggleRow(
-                        "Count this phone in usage numbers",
-                        ui.countUsage,
-                        { v -> AppSettings.updateUi { it.copy(countUsage = v) }; com.sonora.data.Usage.consentChanged(v) },
-                        summary = "Anonymous stats only — no account or song data",
-                        icon = ImageVector.vectorResource(AppIcons.Info),
-                    )
-                },
                 Entry("Sonora community", "github discord community addons developer") { CommunityBanner() },
-                Entry("Contributors", "contributors github community helpers developers") {
-                    NavRow("Contributors", { contributorsOpen = true }, summary = "The people who pitch in with fixes and improvements", icon = ImageVector.vectorResource(AppIcons.People))
-                },
-                Entry("Support Sonora", "donate upi pay money tip support developer") {
-                    NavRow("Support Sonora", { supportDialog = true }, summary = "A small thank-you helps keep Sonora going", icon = ImageVector.vectorResource(AppIcons.Favorite))
-                },
-                Entry("Star on GitHub", "star github rate like") {
-                    NavRow("Star on GitHub", {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, com.sonora.ui.components.Support.REPO.toUri())) }
-                    }, summary = "Helps other people find Sonora", icon = ImageVector.vectorResource(AppIcons.Star))
-                },
                 Entry("Source code", "github open source license gpl") {
                     NavRow("Source code", {
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, links.github.toUri())) }
                     }, summary = links.github.removePrefix("https://").trimEnd('/') + " · GPL v3", icon = ImageVector.vectorResource(AppIcons.Code))
                 },
             ) + followEntries(links, context) + listOf(
-                Entry("kuberbassi", "github developer creator kuberbassi") {
-                    DeveloperCard("kuberbassi", "https://avatars.githubusercontent.com/u/78946189?v=4", "https://github.com/kuberbassi")
+                Entry("Kuber Bassi", "github developer creator kuberbassi") {
+                    DeveloperCard("Kuber Bassi", "https://avatars.githubusercontent.com/u/110771545?v=4", "https://github.com/kuberbassi")
                 },
                 Entry("Export diagnostics", "log share troubleshooting bug report") {
                     NavRow("Export diagnostics", {

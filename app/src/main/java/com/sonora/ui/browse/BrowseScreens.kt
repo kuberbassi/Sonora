@@ -1608,7 +1608,7 @@ fun CollectionScreen(
                             if (c == null) {
                                 items(8) { SongRowPlaceholder() }
                             } else {
-                                itemsIndexed(paged, key = { i, _ -> pagedKeys[i] }) { i, song ->
+                                itemsIndexed(paged, key = { i, _ -> pagedKeys[i] }, contentType = { _, _ -> "browse-song-row" }) { i, song ->
                                     SongListItem(
                                         song = song,
                                         onClick = { actions.playAll(shown, i, false, c.title) },

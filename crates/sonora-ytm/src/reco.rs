@@ -92,6 +92,8 @@ pub struct SessionContext {
     pub skipped_artists: HashMap<String, usize>,
     pub played_through_artists: HashSet<String>,
     pub skipped_ids: HashSet<String>,
+    pub played_through_tracks: Vec<Track>,
+    pub autoplay_skip_streak: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +249,20 @@ impl ListenerTasteProfile {
         (-since / FATIGUE_MS).exp()
     }
 
+    pub fn song_affinity(&self, video_id: &str) -> f64 {
+        self.song_decayed
+            .get(video_id)
+            .map(|&v| (v / 2.5).tanh())
+            .unwrap_or(0.0)
+    }
+
+    pub fn song_repeats(&self, video_id: &str) -> f64 {
+        self.song_repeats
+            .get(video_id)
+            .map(|&v| 1.0 - (-v / 1.5).exp())
+            .unwrap_or(0.0)
+    }
+
     fn time_of_day_lift(&self, artist: &str) -> f64 {
         let k = artist_key(artist);
         let Some(parts) = self.artist_by_part.get(&k) else {
@@ -318,16 +334,8 @@ impl ListenerTasteProfile {
         };
         let tod_lift = self.time_of_day_lift(&track.artist);
         let fatigue = self.fatigue(&track.id);
-        let song_aff = self
-            .song_decayed
-            .get(&track.id)
-            .map(|&v| (v / 2.5).tanh())
-            .unwrap_or(0.0);
-        let repeats = self
-            .song_repeats
-            .get(&track.id)
-            .map(|&v| 1.0 - (-v / 1.5).exp())
-            .unwrap_or(0.0);
+        let song_aff = self.song_affinity(&track.id);
+        let repeats = self.song_repeats(&track.id);
 
         [
             1.0,

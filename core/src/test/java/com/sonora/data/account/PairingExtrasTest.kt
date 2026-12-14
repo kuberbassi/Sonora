@@ -143,4 +143,24 @@ class PairingExtrasTest {
         )
         assertFalse(signedIn)
     }
+
+    @Test fun spotifyCookieRoundTripsWithKindDesktop() {
+        val spDc = "AQB_FakeSpotifyCookie_0123456789abcdef"
+        val full = PairingExtras(
+            PairingExtras.Discord(token),
+            PairingExtras.LastFm("0123456789abcdef0123456789abcdef", "shiv", apiKey = "a".repeat(32)),
+            PairingExtras.Spotify(spDc),
+        )
+        assertEquals(setOf("discord", "lastfm", "spotify"), full.kinds)
+        assertFalse(full.toString().contains(spDc))
+        val back = PairingExtras.decode(full.encode())
+        assertEquals(spDc, back.spotify?.spDc)
+        assertNull(full.only(setOf("discord", "lastfm")).spotify)
+
+        val offer = PairingOffer.create("192.168.1.42", 40000, 1000, take = setOf("discord", "lastfm", "spotify"), kind = "desktop")
+        assertTrue(offer.link.contains("kind=desktop"))
+        val parsed = PairingOffer.parse(offer.payload, 1001, take = "discord,lastfm,spotify", kind = "desktop")
+        assertEquals("desktop", parsed.kind)
+        assertEquals(setOf("discord", "lastfm", "spotify"), parsed.take)
+    }
 }

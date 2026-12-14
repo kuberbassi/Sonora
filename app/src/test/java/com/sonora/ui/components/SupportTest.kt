@@ -6,12 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SupportTest {
-    @Test fun buildsAUpiLinkWithTheAmountFilledIn() {
-        assertEquals(
-            "upi://pay?pa=whoosthis@axl&pn=Sonora&am=99.00&cu=INR&tn=Support%20Sonora",
-            Support.upiLink(99.0),
-        )
-        assertEquals("upi://pay?pa=whoosthis@axl&pn=Sonora&am=12.50&cu=INR&tn=Support%20Sonora", Support.upiLink(12.5))
+    @Test fun usesConfiguredDefaultDiscordInvite() {
+        assertEquals("https://discord.gg/nt9EJJUxXy", Support.DISCORD)
     }
 
     private fun days(value: Long) = java.util.concurrent.TimeUnit.DAYS.toMillis(value)

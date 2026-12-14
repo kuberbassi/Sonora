@@ -13,9 +13,42 @@
 -dontobfuscate
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable,Exceptions
 
-# The app itself is small next to its libraries; keeping all of it means no
-# setting, serializer, provider or JavaScript interface can go missing.
--keep class com.sonora.** { *; }
+# Keep manifest entry points, JNI bindings, BuildConfig, and reflection targets
+# selectively instead of disabling R8 shrinking/optimization on all app code.
+-dontobfuscate
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable,Exceptions
+
+-keep class com.sonora.SonoraApp { *; }
+-keep class com.sonora.core.BuildConfig { <fields>; }
+-keep class com.sonora.core.RustCore {
+    native <methods>;
+    *;
+}
+-keep class com.sonora.playback.nativeout.NativeAudio {
+    native <methods>;
+    *;
+}
+-keepclassmembers class * {
+    @androidx.annotation.Keep <fields>;
+    @androidx.annotation.Keep <methods>;
+}
+
+# Kotlinx Serialization runtime serializers generated on @Serializable types.
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1> {
+    static <1>$Companion Companion;
+}
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1>$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1>$*Serializer {
+    *;
+}
+-keepclasseswithmembers class com.sonora.** {
+    public kotlinx.serialization.KSerializer serializer(...);
+}
 
 # Stream resolution.
 -keep class org.schabi.newpipe.** { *; }

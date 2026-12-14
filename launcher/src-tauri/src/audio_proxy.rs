@@ -1,4 +1,4 @@
-use sonora_model::ResolvedStream;
+use sonora_model::{ResolvedStream, SubsonicServerConfig};
 use sonora_ytm::YtmClient;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -28,6 +28,79 @@ pub struct StreamProxyState {
     pub lossless_url: Arc<Mutex<Option<String>>>,
     pub prefer_lossless: Arc<Mutex<bool>>,
     pub jiosaavn_enabled: Arc<Mutex<bool>>,
+    pub subsonic_cfg: Arc<Mutex<Option<SubsonicServerConfig>>>,
+}
+
+fn build_direct_stream(
+    video_id: &str,
+    url: String,
+    mime_type: &str,
+    bitrate_kbps: u32,
+    source_label: &str,
+    lossless: bool,
+) -> ResolvedStream {
+    ResolvedStream {
+        video_id: video_id.to_string(),
+        url,
+        mime_type: mime_type.to_string(),
+        bitrate_kbps,
+        user_agent: sonora_ytm::USER_AGENT.to_string(),
+        source_label: source_label.to_string(),
+        lossless,
+        loudness_db: None,
+        duration_sec: None,
+        sample_rate_hz: None,
+        origin: None,
+    }
+}
+
+pub fn resolve_direct_non_ytm_stream(
+    video_id: &str,
+    subsonic_cfg: Option<&SubsonicServerConfig>,
+) -> Option<ResolvedStream> {
+    if sonora_ytm::podcasts::is_rss_episode(video_id) {
+        let url = sonora_ytm::podcasts::rss_audio_url(video_id)?;
+        let lower = url.to_ascii_lowercase();
+        let mime = if lower.contains(".m4a") {
+            "audio/mp4"
+        } else if lower.contains(".ogg") || lower.contains(".opus") {
+            "audio/ogg"
+        } else {
+            "audio/mpeg"
+        };
+        return Some(build_direct_stream(
+            video_id,
+            url,
+            mime,
+            128,
+            "RSS Podcast",
+            false,
+        ));
+    }
+    if sonora_ytm::audiobooks::is_book_chapter_id(video_id) {
+        let url = sonora_ytm::audiobooks::chapter_stream_url(video_id)?;
+        return Some(build_direct_stream(
+            video_id,
+            url,
+            "audio/mpeg",
+            128,
+            "LibriVox · Archive.org",
+            false,
+        ));
+    }
+    if sonora_ytm::subsonic::is_subsonic_track_id(video_id) {
+        let cfg = subsonic_cfg?;
+        let url = sonora_ytm::subsonic::stream_url(cfg, video_id).ok()?;
+        return Some(build_direct_stream(
+            video_id,
+            url,
+            "audio/flac",
+            0,
+            "Subsonic · Raw",
+            true,
+        ));
+    }
+    None
 }
 
 impl StreamProxyState {
@@ -556,6 +629,11 @@ async fn resolve_for_proxy_mode(
             return Some(cached);
         }
     }
+    let subsonic_cfg = state.subsonic_cfg.lock().ok().and_then(|g| g.clone());
+    if let Some(direct) = resolve_direct_non_ytm_stream(video_id, subsonic_cfg.as_ref()) {
+        state.put_cached(video_id, direct.clone());
+        return Some(direct);
+    }
     let cookie = state.cookie.lock().ok().and_then(|g| g.clone());
     let addon = state.lossless_url.lock().ok().and_then(|g| g.clone());
     let saavn = state.jiosaavn_enabled.lock().map(|g| *g).unwrap_or(true);
@@ -795,6 +873,7 @@ mod tests {
             ))),
             prefer_lossless: Arc::new(Mutex::new(false)),
             jiosaavn_enabled: Arc::new(Mutex::new(true)),
+            subsonic_cfg: Arc::new(Mutex::new(None)),
         };
         let port = spawn_stream_proxy(st).unwrap();
         let url = format!(

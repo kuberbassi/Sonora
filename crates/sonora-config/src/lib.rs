@@ -133,6 +133,25 @@ fn default_spatial_mode() -> String {
     "Off".to_string()
 }
 
+fn default_audio_backend() -> String {
+    "Auto".to_string()
+}
+
+fn default_stereo_width() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceEqProfile {
+    pub eq_enabled: bool,
+    pub eq_preset: String,
+    pub eq_bands: [f32; 10],
+    #[serde(default)]
+    pub bass_boost_db: f32,
+    #[serde(default = "default_stereo_width")]
+    pub stereo_width: f32,
+}
+
 fn default_accent_argb() -> u32 {
     0xFFF4F4F6
 }
@@ -167,6 +186,12 @@ pub struct AppConfig {
     pub eq_preset: String,
     #[serde(default)]
     pub eq_bands: [f32; 10],
+    #[serde(default)]
+    pub ab_bypass_matched: bool,
+    #[serde(default = "default_true")]
+    pub auto_device_eq: bool,
+    #[serde(default)]
+    pub device_eq_profiles: std::collections::HashMap<String, DeviceEqProfile>,
     #[serde(default = "default_true")]
     pub discord_rpc_enabled: bool,
     #[serde(default)]
@@ -193,6 +218,14 @@ pub struct AppConfig {
     pub taste_artists: Vec<String>,
     #[serde(default = "default_spatial_mode")]
     pub spatial_mode: String,
+    #[serde(default = "default_audio_backend")]
+    pub audio_backend: String,
+    #[serde(default)]
+    pub bass_boost_db: f32,
+    #[serde(default = "default_stereo_width")]
+    pub stereo_width: f32,
+    #[serde(default)]
+    pub reverb_level: f32,
     #[serde(default)]
     pub output_device_id: Option<String>,
     #[serde(default)]
@@ -221,6 +254,9 @@ impl Default for AppConfig {
             eq_enabled: true,
             eq_preset: "Flat".to_string(),
             eq_bands: [0.0; 10],
+            ab_bypass_matched: false,
+            auto_device_eq: true,
+            device_eq_profiles: std::collections::HashMap::new(),
             discord_rpc_enabled: true,
             discord_app_id: default_discord_app_id(),
             auto_play_radio: true,
@@ -234,6 +270,10 @@ impl Default for AppConfig {
             taste_genres: Vec::new(),
             taste_artists: Vec::new(),
             spatial_mode: "Off".to_string(),
+            audio_backend: "Auto".to_string(),
+            bass_boost_db: 0.0,
+            stereo_width: 1.0,
+            reverb_level: 0.0,
             output_device_id: None,
             dac_passthrough: false,
             endpoints: ServiceEndpoints::default(),

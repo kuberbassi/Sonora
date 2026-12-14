@@ -80,6 +80,9 @@ object Audiobooks {
 
     /** Where a chapter plays from. */
     fun urlOf(chapterId: String): String {
+        if (com.sonora.core.RustCore.available) {
+            com.sonora.core.RustCore.audiobookChapterUrl(chapterId)?.let { return it }
+        }
         val rest = chapterId.removePrefix(PREFIX)
         val item = rest.substringBefore('/')
         val file = rest.substringAfter('/')
@@ -91,6 +94,9 @@ object Audiobooks {
 
     /** Books whose title or author matches [query]; with no query, the most popular. */
     suspend fun search(query: String?, page: Int = 1): List<Book> = withContext(Dispatchers.IO) {
+        if (com.sonora.core.RustCore.available) {
+            com.sonora.core.RustCore.searchAudiobooks(query, page)?.let { return@withContext it }
+        }
         val q = buildString {
             append("collection:$COLLECTION AND mediatype:audio")
             query?.trim()?.takeIf { it.isNotEmpty() }?.let { text ->
@@ -112,6 +118,9 @@ object Audiobooks {
 
     /** A book's details and its chapters, in order. */
     suspend fun book(id: String): BookPage = withContext(Dispatchers.IO) {
+        if (com.sonora.core.RustCore.available) {
+            com.sonora.core.RustCore.fetchAudiobook(id)?.let { return@withContext it }
+        }
         val root = JSONObject(get("$ARCHIVE/metadata/${Uri.encode(id)}"))
         val meta = root.getJSONObject("metadata")
         val book = Book(id, clean(text(meta, "title")).ifEmpty { id }, cleanAuthor(text(meta, "creator")), text(meta, "runtime").ifEmpty { null })

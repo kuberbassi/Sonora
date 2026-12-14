@@ -9,7 +9,7 @@ import org.junit.Test
 
 /** Home shows one banner at a time, and an invitation to Discord only when nothing else waits. */
 class HomeBannerTest {
-    private val discord = "https://discord.gg/aqGA9ekG2H"
+    private val discord = "https://discord.gg/nt9EJJUxXy"
     private fun banner(id: String, url: String) = RemoteBanner(id, id, "", "Open", url, setOf("android"))
 
     @Test fun discordWaitsBehindAnyOtherBanner() {

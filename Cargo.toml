@@ -5,6 +5,12 @@ members = [
     "crates/sonora-config",
     "crates/sonora-db",
     "crates/sonora-ytm",
+    "crates/sonora-audio-core",
+    "crates/sonora-dsp",
+    "crates/sonora-spatial",
+    "crates/sonora-mix",
+    "crates/sonora-core",
+    "crates/sonora-wasapi",
     "launcher/src-tauri",
 ]
 

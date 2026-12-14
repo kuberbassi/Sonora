@@ -1,0 +1,25 @@
+[package]
+name = "sonora-audio-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rubato = "5.1"
+serde.workspace = true
+symphonia = { version = "0.6", features = [
+    "aac",
+    "aiff",
+    "alac",
+    "flac",
+    "isomp4",
+    "mkv",
+    "mp3",
+    "ogg",
+    "opt-simd",
+    "pcm",
+    "vorbis",
+    "wav",
+] }
+symphonia-opus = "0.1"
+thiserror.workspace = true

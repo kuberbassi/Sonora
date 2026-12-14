@@ -53,7 +53,6 @@ internal val SETTINGS_CATEGORIES = listOf(
         listOf(
             "YouTube Music" to listOf("YouTube Music account", "Listen as", "Add another account", "Sign out"),
             "Connected services" to listOf("Spotify account", "Spotify", "Show on Discord", "Last.fm scrobbling", "ListenBrainz", "Music server", "Telegram"),
-            "Import data" to listOf("Amazon Music"),
             "Other devices" to listOf("Your devices", "Link a device"),
             "Links" to listOf("Open YouTube Music links"),
         ),
@@ -159,12 +158,11 @@ internal val SETTINGS_CATEGORIES = listOf(
         ),
     ),
     SettingsCategory(
-        "about", "About", "Source code, community, help and privacy", AppIcons.Info,
+        "about", "About", "Developer, community, source code and diagnostics", AppIcons.Info,
         listOf(
-            "Developers" to listOf("kuberbassi"),
-            "Community" to listOf("Sonora community", "Contributors", "Source code", "Star on GitHub", "Support Sonora"),
+            "Developer" to listOf("Kuber Bassi"),
+            "Community" to listOf("Sonora community", "Source code"),
             "Help" to listOf("Show the welcome again", "Export diagnostics"),
-            "Privacy" to listOf("Count this phone in usage numbers"),
         ),
     ),
 )

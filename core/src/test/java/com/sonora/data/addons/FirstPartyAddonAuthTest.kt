@@ -28,8 +28,8 @@ class FirstPartyAddonAuthTest {
             assertTrue(origin, FirstPartyAddonAuth.protects("$origin/netease/search?q=hello".toHttpUrl()))
             assertFalse(origin, FirstPartyAddonAuth.protects("$origin/netease/manifest.json".toHttpUrl()))
         }
-        assertTrue(FirstPartyAddonAuth.protects("https://addon-sonora.rethinknow.in/archive/stream/x".toHttpUrl()))
+        assertTrue(FirstPartyAddonAuth.protects("https://addon.sonora.kuberbassi.com/archive/stream/x".toHttpUrl()))
         assertTrue(FirstPartyAddonAuth.protects("https://sonora-lossless-addon.kuber-bassi.workers.dev/archive/stream/x".toHttpUrl()))
-        assertFalse(FirstPartyAddonAuth.protects("https://other.rethinknow.in/archive/stream/x".toHttpUrl()))
+        assertFalse(FirstPartyAddonAuth.protects("https://other.kuberbassi.com/archive/stream/x".toHttpUrl()))
     }
 }

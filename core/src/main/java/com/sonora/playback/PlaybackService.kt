@@ -551,12 +551,46 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { AppSettings.sound.collect(effects::apply) }
         scope.launch {
             combine(AppSettings.equalizer, AppSettings.sound, AppSettings.playback, BitPerfectUsb.status, volumeTick) { eq, sound, pb, bp, _ ->
+                val fmt = player.audioFormat
+                val policy = SpatializerCapabilities.refresh(
+                    context = this@PlaybackService,
+                    audioManager = audioManager,
+                    streamMime = fmt?.sampleMimeType,
+                    sampleRateHz = fmt?.sampleRate?.takeIf { it > 0 } ?: 48_000,
+                    channels = fmt?.channelCount?.takeIf { it > 0 } ?: 2,
+                    sonoraDspRequested = eq.forSound().enabled || sound.bassBoost > 0 || pb.spatialAudio || pb.clarity || sound.eightD.periodSeconds > 0f || sound.space.periodSeconds > 0f,
+                    bitPerfectActive = bp is BitPerfectUsb.Status.Active,
+                )
+                val suppressStereoSpatial = SpatializerCapabilities.shouldSuppressSonoraStereoSpatializer(policy)
                 // Bit-perfect means nothing but the volume touches the samples.
                 if (bp is BitPerfectUsb.Status.Active) {
+                    NerdStats.onPipeline {
+                        it.copy(
+                            bitPerfectVerified = true,
+                            bitPerfectReason = "Direct USB DAC exclusive transfer",
+                        )
+                    }
                     DspParams(outputGainDb = audioManager?.let(BitPerfectUsb::softwareGainDb) ?: 0f)
                 } else {
+                    NerdStats.onPipeline {
+                        it.copy(
+                            bitPerfectVerified = false,
+                            bitPerfectReason = if (policy == NerdStats.AudioPolicyMode.PLATFORM_SPATIALIZED) {
+                                "Platform Spatializer active on output route"
+                            } else {
+                                "Standard Android AudioTrack / AudioFlinger mixer"
+                            },
+                        )
+                    }
                     // Saving an output's settings (OutputEqualizer) doesn't change the sound.
-                    DspParams(eq.forSound(), sound.bassBoost, pb.spatialAudio, pb.clarity, eightDPeriod = sound.eightD.periodSeconds, spacePeriod = sound.space.periodSeconds)
+                    DspParams(
+                        eq.forSound(),
+                        sound.bassBoost,
+                        if (suppressStereoSpatial) false else pb.spatialAudio,
+                        pb.clarity,
+                        eightDPeriod = if (suppressStereoSpatial) 0f else sound.eightD.periodSeconds,
+                        spacePeriod = if (suppressStereoSpatial) 0f else sound.space.periodSeconds,
+                    )
                 }
             }.distinctUntilChanged().collect { dsp.params = it; bridgeDsp.params = it; tailDsp.params = it }
         }
@@ -1964,7 +1998,6 @@ class PlaybackService : MediaLibraryService() {
             val threshold = minOf(30_000L, duration / 2)
             if (heard >= threshold) {
                 listenRecord = History.record(song, heard)
-                com.sonora.data.Usage.played()
             }
         }
     }
@@ -3395,6 +3428,7 @@ class PlaybackService : MediaLibraryService() {
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
             applyPreferredDevice()
+            SpatializerCapabilities.refresh(this@PlaybackService, audioManager)
             // A DAC plugged in mid-song: the song moves onto it exclusively at once.
             if (devicesListed && BitPerfectUsb.wanted && addedDevices.orEmpty().any { it.type in USB_OUTPUTS }) {
                 (mediaSession?.player as? ExoPlayer)?.let(::reopenOutput)
@@ -3411,6 +3445,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
             applyPreferredDevice()
+            SpatializerCapabilities.refresh(this@PlaybackService, audioManager)
             if (removedDevices.orEmpty().any { it.type in USB_OUTPUTS }) BitPerfectUsb.devicesChanged()
             outputsChanged(removedDevices)
         }

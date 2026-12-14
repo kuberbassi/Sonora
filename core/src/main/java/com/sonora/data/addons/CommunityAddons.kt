@@ -13,8 +13,8 @@ import org.json.JSONObject
  */
 object CommunityAddons {
     private const val CONFIG = "https://sonora.kuberbassi.com/usage-config.json"
-    /** The owner's server, and the Cloudflare Worker it took over from. */
-    private val CATALOG_HOSTS = setOf("addon-sonora.rethinknow.in", "sonora-usage.create-a-new-site-with-sites.workers.dev")
+    /** Official Sonora domains allowed for curated add-on discovery. */
+    private val CATALOG_HOSTS = setOf("sonora.kuberbassi.com", "addon.sonora.kuberbassi.com", "sonora-lossless-addon.kuber-bassi.workers.dev")
     private val mutex = Mutex()
     private var lastCheck = 0L
     private const val EVERY_MS = 10 * 60_000L

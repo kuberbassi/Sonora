@@ -1,3 +1,7 @@
+-keep class com.sonora.core.RustCore {
+    native <methods>;
+    *;
+}
 # The FFmpeg Dolby decoder (androidx.media3.decoder.ffmpeg, third_party/ffmpeg-dolby):
 # its native methods keep their names, and the native code calls growOutputBuffer.
 -keepclasseswithmembernames class androidx.media3.decoder.ffmpeg.** {

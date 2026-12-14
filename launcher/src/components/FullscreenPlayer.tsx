@@ -46,6 +46,7 @@ export const FullscreenPlayer: React.FC<{
   volume: number;
   engine: SonoraAudioEngine | null;
   streamInfo: StreamPlaybackInfo | null;
+  onOpenSignalPath?: () => void;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
   syncOffsetMs?: number;
@@ -85,6 +86,7 @@ export const FullscreenPlayer: React.FC<{
   volume,
   engine,
   streamInfo,
+  onOpenSignalPath,
   lyrics,
   lyricsLoading,
   syncOffsetMs,
@@ -181,11 +183,17 @@ export const FullscreenPlayer: React.FC<{
         streamInfo.source_label,
         rateHz ? `${Math.round(rateHz / 1000)} kHz` : null,
         config.dac_passthrough
-          ? "DAC Bypass"
-          : config.spatial_mode !== "Off"
-            ? config.spatial_mode === "DolbyStage"
-              ? "Dolby Stage"
-              : "Wide Stereo"
+          ? "Reference Bypass"
+          : config.spatial_mode && config.spatial_mode !== "Off"
+            ? config.spatial_mode === "DolbyStage" || config.spatial_mode === "BinauralStage"
+              ? "Binaural Stage"
+              : config.spatial_mode === "StudioSpace"
+                ? "Studio Space"
+                : config.spatial_mode === "ConcertHall"
+                  ? "Concert Hall"
+                  : config.spatial_mode === "Crossfeed"
+                    ? "Crossfeed"
+                    : "Wide Stereo"
             : null,
       ]
         .filter(Boolean)
@@ -308,7 +316,7 @@ export const FullscreenPlayer: React.FC<{
             <WarmTooltip label={lyricsEnabled ? "Turn off lyrics overlay" : "Show lyrics"} placement="bottom">
               <button
                 type="button"
-                className={`pill-btn${lyricsEnabled ? " active" : ""}`}
+                className={`pill-btn glass-toggle${lyricsEnabled ? " lit" : ""}`}
                 aria-pressed={lyricsEnabled}
                 onClick={() => setLyricsEnabled((v) => !v)}
               >
@@ -420,6 +428,16 @@ export const FullscreenPlayer: React.FC<{
               />
               <div className="scrub-times">
                 <span>{formatDuration(currentSec)}</span>
+                {qualitySummary && (
+                  <button
+                    type="button"
+                    className="scrub-quality-inline scrub-quality-btn"
+                    style={{ cursor: onOpenSignalPath ? "pointer" : "default" }}
+                    onClick={onOpenSignalPath}
+                  >
+                    {qualitySummary}
+                  </button>
+                )}
                 <span>{formatDuration(durationSec)}</span>
               </div>
             </div>
@@ -488,7 +506,16 @@ export const FullscreenPlayer: React.FC<{
                 />
                 <div className="scrub-times">
                   <span>{formatDuration(currentSec)}</span>
-                  {qualitySummary && <span className="scrub-quality-inline">{qualitySummary}</span>}
+                  {qualitySummary && (
+                    <button
+                      type="button"
+                      className="scrub-quality-inline scrub-quality-btn"
+                      style={{ cursor: onOpenSignalPath ? "pointer" : "default" }}
+                      onClick={onOpenSignalPath}
+                    >
+                      {qualitySummary}
+                    </button>
+                  )}
                   <span>{formatDuration(durationSec)}</span>
                 </div>
               </div>
@@ -660,7 +687,16 @@ export const FullscreenPlayer: React.FC<{
               />
               <div className="scrub-times">
                 <span>{formatDuration(currentSec)}</span>
-                {qualitySummary && <span className="scrub-quality-inline">{qualitySummary}</span>}
+                {qualitySummary && (
+                  <button
+                    type="button"
+                    className="scrub-quality-inline scrub-quality-btn"
+                    style={{ cursor: onOpenSignalPath ? "pointer" : "default" }}
+                    onClick={onOpenSignalPath}
+                  >
+                    {qualitySummary}
+                  </button>
+                )}
                 <span>{formatDuration(durationSec)}</span>
               </div>
             </div>

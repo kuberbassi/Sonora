@@ -74,12 +74,18 @@ object PairingLinks {
             return true
         }
         val read = runCatching {
-            PairingOffer.parse(uri.fragment.orEmpty(), take = uri.getQueryParameter("take"), also = uri.getQueryParameter("also"))
+            PairingOffer.parse(
+                uri.fragment.orEmpty(),
+                take = uri.getQueryParameter("take"),
+                also = uri.getQueryParameter("also"),
+                kind = uri.getQueryParameter("kind"),
+            )
         }
         pending.value = read.getOrNull()
+        val devName = if (uri.getQueryParameter("kind") == "desktop") "computer" else "TV"
         read.exceptionOrNull()?.let { e ->
-            problem.value = if (e is Lan.OffHomeNetwork) Tr.f("That code points to {0}, which isn't on your home network. Make a new code on the TV.", e.host)
-            else "That code didn't scan whole. Make a new one on the TV and scan it again, holding the phone steady."
+            problem.value = if (e is Lan.OffHomeNetwork) Tr.f("That code points to {0}, which isn't on your home network. Make a new code on the {1}.", e.host, devName)
+            else Tr.f("That code didn't scan whole. Make a new one on the {0} and scan it again, holding the phone steady.", devName)
         }
         return true
     }
@@ -158,49 +164,61 @@ private suspend fun pairTrackpad(context: android.content.Context, link: String)
 }
 
 /** What the phone says when it couldn't sign a device in, in plain words for each reason. */
-internal fun sendProblem(e: Throwable, status: LanNetworks.Status?, host: String): String {
+internal fun sendProblem(e: Throwable, status: LanNetworks.Status?, host: String, isDesktop: Boolean = false): String {
     val reason = (e as? PairingSender.Failed)?.reason
+    val device = if (isDesktop) "computer" else "TV"
     val isolation = "If Sonora still shows the code there, your router may be keeping devices on Wi-Fi apart (AP or client isolation, common on guest networks). Turn that off, or turn on this phone's hotspot, connect the device to it and make a new code."
     return when (reason) {
-        PairingSender.Failed.Reason.EXPIRED -> "This code has run out. Make a new one on the TV and scan it again."
-        PairingSender.Failed.Reason.EXPIRED_THERE -> "The TV says this code has run out. Make a new one on the TV and scan it again."
-        PairingSender.Failed.Reason.OFF_NETWORK -> Tr.f("That code points to {0}, which isn't on your home network. Make a new code on the TV.", host)
-        PairingSender.Failed.Reason.NOT_LISTENING -> "The TV is on this network but isn't waiting for this code any more. Make a new code on the TV and scan it again."
-        PairingSender.Failed.Reason.REJECTED -> "The TV didn't take this code. It may have been used already, or a newer code is showing. Scan the code that's on the TV now."
-        PairingSender.Failed.Reason.BAD_SESSION -> "The TV says this phone's YouTube Music sign-in isn't complete. Sign out and in again on this phone, then try again."
-        PairingSender.Failed.Reason.NO_REPLY -> "The TV got the sign-in but didn't confirm it. If the TV doesn't show your account, make a new code there and try again."
+        PairingSender.Failed.Reason.EXPIRED -> Tr.f("This code has run out. Make a new one on the {0} and scan it again.", device)
+        PairingSender.Failed.Reason.EXPIRED_THERE -> Tr.f("The {0} says this code has run out. Make a new one there and scan it again.", device)
+        PairingSender.Failed.Reason.OFF_NETWORK -> Tr.f("That code points to {0}, which isn't on your home network. Make a new code on the {1}.", host, device)
+        PairingSender.Failed.Reason.NOT_LISTENING -> Tr.f("The {0} is on this network but isn't waiting for this code any more. Make a new code there and scan it again.", device)
+        PairingSender.Failed.Reason.REJECTED -> Tr.f("The {0} didn't take this code. It may have been used already, or a newer code is showing.", device)
+        PairingSender.Failed.Reason.BAD_SESSION -> Tr.f("The {0} says this phone's YouTube Music sign-in isn't complete. Sign out and in again on this phone, then try again.", device)
+        PairingSender.Failed.Reason.NO_REPLY -> Tr.f("The {0} got the sign-in but didn't confirm it. If it doesn't show your account, make a new code there and try again.", device)
         PairingSender.Failed.Reason.NO_ROUTE, PairingSender.Failed.Reason.NO_ANSWER, null -> when {
-            status != null && !status.onLan -> "This phone isn't on Wi-Fi. Connect it to the same Wi-Fi as the TV and try again."
-            status?.sameSubnet == false -> Tr.f("This phone and the TV are on different networks (the TV is at {0}). Connect both to the same Wi-Fi, not a guest network, and try again.", host)
-            status?.vpn == true -> Tr.f("The TV at {0} didn't answer. Turn off the VPN on this phone, or let it allow local network access, and try again.", host)
-            else -> Tr.f("The TV at {0} didn't answer.", host) + " " + Tr.t(isolation)
+            status != null && !status.onLan -> Tr.f("This phone isn't on Wi-Fi. Connect it to the same Wi-Fi as the {0} and try again.", device)
+            status?.sameSubnet == false -> Tr.f("This phone and the {0} are on different networks ({1}). Connect both to the same Wi-Fi, not a guest network, and try again.", device, host)
+            status?.vpn == true -> Tr.f("The {0} at {1} didn't answer. Turn off the VPN on this phone, or let it allow local network access, and try again.", device, host)
+            else -> Tr.f("The {0} at {1} didn't answer.", device, host) + " " + Tr.t(isolation)
         }
     }
 }
 
-/** "Discord and Last.fm", for the kinds of sign-in named in [kinds]. */
+/** Readable list of extra sign-in kinds shared during pairing. */
 private fun names(kinds: Set<String>): String =
-    listOfNotNull("Discord".takeIf { PairingExtras.DISCORD in kinds }, "Last.fm".takeIf { PairingExtras.LASTFM in kinds })
-        .joinToString(" and ")
+    listOfNotNull(
+        "Spotify".takeIf { PairingExtras.SPOTIFY in kinds },
+        "Discord".takeIf { PairingExtras.DISCORD in kinds },
+        "Last.fm".takeIf { PairingExtras.LASTFM in kinds },
+    ).joinToString(" and ")
 
 /**
  * The phone's other sign-ins a code asked for, each a tick that starts on: nothing more than
  * the ticked ones leaves the phone, and only for this one scan.
  */
-private class ShareChoices(take: Set<String>, private val discordAccount: DiscordRpc.Account?, lastFm: LastFm.Account?) {
+private class ShareChoices(
+    take: Set<String>,
+    private val discordAccount: DiscordRpc.Account?,
+    lastFm: LastFm.Account?,
+    private val spotifyCookie: String?,
+) {
     val hasDiscord = discordAccount != null && PairingExtras.DISCORD in take
     /** Whose Discord it is, for its tick ([discordLabel]); null when there's nothing to name it by. */
     val discordName = discordAccount?.takeIf { hasDiscord }?.let(::discordLabel)
     val lastFmName = lastFm?.user?.takeIf { PairingExtras.LASTFM in take && LastFm.shared() != null }
+    val hasSpotify = !spotifyCookie.isNullOrBlank() && PairingExtras.SPOTIFY in take
     var discord by mutableStateOf(hasDiscord)
     var lastFm by mutableStateOf(lastFmName != null)
-    val offered: Boolean get() = hasDiscord || lastFmName != null
+    var spotify by mutableStateOf(hasSpotify)
+    val offered: Boolean get() = hasDiscord || lastFmName != null || hasSpotify
     /** Something ticked to send. */
-    val any: Boolean get() = (discord && hasDiscord) || (lastFm && lastFmName != null)
+    val any: Boolean get() = (discord && hasDiscord) || (lastFm && lastFmName != null) || (spotify && hasSpotify)
 
     fun extras() = PairingExtras(
         discordAccount?.token?.takeIf { discord && hasDiscord }?.let(PairingExtras::Discord),
         if (lastFm && lastFmName != null) LastFm.shared() else null,
+        spotifyCookie?.takeIf { spotify && hasSpotify }?.let(PairingExtras::Spotify),
     )
 }
 
@@ -225,7 +243,10 @@ private fun rememberShareChoices(
     discord: DiscordRpc.Account? = DiscordRpc.account.collectAsState().value,
 ): ShareChoices {
     val lastFm by LastFm.account.collectAsState()
-    return remember(key, discord, lastFm?.user) { ShareChoices(take, discord, lastFm) }
+    val spotifyCookie = remember(key) {
+        if (PairingExtras.SPOTIFY in take) runCatching { com.sonora.ui.spotify.SpotifyConnection.cookie() }.getOrNull() else null
+    }
+    return remember(key, discord, lastFm?.user, spotifyCookie) { ShareChoices(take, discord, lastFm, spotifyCookie) }
 }
 
 @Composable
@@ -241,6 +262,9 @@ private fun AlsoShare(label: String, checked: Boolean, enabled: Boolean, onChang
 
 @Composable
 private fun ShareChoiceRows(choices: ShareChoices, enabled: Boolean) {
+    if (choices.hasSpotify) {
+        AlsoShare("Also connect Spotify", choices.spotify, enabled) { on -> choices.spotify = on }
+    }
     if (choices.hasDiscord) {
         val label = choices.discordName?.let { Tr.f("Also sign in to Discord ({0})", it) } ?: Tr.t("Also sign in to Discord")
         AlsoShare(label, choices.discord, enabled) { on -> choices.discord = on }
@@ -281,14 +305,16 @@ fun ConfirmPairing() {
         }
         return
     }
-    FloatingCard(onDismiss = { if (!busy) PairingLinks.dismiss() }, title = "Connect your TV") {
+    val isDesktop = current.kind == "desktop"
+    val deviceWord = if (isDesktop) "computer" else "TV"
+    FloatingCard(onDismiss = { if (!busy) PairingLinks.dismiss() }, title = if (isDesktop) "Connect your computer" else "Connect your TV") {
         Column(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(com.sonora.i18n.Tr.f("Share your YouTube Music session with the device at {0}? Approve only if you just scanned the QR code on your own TV.", current.host))
+            Text(com.sonora.i18n.Tr.f("Share your YouTube Music session with Sonora at {0}? Approve only if you just scanned the QR code on your own {1}.", current.host, deviceWord))
             Text(account?.email?.takeIf { it.isNotBlank() } ?: if (signedIn) "Your signed-in YouTube Music account" else "Sign in on this phone first.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (signedIn && choices.offered) Column { ShareChoiceRows(choices, enabled = !busy) }
             status?.let { Text(it) }
             if (!signedIn) SheetButton("Sign in to YouTube Music", onClick = { login = true }, tone = SheetTone.Primary)
-            else if (!busy) SheetButton("Sign this TV in", tone = SheetTone.Primary, onClick = {
+            else if (!busy) SheetButton(if (isDesktop) "Sign this computer in" else "Sign this TV in", tone = SheetTone.Primary, onClick = {
                 busy = true; status = "Connecting securely…"
                 scope.launch {
                     try {
@@ -303,13 +329,13 @@ fun ConfirmPairing() {
                         when {
                             missed.isNotEmpty() -> Pills.info(Tr.f("Signed in. {0} couldn't be shared: sign in to it on the device itself.", names(missed)), context)
                             took.isNotEmpty() -> Pills.done(Tr.f("Signed in, with {0} too.", names(took)), context)
-                            else -> Pills.done("Signed in. Your account is on the TV now.", context)
+                            else -> Pills.done(Tr.f("Signed in. Your account is on the {0} now.", deviceWord), context)
                         }
-                        status = "Your TV is signed in."; PairingLinks.dismiss()
+                        status = Tr.f("Your {0} is signed in.", deviceWord); PairingLinks.dismiss()
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) {
                         val network = withContext(Dispatchers.IO) { runCatching { LanNetworks.status(context, current.hosts) }.getOrNull() }
-                        status = sendProblem(e, network, current.host)
+                        status = sendProblem(e, network, current.host, isDesktop = isDesktop)
                     }
                     finally { busy = false }
                 }

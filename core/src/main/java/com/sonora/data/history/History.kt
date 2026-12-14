@@ -141,6 +141,7 @@ object History {
         val r = PlayRecord(song.videoId, song.title, artist, song.thumbnailUrl, song.durationText, song.albumName, now, listenedMs, song.isExplicit, song.artistId)
         _records.update { (listOf(r) + it).take(MAX_RECORDS) }
         com.sonora.data.library.LibraryStore.learnArtistLines(mapOf(song.videoId to artist))
+        com.sonora.core.RustCore.recordPlay(song, now, listenedMs)
         return now
     }
 
@@ -200,7 +201,17 @@ object History {
     }
 
     fun updateListened(playedAt: Long, listenedMs: Long) {
-        _records.update { records -> records.map { if (it.playedAt == playedAt) it.copy(listenedMs = listenedMs) else it } }
+        var updated: PlayRecord? = null
+        _records.update { records ->
+            records.map {
+                if (it.playedAt == playedAt) {
+                    it.copy(listenedMs = listenedMs).also { copy -> updated = copy }
+                } else {
+                    it
+                }
+            }
+        }
+        updated?.let { r -> com.sonora.core.RustCore.recordListenOutcome(r.toSong(), listenedMs) }
     }
 
     /** What [addImportedCounted] took, and how many older plays the cap pushed out to keep it. */

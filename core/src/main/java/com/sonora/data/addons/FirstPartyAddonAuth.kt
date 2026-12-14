@@ -39,12 +39,12 @@ import kotlin.coroutines.resumeWithException
  */
 object FirstPartyAddonAuth {
     class VerificationFailure(message: String, cause: Throwable? = null) : IOException(message, cause)
-    /** The add-on on Sonora's own server (services/lossless-addon/vps); browsers pair through it. */
-    const val ORIGIN = "https://addon-sonora.rethinknow.in"
-    /** The same add-on as a Cloudflare Worker, where it ran first. */
+    /** Official Sonora add-on custom domain. */
+    const val ORIGIN = "https://addon.sonora.kuberbassi.com"
+    /** Official Cloudflare Worker backing first-party lossless streams and browser pairing. */
     const val WORKER_ORIGIN = "https://sonora-lossless-addon.kuber-bassi.workers.dev"
-    /** AerTune, the project's own lossless source; it verifies devices the same way. */
-    const val AERTUNE_ORIGIN = "https://aertune.aerluc.workers.dev"
+    /** Verified first-party source origin for official manifest badge validation. */
+    const val AERTUNE_ORIGIN = "https://addon.sonora.kuberbassi.com"
     val ORIGINS = listOf(ORIGIN, WORKER_ORIGIN, AERTUNE_ORIGIN)
     /**
      * Whether [base] is AerTune's own service, under whatever personal key or

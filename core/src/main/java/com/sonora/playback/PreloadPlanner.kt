@@ -107,7 +107,11 @@ object PreloadPlanner {
         if (songs.isEmpty()) return offScreen(key)
         val before = screens.put(key, songs)
         if (before == songs) return
-        if (before == null) { origins.shown(OriginStats.origin(key)); saveOrigins() }
+        if (before == null) {
+            origins.shown(OriginStats.origin(key))
+            saveOrigins()
+            com.sonora.core.RustCore.recordOriginImpression(key, started = false)
+        }
         poke(if (now) 0L else SETTLE_MS)
     }
 
@@ -321,7 +325,11 @@ object PreloadPlanner {
             shownOn != null -> OriginStats.origin(shownOn)
             else -> "elsewhere"
         }
-        if (!fromQueue && shownOn != null && visitStarted.add(shownOn)) { origins.started(origin); saveOrigins() }
+        if (!fromQueue && shownOn != null && visitStarted.add(shownOn)) {
+            origins.started(origin)
+            saveOrigins()
+            com.sonora.core.RustCore.recordOriginImpression(shownOn, started = true)
+        }
         val pressed = videoId == pressedId && SystemClock.elapsedRealtime() - pressedAt < PRESS_COUNTS_MS
         val saavn = when {
             !JioSaavnStreamSource.eligible() -> "off"

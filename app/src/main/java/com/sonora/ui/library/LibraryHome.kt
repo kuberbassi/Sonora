@@ -510,6 +510,7 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
             val others = listOfNotNull(
                 LibraryShortcut(ImageVector.vectorResource(AppIcons.LibraryMusic), "On this phone", localCount?.takeIf { it > 0 }?.let(::songCount) ?: "Local files", nav.local),
                 LibraryShortcut(ImageVector.vectorResource(AppIcons.History), "Replay", "Your top songs", nav.replay),
+                LibraryShortcut(ImageVector.vectorResource(AppIcons.Equalizer), "Wrapped", "Your listening story", nav.wrapped),
                 LibraryShortcut(ImageVector.vectorResource(AppIcons.Person), "Your listening", "Habits and picks", nav.profile),
                 LibraryShortcut(
                     ImageVector.vectorResource(AppIcons.Dns), "Music server",
@@ -556,7 +557,7 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 ) {
-                    itemsIndexed(recentSongs, key = { _, song -> song.videoId }) { _, song ->
+                    itemsIndexed(recentSongs, key = { _, song -> song.videoId }, contentType = { _, _ -> "recent-tile" }) { _, song ->
                         RecentTile(song, Modifier.width(TILE_WIDTH).animateItem(), current = song.videoId == actions.currentVideoId, playing = actions.isPlaying) {
                             // Its radio after it, not the songs that happened to be played around it.
                             actions.playSong(song, "Recently played")
@@ -591,7 +592,7 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
                 item(key = "group:$group") { GroupLabel(group) }
                 val open = group == PINNED || openGroups[group] == true
                 val visible = if (open) inGroup else inGroup.take(LIST_FOLD)
-                items(visible, key = { "$group:${it.key}" }) { row -> PlaylistLine(row, Modifier.animateItem()) }
+                items(visible, key = { "$group:${it.key}" }, contentType = { "playlist-line" }) { row -> PlaylistLine(row, Modifier.animateItem()) }
                 if (group != PINNED && inGroup.size > LIST_FOLD) item(key = "fold:$group") {
                     TextButton(onClick = { openGroups[group] = !open }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (open) "Show less" else com.sonora.i18n.Tr.f("Show more ({0})", inGroup.size - LIST_FOLD))
@@ -604,7 +605,7 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             ) {
-                itemsIndexed(top, key = { _, it -> it.key }) { _, row -> PlaylistTile(row, Modifier.width(TILE_WIDTH).animateItem()) }
+                itemsIndexed(top, key = { _, it -> it.key }, contentType = { _, _ -> "playlist-tile" }) { _, row -> PlaylistTile(row, Modifier.width(TILE_WIDTH).animateItem()) }
             }
         }
         item(key = "smart-playlists") { SmartPlaylistsRow(nav.smart, nav.newSmart, TILE_WIDTH) }
@@ -620,7 +621,7 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 ) {
-                    items(followedArtists, key = { it.browseId }) { artist ->
+                    items(followedArtists, key = { it.browseId }, contentType = { "artist-tile" }) { artist ->
                         ArtistTile(artist, Modifier.width(ARTIST_TILE_WIDTH).animateItem()) { nav.browse(artist.browseId) }
                     }
                 }
@@ -1814,7 +1815,7 @@ fun LikedScreen(contentPadding: PaddingValues, actions: SongActions, onBack: () 
                             return@ListPageList
                         }
                         if (shown.isEmpty()) item { Text(com.sonora.ui.theme.tr("No matching songs"), Modifier.padding(24.dp)) }
-                        itemsIndexed(shown.take(shownCount), key = { _, s -> s.videoId }) { i, song ->
+                        itemsIndexed(shown.take(shownCount), key = { _, s -> s.videoId }, contentType = { _, _ -> "song-row" }) { i, song ->
                             SongListItem(
                                 song = song,
                                 onClick = { actions.playAll(shown, i, false, "Liked Music") },
@@ -2313,7 +2314,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
                         // alone and the rows below slide up rather than every row after it being redrawn.
                         if (shown.isEmpty()) item { Text(com.sonora.ui.theme.tr("No matching songs"), Modifier.padding(24.dp)) }
                         val keys = songRowKeys
-                        itemsIndexed(paged, key = { i, _ -> keys[matching[i]] }) { i, song ->
+                        itemsIndexed(paged, key = { i, _ -> keys[matching[i]] }, contentType = { _, _ -> "playlist-song-row" }) { i, song ->
                             SongListItem(
                                 song = song,
                                 onClick = { actions.playAll(shown, i, false, playlist.name) },
