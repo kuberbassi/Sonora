@@ -103,6 +103,7 @@ export const InspectorPane: React.FC<{
               <div style={{ display: "flex", gap: 6 }}>
                 <FuseButton
                   size="sm"
+                  radius={9}
                   label="Save"
                   doneLabel="Saved"
                   icon={<ListPlus size={13} />}
@@ -111,6 +112,7 @@ export const InspectorPane: React.FC<{
                 />
                 <HoldButton
                   size="sm"
+                  radius={9}
                   holdTime={550}
                   doneLabel="Cleared"
                   icon={<Trash2 size={13} />}

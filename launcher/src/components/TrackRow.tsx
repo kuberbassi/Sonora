@@ -11,11 +11,13 @@ interface TrackRowProps {
   index?: number;
   track: Track;
   active?: boolean;
+  selected?: boolean;
   liked?: boolean;
   downloaded?: boolean;
   downloading?: boolean;
   compact?: boolean;
   showAlbum?: boolean;
+  onSelect?: () => void;
   onPlay: () => void;
   onToggleLike: () => void;
   onOpenArtist: (name: string, id?: string | null) => void;
@@ -27,16 +29,18 @@ interface TrackRowProps {
 }
 
 /**
- * Spotify-styled track row with Artist links directly below the title, an optional Album column
- * on full vertical lists, a clean hover Heart action, and extreme-right aligned duration.
+ * Spotify-styled track row requiring double-click (or explicit Play button) to play,
+ * with Artist links directly below the title, optional Album column, hover Heart, and right duration.
  */
 export const TrackRow: React.FC<TrackRowProps> = ({
   index,
   track,
   active,
+  selected,
   liked,
   compact,
   showAlbum,
+  onSelect,
   onPlay,
   onToggleLike,
   onOpenArtist,
@@ -53,6 +57,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const rowClasses = [
     "track-row",
     active ? "playing" : "",
+    selected ? "selected" : "",
     compact ? "compact" : "",
     showAlbum ? "with-album" : "",
   ]
@@ -62,7 +67,15 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   return (
     <div
       className={rowClasses}
-      onClick={onPlay}
+      tabIndex={0}
+      onClick={onSelect}
+      onDoubleClick={onPlay}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          onPlay();
+        }
+      }}
       onContextMenu={(e) => {
         if (!onContextMenu) return;
         e.preventDefault();
@@ -70,7 +83,15 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       }}
     >
       {typeof index === "number" && (
-        <span className="track-num">
+        <button
+          type="button"
+          className="track-num"
+          aria-label={`Play ${track.title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onPlay();
+          }}
+        >
           {active ? (
             <span className="eq-bars" aria-hidden="true">
               <span />
@@ -83,17 +104,32 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               <Play size={13} fill="currentColor" className="num-play" />
             </>
           )}
-        </span>
+        </button>
       )}
 
-      <CoverArt
-        src={track.thumbnail_url}
-        videoId={track.id}
-        fallbackArtist={track.artist}
-        title={track.title}
-        className="track-art"
-        sizePx={160}
-      />
+      <div className="track-art-wrap">
+        <CoverArt
+          src={track.thumbnail_url}
+          videoId={track.id}
+          fallbackArtist={track.artist}
+          title={track.title}
+          className="track-art"
+          sizePx={160}
+        />
+        {typeof index !== "number" && (
+          <button
+            type="button"
+            className="track-art-play"
+            aria-label={`Play ${track.title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onPlay();
+            }}
+          >
+            <Play size={14} fill="currentColor" style={{ marginLeft: 1.5 }} />
+          </button>
+        )}
+      </div>
 
       <div className="track-info">
         <div className="track-title-row">

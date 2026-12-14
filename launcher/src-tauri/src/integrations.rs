@@ -384,6 +384,14 @@ pub(crate) async fn match_and_persist_spotify_playlist(
         .clone()
         .or_else(|| matched.first().and_then(|t| t.thumbnail_url.clone()));
 
+    let versioned_rev = sp.revision_id.as_deref().map(|r| {
+        if r.starts_with("v2:") {
+            r.to_string()
+        } else {
+            format!("v2:{r}")
+        }
+    });
+
     let link = SpotifySyncLink {
         id: format!("sync-{}", sp.id),
         source_url: source_url.to_string(),
@@ -395,7 +403,7 @@ pub(crate) async fn match_and_persist_spotify_playlist(
         cover_url: cover_fallback.clone(),
         folder_name: sp.folder_name.clone(),
         owner_name: sp.owner_name.clone(),
-        revision: sp.revision_id.clone(),
+        revision: versioned_rev.clone(),
     };
 
     {
@@ -407,10 +415,10 @@ pub(crate) async fn match_and_persist_spotify_playlist(
         db.set_playlist_spotify_meta(
             &local_playlist_id,
             cover_fallback.as_deref(),
-            Some("Spotify"),
+            Some("spotify"),
             sp.folder_name.as_deref(),
             sp.owner_name.as_deref(),
-            sp.revision_id.as_deref(),
+            versioned_rev.as_deref(),
         )
         .map_err(err_str)?;
         db.upsert_spotify_sync(&link).map_err(err_str)?;
@@ -510,7 +518,12 @@ pub async fn sync_spotify_account(
 
         // Revision unchanged -> only update metadata/folder/title cleanly without re-searching tracks!
         if let (Some(prev), Some(rev)) = (existing, remote_rev.as_ref()) {
-            if prev.revision.as_deref() == Some(rev.as_str()) && prev.track_count > 0 {
+            let v2_rev = if rev.starts_with("v2:") {
+                rev.clone()
+            } else {
+                format!("v2:{rev}")
+            };
+            if prev.revision.as_deref() == Some(v2_rev.as_str()) && prev.track_count > 0 {
                 let updated = SpotifySyncLink {
                     title: entry.title.clone(),
                     cover_url: entry.cover_url.clone().or_else(|| prev.cover_url.clone()),
@@ -525,10 +538,10 @@ pub async fn sync_spotify_account(
                 db.set_playlist_spotify_meta(
                     &local_playlist_id,
                     updated.cover_url.as_deref(),
-                    Some("Spotify"),
+                    Some("spotify"),
                     updated.folder_name.as_deref(),
                     updated.owner_name.as_deref(),
-                    Some(rev.as_str()),
+                    Some(v2_rev.as_str()),
                 )
                 .map_err(err_str)?;
                 db.upsert_spotify_sync(&updated).map_err(err_str)?;
@@ -589,7 +602,12 @@ pub async fn sync_due_spotify_playlists(
         if let Some(ref dc) = sp_dc {
             if let Some(sp_id) = link.local_playlist_id.strip_prefix("sp-") {
                 if let Ok(Some(rev)) = state.ytm.fetch_spotify_revision(dc, sp_id).await {
-                    if link.revision.as_deref() == Some(rev.as_str()) && link.track_count > 0 {
+                    let v2_rev = if rev.starts_with("v2:") {
+                        rev
+                    } else {
+                        format!("v2:{rev}")
+                    };
+                    if link.revision.as_deref() == Some(v2_rev.as_str()) && link.track_count > 0 {
                         let updated = SpotifySyncLink {
                             last_synced_at_ms: now_ms(),
                             ..link

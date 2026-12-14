@@ -3,6 +3,7 @@ pub mod crypto;
 pub mod lyrics;
 pub mod reco;
 pub mod social;
+pub mod spotify_matcher;
 pub mod stream;
 pub mod ytm_api;
 
@@ -78,6 +79,10 @@ pub struct BrowsePage {
 pub struct SpotifyTrackItem {
     pub title: String,
     pub artist: String,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub isrc: Option<String>,
     pub duration_ms: u64,
     pub uri: String,
     pub is_explicit: bool,
@@ -231,6 +236,8 @@ pub fn parse_spotify_embed_html(html: &str) -> YtmResult<SpotifyPlaylist> {
                     Some(SpotifyTrackItem {
                         title: t,
                         artist,
+                        album: None,
+                        isrc: None,
                         duration_ms,
                         uri,
                         is_explicit,
@@ -469,7 +476,7 @@ impl YtmClient {
         Ok(parse_top_card_shelf(&raw, 544))
     }
 
-    async fn search_tracks_with_params(
+    pub(crate) async fn search_tracks_with_params(
         &self,
         query: &str,
         params: &str,
@@ -610,6 +617,41 @@ struct PageCredit {
     album_name: Option<String>,
     album_id: Option<String>,
     cover_url: Option<String>,
+}
+
+fn extract_row_playlist_id(row: &Value) -> Option<String> {
+    let direct = row
+        .pointer("/navigationEndpoint/watchEndpoint/playlistId")
+        .or_else(|| row.pointer("/navigationEndpoint/watchPlaylistEndpoint/playlistId"))
+        .or_else(|| row.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/playlistId"))
+        .or_else(|| row.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchPlaylistEndpoint/playlistId"))
+        .or_else(|| row.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/playlistId"))
+        .or_else(|| row.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchPlaylistEndpoint/playlistId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(pid) = direct {
+        return Some(pid.to_string());
+    }
+    if let Some(items) = row.pointer("/menu/menuRenderer/items").and_then(Value::as_array) {
+        for item in items {
+            let nav = item
+                .pointer("/menuNavigationItemRenderer/navigationEndpoint")
+                .or_else(|| item.pointer("/menuServiceItemRenderer/serviceEndpoint"));
+            if let Some(pid) = nav
+                .and_then(|n| {
+                    n.pointer("/watchEndpoint/playlistId")
+                        .or_else(|| n.pointer("/watchPlaylistEndpoint/playlistId"))
+                })
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(pid.to_string());
+            }
+        }
+    }
+    None
 }
 
 pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
@@ -1046,6 +1088,10 @@ fn collect_section_nodes(
                             }
                         }
                         let is_vid = t.is_video;
+                        let mut row_playlist_id = extract_row_playlist_id(row);
+                        if row_playlist_id.is_none() && heading.to_lowercase().contains("mix") {
+                            row_playlist_id = Some(format!("RDAMVM{}", t.id));
+                        }
                         tracks.push(t.clone());
                         items.push(ShelfItem {
                             title: t.title,
@@ -1055,7 +1101,7 @@ fn collect_section_nodes(
                             browse_id: t.artist_id,
                             is_explicit: t.is_explicit,
                             params: None,
-                            playlist_id: None,
+                            playlist_id: row_playlist_id,
                             is_artist: false,
                             is_video: is_vid,
                         });
@@ -1098,6 +1144,10 @@ fn collect_section_nodes(
                             }
                         }
                         let is_vid = t.is_video;
+                        let mut row_playlist_id = extract_row_playlist_id(row);
+                        if row_playlist_id.is_none() && heading.to_lowercase().contains("mix") {
+                            row_playlist_id = Some(format!("RDAMVM{}", t.id));
+                        }
                         tracks.push(t.clone());
                         items.push(ShelfItem {
                             title: t.title,
@@ -1107,7 +1157,7 @@ fn collect_section_nodes(
                             browse_id: t.artist_id,
                             is_explicit: t.is_explicit,
                             params: None,
-                            playlist_id: None,
+                            playlist_id: row_playlist_id,
                             is_artist: false,
                             is_video: is_vid,
                         });

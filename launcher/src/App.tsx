@@ -64,6 +64,7 @@ import { PhoneQrCard } from "./components/PhoneQrCard";
 import { PulseHeart } from "./components/PulseHeart";
 import { RubberSegment } from "./components/RubberSegment";
 import { SettingsView } from "./components/SettingsView";
+import { ShelfCard } from "./components/ShelfCard";
 import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
 import { SwipeToast, type SwipeToastVariant } from "./components/SwipeToast";
 import { TrackRow } from "./components/TrackRow";
@@ -206,6 +207,7 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<ToastItem | null>(null);
 
   const [homePage, setHomePage] = useState<BrowsePage | null>(null);
+  const [ytmMixesPage, setYtmMixesPage] = useState<BrowsePage | null>(null);
   const [filteredHomePage, setFilteredHomePage] = useState<BrowsePage | null>(null);
   const [activeMoodChip, setActiveMoodChip] = useState<string | null>(null);
   const [explorePage, setExplorePage] = useState<BrowsePage | null>(null);
@@ -301,6 +303,14 @@ export const App: React.FC = () => {
   const currentLiked = currentSong ? likedIds.has(currentSong.id) : false;
   const downloadedIds = useMemo(() => new Set(downloads.map((d) => d.track.id)), [downloads]);
   const compactRows = config?.compact_rows ?? false;
+  const isLightTheme = useMemo(() => {
+    if (!config) return false;
+    const prefersDark =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const isDark = config.theme_mode === "Dark" || (config.theme_mode === "System" && prefersDark);
+    return !isDark;
+  }, [config]);
 
   const clearToast = useCallback(() => setToast(null), []);
 
@@ -412,16 +422,18 @@ export const App: React.FC = () => {
         setRecent(boot.recent);
         setSpotifySyncs(boot.spotify_syncs);
         hydrateTrackListDurations(boot.recent.map((r) => r.track));
-        const [home, explore, dl, integ, homeRecs] = await Promise.allSettled([
+        const [home, explore, dl, integ, homeRecs, mixedForYou] = await Promise.allSettled([
           api.browseYtm("FEmusic_home"),
           api.browseYtm("FEmusic_explore"),
           api.listDownloads(),
           api.getIntegrationsStatus(),
           api.fetchHomeRecommendations(),
+          api.browseYtm("FEmusic_mixed_for_you"),
         ]);
         if (home.status === "fulfilled") setHomePage(home.value);
         if (explore.status === "fulfilled") setExplorePage(explore.value);
         if (dl.status === "fulfilled") setDownloads(dl.value);
+        if (mixedForYou.status === "fulfilled") setYtmMixesPage(mixedForYou.value);
         if (homeRecs.status === "fulfilled") {
           setDailyMixes(homeRecs.value.daily_mixes);
           if (homeRecs.value.taste_picks.length > 0) {
@@ -1832,22 +1844,20 @@ export const App: React.FC = () => {
     const cleanedArtist = cleanShelfArtist(item.subtitle) || fallbackArtist || "";
     if (isArtistCard(item) && item.browse_id) {
       openArtist(item.title, item.browse_id);
-    } else if (item.video_id && item.browse_id?.startsWith("UC") && !item.playlist_id) {
-      playFromList(
-        [
-          {
-            id: item.video_id,
-            title: item.title,
-            artist: cleanedArtist,
-            artist_id: item.browse_id,
-            thumbnail_url: item.thumbnail_url,
-            is_explicit: item.is_explicit,
-            is_video: Boolean(item.is_video),
-          },
-        ],
-        0
+    } else if (item.playlist_id && !item.browse_id) {
+      const targetBrowse =
+        item.playlist_id.startsWith("VL") || item.playlist_id.startsWith("RD")
+          ? item.playlist_id
+          : `VL${item.playlist_id}`;
+      openBrowse(
+        item.title,
+        targetBrowse,
+        item.params,
+        item.playlist_id,
+        item.thumbnail_url,
+        cleanedArtist || null
       );
-    } else if (item.browse_id) {
+    } else if (item.browse_id && !item.browse_id.startsWith("UC")) {
       openBrowse(
         item.title,
         item.browse_id,
@@ -1856,29 +1866,78 @@ export const App: React.FC = () => {
         item.thumbnail_url,
         cleanedArtist || null
       );
-    } else if (item.video_id) {
-      playFromList(
-        [
-          {
-            id: item.video_id,
-            title: item.title,
-            artist: cleanedArtist,
-            thumbnail_url: item.thumbnail_url,
-            is_explicit: item.is_explicit,
-            is_video: Boolean(item.is_video),
-          },
-        ],
-        0
-      );
     } else if (item.playlist_id) {
+      const targetBrowse =
+        item.playlist_id.startsWith("VL") || item.playlist_id.startsWith("RD")
+          ? item.playlist_id
+          : `VL${item.playlist_id}`;
       openBrowse(
         item.title,
-        `VL${item.playlist_id}`,
+        targetBrowse,
         null,
         item.playlist_id,
         item.thumbnail_url,
         cleanedArtist || null
       );
+    } else if (item.video_id) {
+      // Open radio mix / release view rather than playing abruptly on single click
+      const mixPid = `RDAMVM${item.video_id}`;
+      openBrowse(
+        item.title,
+        mixPid,
+        null,
+        mixPid,
+        item.thumbnail_url,
+        cleanedArtist || null
+      );
+    }
+  };
+
+  const playShelfItem = async (item: ShelfItem, fallbackArtist?: string) => {
+    const cleanedArtist = cleanShelfArtist(item.subtitle) || fallbackArtist || "";
+    try {
+      if (item.playlist_id) {
+        const mixTracks = await api.fetchMixQueue(item.playlist_id).catch(() => []);
+        if (mixTracks.length > 0) {
+          playFromList(mixTracks, 0);
+          return;
+        }
+      }
+      if (item.browse_id && !item.browse_id.startsWith("UC")) {
+        const page = item.params
+          ? await api.browseYtmParams(item.browse_id, item.params)
+          : await api.browseYtm(item.browse_id);
+        if (page.tracks.length > 0) {
+          playFromList(page.tracks, 0);
+          return;
+        }
+        const pid = page.playlist_id || item.browse_id.replace(/^VL/, "");
+        if (pid.startsWith("RD") || pid.startsWith("PL")) {
+          const mixTracks = await api.fetchMixQueue(pid).catch(() => []);
+          if (mixTracks.length > 0) {
+            playFromList(mixTracks, 0);
+            return;
+          }
+        }
+      }
+      if (item.video_id) {
+        playFromList(
+          [
+            {
+              id: item.video_id,
+              title: item.title,
+              artist: cleanedArtist,
+              artist_id: item.browse_id?.startsWith("UC") ? item.browse_id : undefined,
+              thumbnail_url: item.thumbnail_url,
+              is_explicit: item.is_explicit,
+              is_video: Boolean(item.is_video),
+            },
+          ],
+          0
+        );
+      }
+    } catch (e) {
+      showToast(String(e));
     }
   };
 
@@ -1927,7 +1986,17 @@ export const App: React.FC = () => {
       )}
       {config?.color_from_artwork && auroraPalette && !fullscreenOpen && (
         <div className="app-aurora-ambient" aria-hidden="true">
-          <Aurora colorStops={auroraPalette} blend={0.48} amplitude={0.85} speed={0.35} />
+          <Aurora
+            colorStops={auroraPalette}
+            blend={0.72}
+            amplitude={1.18}
+            height={0.75}
+            layers={3}
+            glow={0.9}
+            brightness={isLightTheme ? 0.96 : 1.18}
+            speed={0.4}
+            lightMode={isLightTheme}
+          />
         </div>
       )}
       {config?.color_from_artwork && <div className="ambient-wash" />}
@@ -2187,48 +2256,89 @@ export const App: React.FC = () => {
                     <h2 className="section-heading">Made for you on Spotify</h2>
                     <div className="shelf-grid">
                       {spotifyMixes.slice(0, 12).map((mix) => (
-                        <button
+                        <ShelfCard
                           key={mix.id}
-                          type="button"
-                          className="shelf-card"
-                          onClick={() => openSpotifyMixOrPlaylist(mix)}
-                        >
-                          <CoverArt src={mix.cover_url} title={mix.title} sizePx={544} />
-                          <div className="shelf-title">{mix.title}</div>
-                          <div className="shelf-sub">{mix.description || "Spotify Mix"}</div>
-                        </button>
+                          title={mix.title}
+                          subtitle={mix.description || "Spotify Mix"}
+                          coverUrl={mix.cover_url}
+                          sizePx={544}
+                          onOpen={() => openSpotifyMixOrPlaylist(mix)}
+                        />
                       ))}
                     </div>
                   </section>
                 )}
 
-                {homeChip === "all" && dailyMixes.length > 0 && (
-                  <section className="section-block">
-                    <h2 className="section-heading">Daily mixes for you</h2>
-                    <div className="shelf-carousel">
-                      {dailyMixes.map((mix) => (
-                        <button
-                          key={mix.id}
-                          type="button"
-                          className="shelf-card"
-                          onClick={() => playFromList(mix.tracks, 0)}
-                        >
-                          <CoverArt
-                            src={mix.tracks[0]?.thumbnail_url}
-                            collageUrls={mix.tracks
-                              .slice(0, 4)
-                              .map((t) => t.thumbnail_url)
-                              .filter((u): u is string => Boolean(u))}
-                            title={mix.title}
-                            sizePx={480}
-                          />
-                          <div className="shelf-title">{mix.title}</div>
-                          <div className="shelf-sub">{mix.subtitle}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                )}
+                {homeChip === "all" &&
+                  ytmMixesPage &&
+                  ytmMixesPage.sections.some((s) => s.items.length > 0) && (
+                    <section className="section-block">
+                      <h2 className="section-heading">Mixed for you on YouTube Music</h2>
+                      <div className="shelf-carousel">
+                        {ytmMixesPage.sections
+                          .flatMap((s) => s.items)
+                          .slice(0, 14)
+                          .map((item, j) => (
+                            <ShelfCard
+                              key={`ytm-mix-${item.playlist_id ?? item.browse_id ?? j}`}
+                              title={item.title}
+                              subtitle={item.subtitle}
+                              coverUrl={item.thumbnail_url}
+                              videoId={item.video_id}
+                              fallbackArtist={cleanShelfArtist(item.subtitle) || item.subtitle}
+                              sizePx={480}
+                              onOpen={() => openShelfItem(item)}
+                              onPlay={() => playShelfItem(item)}
+                            />
+                          ))}
+                      </div>
+                    </section>
+                  )}
+
+                {homeChip === "all" && dailyMixes.length > 0 && (() => {
+                  const usedCovers = new Set<string>();
+                  return (
+                    <section className="section-block">
+                      <h2 className="section-heading">Daily mixes for you</h2>
+                      <div className="shelf-carousel">
+                        {dailyMixes.map((mix, mIdx) => {
+                          const uniqueTrack =
+                            mix.tracks.find((t) => t.thumbnail_url && !usedCovers.has(t.thumbnail_url)) ??
+                            mix.tracks[mIdx % Math.max(1, mix.tracks.length)];
+                          const cover = uniqueTrack?.thumbnail_url ?? null;
+                          if (cover) usedCovers.add(cover);
+                          return (
+                            <ShelfCard
+                              key={mix.id}
+                              title={mix.title}
+                              subtitle={mix.subtitle}
+                              coverUrl={cover}
+                              fallbackArtist={mix.tracks[0]?.artist}
+                              sizePx={480}
+                              onOpen={() => {
+                                setActivePlaylist({
+                                  summary: {
+                                    id: mix.id,
+                                    name: mix.title,
+                                    position: 0,
+                                    track_count: mix.tracks.length,
+                                    cover_url: cover,
+                                    collage_urls: [],
+                                    source: "sonora-mix",
+                                  },
+                                  tracks: mix.tracks,
+                                });
+                                setPlaylistRenameDraft(null);
+                                navigate("playlist");
+                              }}
+                              onPlay={() => playFromList(mix.tracks, 0)}
+                            />
+                          );
+                        })}
+                      </div>
+                    </section>
+                  );
+                })()}
 
                 {homeChip === "liked" && (
                   <section className="section-block">
@@ -2262,23 +2372,20 @@ export const App: React.FC = () => {
                     <h2 className="section-heading">Your playlists</h2>
                     <div className="shelf-grid">
                       {playlists.map((p) => (
-                        <button
-                          type="button"
+                        <ShelfCard
                           key={p.id}
-                          className="shelf-card"
-                          onClick={() => openLocalPlaylistById(p.id, p)}
-                        >
-                          <CoverArt
-                            src={p.cover_url}
-                            collageUrls={p.collage_urls}
-                            title={p.name}
-                            sizePx={480}
-                          />
-                          <div className="shelf-title">{p.name}</div>
-                          <div className="shelf-sub">
-                            {[p.folder_name, `${p.track_count} songs`].filter(Boolean).join(" · ")}
-                          </div>
-                        </button>
+                          title={p.name}
+                          subtitle={[p.folder_name, `${p.track_count} songs`].filter(Boolean).join(" · ")}
+                          coverUrl={p.cover_url}
+                          collageUrls={p.collage_urls}
+                          sizePx={480}
+                          onOpen={() => openLocalPlaylistById(p.id, p)}
+                          onPlay={() =>
+                            api.getPlaylistTracks(p.id).then((ts) => {
+                              if (ts.length > 0) playFromList(ts, 0);
+                            })
+                          }
+                        />
                       ))}
                     </div>
                   </section>
@@ -2318,24 +2425,19 @@ export const App: React.FC = () => {
                         {sec.items.map((item, j) => {
                           const artistCard = isArtistCard(item);
                           return (
-                            <button
-                              type="button"
+                            <ShelfCard
                               key={`${item.title}-${j}`}
-                              className={`shelf-card${artistCard ? " is-artist" : ""}`}
-                              onClick={() => openShelfItem(item)}
-                            >
-                              <CoverArt
-                                src={item.thumbnail_url}
-                                videoId={item.video_id}
-                                fallbackArtist={cleanShelfArtist(item.subtitle) || item.subtitle}
-                                title={item.title}
-                                round={artistCard}
-                                artistFallback={artistCard}
-                                sizePx={480}
-                              />
-                              <div className="shelf-title">{item.title}</div>
-                              <div className="shelf-sub">{item.subtitle}</div>
-                            </button>
+                              title={item.title}
+                              subtitle={item.subtitle}
+                              coverUrl={item.thumbnail_url}
+                              videoId={item.video_id}
+                              fallbackArtist={cleanShelfArtist(item.subtitle) || item.subtitle}
+                              round={artistCard}
+                              artistFallback={artistCard}
+                              sizePx={480}
+                              onOpen={() => openShelfItem(item)}
+                              onPlay={artistCard ? undefined : () => playShelfItem(item)}
+                            />
                           );
                         })}
                       </div>
@@ -2426,24 +2528,19 @@ export const App: React.FC = () => {
                       {sec.items.map((item, j) => {
                         const artistCard = isArtistCard(item);
                         return (
-                          <button
+                          <ShelfCard
                             key={`${item.title}-${j}`}
-                            type="button"
-                            className={`shelf-card${artistCard ? " is-artist" : ""}`}
-                            onClick={() => openShelfItem(item)}
-                          >
-                            <CoverArt
-                              src={item.thumbnail_url}
-                              videoId={item.video_id}
-                              fallbackArtist={cleanShelfArtist(item.subtitle) || item.subtitle}
-                              title={item.title}
-                              round={artistCard}
-                              artistFallback={artistCard}
-                              sizePx={480}
-                            />
-                            <div className="shelf-title">{item.title}</div>
-                            <div className="shelf-sub">{item.subtitle}</div>
-                          </button>
+                            title={item.title}
+                            subtitle={item.subtitle}
+                            coverUrl={item.thumbnail_url}
+                            videoId={item.video_id}
+                            fallbackArtist={cleanShelfArtist(item.subtitle) || item.subtitle}
+                            round={artistCard}
+                            artistFallback={artistCard}
+                            sizePx={480}
+                            onOpen={() => openShelfItem(item)}
+                            onPlay={artistCard ? undefined : () => playShelfItem(item)}
+                          />
                         );
                       })}
                     </div>
@@ -2675,29 +2772,26 @@ export const App: React.FC = () => {
                 </div>
                 <div className="shelf-grid">
                   {playlists.map((p) => (
-                    <button
-                      type="button"
+                    <ShelfCard
                       key={p.id}
-                      className="shelf-card"
-                      onClick={() => openLocalPlaylistById(p.id, p)}
-                    >
-                      <CoverArt
-                        src={p.cover_url}
-                        collageUrls={p.collage_urls}
-                        title={p.name}
-                        sizePx={480}
-                      />
-                      <div className="shelf-title">{p.name}</div>
-                      <div className="shelf-sub">
-                        {[
-                          p.folder_name,
-                          p.source === "spotify" && p.owner_name ? `by ${p.owner_name}` : null,
-                          `${p.track_count} songs`,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </div>
-                    </button>
+                      title={p.name}
+                      subtitle={[
+                        p.folder_name,
+                        p.source === "spotify" && p.owner_name ? `by ${p.owner_name}` : null,
+                        `${p.track_count} songs`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      coverUrl={p.cover_url}
+                      collageUrls={p.collage_urls}
+                      sizePx={480}
+                      onOpen={() => openLocalPlaylistById(p.id, p)}
+                      onPlay={() =>
+                        api.getPlaylistTracks(p.id).then((ts) => {
+                          if (ts.length > 0) playFromList(ts, 0);
+                        })
+                      }
+                    />
                   ))}
                 </div>
 
@@ -2706,19 +2800,18 @@ export const App: React.FC = () => {
                     <h2 className="section-heading">YouTube Music playlists</h2>
                     <div className="shelf-carousel">
                       {ytmLibrary.playlists.map((item, idx) => (
-                        <button
+                        <ShelfCard
                           key={`ytmpl-${item.browse_id ?? idx}`}
-                          type="button"
-                          className="shelf-card"
-                          onClick={() =>
+                          title={item.title}
+                          subtitle={item.subtitle || "YouTube Music"}
+                          coverUrl={item.thumbnail_url}
+                          sizePx={480}
+                          onOpen={() =>
                             item.browse_id &&
                             openBrowse(item.title, item.browse_id, item.params, item.playlist_id)
                           }
-                        >
-                          <CoverArt src={item.thumbnail_url} title={item.title} sizePx={480} />
-                          <div className="shelf-title">{item.title}</div>
-                          <div className="shelf-sub">{item.subtitle || "YouTube Music"}</div>
-                        </button>
+                          onPlay={() => playShelfItem(item)}
+                        />
                       ))}
                     </div>
                   </section>
@@ -2729,18 +2822,17 @@ export const App: React.FC = () => {
                     <h2 className="section-heading">Saved albums</h2>
                     <div className="shelf-carousel">
                       {ytmLibrary.albums.map((item, idx) => (
-                        <button
+                        <ShelfCard
                           key={`ytmalb-${item.browse_id ?? idx}`}
-                          type="button"
-                          className="shelf-card"
-                          onClick={() =>
+                          title={item.title}
+                          subtitle={item.subtitle}
+                          coverUrl={item.thumbnail_url}
+                          sizePx={480}
+                          onOpen={() =>
                             item.browse_id && openBrowse(item.title, item.browse_id, item.params)
                           }
-                        >
-                          <CoverArt src={item.thumbnail_url} title={item.title} sizePx={480} />
-                          <div className="shelf-title">{item.title}</div>
-                          <div className="shelf-sub">{item.subtitle}</div>
-                        </button>
+                          onPlay={() => playShelfItem(item)}
+                        />
                       ))}
                     </div>
                   </section>
@@ -2751,22 +2843,16 @@ export const App: React.FC = () => {
                     <h2 className="section-heading">Subscribed artists</h2>
                     <div className="shelf-carousel">
                       {ytmLibrary.artists.map((item, idx) => (
-                        <button
+                        <ShelfCard
                           key={`ytmar-${item.browse_id ?? idx}`}
-                          type="button"
-                          className="shelf-card is-artist"
-                          onClick={() => openArtist(item.title, item.browse_id)}
-                        >
-                          <CoverArt
-                            src={item.thumbnail_url}
-                            title={item.title}
-                            round
-                            artistFallback
-                            sizePx={480}
-                          />
-                          <div className="shelf-title">{item.title}</div>
-                          <div className="shelf-sub">{item.subtitle || "Artist"}</div>
-                        </button>
+                          title={item.title}
+                          subtitle={item.subtitle || "Artist"}
+                          coverUrl={item.thumbnail_url}
+                          round
+                          artistFallback
+                          sizePx={480}
+                          onOpen={() => openArtist(item.title, item.browse_id)}
+                        />
                       ))}
                     </div>
                   </section>
@@ -2944,7 +3030,8 @@ export const App: React.FC = () => {
                           Rename
                         </button>
                         <HoldButton
-                          size="sm"
+                          size="md"
+                          radius={10}
                           holdTime={650}
                           doneLabel="Deleted"
                           onHold={async () => {
@@ -3113,24 +3200,19 @@ export const App: React.FC = () => {
                       {sec.items.map((item, j) => {
                         const artistCard = isArtistCard(item);
                         return (
-                          <button
+                          <ShelfCard
                             key={`${item.title}-${j}`}
-                            type="button"
-                            className={`shelf-card${artistCard ? " is-artist" : ""}`}
-                            onClick={() => openShelfItem(item)}
-                          >
-                            <CoverArt
-                              src={item.thumbnail_url}
-                              videoId={item.video_id}
-                              fallbackArtist={cleanShelfArtist(item.subtitle) || item.subtitle}
-                              title={item.title}
-                              round={artistCard}
-                              artistFallback={artistCard}
-                              sizePx={480}
-                            />
-                            <div className="shelf-title">{item.title}</div>
-                            <div className="shelf-sub">{item.subtitle}</div>
-                          </button>
+                            title={item.title}
+                            subtitle={item.subtitle}
+                            coverUrl={item.thumbnail_url}
+                            videoId={item.video_id}
+                            fallbackArtist={cleanShelfArtist(item.subtitle) || item.subtitle}
+                            round={artistCard}
+                            artistFallback={artistCard}
+                            sizePx={480}
+                            onOpen={() => openShelfItem(item)}
+                            onPlay={artistCard ? undefined : () => playShelfItem(item)}
+                          />
                         );
                       })}
                     </div>
@@ -3356,24 +3438,19 @@ export const App: React.FC = () => {
                         {sec.items.map((item, j) => {
                           const isArtistItem = isArtistCard(item);
                           return (
-                            <button
+                            <ShelfCard
                               key={`${item.title}-${j}`}
-                              type="button"
-                              className={`shelf-card${isArtistItem ? " is-artist" : ""}`}
-                              onClick={() => openShelfItem(item, artistView.name)}
-                            >
-                              <CoverArt
-                                src={item.thumbnail_url}
-                                videoId={item.video_id}
-                                fallbackArtist={artistView.name}
-                                title={item.title}
-                                round={isArtistItem}
-                                artistFallback={isArtistItem}
-                                sizePx={480}
-                              />
-                              <div className="shelf-title">{item.title}</div>
-                              <div className="shelf-sub">{item.subtitle}</div>
-                            </button>
+                              title={item.title}
+                              subtitle={item.subtitle}
+                              coverUrl={item.thumbnail_url}
+                              videoId={item.video_id}
+                              fallbackArtist={artistView.name}
+                              round={isArtistItem}
+                              artistFallback={isArtistItem}
+                              sizePx={480}
+                              onOpen={() => openShelfItem(item, artistView.name)}
+                              onPlay={isArtistItem ? undefined : () => playShelfItem(item, artistView.name)}
+                            />
                           );
                         })}
                       </div>
@@ -3489,16 +3566,14 @@ export const App: React.FC = () => {
                       <h2 className="section-heading">Your Spotify mixes</h2>
                       <div className="shelf-grid">
                         {spotifyMixes.map((mix) => (
-                          <button
+                          <ShelfCard
                             key={mix.id}
-                            type="button"
-                            className="shelf-card"
-                            onClick={() => openSpotifyMixOrPlaylist(mix)}
-                          >
-                            <CoverArt src={mix.cover_url} title={mix.title} sizePx={480} />
-                            <div className="shelf-title">{mix.title}</div>
-                            <div className="shelf-sub">{mix.description || "Personalized mix"}</div>
-                          </button>
+                            title={mix.title}
+                            subtitle={mix.description || "Personalized mix"}
+                            coverUrl={mix.cover_url}
+                            sizePx={480}
+                            onOpen={() => openSpotifyMixOrPlaylist(mix)}
+                          />
                         ))}
                       </div>
                     </section>
@@ -3573,8 +3648,8 @@ export const App: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="settings-group">
-                    {filteredSpotifySyncs.length === 0 ? (
+                  {filteredSpotifySyncs.length === 0 ? (
+                    <div className="settings-group">
                       <div className="settings-row">
                         <div>
                           <div className="settings-title">No synced Spotify playlists</div>
@@ -3583,54 +3658,45 @@ export const App: React.FC = () => {
                           </div>
                         </div>
                       </div>
-                    ) : (
-                      filteredSpotifySyncs.map((s) => (
-                        <div className="settings-row" key={s.id}>
-                          <button
-                            type="button"
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 12,
-                              textAlign: "left",
-                              flex: 1,
-                              minWidth: 0,
-                              background: "transparent",
-                              border: "none",
-                              color: "inherit",
-                              padding: 0,
-                              cursor: "pointer",
-                            }}
-                            onClick={() =>
-                              openLocalPlaylistById(s.local_playlist_id, {
-                                name: s.title,
-                                cover_url: s.cover_url,
-                                source: "spotify",
-                                folder_name: s.folder_name,
-                                owner_name: s.owner_name,
-                              })
-                            }
+                    </div>
+                  ) : (
+                    <div className="shelf-grid">
+                      {filteredSpotifySyncs.map((s) => (
+                        <ShelfCard
+                          key={s.id}
+                          title={s.title}
+                          subtitle={[
+                            `${s.track_count} songs`,
+                            s.folder_name,
+                            s.owner_name ? `by ${s.owner_name}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                          coverUrl={s.cover_url}
+                          sizePx={480}
+                          onOpen={() =>
+                            openLocalPlaylistById(s.local_playlist_id, {
+                              name: s.title,
+                              cover_url: s.cover_url,
+                              source: "spotify",
+                              folder_name: s.folder_name,
+                              owner_name: s.owner_name,
+                            })
+                          }
+                          onPlay={() =>
+                            api.getPlaylistTracks(s.local_playlist_id).then((ts) => {
+                              if (ts.length > 0) playFromList(ts, 0);
+                            })
+                          }
+                        >
+                          <div
+                            className="shelf-card-actions"
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            <div style={{ width: 44, height: 44, flexShrink: 0, borderRadius: 6, overflow: "hidden" }}>
-                              <CoverArt src={s.cover_url} title={s.title} sizePx={120} />
-                            </div>
-                            <div style={{ minWidth: 0 }}>
-                              <div className="settings-title">{s.title}</div>
-                              <div className="settings-desc">
-                                {[
-                                  `${s.track_count} matched songs`,
-                                  s.folder_name ? `Folder: ${s.folder_name}` : null,
-                                  s.owner_name ? `by ${s.owner_name}` : null,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </div>
-                            </div>
-                          </button>
-                          <div style={{ display: "flex", gap: 8 }}>
                             <button
                               type="button"
                               className="pill-btn"
+                              style={{ flex: 1 }}
                               disabled={busy}
                               onClick={async () => {
                                 setBusy(true);
@@ -3650,25 +3716,12 @@ export const App: React.FC = () => {
                                 }
                               }}
                             >
-                              Sync
-                            </button>
-                            <button
-                              type="button"
-                              className="pill-btn"
-                              onClick={() =>
-                                openLocalPlaylistById(s.local_playlist_id, {
-                                  name: s.title,
-                                  cover_url: s.cover_url,
-                                  source: "spotify",
-                                  folder_name: s.folder_name,
-                                  owner_name: s.owner_name,
-                                })
-                              }
-                            >
-                              Open
+                              <RefreshCw size={13} />
+                              <span>Sync</span>
                             </button>
                             <HoldButton
-                              size="sm"
+                              size="md"
+                              radius={10}
                               holdTime={600}
                               doneLabel="Removed"
                               onHold={async () => setSpotifySyncs(await api.removeSpotifySync(s.id))}
@@ -3676,10 +3729,10 @@ export const App: React.FC = () => {
                               Remove
                             </HoldButton>
                           </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
+                        </ShelfCard>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -4055,6 +4108,7 @@ export const App: React.FC = () => {
           }}
           onOpenArtist={openArtist}
           auroraStops={auroraPalette ?? undefined}
+          lightMode={isLightTheme}
         />
       )}
 

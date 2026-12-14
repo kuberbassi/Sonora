@@ -161,8 +161,8 @@ export const CoverArt: React.FC<{
 
   const cls = `${className}${round ? " round" : ""}`;
 
-  // 2x2 Mix / Playlist Collage whenever 4 distinct covers exist
-  if (!round && validCollage.length >= 4) {
+  // 2x2 Mix / Playlist Collage only when no dedicated playlist cover exists
+  if (!round && !src?.trim() && validCollage.length >= 4) {
     return (
       <div className={`${cls} cover-collage`} aria-hidden="true">
         {validCollage.slice(0, 4).map((u, idx) => (

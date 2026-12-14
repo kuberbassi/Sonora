@@ -10,6 +10,7 @@ import type {
 } from "../types";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
 import { RubberSegment } from "./RubberSegment";
+import { ShelfCard } from "./ShelfCard";
 import { TrackRow } from "./TrackRow";
 
 export const RadioView: React.FC<{
@@ -247,23 +248,16 @@ export const ReplayView: React.FC<{
           <h2 className="section-heading">Top artists</h2>
           <div className="shelf-grid">
             {stats.top_artists.map((a) => (
-              <button
+              <ShelfCard
                 key={a.artist}
-                type="button"
-                className="shelf-card"
-                onClick={() => onOpenArtist(a.artist, a.artist_id)}
-              >
-                <CoverArt
-                  src={a.thumbnail_url}
-                  title={a.artist}
-                  className="shelf-art"
-                  round
-                  artistFallback
-                  sizePx={360}
-                />
-                <div className="shelf-title">{a.artist}</div>
-                <div className="shelf-sub">{a.play_count} plays</div>
-              </button>
+                title={a.artist}
+                subtitle={`${a.play_count} plays`}
+                coverUrl={a.thumbnail_url}
+                round
+                artistFallback
+                sizePx={360}
+                onOpen={() => onOpenArtist(a.artist, a.artist_id)}
+              />
             ))}
           </div>
         </section>
@@ -617,21 +611,15 @@ export const SearchView: React.FC<{
           <h2 className="section-heading">Albums</h2>
           <div className="shelf-grid">
             {bundle.albums.map((item, i) => (
-              <button
+              <ShelfCard
                 key={`${item.browse_id ?? item.title}-${i}`}
-                type="button"
-                className="shelf-card"
-                onClick={() => item.browse_id && onOpenBrowse(item.title, item.browse_id)}
-              >
-                <CoverArt
-                  src={item.thumbnail_url}
-                  fallbackArtist={item.subtitle}
-                  title={item.title}
-                  sizePx={480}
-                />
-                <div className="shelf-title">{item.title}</div>
-                <div className="shelf-sub">{item.subtitle}</div>
-              </button>
+                title={item.title}
+                subtitle={item.subtitle}
+                coverUrl={item.thumbnail_url}
+                fallbackArtist={item.subtitle}
+                sizePx={480}
+                onOpen={() => item.browse_id && onOpenBrowse(item.title, item.browse_id)}
+              />
             ))}
           </div>
         </section>
@@ -642,22 +630,16 @@ export const SearchView: React.FC<{
           <h2 className="section-heading">Artists</h2>
           <div className="shelf-grid">
             {bundle.artists.map((item, i) => (
-              <button
+              <ShelfCard
                 key={`${item.browse_id ?? item.title}-${i}`}
-                type="button"
-                className="shelf-card is-artist"
-                onClick={() => onOpenArtist(item.title, item.browse_id)}
-              >
-                <CoverArt
-                  src={item.thumbnail_url}
-                  title={item.title}
-                  round
-                  artistFallback
-                  sizePx={480}
-                />
-                <div className="shelf-title">{item.title}</div>
-                <div className="shelf-sub">{item.subtitle}</div>
-              </button>
+                title={item.title}
+                subtitle={item.subtitle}
+                coverUrl={item.thumbnail_url}
+                round
+                artistFallback
+                sizePx={480}
+                onOpen={() => onOpenArtist(item.title, item.browse_id)}
+              />
             ))}
           </div>
         </section>
@@ -668,21 +650,15 @@ export const SearchView: React.FC<{
           <h2 className="section-heading">Playlists</h2>
           <div className="shelf-grid">
             {bundle.playlists.map((item, i) => (
-              <button
+              <ShelfCard
                 key={`${item.browse_id ?? item.title}-${i}`}
-                type="button"
-                className="shelf-card"
-                onClick={() => item.browse_id && onOpenBrowse(item.title, item.browse_id)}
-              >
-                <CoverArt
-                  src={item.thumbnail_url}
-                  fallbackArtist={item.subtitle}
-                  title={item.title}
-                  sizePx={480}
-                />
-                <div className="shelf-title">{item.title}</div>
-                <div className="shelf-sub">{item.subtitle}</div>
-              </button>
+                title={item.title}
+                subtitle={item.subtitle}
+                coverUrl={item.thumbnail_url}
+                fallbackArtist={item.subtitle}
+                sizePx={480}
+                onOpen={() => item.browse_id && onOpenBrowse(item.title, item.browse_id)}
+              />
             ))}
           </div>
         </section>

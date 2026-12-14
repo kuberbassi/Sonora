@@ -587,7 +587,52 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
 }
 
-/** Extracts 3 distinct dominant hex stops from artwork to drive the WebGL2 Aurora shader. */
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return [h * 60, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hn = ((h % 360) + 360) % 360;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((hn / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r1 = 0,
+    g1 = 0,
+    b1 = 0;
+  if (hn < 60) [r1, g1, b1] = [c, x, 0];
+  else if (hn < 120) [r1, g1, b1] = [x, c, 0];
+  else if (hn < 180) [r1, g1, b1] = [0, c, x];
+  else if (hn < 240) [r1, g1, b1] = [0, x, c];
+  else if (hn < 300) [r1, g1, b1] = [x, 0, c];
+  else [r1, g1, b1] = [c, 0, x];
+  return [
+    Math.round((r1 + m) * 255),
+    Math.round((g1 + m) * 255),
+    Math.round((b1 + m) * 255),
+  ];
+}
+
+function boostVibrantStop(h: number, s: number, l: number, minSat = 0.62): string {
+  const sat = s < 0.08 ? 0.45 : Math.max(minSat, Math.min(0.95, s * 1.18));
+  const lum = Math.max(0.42, Math.min(0.66, l < 0.35 ? l + 0.16 : l > 0.72 ? l - 0.14 : l));
+  const [r, g, b] = hslToRgb(h, sat, lum);
+  return rgbToHex(r, g, b);
+}
+
+/** Extracts 3 distinct vibrant hex stops from artwork to drive WebGL2 Aurora waves & fluid glow. */
 export function extractArtworkPalette(url: string): Promise<string[] | null> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -595,54 +640,74 @@ export function extractArtworkPalette(url: string): Promise<string[] | null> {
     img.onload = () => {
       try {
         const canvas = document.createElement("canvas");
-        canvas.width = 12;
-        canvas.height = 12;
+        canvas.width = 16;
+        canvas.height = 16;
         const ctx = canvas.getContext("2d");
         if (!ctx) return resolve(null);
-        ctx.drawImage(img, 0, 0, 12, 12);
-        const data = ctx.getImageData(0, 0, 12, 12).data;
-        const samples: Array<{ r: number; g: number; b: number; weight: number }> = [];
+        ctx.drawImage(img, 0, 0, 16, 16);
+        const data = ctx.getImageData(0, 0, 16, 16).data;
+
+        // Quantize pixels into 12 hue buckets weighted toward saturated, balanced-luminance pixels
+        const bins = Array.from({ length: 12 }, () => ({
+          weight: 0,
+          hSum: 0,
+          sSum: 0,
+          lSum: 0,
+        }));
         for (let i = 0; i < data.length; i += 4) {
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const max = Math.max(r, g, b);
-          const min = Math.min(r, g, b);
-          const lum = (max + min) / 510;
-          if (lum < 0.06 || lum > 0.96) continue;
-          const sat = max === 0 ? 0 : (max - min) / max;
-          samples.push({ r, g, b, weight: 0.3 + sat * 2.8 });
+          const [h, s, l] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
+          if (l < 0.08 || l > 0.93) continue;
+          // Suppress muddy low-saturation dark browns / greys heavily
+          const vibrancy = Math.pow(s, 1.55) * (0.35 + 0.65 * Math.sin(Math.PI * l));
+          const w = 0.04 + vibrancy * 6.0;
+          const idx = Math.floor((((h % 360) + 360) % 360) / 30) % 12;
+          bins[idx].weight += w;
+          bins[idx].hSum += h * w;
+          bins[idx].sSum += s * w;
+          bins[idx].lSum += l * w;
         }
-        if (samples.length === 0) return resolve(null);
-        samples.sort((a, b) => b.weight - a.weight);
 
-        const picked: Array<{ r: number; g: number; b: number }> = [samples[0]];
-        for (const s of samples) {
-          if (picked.length >= 3) break;
-          const distinct = picked.every((p) => {
-            const dr = p.r - s.r;
-            const dg = p.g - s.g;
-            const db = p.b - s.b;
-            return Math.sqrt(dr * dr + dg * dg + db * db) >= 48;
+        const populated = bins
+          .filter((b) => b.weight > 0)
+          .map((b) => ({
+            weight: b.weight,
+            h: b.hSum / b.weight,
+            s: b.sSum / b.weight,
+            l: b.lSum / b.weight,
+          }))
+          .sort((a, b) => b.weight - a.weight);
+
+        if (populated.length === 0) {
+          return resolve(["#6366f1", "#0ea5e9", "#8b5cf6"]);
+        }
+
+        const chosen = [populated[0]];
+        for (const cand of populated) {
+          if (chosen.length >= 3) break;
+          const distinct = chosen.every((c) => {
+            const dh = Math.abs(c.h - cand.h);
+            const hueDist = Math.min(dh, 360 - dh);
+            return hueDist >= 42;
           });
-          if (distinct) picked.push(s);
+          if (distinct) chosen.push(cand);
         }
 
-        const primary = picked[0];
-        const second = picked[1] ?? {
-          r: Math.min(235, primary.r * 0.72 + 42),
-          g: Math.min(235, primary.g * 0.85 + 24),
-          b: Math.min(242, primary.b * 1.15 + 36),
+        const p = chosen[0];
+        const s2 = chosen[1] ?? {
+          h: (p.h + 44) % 360,
+          s: Math.max(0.58, p.s),
+          l: Math.min(0.64, p.l + 0.05),
         };
-        const third = picked[2] ?? {
-          r: Math.max(20, primary.r * 0.55 + 18),
-          g: Math.max(20, second.g * 0.68 + 26),
-          b: Math.min(238, second.b * 0.9 + 44),
+        const s3 = chosen[2] ?? {
+          h: (p.h + 312) % 360,
+          s: Math.max(0.62, p.s * 0.95),
+          l: Math.max(0.42, p.l - 0.06),
         };
+
         resolve([
-          rgbToHex(primary.r, primary.g, primary.b),
-          rgbToHex(second.r, second.g, second.b),
-          rgbToHex(third.r, third.g, third.b),
+          boostVibrantStop(p.h, p.s, p.l, 0.64),
+          boostVibrantStop(s2.h, s2.s, s2.l, 0.58),
+          boostVibrantStop(s3.h, s3.s, s3.l, 0.6),
         ]);
       } catch {
         resolve(null);

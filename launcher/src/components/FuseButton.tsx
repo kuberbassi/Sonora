@@ -6,7 +6,7 @@ const OUTLINE = [{ strokeDashoffset: 0 }, { strokeDashoffset: -1 }];
 const SIZES = {
   xs: { height: 26, font: 12, icon: 13, px: 10 },
   sm: { height: 30, font: 12, icon: 13, px: 12 },
-  md: { height: 36, font: 13, icon: 14, px: 16 },
+  md: { height: 34, font: 13, icon: 14, px: 14 },
 } as const;
 
 export interface FuseButtonProps {
