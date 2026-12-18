@@ -550,7 +550,7 @@ class PlaybackService : MediaLibraryService() {
         soundEffects = effects
         scope.launch { AppSettings.sound.collect(effects::apply) }
         scope.launch {
-            combine(AppSettings.equalizer, AppSettings.sound, AppSettings.playback, BitPerfectUsb.status, volumeTick) { eq, sound, pb, bp, _ ->
+            combine(AppSettings.equalizer, AppSettings.sound, AppSettings.playback, BitPerfectUsb.status, combine(volumeTick, OutputEqualizer.output) { tick, output -> tick to output }) { eq, sound, pb, bp, route ->
                 val fmt = player.audioFormat
                 val policy = SpatializerCapabilities.refresh(
                     context = this@PlaybackService,
@@ -590,6 +590,7 @@ class PlaybackService : MediaLibraryService() {
                         pb.clarity,
                         eightDPeriod = if (suppressStereoSpatial) 0f else sound.eightD.periodSeconds,
                         spacePeriod = if (suppressStereoSpatial) 0f else sound.space.periodSeconds,
+                        speakerBass = route.second?.key == "speaker",
                     )
                 }
             }.distinctUntilChanged().collect { dsp.params = it; bridgeDsp.params = it; tailDsp.params = it }

@@ -263,6 +263,18 @@ class ClarityTest {
     }
 }
 
+class SpeakerBassTest {
+    @Test fun gentleSpeakerBassKeepsHeadroomAndLeavesNeutralPathAlone() {
+        val p = DspParams(speakerBass = true)
+        val response = p.stages(48_000).sumOf { it().magnitudeDb(150.0, 48_000.0) }
+        assertEquals(1.0, response, 0.05)
+        assertEquals(dbToGain(-1f), p.preampGain, 0.0001f)
+        assertTrue(p.canBoost)
+        assertTrue(!p.isNeutral)
+        assertTrue(DspParams().isNeutral)
+    }
+}
+
 class OutputGainTest {
     @Test
     fun fullVolumeStaysBitExact() {

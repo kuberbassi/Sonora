@@ -124,6 +124,8 @@ data class DspParams(
     val eightDPeriod: Float = 0f,
     /** Seconds for one turn of 3D sound ([Space3D]), which takes over from 8D; 0 is off. */
     val spacePeriod: Float = 0f,
+    /** Gentle bass emphasis for the built-in phone speaker. */
+    val speakerBass: Boolean = false,
 ) {
     private val eqActive: Boolean
         get() = equalizer.enabled && (
@@ -134,7 +136,7 @@ data class DspParams(
     /** The headphone correction from AutoEq, when one is chosen; independent of [eqActive]. */
     private val headphone get() = equalizer.headphone?.takeIf { it.filters.isNotEmpty() }
 
-    val isNeutral: Boolean get() = !eqActive && headphone == null && bassBoost == 0 && !spatial && !clarity && outputGainDb == 0f && eightDPeriod <= 0f && spacePeriod <= 0f
+    val isNeutral: Boolean get() = !eqActive && headphone == null && bassBoost == 0 && !spatial && !clarity && !speakerBass && outputGainDb == 0f && eightDPeriod <= 0f && spacePeriod <= 0f
 
     /**
      * Whether anything in the chain can push a sample past full scale. Only
@@ -142,7 +144,7 @@ data class DspParams(
      * mastered.
      */
     val canBoost: Boolean
-        get() = spatial || clarity || bassBoost > 0 || eightDPeriod > 0f || spacePeriod > 0f || headphone?.filters?.any { it.gainDb > 0 } == true || (eqActive && (
+        get() = spatial || clarity || speakerBass || bassBoost > 0 || eightDPeriod > 0f || spacePeriod > 0f || headphone?.filters?.any { it.gainDb > 0 } == true || (eqActive && (
                 equalizer.preampDb > 0 || equalizer.bassDb > 0 || equalizer.trebleDb > 0 || equalizer.bands.any { it > 0 }
                 ))
 
@@ -174,6 +176,7 @@ data class DspParams(
             if (equalizer.trebleDb != 0f && 8_000.0 < nyquistSafe) out += { Biquad.highShelf(fs, 8_000.0, equalizer.trebleDb.toDouble()) }
         }
         if (bassBoost > 0) out += { Biquad.lowShelf(fs, 100.0, bassBoost / 1000.0 * MAX_BASS_BOOST_DB) }
+        if (speakerBass && 150.0 < nyquistSafe) out += { Biquad.peaking(fs, 150.0, 0.8, 1.0) }
         if (clarity) {
             // Cut rumble below hearing, firm up the bass, clear low-mid mud,
             // lift the presence band and the air above 10 kHz. Tuned so that,
@@ -207,7 +210,7 @@ data class DspParams(
                 // without being heard, so it doesn't just make everything quieter.
                 if (clarity) add(CLARITY_HEADROOM_DB)
             }
-            val headroom = boosts.maxOrNull()?.coerceAtLeast(0f) ?: 0f
+            val headroom = (boosts.maxOrNull()?.coerceAtLeast(0f) ?: 0f) + if (speakerBass) 1f else 0f
             // AutoEq's preamp already makes room for its own boosts.
             val user = (if (eqActive) equalizer.preampDb else 0f) + (headphone?.preampDb?.coerceAtMost(0f) ?: 0f)
             if (outputGainDb <= BitPerfectUsb.SILENT_DB) return 0f
