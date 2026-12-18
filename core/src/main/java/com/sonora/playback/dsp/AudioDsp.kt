@@ -390,8 +390,9 @@ class DspAudioProcessor : BaseAudioProcessor() {
     private fun toPcm16(sample: Float, channel: Int, dither: Float): Short {
         if (sample == 0f) { ns[channel] = 0f; return 0 }
         val desired = sample * 32767f + ns[channel]
-        val q = Math.round(desired + dither).coerceIn(-32768, 32767)
-        ns[channel] = desired - q
+        val rounded = Math.round(desired + dither)
+        val q = rounded.coerceIn(-32768, 32767)
+        ns[channel] = if (rounded == q) desired - q else 0f
         return q.toShort()
     }
 

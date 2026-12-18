@@ -1000,15 +1000,14 @@ data class LibrarySettings(
 
 /**
  * The level loudness normalization aims for, against YouTube's reference
- * (about −14 LUFS). [offsetDb] moves every song by the same amount; [maxGainDb]
- * caps how far a quiet song is lifted. Lifts go through a limiter, so Loud
- * doesn't clip.
+ * (about -14 LUFS). [offsetDb] moves the target level. Tracks are never boosted
+ * above their original level when peak headroom is unknown.
  */
 @Serializable
 enum class VolumeLevel(val label: String, val summary: String, val offsetDb: Float, val maxGainDb: Float) {
     QUIET("Quiet", "About 5 dB under YouTube's level, for quiet rooms and long listens", -5f, 3f),
     NORMAL("Normal", "YouTube's own reference level", 0f, 3f),
-    LOUD("Loud", "About 5 dB over YouTube's level, held by a limiter so peaks don't clip", 5f, 9f),
+    LOUD("Loud", "Less reduction for loud tracks, without boosting quiet tracks", 5f, 9f),
 }
 
 /** How far a FLAC is fetched ahead: see [PlaybackSettings.losslessPreload]. */

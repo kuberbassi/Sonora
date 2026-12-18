@@ -15,6 +15,17 @@ import org.junit.Test
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PrecisionAudioSinkTest {
+    @Test fun ditherRecoversImmediatelyAfterOverload() {
+        val dither = Dither16(1)
+        repeat(100) { dither.nextFrame(); dither.encode(1.5f, 0) }
+        dither.nextFrame()
+        val recovered = dither.encode(0.25f, 0).toInt()
+        assertTrue(recovered in 8189..8194)
+        repeat(100) { dither.nextFrame(); dither.encode(-1.5f, 0) }
+        dither.nextFrame()
+        val recoveredNegative = dither.encode(-0.25f, 0).toInt()
+        assertTrue(recoveredNegative in -8194..-8189)
+    }
 
     /** What the real sink would be handed, and a switch for whether it takes it. */
     private class Delegate(val takesFloat: Boolean) {

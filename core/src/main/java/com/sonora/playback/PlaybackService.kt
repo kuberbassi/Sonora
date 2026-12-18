@@ -691,7 +691,7 @@ class PlaybackService : MediaLibraryService() {
                 var enhancer: LoudnessEnhancer? = null
                 val level = {
                     val mb = tail.currentMediaItem?.let(::loudnessMbFor)
-                    if (mb != null) {
+                    if (mb != null && mb != 0) {
                         val e = enhancer ?: runCatching { LoudnessEnhancer(session) }.getOrNull()?.also { enhancer = it }
                         e?.let { runCatching { it.setTargetGain(mb); it.enabled = true } }
                     } else {
@@ -2016,8 +2016,8 @@ class PlaybackService : MediaLibraryService() {
      * Loudness normalization the way YouTube does it: one fixed gain per
      * track, from YouTube's own measurement of that track ([StreamResolver.loudnessDbFor]),
      * applied with the platform's LoudnessEnhancer. Loud masters come down to
-     * the reference and quiet ones come up a little (at most +3 dB), with no
-     * pumping and nothing touching the peaks in between. Without a figure, or
+     * the reference without boosting quiet tracks when their peak is unknown.
+     * Without a figure, or
      * with the setting off, the gain is zero and the effect is off.
      */
     /**
@@ -2094,8 +2094,7 @@ class PlaybackService : MediaLibraryService() {
                 if (player.currentMediaItem?.mediaId == id && StreamResolver.loudnessDbFor(id) != null) applyLoudness()
             }
         }
-        // On the phone's own speaker, levelling only takes the loud masters
-        // down, and a small speaker needs every dB; there it waits for headphones.
+        // When speaker normalization is disabled, leave the original level alone.
         val pb = AppSettings.playback.value
         val speakerHold = pb.loudnessNormalization && !pb.normalizeOnSpeaker && onPhoneSpeaker()
         NerdStats.onLoudnessOffOnSpeaker(speakerHold)
@@ -2114,7 +2113,7 @@ class PlaybackService : MediaLibraryService() {
             if (on) {
                 val gainMb = (loudnessGainDb(db!!, pb.volumeLevel, speakerHold) * 100).roundToInt().coerceIn(MIN_LOUDNESS_GAIN_MB, MAX_LOUDNESS_GAIN_MB)
                 enhancer.setTargetGain(gainMb)
-                enhancer.enabled = true
+                enhancer.enabled = gainMb != 0
                 appliedLoudnessMb = gainMb
                 NerdStats.onLoudnessGain(gainMb / 100f)
             } else {
@@ -4284,13 +4283,13 @@ class PlaybackService : MediaLibraryService() {
 
 /**
  * The gain, in dB, for a song YouTube measured at [loudnessDb] against its
- * reference: brought to the reference, moved by [level]'s offset, and lifted
- * no more than its cap. With [speakerHold] (the phone speaker, normalization
- * held off there) it's never negative: a song is only lifted, never cut.
+ * reference: brought towards the selected level without boosting above the
+ * original master, since a loudness value alone does not reveal peak headroom.
+ * With [speakerHold], normalization is disabled for the phone speaker.
  */
 internal fun loudnessGainDb(loudnessDb: Double, level: com.sonora.data.settings.VolumeLevel, speakerHold: Boolean): Double {
-    val target = (-loudnessDb + level.offsetDb).coerceAtMost(level.maxGainDb.toDouble())
-    return if (speakerHold) target.coerceAtLeast(0.0) else target
+    if (speakerHold || !loudnessDb.isFinite()) return 0.0
+    return (-loudnessDb + level.offsetDb).coerceAtMost(0.0)
 }
 
 

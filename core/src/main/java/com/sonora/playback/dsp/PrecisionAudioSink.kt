@@ -335,8 +335,9 @@ class Dither16(channels: Int) {
     fun encode(sample: Float, channel: Int): Short {
         if (sample == 0f) { error[channel] = 0f; return 0 }
         val desired = sample * 32767f + error[channel]
-        val q = Math.round(desired + current).coerceIn(-32768, 32767)
-        error[channel] = desired - q
+        val rounded = Math.round(desired + current)
+        val q = rounded.coerceIn(-32768, 32767)
+        error[channel] = if (rounded == q) desired - q else 0f
         return q.toShort()
     }
 }
