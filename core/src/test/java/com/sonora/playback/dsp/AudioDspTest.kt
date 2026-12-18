@@ -193,6 +193,14 @@ class DspAudioProcessorTest {
     }
 
     @Test
+    fun combinedEqControlsKeepTheirExistingHeadroom() {
+        val eq = EqualizerSettings(enabled = true, bands = List(15) { if (it == 3) 3f else 0f }, bassDb = 4f, trebleDb = -2f, preampDb = -1f)
+        val p = DspParams(equalizer = eq, bassBoost = 500, clarity = true, speakerBass = true)
+        // Bass boost is the largest at 6 dB, plus speaker and user preamp cuts.
+        assertEquals(dbToGain(-9f), p.preampGain, 1e-5f)
+    }
+
+    @Test
     fun softLimitIsTransparentBelowTheKnee() {
         assertEquals(0.5f, DspAudioProcessor.softLimit(0.5f), 0f)
         assertTrue(DspAudioProcessor.softLimit(3f) < 1f)
@@ -264,11 +272,58 @@ class ClarityTest {
 }
 
 class SpeakerBassTest {
+    @Test fun speakerProcessingKeepsStereoPeaksFiniteAndBounded() {
+        for (rate in listOf(44_100, 48_000)) {
+            val dsp = DspAudioProcessor().apply {
+                params = DspParams(speakerBass = true)
+                configure(AudioFormat(rate, 2, C.ENCODING_PCM_FLOAT))
+                flush()
+            }
+            val input = ByteBuffer.allocateDirect(rate / 5 * 8).order(ByteOrder.nativeOrder())
+            repeat(rate / 5) { i ->
+                val sample = (0.8 * sin(2 * PI * 150 * i / rate) + 0.4 * sin(2 * PI * 3_200 * i / rate)).toFloat()
+                input.putFloat(sample); input.putFloat(sample)
+            }
+            input.flip()
+            dsp.queueInput(input)
+            val output = dsp.output.order(ByteOrder.nativeOrder())
+            assertEquals(rate / 5 * 8, output.remaining())
+            while (output.hasRemaining()) {
+                val left = output.getFloat()
+                val right = output.getFloat()
+                assertTrue(left.isFinite() && abs(left) < 1f)
+                assertEquals(left, right, 0.000001f)
+            }
+        }
+    }
+
+    @Test fun speakerLimiterKeepsNormalTransientsAndBoundsOverloads() {
+        assertEquals(0.93f, DspAudioProcessor.speakerSoftLimit(0.93f), 0f)
+        assertEquals(-0.93f, DspAudioProcessor.speakerSoftLimit(-0.93f), 0f)
+        assertTrue(DspAudioProcessor.speakerSoftLimit(3f) < 1f)
+        assertTrue(DspAudioProcessor.speakerSoftLimit(-3f) > -1f)
+    }
+
+    @Test fun speakerTuningGentlyReducesVocalPresence() {
+        val p = DspParams(speakerBass = true)
+        val response = p.stages(48_000).sumOf { it().magnitudeDb(3_200.0, 48_000.0) }
+        assertTrue("vocal presence is gently reduced", response < -1.0 && response > -1.5)
+        val cymbals = p.stages(48_000).sumOf { it().magnitudeDb(10_000.0, 48_000.0) }
+        assertTrue("cymbal brightness is gently reduced", cymbals < -1.0 && cymbals > -1.7)
+        assertEquals(1.8, p.stages(48_000).sumOf { it().magnitudeDb(150.0, 48_000.0) }, 0.05)
+        assertTrue(!p.spatial)
+    }
+    @Test fun speakerBassFocusesTheHitRatherThanBroadLowMidBoost() {
+        val previous = Biquad.peaking(48_000.0, 150.0, 0.8, 1.8)
+        val focused = Biquad.peaking(48_000.0, 150.0, 1.0, 1.8)
+        assertEquals(previous.magnitudeDb(150.0, 48_000.0), focused.magnitudeDb(150.0, 48_000.0), 0.001)
+        assertTrue(focused.magnitudeDb(300.0, 48_000.0) < previous.magnitudeDb(300.0, 48_000.0))
+    }
     @Test fun gentleSpeakerBassKeepsHeadroomAndLeavesNeutralPathAlone() {
         val p = DspParams(speakerBass = true)
         val response = p.stages(48_000).sumOf { it().magnitudeDb(150.0, 48_000.0) }
-        assertEquals(1.0, response, 0.05)
-        assertEquals(dbToGain(-1f), p.preampGain, 0.0001f)
+        assertEquals(1.8, response, 0.05)
+        assertEquals(dbToGain(-2f), p.preampGain, 0.0001f)
         assertTrue(p.canBoost)
         assertTrue(!p.isNeutral)
         assertTrue(DspParams().isNeutral)

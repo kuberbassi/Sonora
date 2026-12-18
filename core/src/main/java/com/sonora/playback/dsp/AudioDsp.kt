@@ -143,10 +143,12 @@ data class DspParams(
      * then does the soft limiter run; otherwise peaks are left exactly as
      * mastered.
      */
-    val canBoost: Boolean
-        get() = spatial || clarity || speakerBass || bassBoost > 0 || eightDPeriod > 0f || spacePeriod > 0f || headphone?.filters?.any { it.gainDb > 0 } == true || (eqActive && (
+    private val otherCanBoost: Boolean
+        get() = spatial || clarity || bassBoost > 0 || eightDPeriod > 0f || spacePeriod > 0f || headphone?.filters?.any { it.gainDb > 0 } == true || (eqActive && (
                 equalizer.preampDb > 0 || equalizer.bassDb > 0 || equalizer.trebleDb > 0 || equalizer.bands.any { it > 0 }
                 ))
+    val canBoost: Boolean get() = speakerBass || otherCanBoost
+    val useSpeakerLimiter: Boolean get() = speakerBass && !otherCanBoost
 
     /** The filter stages to run, given the sample rate. */
     fun stages(sampleRate: Int): List<() -> Biquad> {
@@ -176,7 +178,9 @@ data class DspParams(
             if (equalizer.trebleDb != 0f && 8_000.0 < nyquistSafe) out += { Biquad.highShelf(fs, 8_000.0, equalizer.trebleDb.toDouble()) }
         }
         if (bassBoost > 0) out += { Biquad.lowShelf(fs, 100.0, bassBoost / 1000.0 * MAX_BASS_BOOST_DB) }
-        if (speakerBass && 150.0 < nyquistSafe) out += { Biquad.peaking(fs, 150.0, 0.8, 1.0) }
+        if (speakerBass && 150.0 < nyquistSafe) out += { Biquad.peaking(fs, 150.0, 1.0, 1.8) }
+        if (speakerBass && 3_200.0 < nyquistSafe) out += { Biquad.peaking(fs, 3_200.0, 0.9, -1.2) }
+        if (speakerBass && 5_000.0 < nyquistSafe) out += { Biquad.highShelf(fs, 5_000.0, -1.2) }
         if (clarity) {
             // Cut rumble below hearing, firm up the bass, clear low-mid mud,
             // lift the presence band and the air above 10 kHz. Tuned so that,
@@ -194,23 +198,18 @@ data class DspParams(
 
     /**
      * The input gain: the user's preamp, less automatic headroom equal to the
-     * largest boost in the chain, so boosting a band can't push peaks into
-     * the limiter.
+     * largest individual boost. Overlapping filters and transients can still
+     * exceed this estimate, so the limiter remains active for boosting chains.
      */
     val preampGain: Float
         get() {
-            val boosts = buildList {
-                if (eqActive) {
-                    addAll(equalizer.bands)
-                    add(equalizer.bassDb)
-                    add(equalizer.trebleDb)
-                }
-                add((bassBoost / 1000.0 * MAX_BASS_BOOST_DB).toFloat())
-                // Clarity's biggest lift, less what the soft limiter can absorb
-                // without being heard, so it doesn't just make everything quieter.
-                if (clarity) add(CLARITY_HEADROOM_DB)
+            var largestBoost = (bassBoost / 1000.0 * MAX_BASS_BOOST_DB).toFloat().coerceAtLeast(0f)
+            if (eqActive) {
+                for (band in equalizer.bands) largestBoost = maxOf(largestBoost, band)
+                largestBoost = maxOf(largestBoost, equalizer.bassDb, equalizer.trebleDb)
             }
-            val headroom = (boosts.maxOrNull()?.coerceAtLeast(0f) ?: 0f) + if (speakerBass) 1f else 0f
+            if (clarity) largestBoost = maxOf(largestBoost, CLARITY_HEADROOM_DB)
+            val headroom = largestBoost + if (speakerBass) 2f else 0f
             // AutoEq's preamp already makes room for its own boosts.
             val user = (if (eqActive) equalizer.preampDb else 0f) + (headphone?.preampDb?.coerceAtMost(0f) ?: 0f)
             if (outputGainDb <= BitPerfectUsb.SILENT_DB) return 0f
@@ -362,12 +361,13 @@ class DspAudioProcessor : BaseAudioProcessor() {
         val leftGain = if (balance > 0) 1 - balance else 1f
         val rightGain = if (balance < 0) 1 + balance else 1f
         val limit = p.canBoost
+        val speakerLimit = p.useSpeakerLimiter
         repeat(frames) {
             for (c in 0 until channels) {
                 frame[c] = if (isFloat) inputBuffer.getFloat() else inputBuffer.getShort() / 32768f
             }
             if (!swapIdle) swap.process(frame)
-            processFrame(p, pre, leftGain, rightGain, limit)
+            processFrame(p, pre, leftGain, rightGain, limit, speakerLimit)
             val d = nextTriangularDither()
             for (c in 0 until channels) {
                 val s = frame[c] * gain
@@ -409,7 +409,7 @@ class DspAudioProcessor : BaseAudioProcessor() {
         return (u1 - 0.5f) + (u2 - 0.5f)
     }
 
-    private fun processFrame(p: DspParams, pre: Float, leftGain: Float, rightGain: Float, limit: Boolean) {
+    private fun processFrame(p: DspParams, pre: Float, leftGain: Float, rightGain: Float, limit: Boolean, speakerLimit: Boolean) {
         for (c in 0 until channels) {
             var x = (frame[c] * pre).toDouble()
             for (f in filters[c]) x = f.process(x)
@@ -428,7 +428,7 @@ class DspAudioProcessor : BaseAudioProcessor() {
             frame[0] *= leftGain
             frame[1] *= rightGain
         }
-        if (limit) for (c in 0 until channels) frame[c] = softLimit(frame[c])
+        if (limit) for (c in 0 until channels) frame[c] = if (speakerLimit) speakerSoftLimit(frame[c]) else softLimit(frame[c])
     }
 
     // 8D audio: where the sound is on its circle, and the ears' short delay lines.
@@ -577,6 +577,15 @@ class DspAudioProcessor : BaseAudioProcessor() {
             val a = abs(x)
             if (a <= KNEE) return x
             return sign(x) * (KNEE + (CEILING - KNEE) * tanh(((a - KNEE) / (CEILING - KNEE)).toDouble()).toFloat())
+        }
+
+        /** Leave ordinary peaks intact while bounding overloaded speaker samples. */
+        fun speakerSoftLimit(x: Float): Float {
+            val knee = 0.95f
+            val ceiling = 0.995f
+            val a = abs(x)
+            if (a <= knee) return x
+            return sign(x) * (knee + (ceiling - knee) * tanh(((a - knee) / (ceiling - knee)).toDouble()).toFloat())
         }
     }
 }
