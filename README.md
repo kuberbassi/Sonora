@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="Sonora" width="128" height="128">
+  <img src="site/img/sonora-logo-current.png" alt="Sonora" width="128" height="128">
 </p>
 
 <h1 align="center">Sonora</h1>
