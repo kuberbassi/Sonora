@@ -19,8 +19,8 @@
 
 ## Platforms
 
-- **Windows Desktop**: Native Rust workspace (`sonora-model`, `sonora-config`, `sonora-db`, `sonora-ytm`) paired with a lightweight TypeScript + Tauri v2 desktop launcher featuring a phone-inspired Liquid Glass floating dock, Win32 taskbar preview controls, custom system tray integration, high-resolution artwork, clickable multi-artist credits, two-way YT Music history sync, and zero-key public Spotify playlist syncing.
-- **Android**: Kotlin & Jetpack Compose universal APK (`:app`, `:core`, `:shared`).
+- **Windows Desktop**: Native Rust workspace (`sonora-model`, `sonora-config`, `sonora-db`, `sonora-ytm`) paired with a lightweight TypeScript + Tauri v2 desktop launcher featuring a phone-inspired Liquid Glass floating dock, Win32 taskbar preview controls, custom system tray integration, high-resolution artwork, clickable multi-artist credits, YouTube Music history integration, and public Spotify playlist imports.
+- **Android**: Kotlin and Jetpack Compose universal APK (`:app`, `:core`, `:shared`). The shared Rust backend migration is in progress; Android remains the feature benchmark.
 
 ---
 
@@ -28,12 +28,14 @@
 
 | Module | Stack | Role |
 |---|---|---|
+| `crates/sonora-core` | Rust | Shared application runtime, C ABI, account history, library and Connect integration |
+| `crates/sonora-audio-core`, `sonora-dsp`, `sonora-mix`, `sonora-spatial` | Rust | Audio processing, mixing and spatial audio components |
 | `crates/sonora-model` | Rust | Domain models (`Track`, `LyricLine`, artist parsing) |
 | `crates/sonora-config` | Rust | Explicit local & self-hosted service configuration |
 | `crates/sonora-db` | Rust + SQLite | Persistent library, plays, playlists, and Spotify sync links (`~/.sonora/library.db`) |
 | `crates/sonora-ytm` | Rust | Direct Innertube (`WEB_REMIX`), 544px artwork upscaler, and public Spotify embed sync |
 | `launcher/` | Tauri v2 + TypeScript + React | Desktop UI shell, Win32 taskbar toolbar (`ITaskbarList3`), and system tray |
-| `app/`, `core/`, `shared/` | Kotlin + Jetpack Compose | Android application & shared core logic |
+| `app/`, `core/`, `shared/` | Kotlin + Jetpack Compose | Android UI, platform integration and remaining Kotlin backend |
 
 ---
 
@@ -48,7 +50,7 @@ cd launcher
 npm install
 npm run build
 cd ..
-cargo build -p sonora-launcher --release
+cargo build -p sonora-launcher --release --offline --locked
 # Output: target/release/sonora-launcher.exe
 ```
 
@@ -62,17 +64,26 @@ npm run tauri:dev
 Run Rust workspace tests:
 
 ```powershell
-cargo test --workspace
+cargo test --workspace --offline --locked
 ```
 
 ### Android
 
-Requirements: JDK 17+ and Android SDK 37.
+Requirements: JDK 21, Android SDK 37 and NDK 27.2.12479018. Install the Rust Android targets and prepare the pinned native dependencies described in [TDLib](third_party/tdlib/README.md).
 
 ```powershell
-./gradlew assembleDebug
-./gradlew :shared:jvmTest :core:testDebugUnitTest
+powershell -ExecutionPolicy Bypass -File scripts/build-android-core.ps1
+.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :shared:jvmTest :core:testDebugUnitTest
 ```
+
+---
+
+## Development and release automation
+
+Routine branch pushes do not start builds or publish releases. In GitHub Actions, run **CI** for validation, **Test APK (no release)** for a signed test artifact, and **Web preview** for the browser build. Run **Release** explicitly or push an intentional version tag to publish Android release APKs. The existing desktop and website release workflows handle subsequent publishing, with manual entry points for rebuilding an existing release or updating the website.
+
+The shared backend and cross-device library/settings synchronization are still under development. Local Android data must be preserved during migration and testing. Use unit tests or a disposable test device for instrumentation.
 
 ---
 

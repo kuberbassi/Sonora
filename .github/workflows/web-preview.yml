@@ -1,10 +1,5 @@
 name: Web preview
 on:
-  push:
-    branches: ['feat/http-audio-addons', 'feat/tv-wear-desktop']
-    paths: ['web/**', '.github/workflows/web-preview.yml']
-  pull_request:
-    paths: ['web/**', '.github/workflows/web-preview.yml']
   workflow_dispatch:
 permissions:
   contents: read

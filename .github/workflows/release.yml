@@ -1,8 +1,4 @@
-# Builds signed release APKs and attaches them to a GitHub release, either
-# when a tag like v0.2.0 is pushed, or when main has a versionName (in
-# app/build.gradle.kts) that has no release yet: bump the version, merge to
-# main, and the release follows.
-#
+# Publishes signed release APKs only on explicit dispatch or a version tag.
 # Publishing requires the official signing secrets:
 #   SONORA_KEYSTORE_BASE64   the keystore file, base64-encoded
 #   SONORA_KEYSTORE_PASSWORD
@@ -14,8 +10,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [main]
-  # Run on main, it releases main's versionName (used by discord-milestone.yml).
+  # Dispatch from main to release the version declared in app/build.gradle.kts.
   workflow_dispatch:
 
 permissions:

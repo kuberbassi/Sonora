@@ -1,6 +1,5 @@
 # A signed test APK as a workflow artifact: installs over the released app,
-# but makes no GitHub release and leaves the website alone. Runs on pushes to
-# the working branches, or by hand from the Actions tab (Run workflow).
+# but makes no GitHub release and leaves the website alone. Run manually from Actions.
 name: Test APK (no release)
 on:
   workflow_dispatch:

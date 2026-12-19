@@ -23,8 +23,10 @@ keystore.properties
 # Website check output (scripts/check-website.py), uploaded by CI, not committed.
 website-reports/
 
-# Python wheels (desktop test deps belong in a venv, not the repo).
+# Python generated files and local package archives.
 *.whl
+__pycache__/
+*.py[cod]
 
 # Browser player generated dependencies and bundles
 /web/**/node_modules/
@@ -42,7 +44,4 @@ website-reports/
 
 # Personal dev workspace (not part of the app)
 kuberbassi/
-
-# Rust Cargo build artifacts
-/target/
 

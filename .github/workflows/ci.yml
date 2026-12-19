@@ -1,12 +1,8 @@
-# Every push and pull request: build, unit tests, lint, and the shrunk
-# release APKs, so a change that breaks any of them shows up here first.
+# On-demand development validation. Run from Actions before a production release.
 name: CI
 
 on:
-  push:
-    branches: ["**"]
-    tags-ignore: ["v*"]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}

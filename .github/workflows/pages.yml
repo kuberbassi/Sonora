@@ -1,11 +1,8 @@
-# Publishes the website in site/ to GitHub Pages whenever it changes on main.
+# Publishes the website on explicit dispatch or after a successful main-branch release.
 # Pages has to be switched on once: Settings > Pages > Source: GitHub Actions.
 name: Website
 
 on:
-  push:
-    branches: [main]
-    paths: ["web/**", "site/**", ".github/workflows/pages.yml"]
   workflow_run:
     workflows: ["Release", "Desktop release"]
     types: [completed]
