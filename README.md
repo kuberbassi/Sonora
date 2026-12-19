@@ -77,6 +77,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build-android-core.ps1
 .\gradlew.bat :shared:jvmTest :core:testDebugUnitTest
 ```
 
+For local performance testing or daily development use, `.\gradlew.bat :app:assembleLocalPerformance --offline` builds a non-debuggable, R8-optimized APK signed with the development key. It uses the existing production optimization rules and can update a debug installation signed with the same certificate. Official release builds still use the release signing and native dependency checks.
+
 ---
 
 ## Development and release automation

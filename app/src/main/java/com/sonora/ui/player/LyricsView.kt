@@ -166,6 +166,10 @@ fun LyricsView(
     if (reach != null) DisposableEffect(reach) { onDispose { reach.bounds = null } }
     Box(modifier.then(if (reach != null) Modifier.onGloballyPositioned { reach.bounds = it.boundsInRoot() } else Modifier)) {
         when (state) {
+            LyricsState.WaitingForDuration -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                MessageState(ImageVector.vectorResource(AppIcons.Lyrics), "Waiting for track duration",
+                    message = "Timed lyrics will load once the track's playback duration is available.")
+            }
             is LyricsState.Loading -> Column(Modifier.padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 SettingUpBadge()
                 listOf(0.8f, 0.6f, 0.9f, 0.5f, 0.7f).forEach {

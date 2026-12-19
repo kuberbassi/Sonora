@@ -122,7 +122,15 @@ fun HomeScreen(
     val festival = rememberFestivalPrompt()
     val closedPlaylists by com.sonora.data.config.HomeDismissals.playlists.collectAsState()
     val playback by AppSettings.playback.collectAsState()
-    val loader = rememberLoader(homeCacheKey(playback.recommender)) { MusicRepository.home() }
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.sonora.SonoraApp
+    val loader = rememberLoader(
+        homeCacheKey(playback.recommender),
+        saved = { appContext?.awaitCachedHome(); null },
+    ) {
+        // A user refresh can cancel the initial wait, but must not race the disk cache restore.
+        appContext?.awaitCachedHome()
+        MusicRepository.home()
+    }
     val state by loader.state.collectAsState()
     val refreshing by loader.refreshing.collectAsState()
     // New picks shown as soon as they're made, while the rest of the page reloads. They stay

@@ -115,7 +115,7 @@ fun SonoraTheme(
             LocalArtworkSeed provides artworkSeed,
             LocalAppShapes provides shapes,
             com.sonora.ui.components.LocalFocusRingColor provides MaterialTheme.colorScheme.primary,
-            content = content,
+            content = { com.sonora.ui.components.SharedLoadingClock(content) },
         )
     }
 }

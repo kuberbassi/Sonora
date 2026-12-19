@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /**
  * Whether the system has animations removed (Developer options' animation scales at off, or
@@ -62,9 +63,13 @@ fun rememberArtworkMotion(playing: Boolean): ArtworkMotion {
     androidx.compose.runtime.LaunchedEffect(playing) {
         if (!playing) return@LaunchedEffect
         var last = androidx.compose.runtime.withFrameNanos { it }
-        while (true) androidx.compose.runtime.withFrameNanos { now ->
-            t += (now - last) / 1e9f
-            last = now
+        while (true) {
+            // Drift is measured in seconds; full display-rate updates waste work on this slow motion.
+            delay(32)
+            androidx.compose.runtime.withFrameNanos { now ->
+                t += (now - last) / 1e9f
+                last = now
+            }
         }
     }
     return remember { ArtworkMotion({ t }, { amount.value }) }

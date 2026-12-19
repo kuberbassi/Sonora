@@ -467,6 +467,7 @@ fun LyricPreview(
     lyrics: LyricsState, position: () -> Long, onOpen: () -> Unit, modifier: Modifier = Modifier,
     /** Apple Music's look: plain grey words while they're found, no pill. */
     plain: Boolean = false,
+    playing: Boolean = true,
 ) {
     // The position function changes with the lyrics offset; read the latest.
     val pos by rememberUpdatedState(position)
@@ -509,7 +510,7 @@ fun LyricPreview(
             label = "previewLine",
             modifier = Modifier.weight(1f, fill = false),
         ) { l ->
-            if (still) {
+            if (still || !playing) {
                 SungLine(l, pos, MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), Modifier.graphicsLayer { this.alpha = alpha })
             } else {
                 TrackingLine(l, pos, MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), Modifier.graphicsLayer { this.alpha = alpha })

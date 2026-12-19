@@ -20,6 +20,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.floor
@@ -37,6 +38,8 @@ internal fun rememberEchoPhase(running: Boolean, periodMillis: Int): State<Float
             while (currentCoroutineContext().isActive && ValueAnimator.areAnimatorsEnabled()) {
                 val durationScale = currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f
                 if (durationScale <= 0f) break
+                // A 32-second glow cycle needs far fewer updates than interactive motion.
+                delay(32)
                 withFrameNanos { now ->
                     if (previous != 0L) {
                         val elapsed = ((now - previous) / 1_000_000f).coerceIn(0f, 50f)

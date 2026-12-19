@@ -25,4 +25,18 @@ class ListOrderGroupedTest {
     @Test fun yearsNotKnownYetKeepTheListOrder() = assertEquals("cabed", ids(ListOrder.RELEASE, emptyMap()))
 
     @Test fun otherOrdersAreLeftAlone() = assertEquals("abcde", ids(ListOrder.A_TO_Z))
+    @Test fun togglingKeepsTheSelectedSortCriterion() {
+        ListOrder.entries.filterNot { it.reversed }.forEach { order ->
+            assertEquals(order, order.toggle().base)
+            assertEquals(order, order.toggle().toggle())
+        }
+    }
+
+    @Test fun reverseDefaultPreservesTheUnderlyingList() = assertEquals("edcba", ids(ListOrder.DEFAULT_REVERSED))
+
+    @Test fun reversedGroupsKeepUnknownAtTheEnd() {
+        assertEquals("acbed", ids(ListOrder.ARTIST_REVERSED))
+        assertEquals("beacd", ids(ListOrder.ALBUM_REVERSED))
+        assertEquals("becad", ids(ListOrder.RELEASE_REVERSED))
+    }
 }

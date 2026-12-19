@@ -111,6 +111,8 @@ class LoaderViewModel<T>(private val key: String, private val load: suspend () -
     private val _refreshing = MutableStateFlow(false)
     val refreshing = _refreshing.asStateFlow()
 
+    private var loading: kotlinx.coroutines.Job? = null
+
     init {
         val cached = ScreenCache.get(key)
         if (cached != null) {
@@ -118,14 +120,20 @@ class LoaderViewModel<T>(private val key: String, private val load: suspend () -
             _state.value = UiState.Success(cached.first as T)
             if (System.currentTimeMillis() - cached.second > ScreenCache.freshMs()) reload(keepContent = true, quiet = true)
         } else {
-            viewModelScope.launch {
-                saved()?.let { _state.value = UiState.Success(it) }
-                reload(keepContent = true, quiet = true)
+            loading = viewModelScope.launch {
+                val restored = saved()
+                val warm = ScreenCache.get(key)
+                if (warm != null) {
+                    @Suppress("UNCHECKED_CAST")
+                    _state.value = UiState.Success(warm.first as T)
+                    if (System.currentTimeMillis() - warm.second <= ScreenCache.freshMs()) return@launch
+                } else {
+                    restored?.let { _state.value = UiState.Success(it) }
+                }
+                loadContent(keepContent = true, quiet = true)
             }
         }
     }
-
-    private var loading: kotlinx.coroutines.Job? = null
 
     /**
      * Loads again. A reload still on its way is called off: the newer one is what's wanted
@@ -134,22 +142,24 @@ class LoaderViewModel<T>(private val key: String, private val load: suspend () -
      */
     fun reload(keepContent: Boolean = false, quiet: Boolean = false) {
         loading?.cancel()
-        loading = viewModelScope.launch {
-            val hasContent = keepContent && _state.value is UiState.Success
-            if (hasContent) {
-                if (!quiet) _refreshing.value = true
-            } else {
-                _state.value = UiState.Loading
-            }
-            _state.value = try {
-                UiState.Success(load().also { ScreenCache.put(key, it) })
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (hasContent) _state.value else UiState.Error(friendlyError(e))
-            }
-            _refreshing.value = false
+        loading = viewModelScope.launch { loadContent(keepContent, quiet) }
+    }
+
+    private suspend fun loadContent(keepContent: Boolean, quiet: Boolean) {
+        val hasContent = keepContent && _state.value is UiState.Success
+        if (hasContent) {
+            if (!quiet) _refreshing.value = true
+        } else {
+            _state.value = UiState.Loading
         }
+        _state.value = try {
+            UiState.Success(load().also { ScreenCache.put(key, it) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (hasContent) _state.value else UiState.Error(friendlyError(e))
+        }
+        _refreshing.value = false
     }
 }
 

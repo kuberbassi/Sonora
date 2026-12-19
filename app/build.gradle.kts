@@ -61,6 +61,14 @@ android {
             )
             signingConfig = if (unsignedRelease) null else (signingConfigs.findByName("release") ?: signingConfigs.getByName("debug"))
         }
+        // Local daily-use and performance measurements with release-style optimization.
+        // Uses the development certificate so it can update a debug installation safely.
+        create("localPerformance") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+        }
     }
 
     // Ship a single universal APK that runs across all supported Android ABIs without split confusion.
@@ -182,5 +190,5 @@ val checkTdlib = tasks.register("checkTdlibLibraries") {
 }
 // The tasks that write an APK or a bundle, nothing that unit tests or lint run.
 val packagingTasks = setOf("packageRelease", "packageReleaseBundle") +
-    (if (requireTdlibEverywhere) setOf("packageDebug", "packageDebugBundle") else emptySet())
+    (if (requireTdlibEverywhere) setOf("packageDebug", "packageDebugBundle", "packageLocalPerformance", "packageLocalPerformanceBundle") else emptySet())
 tasks.matching { it.name in packagingTasks }.configureEach { dependsOn(checkTdlib) }

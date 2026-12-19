@@ -44,6 +44,7 @@ class MiniPlayerTapTest {
     private val song = Song("mini-tap", "Paper Comet", "Odile Varga", null, "3:12")
     private var opens = 0
     private var nexts = 0
+    private var previous = 0
 
     @Before fun setUp() {
         AppSettings.init(ApplicationProvider.getApplicationContext<Application>())
@@ -63,7 +64,7 @@ class MiniPlayerTapTest {
                 Box(Modifier.fillMaxSize()) {
                     MiniPlayer(
                         song, isPlaying = true, isBuffering = false, hasNext = true, progress = { 0.3f },
-                        onTogglePlay = {}, onNext = { nexts++ }, onPrevious = {}, onClick = { opens++ },
+                        onTogglePlay = {}, onNext = { nexts++ }, onPrevious = { previous++ }, onClick = { opens++ },
                         inline = round,
                         modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp)
                             .then(if (round) Modifier.size(56.dp) else Modifier.fillMaxWidth().height(64.dp))
@@ -114,13 +115,25 @@ class MiniPlayerTapTest {
     @Test fun aSidewaysSwipeThatDriftsUpStillSkips() {
         show(round = false)
         compose.onNodeWithTag("mini").performTouchInput {
-            down(Offset(width * 0.7f, centerY))
-            repeat(12) { moveBy(Offset(-50f, -1f), 16) }
+            down(Offset(width * 0.3f, centerY))
+            repeat(12) { moveBy(Offset(50f, -1f), 16) }
             up()
         }
         compose.mainClock.advanceTimeBy(1_000)
         assertEquals(1, nexts)
         assertEquals(0, opens)
+    }
+
+    @Test fun aLeftSwipeGoesToThePreviousSong() {
+        show(round = false)
+        compose.onNodeWithTag("mini").performTouchInput {
+            down(Offset(width * 0.7f, centerY))
+            repeat(12) { moveBy(Offset(-50f, 0f), 16) }
+            up()
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(1, previous)
+        assertEquals(0, nexts)
     }
 
     /** The pull itself is untouched: far enough up opens, a short one settles back. */

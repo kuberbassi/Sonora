@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.async
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -75,6 +76,23 @@ object MusicRepository {
     private var homeFile: File? = null
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    data class RestoredHome(val shelves: List<HomeShelf>, val locale: String, val savedAt: Long)
+
+    @Volatile private var homeRestore: Deferred<RestoredHome?>? = null
+
+    /** Start restoring the disk cache without blocking Application.onCreate. */
+    fun restoreHomeAsync(context: Context): Deferred<RestoredHome?> {
+        val restoring = scope.async {
+            init(context.applicationContext)?.let {
+                RestoredHome(it, savedHomeLocale ?: homeLocale(), homeSavedAt)
+            }
+        }
+        homeRestore = restoring
+        restoring.invokeOnCompletion {
+            if (homeRestore === restoring) homeRestore = null
+        }
+        return restoring
+    }
 
     /**
      * What Home showed last time, kept on disk so the app opens on it, and the
@@ -149,7 +167,7 @@ object MusicRepository {
             ?: return null
         savedHomeLocale = saved.locale ?: homeLocale()
         homeMoreLocale = savedHomeLocale
-        _homeMore.value = saved.more
+        _homeMore.value = if (savedHomeLocale == homeLocale()) saved.more else emptyList()
         return saved.first
     }
 
@@ -194,6 +212,8 @@ object MusicRepository {
     @Volatile private var homeMoreLocale: String? = null
 
     suspend fun home(): List<HomeShelf> = io { coroutineScope {
+        // Android Auto can ask for Home before the activity opens as well.
+        homeRestore?.await()
         val locale = homeLocale()
         if (homeMoreLocale != null && homeMoreLocale != locale) {
             // Another country's shelves don't stay up while this one's load.

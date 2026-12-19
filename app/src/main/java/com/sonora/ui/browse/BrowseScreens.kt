@@ -584,6 +584,34 @@ internal enum class ListOrder(val label: String) {
     ALBUM("Album"),
     /** Newest release first, by the year of each song's album; songs with no year come last. */
     RELEASE("Release date"),
+    DEFAULT_REVERSED("Default order (reversed)"),
+    RECENT_REVERSED("Oldest added"),
+    ARTIST_REVERSED("Artist (Z to A)"),
+    ALBUM_REVERSED("Album (Z to A)"),
+    RELEASE_REVERSED("Release date (oldest first)");
+
+    val base: ListOrder
+        get() = when (this) {
+            DEFAULT_REVERSED -> DEFAULT
+            RECENT_REVERSED -> RECENT
+            Z_TO_A -> A_TO_Z
+            ARTIST_REVERSED -> ARTIST
+            ALBUM_REVERSED -> ALBUM
+            RELEASE_REVERSED -> RELEASE
+            else -> this
+        }
+
+    val reversed: Boolean get() = this != base
+
+    fun toggle(): ListOrder = when (this) {
+        DEFAULT -> DEFAULT_REVERSED
+        RECENT -> RECENT_REVERSED
+        A_TO_Z -> Z_TO_A
+        ARTIST -> ARTIST_REVERSED
+        ALBUM -> ALBUM_REVERSED
+        RELEASE -> RELEASE_REVERSED
+        else -> base
+    }
 }
 
 /**
@@ -593,12 +621,26 @@ internal enum class ListOrder(val label: String) {
 internal fun <T> ListOrder.grouped(items: List<T>, years: Map<String, Int>, song: (T) -> com.sonora.data.model.Song): List<T> {
     fun key(s: String?) = s?.trim()?.lowercase()?.takeIf(String::isNotEmpty)
     // Blank names go last; String comparison alone would put them first.
-    val byName = Comparator<String?> { a, b -> when { a == b -> 0; a == null -> 1; b == null -> -1; else -> a.compareTo(b) } }
-    return when (this) {
+    val byName = Comparator<String?> { a, b -> when {
+        a == b -> 0
+        a == null -> 1
+        b == null -> -1
+        reversed -> b.compareTo(a)
+        else -> a.compareTo(b)
+    } }
+    val byYear = Comparator<Int?> { a, b -> when {
+        a == b -> 0
+        a == null -> 1
+        b == null -> -1
+        reversed -> a.compareTo(b)
+        else -> b.compareTo(a)
+    } }
+    if (this == ListOrder.DEFAULT_REVERSED) return items.asReversed()
+    return when (base) {
         ListOrder.ARTIST -> items.sortedWith(compareBy(byName) { t: T -> key(song(t).artist) }.thenBy(byName) { t: T -> key(song(t).albumName) })
         ListOrder.ALBUM -> items.sortedWith(compareBy(byName) { t: T -> key(song(t).albumName) })
         ListOrder.RELEASE -> items.sortedWith(
-            compareByDescending<T> { song(it).albumId?.let(years::get)?.takeIf { y -> y > 0 } ?: Int.MIN_VALUE }
+            compareBy(byYear) { t: T -> song(t).albumId?.let(years::get)?.takeIf { it > 0 } }
                 .thenBy(byName) { key(song(it).albumName) },
         )
         else -> items
@@ -613,8 +655,8 @@ internal fun <T> ListOrder.grouped(items: List<T>, years: Map<String, Int>, song
 internal fun rememberReleaseYears(order: ListOrder, songs: List<com.sonora.data.model.Song>): Map<String, Int> {
     val years by com.sonora.data.library.ReleaseYears.known.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(order, songs) {
-        if (order == ListOrder.RELEASE) com.sonora.data.library.ReleaseYears.load(context, songs.map { it.albumId })
+    LaunchedEffect(order.base, songs) {
+        if (order.base == ListOrder.RELEASE) com.sonora.data.library.ReleaseYears.load(context, songs.map { it.albumId })
     }
     return years
 }
@@ -704,11 +746,11 @@ internal fun ListSortMenu(
                             .pointerInput(Unit) { detectTapGestures { } },
                     ) {
                         Column(Modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).padding(vertical = 8.dp)) {
-                            val options = ListOrder.entries.filter { includeRecent || it != ListOrder.RECENT }
+                            val options = ListOrder.entries.filter { !it.reversed && (includeRecent || it != ListOrder.RECENT) }
                             options.forEachIndexed { index, option ->
                                 if (index > 0) androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                 androidx.compose.material3.DropdownMenuItem(
-                                    text = { Text(option.label, fontWeight = if (option == order) androidx.compose.ui.text.font.FontWeight.SemiBold else null) },
+                                    text = { Text(if (option == order.base) order.label else option.label, fontWeight = if (option == order.base) androidx.compose.ui.text.font.FontWeight.SemiBold else null) },
                                     leadingIcon = {
                                         Icon(
                                             when (option) {
@@ -718,13 +760,14 @@ internal fun ListSortMenu(
                                                 ListOrder.ARTIST -> ImageVector.vectorResource(AppIcons.Person)
                                                 ListOrder.ALBUM -> ImageVector.vectorResource(AppIcons.Album)
                                                 ListOrder.RELEASE -> ImageVector.vectorResource(AppIcons.Update)
+                                                else -> ImageVector.vectorResource(AppIcons.Sort)
                                             },
                                             null,
                                             Modifier.size(20.dp),
                                         )
                                     },
-                                    trailingIcon = if (option == order) ({ Icon(ImageVector.vectorResource(AppIcons.Check), null) }) else null,
-                                    onClick = { onPick(option) },
+                                    trailingIcon = if (option == order.base) ({ Text(if (order.reversed xor (order.base == ListOrder.RECENT || order.base == ListOrder.RELEASE)) "\u2193" else "\u2191") }) else null,
+                                    onClick = { onPick(if (option == order.base) order.toggle() else option) },
                                 )
                             }
                         }
@@ -1437,13 +1480,14 @@ fun CollectionScreen(
         } ?: pageActions
     }
     val years = rememberReleaseYears(order, loaded?.songs.orEmpty())
-    val shown = remember(loaded, query, order, removed, years.takeIf { order == ListOrder.RELEASE }) {
+    val shown = remember(loaded, query, order, removed, years.takeIf { order.base == ListOrder.RELEASE }) {
         val songs = loaded?.songs.orEmpty().filter { it.videoId !in removed }
         val q = query.trim()
         val found = if (q.isEmpty()) songs else songs.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }
         when (order) {
             ListOrder.DEFAULT -> found
             ListOrder.RECENT -> found.asReversed()
+            ListOrder.RECENT_REVERSED -> found
             ListOrder.A_TO_Z -> found.sortedBy { it.title.lowercase() }
             ListOrder.Z_TO_A -> found.sortedByDescending { it.title.lowercase() }
             else -> order.grouped(found, years) { it }

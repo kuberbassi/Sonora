@@ -13,8 +13,21 @@ import com.sonora.data.MusicRepository
 import com.sonora.data.subsonic.Subsonic
 import com.sonora.ui.ScreenCache
 import okio.Path.Companion.toOkioPath
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 
 class SonoraApp : Application(), SingletonImageLoader.Factory {
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var cachedHome: Deferred<Unit>? = null
+
+    internal suspend fun awaitCachedHome() {
+        cachedHome?.await()
+    }
+
     /**
      * Artwork on the app's shared HTTP client (warm connections to Google's
      * image hosts), a fifth of memory for decoded images and 100 MB on disk,
@@ -80,7 +93,7 @@ class SonoraApp : Application(), SingletonImageLoader.Factory {
         // The icon's long-press shortcuts, published again only for a new version or language.
         com.sonora.ui.LauncherShortcuts.update(this)
         // The "What's this song?" widget's tap: the card over other apps, or the app, as allowed now.
-        com.sonora.widget.RecognizeWidget.refresh(this)
+        startupScope.launch { com.sonora.widget.RecognizeWidget.refresh(this@SonoraApp) }
         // Lyrics on widgets and floating over other apps; each does nothing until turned on.
         com.sonora.lyrics.FloatingLyrics.install(this)
         com.sonora.lyrics.LyricsOutside.install(this, com.sonora.widget.WidgetLyrics, com.sonora.lyrics.FloatingLyrics)
@@ -90,8 +103,13 @@ class SonoraApp : Application(), SingletonImageLoader.Factory {
         }
         // Last session's Home, shown at once and refreshed in the background.
         // Kept under the country and language it was made for: opened somewhere else, Home is fetched afresh.
-        MusicRepository.init(this)?.let { saved ->
-            ScreenCache.put(com.sonora.ui.home.homeCacheKey(locale = MusicRepository.savedHomeLocale ?: MusicRepository.homeLocale()), saved, at = MusicRepository.homeSavedAt)
+        val engine = com.sonora.data.settings.AppSettings.playback.value.recommender
+        val restore = MusicRepository.restoreHomeAsync(this)
+        cachedHome = startupScope.async {
+            restore.await()?.let { saved ->
+                val key = com.sonora.ui.home.homeCacheKey(engine, saved.locale)
+                ScreenCache.put(key, saved.shelves, at = saved.savedAt)
+            }
         }
         // After history, library, downloads and account: they tell an existing user from a new one.
         com.sonora.data.Welcome.settle(this)

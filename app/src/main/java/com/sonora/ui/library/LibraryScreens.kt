@@ -167,15 +167,16 @@ fun LocalMusicScreen(contentPadding: PaddingValues, actions: SongActions, onBack
     }
     val all = songs.orEmpty()
     val years = com.sonora.ui.browse.rememberReleaseYears(order, all)
-    val shown = remember(all, dated, query, order, years.takeIf { order == com.sonora.ui.browse.ListOrder.RELEASE }) {
+    val shown = remember(all, dated, query, order, years.takeIf { order.base == com.sonora.ui.browse.ListOrder.RELEASE }) {
         val q = query.trim()
         val found = if (q.isEmpty()) all else all.filter { it.title.contains(q, true) || it.artist.contains(q, true) }
         when (order) {
             // The scan's own order: by title, as MediaStore returns them.
             com.sonora.ui.browse.ListOrder.DEFAULT -> found
-            com.sonora.ui.browse.ListOrder.RECENT -> {
+            com.sonora.ui.browse.ListOrder.RECENT, com.sonora.ui.browse.ListOrder.RECENT_REVERSED -> {
                 val stamp = dated.associate { (song, added) -> song.videoId to added }
-                found.sortedByDescending { stamp[it.videoId] ?: 0L }
+                if (order.reversed) found.sortedBy { stamp[it.videoId] ?: 0L }
+                else found.sortedByDescending { stamp[it.videoId] ?: 0L }
             }
             com.sonora.ui.browse.ListOrder.A_TO_Z -> found.sortedBy { it.title.lowercase() }
             com.sonora.ui.browse.ListOrder.Z_TO_A -> found.sortedByDescending { it.title.lowercase() }

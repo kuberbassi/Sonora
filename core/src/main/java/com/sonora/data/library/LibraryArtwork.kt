@@ -58,7 +58,7 @@ object LibraryArtwork {
 
     private fun target(url: String): File? {
         val normalized = url.artworkAt(PLAYER_ART_PX) ?: return null
-        val key = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray()).joinToString("") { "%02x".format(it) }
+        val key = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray()).toHexString()
         return dir?.let { File(it, key) }
     }
 
@@ -88,9 +88,10 @@ object LibraryArtwork {
             BitmapFactory.decodeFile(tmp.path, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
             if (!tmp.renameTo(target)) return
-            val files = dir?.listFiles()?.filter { !it.name.endsWith(".tmp") }.orEmpty().sortedBy { it.lastModified() }
+            val files = dir?.listFiles()?.filter { !it.name.endsWith(".tmp") }.orEmpty()
             var bytes = files.sumOf { it.length() }
-            for (file in files) {
+            if (bytes <= MAX_BYTES) return
+            for (file in files.sortedBy { it.lastModified() }) {
                 if (bytes <= MAX_BYTES) break
                 val size = file.length()
                 if (file.delete()) bytes -= size

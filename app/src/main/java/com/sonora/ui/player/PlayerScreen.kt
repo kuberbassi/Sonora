@@ -166,7 +166,7 @@ fun rememberPlaybackPosition(vm: PlayerViewModel): () -> Long {
                     ?: vm.positionMs()
         }
     }
-    return { position.longValue }
+    return remember(position) { { position.longValue } }
 }
 
 /** Everything the full player shows, so it can be drawn without a live player. */
@@ -2105,7 +2105,8 @@ fun PlayerLayout(
                                 lyricsPosition,
                                 onOpen = { toggle(Pane.LYRICS) },
                                 Modifier.padding(top = 4.dp),
-                                plain = apple
+                                plain = apple,
+                                playing = state.isPlaying
                             )
                         }
                         // Lyrics with nothing in the way: a few seconds untouched while they
@@ -3296,11 +3297,11 @@ fun MiniPlayerBar(
     val hasNext by vm.hasNext.collectAsState()
     val hasPrevious by vm.hasPrevious.collectAsState()
     val duration by vm.durationMs.collectAsState()
-    val position = rememberPlaybackPosition(vm)
     val haptics = com.sonora.ui.components.rememberHaptics()
     val remote by com.sonora.data.connect.Connect.controlling.collectAsState()
     remote?.let { device -> RemoteMiniPlayer(device, onExpand, modifier, inline, replica); return }
     val s = song ?: return
+    val position = rememberPlaybackPosition(vm)
     MiniPlayer(
         song = s,
         isPlaying = isPlaying,

@@ -48,4 +48,14 @@ class HomeLocaleTest {
         MusicRepository.init(context)
         assertEquals(MusicRepository.homeLocale(), MusicRepository.savedHomeLocale)
     }
+
+    @Test fun asynchronousRestoreKeepsTheSavedLocaleAndTimestamp() = kotlinx.coroutines.runBlocking {
+        home.writeText("""{"first":[{"title":"Quick picks","items":[]}],"more":[{"title":"More","items":[]}],"locale":"IN-hi"}""")
+        Innertube.regionOverride = "US"
+        val restored = requireNotNull(MusicRepository.restoreHomeAsync(context).await())
+        assertEquals("IN-hi", restored.locale)
+        assertEquals(home.lastModified(), restored.savedAt)
+        assertEquals("Quick picks", restored.shelves.single().title)
+        assertEquals(emptyList<com.sonora.data.model.HomeShelf>(), MusicRepository.homeMore.value)
+    }
 }

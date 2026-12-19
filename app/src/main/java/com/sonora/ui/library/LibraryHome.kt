@@ -896,11 +896,11 @@ private fun SortPill(order: PlaylistOrder, sorting: Boolean, onSorting: (Boolean
     Box {
         IconButton(onClick = { onSorting(true) }) { Icon(ImageVector.vectorResource(AppIcons.Sort), "Sort playlists") }
         androidx.compose.material3.DropdownMenu(sorting, { onSorting(false) }, shape = AppShapes.large) {
-            PlaylistOrder.entries.forEach { o ->
+            PlaylistOrder.entries.filter { it.base == it }.forEach { o ->
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Text(o.label, fontWeight = if (o == order) FontWeight.SemiBold else null) },
-                    trailingIcon = if (o == order) ({ Icon(ImageVector.vectorResource(AppIcons.Check), null) }) else null,
-                    onClick = { onOrder(o); onSorting(false) },
+                    text = { Text(if (o == order.base) order.label else o.label, fontWeight = if (o == order.base) FontWeight.SemiBold else null) },
+                    trailingIcon = if (o == order.base) ({ Icon(ImageVector.vectorResource(AppIcons.Check), null) }) else null,
+                    onClick = { onOrder(if (o == order.base) order.toggle() else o); onSorting(false) },
                 )
             }
         }
@@ -913,11 +913,11 @@ private fun SmartSortPill(order: SmartOrder, sorting: Boolean, onSorting: (Boole
     Box {
         IconButton(onClick = { onSorting(true) }) { Icon(ImageVector.vectorResource(AppIcons.Sort), "Sort smart playlists") }
         androidx.compose.material3.DropdownMenu(sorting, { onSorting(false) }, shape = AppShapes.large) {
-            SmartOrder.entries.forEach { o ->
+            SmartOrder.entries.filter { it == SmartOrder.NEWEST || it == SmartOrder.NAME }.forEach { o ->
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Text(o.label, fontWeight = if (o == order) FontWeight.SemiBold else null) },
-                    trailingIcon = if (o == order) ({ Icon(ImageVector.vectorResource(AppIcons.Check), null) }) else null,
-                    onClick = { onOrder(o); onSorting(false) },
+                    text = { Text(if (o == order.base) order.label else o.label, fontWeight = if (o == order.base) FontWeight.SemiBold else null) },
+                    trailingIcon = if (o == order.base) ({ Icon(ImageVector.vectorResource(AppIcons.Check), null) }) else null,
+                    onClick = { onOrder(if (o == order.base) order.toggle() else o); onSorting(false) },
                 )
             }
         }
@@ -998,14 +998,40 @@ private fun SwitchPill(label: String, selected: Boolean, glyph: @Composable (Col
 
 /** The orders "Show all" can put playlists in. Pinned ones stay first in each. */
 private enum class PlaylistOrder(val label: String) {
-    LIBRARY("Where they're from"), PLAYED("Most played"), NEWEST("Newest first"), NAME("A to Z"), SONGS("Most songs");
+    LIBRARY("Where they're from"), PLAYED("Most played"), NEWEST("Newest first"), NAME("A to Z"), SONGS("Most songs"),
+    LIBRARY_REVERSED("Where they're from (reversed)"), PLAYED_REVERSED("Least played"),
+    NEWEST_REVERSED("Oldest first"), NAME_REVERSED("Z to A"), SONGS_REVERSED("Fewest songs");
+
+    val base: PlaylistOrder
+        get() = when (this) {
+            LIBRARY_REVERSED -> LIBRARY
+            PLAYED_REVERSED -> PLAYED
+            NEWEST_REVERSED -> NEWEST
+            NAME_REVERSED -> NAME
+            SONGS_REVERSED -> SONGS
+            else -> this
+        }
+
+    fun toggle(): PlaylistOrder = when (this) {
+        LIBRARY -> LIBRARY_REVERSED
+        PLAYED -> PLAYED_REVERSED
+        NEWEST -> NEWEST_REVERSED
+        NAME -> NAME_REVERSED
+        SONGS -> SONGS_REVERSED
+        else -> base
+    }
 
     fun sort(rows: List<LibraryPlaylistRow>): List<LibraryPlaylistRow> = when (this) {
         LIBRARY -> rows
+        LIBRARY_REVERSED -> rows.asReversed()
         PLAYED -> rows.sortedByDescending { it.plays }
+        PLAYED_REVERSED -> rows.sortedBy { it.plays }
         NEWEST -> rows.sortedByDescending { it.local?.createdAt ?: 0L }
+        NEWEST_REVERSED -> rows.sortedBy { it.local?.createdAt ?: Long.MAX_VALUE }
         NAME -> rows.sortedBy { it.title.lowercase() }
+        NAME_REVERSED -> rows.sortedByDescending { it.title.lowercase() }
         SONGS -> rows.sortedByDescending { it.local?.songs?.size ?: -1 }
+        SONGS_REVERSED -> rows.sortedBy { it.local?.songs?.size ?: Int.MAX_VALUE }
     }
 }
 
@@ -1014,6 +1040,14 @@ private enum class SmartOrder(val label: String) {
     // The store keeps the newest first, so "as created" was Newest first under another name:
     // it's the other way round now. (Its name stays, for an order kept from before.)
     NEWEST("Newest first"), CREATED("Oldest first"), NAME("A to Z"), NAME_REVERSED("Z to A");
+
+    val base: SmartOrder get() = if (this == CREATED) NEWEST else if (this == NAME_REVERSED) NAME else this
+    fun toggle(): SmartOrder = when (this) {
+        NEWEST -> CREATED
+        CREATED -> NEWEST
+        NAME -> NAME_REVERSED
+        NAME_REVERSED -> NAME
+    }
 
     fun sort(lists: List<com.sonora.data.library.SmartPlaylist>): List<com.sonora.data.library.SmartPlaylist> = when (this) {
         CREATED -> lists.sortedBy { it.createdAt }
@@ -1721,13 +1755,14 @@ fun LikedScreen(contentPadding: PaddingValues, actions: SongActions, onBack: () 
         if (searching) listState.scrollToItem(0)
     }
     val years = com.sonora.ui.browse.rememberReleaseYears(order, songs)
-    val shown = remember(songs, query, order, years.takeIf { order == com.sonora.ui.browse.ListOrder.RELEASE }) {
+    val shown = remember(songs, query, order, years.takeIf { order.base == com.sonora.ui.browse.ListOrder.RELEASE }) {
         val q = query.trim()
         val found = if (q.isEmpty()) songs else songs.filter { it.title.contains(q, true) || it.artist.contains(q, true) }
         when (order) {
             com.sonora.ui.browse.ListOrder.DEFAULT -> found
             // Liked is kept newest like first already.
             com.sonora.ui.browse.ListOrder.RECENT -> found
+            com.sonora.ui.browse.ListOrder.RECENT_REVERSED -> found.asReversed()
             com.sonora.ui.browse.ListOrder.A_TO_Z -> found.sortedBy { it.title.lowercase() }
             com.sonora.ui.browse.ListOrder.Z_TO_A -> found.sortedByDescending { it.title.lowercase() }
             else -> order.grouped(found, years) { it }
@@ -2086,7 +2121,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
         if (searching) listState.scrollToItem(0)
     }
     val years = com.sonora.ui.browse.rememberReleaseYears(order, songs)
-    val matching = remember(songs, query, order, years.takeIf { order == com.sonora.ui.browse.ListOrder.RELEASE }) {
+    val matching = remember(songs, query, order, years.takeIf { order.base == com.sonora.ui.browse.ListOrder.RELEASE }) {
         val found = songs.indices.filter { songs[it].title.contains(query.trim(), true) || songs[it].artist.contains(query.trim(), true) }
         when (order) {
             com.sonora.ui.browse.ListOrder.DEFAULT -> found
@@ -2095,6 +2130,9 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
             com.sonora.ui.browse.ListOrder.RECENT ->
                 if (playlist.spotifyId != null) found.sortedByDescending { playlist.songs[it].addedAt }
                 else found.asReversed()
+            com.sonora.ui.browse.ListOrder.RECENT_REVERSED ->
+                if (playlist.spotifyId != null) found.sortedBy { playlist.songs[it].addedAt }
+                else found
             com.sonora.ui.browse.ListOrder.A_TO_Z -> found.sortedBy { songs[it].title.lowercase() }
             com.sonora.ui.browse.ListOrder.Z_TO_A -> found.sortedByDescending { songs[it].title.lowercase() }
             else -> order.grouped(found, years) { songs[it] }

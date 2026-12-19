@@ -146,7 +146,7 @@ fun DownloadedListScreen(
     val band = com.sonora.ui.components.rememberRubberBand()
     LaunchedEffect(searching, query) { if (searching) listState.scrollToItem(0) }
     val years = com.sonora.ui.browse.rememberReleaseYears(order, rows.map { it.song })
-    val shown = remember(rows, query, order, years.takeIf { order == ListOrder.RELEASE }) {
+    val shown = remember(rows, query, order, years.takeIf { order.base == ListOrder.RELEASE }) {
         val q = query.trim()
         val found = if (q.isEmpty()) rows else rows.filter { it.song.title.contains(q, true) || it.song.artist.contains(q, true) }
         when (order) {

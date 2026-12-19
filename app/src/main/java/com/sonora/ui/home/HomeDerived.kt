@@ -2,6 +2,7 @@ package com.sonora.ui.home
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -17,6 +18,7 @@ internal object HomeDerived {
     private class Entry(val keys: List<Any?>, val value: Any?)
 
     private val entries = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+    val dispatcher = Dispatchers.Default.limitedParallelism(2)
 
     fun entry(name: String): Pair<List<Any?>, Any?>? = entries[name]?.let { it.keys to it.value }
 
@@ -41,7 +43,9 @@ internal fun <T> rememberHomeDerived(name: String, vararg keys: Any?, initial: T
             value = current.second as T
             return@produceState
         }
-        val made = withContext(Dispatchers.Default) { compute() }
+        // Let the first page draw before fanning out history-derived work.
+        withFrameNanos { }
+        val made = withContext(HomeDerived.dispatcher) { compute() }
         HomeDerived.put(name, keyList, made)
         value = made
     }

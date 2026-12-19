@@ -10,6 +10,7 @@ import com.sonora.data.connect.Connect
 import com.sonora.data.connect.meant
 import com.sonora.data.together.Together
 import com.sonora.playback.PlayerConnection
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
 import com.sonora.data.settings.AppSettings
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
@@ -29,9 +31,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.sonora.data.model.artworkAt
 
 /** How long lyrics wait for a music video's SponsorBlock stretches before going on without them, until they come. */
-private const val GAPS_WAIT_MS = 3_000L
+private const val GAPS_WAIT_MS = 900L
 
 sealed interface LyricsState {
+    data object WaitingForDuration : LyricsState
     data object Loading : LyricsState
     data class Found(val lyrics: Lyrics) : LyricsState
     data object NotFound : LyricsState
@@ -132,7 +135,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     /** Fires on each seek and each silence skipped, for the lyrics clock to take a jump cleanly. */
     val seeks = player.jumps
 
-    private val _lyrics = MutableStateFlow<LyricsState>(LyricsState.Loading)
+    private val _lyrics = MutableStateFlow<LyricsState>(LyricsState.WaitingForDuration)
     val lyrics = _lyrics.asStateFlow()
 
     init {
@@ -285,7 +288,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 com.sonora.lyrics.NowPlayingLyrics.set(song.videoId, null)
                 return@collectLatest
             }
-            _lyrics.value = LyricsState.Loading
+            _lyrics.value = LyricsState.WaitingForDuration
             com.sonora.lyrics.NowPlayingLyrics.set(song.videoId, null)
             // LRCLIB matches on duration, and the player's figure is exact
             // where the row's "3:45" is rounded. Without it any version's
@@ -306,6 +309,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 ms.takeIf { id == song.videoId && it > 0 }
                     ?: far?.state?.track?.takeIf { it.id == song.videoId }?.lengthMs?.takeIf { it > 0 } ?: 0L
             }.first { it > 0 }
+            _lyrics.value = LyricsState.Loading
             // A music video's stretches without the song (a talking intro, a scene with no
             // music) aren't in the lyrics' timing: they're looked up for the song without them
             // and moved past each. Whether "Skip non-music parts" is on or not: on, the player
@@ -342,12 +346,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // repository asks again a little later and sends better lyrics on.
         // The video's own captions are timed to it, gaps and all: taken onto the song's clock first.
         LyricsRepository.lyricsUpdates(song.videoId, song.title, song.artist, songMs,
-            videoTimed = { com.sonora.data.lyrics.LyricsGaps.fromVideo(it, gaps) }).collect { found ->
-            val placed = found?.let { com.sonora.data.lyrics.LyricsGaps.onto(it, gaps) }
-            _lyrics.value = placed?.let(LyricsState::Found) ?: LyricsState.NotFound
-            // The widgets and floating lyrics show these too, rather than looking them up again.
-            com.sonora.lyrics.NowPlayingLyrics.set(song.videoId, placed)
-        }
+            videoTimed = { com.sonora.data.lyrics.LyricsGaps.fromVideo(it, gaps) })
+            .map { found -> found?.let { com.sonora.data.lyrics.LyricsGaps.onto(it, gaps) } }
+            .flowOn(Dispatchers.Default)
+            .collect { placed ->
+                _lyrics.value = placed?.let(LyricsState::Found) ?: LyricsState.NotFound
+                // The widgets and floating lyrics show these too, rather than looking them up again.
+                com.sonora.lyrics.NowPlayingLyrics.set(song.videoId, placed)
+            }
     }
 
     /** In someone else's room, picking a song sends it to the room rather than playing it here. */

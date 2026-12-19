@@ -62,6 +62,15 @@ import androidx.compose.material3.MaterialTheme
 import com.sonora.ui.theme.LocalTextDirectionHandled
 import com.sonora.ui.theme.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +102,8 @@ import com.sonora.data.model.artworkAt
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.mutableFloatStateOf
@@ -713,6 +724,36 @@ private fun Bars(color: Color, modifier: Modifier, height: (Int) -> Float) {
     }
 }
 
+private class LoadingClock {
+    var users by mutableIntStateOf(0)
+    val phase = mutableFloatStateOf(0f)
+}
+
+private val LocalLoadingClock = staticCompositionLocalOf<LoadingClock?> { null }
+
+/** One loading clock across all visible placeholders; idle screens request no frames. */
+@Composable
+internal fun SharedLoadingClock(content: @Composable () -> Unit) {
+    if (LocalLoadingClock.current != null) {
+        content()
+        return
+    }
+    val clock = remember { LoadingClock() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(clock, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow { clock.users > 0 }.collectLatest { active ->
+                if (active) {
+                    while (true) androidx.compose.animation.core.withInfiniteAnimationFrameNanos {
+                        clock.phase.floatValue = (android.os.SystemClock.uptimeMillis() % SHIMMER_MS) / SHIMMER_MS.toFloat()
+                    }
+                }
+            }
+        }
+    }
+    CompositionLocalProvider(LocalLoadingClock provides clock, content = content)
+}
+
 /**
  * A skeleton block standing in for content that is loading: a soft band of
  * light sweeps across it. The band is placed by the block's position on
@@ -728,26 +769,37 @@ fun Placeholder(modifier: Modifier = Modifier, shape: Shape = MaterialTheme.shap
     val screenPx = with(LocalDensity.current) { androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp.toPx() }
     var left by remember { mutableFloatStateOf(0f) }
     // Only here to redraw every frame; the band's place comes from the shared clock.
-    val tick = if (ui.reduceAnimation) null else rememberInfiniteTransition(label = "skeleton")
+    val clock = LocalLoadingClock.current
+    val tick = if (ui.reduceAnimation) null else if (clock != null) {
+        DisposableEffect(clock) {
+            clock.users++
+            onDispose { clock.users-- }
+        }
+        clock.phase
+    } else rememberInfiniteTransition(label = "skeleton")
         .animateFloat(0f, 1f, infiniteRepeatable(tween(SHIMMER_MS.toInt(), easing = LinearEasing)), label = "tick")
     Box(
         modifier
             .onGloballyPositioned { left = it.positionInWindow().x }
             .clip(shape)
-            .drawBehind {
-                drawRect(base)
-                if (tick == null) return@drawBehind
-                tick.value
+            .drawWithCache {
                 val band = 220.dp.toPx()
-                val phase = (android.os.SystemClock.uptimeMillis() % SHIMMER_MS) / SHIMMER_MS.toFloat()
-                val x = -band + phase * (screenPx + band * 2) - left
-                drawRect(
-                    Brush.linearGradient(
-                        0f to sheen.copy(alpha = 0f), 0.5f to sheen, 1f to sheen.copy(alpha = 0f),
-                        start = androidx.compose.ui.geometry.Offset(x - band / 2, 0f),
-                        end = androidx.compose.ui.geometry.Offset(x + band / 2, size.height * 0.35f),
-                    ),
+                val brush = Brush.linearGradient(
+                    0f to sheen.copy(alpha = 0f), 0.5f to sheen, 1f to sheen.copy(alpha = 0f),
+                    start = Offset(-band / 2, 0f),
+                    end = Offset(band / 2, size.height * 0.35f),
                 )
+                onDrawBehind {
+                    drawRect(base)
+                    if (tick == null) return@onDrawBehind
+                    val pulse = tick.value
+                    val phase = if (clock != null) pulse else (android.os.SystemClock.uptimeMillis() % SHIMMER_MS) / SHIMMER_MS.toFloat()
+                    val x = -band + phase * (screenPx + band * 2) - left
+                    // Move the cached shader rather than allocating a new gradient each frame.
+                    translate(left = x) {
+                        drawRect(brush, topLeft = Offset(-x, 0f), size = size)
+                    }
+                }
             },
     )
 }

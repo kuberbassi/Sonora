@@ -64,4 +64,31 @@ class LoaderViewModelTest {
         assertFalse(loader.refreshing.value)
         assertEquals("newer", (loader.state.value as UiState.Success).data)
     }
+    @Test fun aFreshCacheRestoredAsynchronouslyDoesNotFetchAgain() {
+        ScreenCache.clear()
+        val ready = CompletableDeferred<Unit>()
+        var requests = 0
+        val loader = LoaderViewModel("test:warm", load = { requests++; "network" }, saved = {
+            ready.await()
+            null
+        })
+        ShadowLooper.idleMainLooper()
+        ScreenCache.put("test:warm", "disk")
+        ready.complete(Unit)
+        ShadowLooper.idleMainLooper()
+        assertEquals("disk", (loader.state.value as UiState.Success).data)
+        assertEquals(0, requests)
+    }
+
+    @Test fun explicitReloadCancelsInitialRestoreBeforeItCanOverwriteContent() {
+        ScreenCache.clear()
+        val ready = CompletableDeferred<String>()
+        val loader = LoaderViewModel("test:initial", load = { "new" }, saved = { ready.await() })
+        ShadowLooper.idleMainLooper()
+        loader.reload()
+        ShadowLooper.idleMainLooper()
+        ready.complete("old")
+        ShadowLooper.idleMainLooper()
+        assertEquals("new", (loader.state.value as UiState.Success).data)
+    }
 }

@@ -142,6 +142,15 @@ class MainActivity : ComponentActivity(), PipHost {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val initialUi = AppSettings.ui.value
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && initialUi.openingAnimation &&
+            !initialUi.reduceAnimation && initialUi.welcome != WelcomeState.DUE &&
+            !com.sonora.ui.components.Opening.played
+        ) {
+            // The Compose reveal owns the logo after the first frame. Remove the system
+            // splash immediately so its exit animation cannot overlap the second mark.
+            splashScreen.setOnExitAnimationListener { it.remove() }
+        }
         com.sonora.data.innertube.Innertube.regionOverride = com.sonora.data.UserCountry.quick(this)
             ?: android.content.res.Resources.getSystem().configuration.locales[0].country.takeIf { it.length == 2 }
         java.util.Locale.setDefault(resources.configuration.locales[0])

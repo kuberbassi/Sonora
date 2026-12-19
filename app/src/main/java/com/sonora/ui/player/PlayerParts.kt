@@ -227,7 +227,7 @@ fun PlayerBackdrop(
                 PlayerBackground.AMOLED -> Unit
                 PlayerBackground.ECHO_GLOW -> EchoGlowBackground(animate && playing, Modifier.matchParentSize(), { tones.now().lights }, { tones.now().base })
                 PlayerBackground.BLUR -> CoverBlur(artworkUrl, animate && playing, Modifier.matchParentSize(), tones::now)
-                PlayerBackground.MESH -> MeshGradient(artworkUrl, animate, Modifier.matchParentSize())
+                PlayerBackground.MESH -> MeshGradient(artworkUrl, animate && playing, Modifier.matchParentSize())
                 PlayerBackground.GRADIENT -> {
                     // The cover's main colour at the top, its second colour coming in from a corner,
                     // both deepening to the cover's near-black by the controls.
@@ -628,15 +628,15 @@ private fun MeshGradient(artworkUrl: String?, animate: Boolean, modifier: Modifi
     }
     // Each colour eases into the next song's rather than jumping.
     val colors = wanted.mapIndexed { i, c -> animateColorAsState(c, tween(1_200), label = "mesh$i").value }
-    // Every frame, so the colours flow rather than step. On a phone that can't keep up
-    // (Lite mode, or glass that has gone lighter), a dozen steps a second: the mesh is
-    // what the player's Liquid Glass samples, and each step makes it blur and bend again.
+    // Ambient drift updates independently of gesture animations. Every update also
+    // makes Liquid Glass resample the backdrop, so pace this slow motion at about 30 Hz
+    // and use the existing lower update rate in Lite mode.
     val smooth = smoothBackdrop()
     val t by produceState(0.15f, animate, smooth) {
         if (!animate) return@produceState
         val start = withFrameNanos { it } - (value * MESH_CYCLE_NS).toLong()
         while (true) {
-            if (!smooth) delay(MESH_STEP_MS)
+            delay(if (smooth) 32L else MESH_STEP_MS)
             value = ((withFrameNanos { it } - start) % MESH_CYCLE_NS).toFloat() / MESH_CYCLE_NS
         }
     }
@@ -695,13 +695,13 @@ internal fun smoothBackdrop(): Boolean {
 @Composable
 private fun CoverBlur(artworkUrl: String?, moving: Boolean, modifier: Modifier = Modifier, tones: (() -> CoverTones)? = null) {
     val scheme = MaterialTheme.colorScheme
-    // Every frame where the phone keeps up, stepped like the mesh where it doesn't.
+    // Slow cover drift uses the same paced clock as the mesh.
     val smooth = smoothBackdrop()
     val t by produceState(0f, moving, smooth) {
         if (!moving) return@produceState
         val start = withFrameNanos { it } - (value * 1e9f).toLong()
         while (true) {
-            if (!smooth) delay(MESH_STEP_MS)
+            delay(if (smooth) 32L else MESH_STEP_MS)
             value = (withFrameNanos { it } - start) / 1e9f
         }
     }
@@ -1153,7 +1153,7 @@ fun SeekBar(
     // Until the song's length is known there's nothing to seek: a band of light runs along the
     // track instead, so it reads as loading rather than stuck at the start.
     val loading = durationMs <= 0
-    val sweep = if (loading) rememberInfiniteTransition(label = "seekLoading")
+    val sweep = if (loading && playing && !look.reduceAnimation) rememberInfiniteTransition(label = "seekLoading")
         .animateFloat(-0.3f, 1.3f, infiniteRepeatable(tween(1_300, easing = LinearEasing)), label = "sweep") else null
     val sheen = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
 
@@ -1491,6 +1491,7 @@ fun SeekBar(
                     )
                     return@Canvas
                 }
+                if (loading) return@Canvas
                 val bufferedTo = size.width * maxOf(b, f)
                 if (bufferedTo > trackFrom) drawRoundRect(bufferedColor, Offset(trackFrom, y), Size(bufferedTo - trackFrom, h), r)
                 if (amplitude > 0f) {
@@ -1717,7 +1718,7 @@ fun MiniPlayer(
     // Its swipes, pointed out once; not by the still copy inside the player card.
     val miniTip = com.sonora.ui.components.rememberTipTarget(
         com.sonora.data.tips.Tip.MINI_PLAYER,
-        "Swipe sideways to skip, or down to stop the music.",
+        "Swipe right for the next song, left for the previous song, or down to stop the music.",
         enabled = !replica && hasNext && hasPrevious,
     )
     if (replica) {
@@ -1746,8 +1747,8 @@ fun MiniPlayer(
                     onDragEnd = {
                         if (kotlin.math.abs(offsetX.value) > threshold) com.sonora.data.tips.Tips.done(com.sonora.data.tips.Tip.MINI_PLAYER)
                         when {
-                            offsetX.value < -threshold -> onNext()
-                            offsetX.value > threshold -> onPrevious()
+                            offsetX.value > threshold -> onNext()
+                            offsetX.value < -threshold -> onPrevious()
                         }
                         scope.launch { offsetX.animateTo(0f, spring(dampingRatio = 0.7f)) }
                     },
