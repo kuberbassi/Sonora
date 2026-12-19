@@ -26,6 +26,7 @@ pub struct AppState {
     pub tray: Mutex<Option<TrayItems>>,
     pub discord: Mutex<DiscordIpc>,
     pub pairing_cancel: Mutex<Option<watch::Sender<bool>>>,
+    pub connect_changed: tokio::sync::Notify,
     pub ctx_track_json: Mutex<Option<String>>,
     pub worker_pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
     pub worker_seq: Arc<AtomicU64>,

@@ -19,17 +19,21 @@ object ContentFilter {
         if (hide) list.filterNot { it.isExplicit == true } else list
 
     fun shelves(list: List<HomeShelf>, hide: Boolean = hideExplicit): List<HomeShelf> =
-        if (!hide) list else list.map { s -> s.copy(items = s.items.filterNot { it.explicit }) }.filter { it.items.isNotEmpty() }
+        list.map { s ->
+            s.copy(items = s.items.filterNot {
+                (hide && it.explicit) || (it.videoId != null && DiscoveryFilter.hide(it.title, it.subtitle, it.video || s.videos))
+            })
+        }.filter { it.items.isNotEmpty() }
 
     fun results(list: List<SearchResult>, hide: Boolean = hideExplicit): List<SearchResult> =
-        if (!hide) list else list.filterNot {
+        list.filterNot {
             when (it) {
-                is SearchResult.Track -> it.song.isExplicit == true
-                is SearchResult.TopTrack -> it.song.isExplicit == true
-                is SearchResult.Browse -> it.item.explicit
+                is SearchResult.Track -> (hide && it.song.isExplicit == true) || DiscoveryFilter.hide(it.song.title, it.song.artist, it.song.isVideo)
+                is SearchResult.TopTrack -> (hide && it.song.isExplicit == true) || DiscoveryFilter.hide(it.song.title, it.song.artist, it.song.isVideo)
+                is SearchResult.Browse -> hide && it.item.explicit
             }
         }
 
     fun artist(page: ArtistPage, hide: Boolean = hideExplicit): ArtistPage =
-        if (!hide) page else page.copy(songs = songs(page.songs, true), sections = shelves(page.sections, true))
+        page.copy(songs = songs(page.songs, hide), sections = shelves(page.sections, hide))
 }

@@ -142,8 +142,7 @@ object AccountStore {
                 return accounts
             }
             // Only the exception's type: its message could quote the text it failed on.
-            Log.w(TAG, "The saved sign-in can't be opened (${opened.exceptionOrNull()?.javaClass?.simpleName}); it was cleared, sign in again")
-            clearStored(p, sealer)
+            Log.w(TAG, "The saved sign-in can't be opened (${opened.exceptionOrNull()?.javaClass?.simpleName}); the saved copy was kept")
             return emptyList()
         }
         if (!hasPlaintext(p)) return emptyList()
@@ -151,9 +150,11 @@ object AccountStore {
         // reads back, and only then remove the readable copy.
         val accounts = p.getString(K_LIST, null)?.let { runCatching { decode(it) }.getOrNull() }?.takeIf { it.isNotEmpty() }
             ?: listOfNotNull(legacyAccount(p))
-        if (accounts.isNotEmpty() && !writeSealed(p, sealer, accounts))
-            Log.w(TAG, "Couldn't move the saved sign-in to sealed storage; it lasts until the app closes, then sign in again")
-        dropPlaintext(p)
+        if (accounts.isNotEmpty() && writeSealed(p, sealer, accounts)) {
+            dropPlaintext(p)
+        } else {
+            Log.w(TAG, "Couldn't move the saved sign-in to sealed storage; the existing copy was kept")
+        }
         return accounts
     }
 
@@ -168,26 +169,20 @@ object AccountStore {
         p.edit(commit = true) { remove(K_LIST); remove(K_COOKIE); remove(K_NAME); remove(K_EMAIL); remove(K_PHOTO) }
     }
 
-    /** Forgets every stored account and the key, so a new key is made at the next sign-in. */
-    private fun clearStored(p: SharedPreferences, sealer: SecretSealer) {
-        p.edit(commit = true) { remove(K_SEALED); remove(K_ACTIVE) }
-        dropPlaintext(p)
-        sealer.forget()
-    }
-
-    /**
-     * Writes [accounts] sealed and checks the stored copy opens to the same text.
-     * On failure nothing is left stored: no readable fallback.
-     */
+    /** Writes a verified sealed copy without discarding an earlier one on failure. */
     private fun writeSealed(p: SharedPreferences, sealer: SecretSealer, accounts: List<Stored>): Boolean {
         val text = json.encodeToString(accounts)
+        val previous = p.getString(K_SEALED, null)
         return try {
-            check(p.edit().putString(K_SEALED, sealer.seal(text)).commit()) { "not written" }
-            check(sealer.open(p.getString(K_SEALED, null)!!) == text) { "didn't read back" }
+            val sealed = sealer.seal(text)
+            check(sealer.open(sealed) == text) { "sealed copy did not verify" }
+            check(p.edit().putString(K_SEALED, sealed).commit()) { "sealed copy not written" }
             true
         } catch (e: Exception) {
-            Log.w(TAG, "Couldn't seal the sign-in (${e.javaClass.simpleName}); it isn't kept on this device")
-            p.edit(commit = true) { remove(K_SEALED) }
+            Log.w(TAG, "Couldn't seal the sign-in (${e.javaClass.simpleName}); the previous copy was kept")
+            if (p.getString(K_SEALED, null) != previous) {
+                p.edit(commit = true) { if (previous == null) remove(K_SEALED) else putString(K_SEALED, previous) }
+            }
             false
         }
     }

@@ -124,8 +124,8 @@ internal fun AppIconDialog(onDismiss: () -> Unit) {
                                 .padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Box(Modifier.size(84.dp).border(2.5.dp, ring, AppShapes.large).padding(6.dp), contentAlignment = Alignment.Center) {
-                                Image(bitmap, icon.title, Modifier.fillMaxSize().then(if (chosen) Modifier.clip(AppShapes.large) else Modifier).graphicsLayer { scaleX = scale; scaleY = scale })
+                            Box(Modifier.size(84.dp).border(2.5.dp, ring, AppShapes.large).padding(9.dp), contentAlignment = Alignment.Center) {
+                                Image(bitmap, null, Modifier.fillMaxSize().clip(AppShapes.large).graphicsLayer { scaleX = scale; scaleY = scale })
                                 if (chosen) Box(
                                     Modifier.align(Alignment.BottomEnd).offset(x = 6.dp, y = 6.dp).size(24.dp).clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.primary),

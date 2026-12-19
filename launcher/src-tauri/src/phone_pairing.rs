@@ -22,6 +22,7 @@ struct PairingOutcome {
     spotify: bool,
     lastfm: bool,
     discord: bool,
+    connect: bool,
 }
 
 fn aad_for(purpose: &str) -> Aad<Vec<u8>> {
@@ -165,7 +166,7 @@ pub async fn begin_pairing(app: AppHandle) -> Result<PhonePairingOffer, String> 
     } else {
         format!("&also={}", also.join(","))
     };
-    let link = format!("sonora://pair/?take=discord,lastfm,spotify&kind=desktop{also_part}#{payload}");
+    let link = format!("sonora://pair/?take=discord,lastfm,spotify,connect&kind=desktop{also_part}#{payload}");
 
     let (tx, mut rx) = watch::channel(false);
     {
@@ -240,10 +241,15 @@ async fn handle_phone_socket(
     }
 
     let st = app.state::<AppState>();
-    {
+    let previous_enrollment = {
         let db = st.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let previous = db.get_setting(crate::device_connect::ENROLLMENT_KEY).map_err(err_str)?;
+        db.set_setting(crate::device_connect::ENROLLMENT_KEY, "").map_err(err_str)?;
+        db.set_setting("connect_history_last_contact", "").map_err(err_str)?;
         db.set_setting("ytm_cookie", cookie.trim()).map_err(err_str)?;
-    }
+        previous
+    };
+    st.connect_changed.notify_one();
     sync_proxy_settings(&st);
 
     let ack = seal_packet(key, ACK_MSG, "ack")?;
@@ -260,6 +266,15 @@ async fn handle_phone_socket(
         && let Ok(root) = serde_json::from_slice::<Value>(&plain)
     {
         let mut took = Vec::new();
+        if let Some(secret) = root.pointer("/connect/group").and_then(Value::as_str)
+            && let Ok(sealed) = crate::device_connect::seal_enrollment(secret, previous_enrollment.as_deref())
+            && let Ok(db) = st.db.lock()
+            && db.set_setting(crate::device_connect::ENROLLMENT_KEY, &sealed).is_ok()
+        {
+            took.push("connect");
+            outcome.connect = true;
+            st.connect_changed.notify_one();
+        }
         if let Some(dc) = root
             .pointer("/spotify/sp_dc")
             .and_then(Value::as_str)

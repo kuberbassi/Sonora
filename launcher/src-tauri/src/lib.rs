@@ -2,6 +2,7 @@ mod audio_proxy;
 mod discord_ipc;
 mod integrations;
 mod phone_pairing;
+mod device_connect;
 mod state;
 mod tray;
 mod webview_opt;
@@ -216,9 +217,9 @@ async fn toggle_like(
     track: Track,
     liked: bool,
 ) -> Result<Vec<String>, String> {
+    state.core.set_liked(&track, liked).map_err(err_str)?;
     let (cookie, sp_dc) = {
-        let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.set_liked(&track, liked, now_ms()).map_err(err_str)?;
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         (
             db.get_setting("ytm_cookie").ok().flatten().unwrap_or_default(),
             db.get_setting("spotify_sp_dc").ok().flatten().unwrap_or_default(),
@@ -245,8 +246,7 @@ async fn toggle_like(
 
 #[tauri::command]
 async fn list_liked(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
-    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.list_liked().map_err(err_str)
+    state.core.list_liked().map_err(err_str)
 }
 
 #[tauri::command]
@@ -254,9 +254,10 @@ async fn record_play(
     state: State<'_, AppState>,
     track: Track,
     heard_ms: Option<i64>,
+    played_at_ms: Option<i64>,
 ) -> Result<Vec<PlayEntry>, String> {
-    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.record_play(&track, now_ms(), heard_ms).map_err(err_str)?;
+    state.core.record_play_entry(&track, played_at_ms, heard_ms).map_err(err_str)?;
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
     db.list_recent(40).map_err(err_str)
 }
 
@@ -265,8 +266,7 @@ async fn get_playlist_tracks(
     state: State<'_, AppState>,
     playlist_id: String,
 ) -> Result<Vec<Track>, String> {
-    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.list_playlist_tracks(&playlist_id).map_err(err_str)
+    state.core.playlist_tracks(&playlist_id).map_err(err_str)
 }
 
 #[tauri::command]
@@ -274,10 +274,7 @@ async fn create_playlist(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Vec<PlaylistSummary>, String> {
-    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    let id = format!("pl-{}", now_ms());
-    db.create_playlist(&id, name.trim()).map_err(err_str)?;
-    db.list_playlists().map_err(err_str)
+    state.core.create_local_playlist(&name).map_err(err_str)
 }
 
 #[tauri::command]
@@ -285,13 +282,11 @@ async fn delete_playlist(
     state: State<'_, AppState>,
     playlist_id: String,
 ) -> Result<Vec<PlaylistSummary>, String> {
-    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.delete_playlist(&playlist_id).map_err(err_str)?;
-    db.list_playlists().map_err(err_str)
+    state.core.delete_local_playlist(&playlist_id).map_err(err_str)
 }
 
 #[tauri::command]
-async fn sync_ytm_history(state: State<'_, AppState>) -> Result<HistorySyncResult, String> {
+async fn sync_ytm_history(state: State<'_, AppState>, today_ms: Option<i64>) -> Result<HistorySyncResult, String> {
     let cookie = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         db.get_setting("ytm_cookie")
@@ -299,19 +294,21 @@ async fn sync_ytm_history(state: State<'_, AppState>) -> Result<HistorySyncResul
             .unwrap_or_default()
     };
     if cookie.trim().is_empty() {
-        return Err("Sign in with Google or paste your YouTube Music cookie in Account Settings to sync history.".into());
+        return Err("Link your phone in Account Settings to sync history.".into());
     }
-    let mut remote = state.ytm.fetch_history(&cookie).await.map_err(err_str)?;
+    let page = state.ytm.browse("FEmusic_history", Some(&cookie)).await.map_err(err_str)?;
+    let mut remote = page.tracks;
     integrations::fill_missing_track_durations(&state, &mut remote).await;
+    let mut by_id = HashMap::new();
+    for track in remote { by_id.entry(track.id.clone()).or_insert(track); }
+    let sections: Vec<_> = page.sections.into_iter().map(|section| {
+        let mut seen = std::collections::HashSet::new();
+        let tracks = section.items.into_iter().filter_map(|item| item.video_id).filter(|id| seen.insert(id.clone())).filter_map(|id| by_id.get(&id).cloned()).collect();
+        sonora_core::account_history::HistorySection { title: section.title, tracks }
+    }).collect();
     let base_time = now_ms();
-    let pairs: Vec<(Track, i64)> = remote
-        .into_iter()
-        .enumerate()
-        .map(|(i, t)| (t, base_time - (i as i64) * 60_000))
-        .collect();
-    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    let added_count = db.merge_remote_plays(&pairs, 300_000).map_err(err_str)?;
-    let recent = db.list_recent(40).map_err(err_str)?;
+    let today = today_ms.unwrap_or(base_time - base_time.rem_euclid(86_400_000));
+    let (added_count, recent) = state.core.merge_account_history(&sections, today, base_time, &cookie).map_err(err_str)?;
     Ok(HistorySyncResult { added_count, recent })
 }
 
@@ -474,6 +471,7 @@ pub fn run() {
             tray: Mutex::new(None),
             discord: Mutex::new(DiscordIpc::default()),
             pairing_cancel: Mutex::new(None),
+            connect_changed: tokio::sync::Notify::new(),
             ctx_track_json: Mutex::new(None),
             worker_pending: worker_pending.clone(),
             worker_seq: worker_seq.clone(),
@@ -515,6 +513,7 @@ pub fn run() {
         })
         .setup(|app| {
             tray::build_tray(app)?;
+            device_connect::start(app.handle().clone());
 
             #[cfg(windows)]
             {
@@ -634,6 +633,7 @@ pub fn run() {
             integrations::remove_download,
             integrations::get_replay_stats,
             integrations::get_integrations_status,
+            integrations::unlink_connect_history,
             integrations::set_listenbrainz_token,
             integrations::set_lastfm_keys,
             integrations::start_lastfm_auth,
@@ -705,6 +705,9 @@ pub fn run() {
             integrations::subsonic_albums,
             integrations::subsonic_album,
             integrations::subsonic_artists,
+            integrations::subsonic_artist,
+            integrations::subsonic_playlist,
+            integrations::subsonic_random_songs,
             integrations::subsonic_playlists,
             integrations::subsonic_stream_url,
             integrations::subsonic_resolve_cover_url,

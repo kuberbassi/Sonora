@@ -965,7 +965,7 @@ private fun RuleRow(rule: SmartRule, position: CardPosition, joiner: String?, cl
             // The join between this rule and the last, on the divider between them.
             Row(Modifier.fillMaxWidth().padding(start = 76.dp, end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    Tr.t(joiner).uppercase(), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
+                    Tr.t(joiner), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 10.dp),
                 )
                 androidx.compose.material3.HorizontalDivider(

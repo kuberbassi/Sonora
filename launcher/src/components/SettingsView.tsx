@@ -97,9 +97,9 @@ export const SettingsView: React.FC<{
                 <div className="settings-desc">
                   {integrations?.ytm_signed_in
                     ? profile?.handle
-                      ? `Connected (${profile.handle}) - personalized home & history sync`
-                      : "Signed in - private playlists and two-way listening history active"
-                    : "Sign in with Google or scan the pairing QR from Sonora on your phone"}
+                      ? `Connected (${profile.handle})`
+                      : "Signed in to YouTube Music"
+                    : "Scan the pairing QR from Sonora on your phone"}
                 </div>
               </div>
             </div>
@@ -112,7 +112,7 @@ export const SettingsView: React.FC<{
                 <QrCode size={14} />
                 <span>{showQr ? "Hide QR" : "Phone QR login"}</span>
               </button>
-              {integrations?.ytm_signed_in ? (
+              {integrations?.ytm_signed_in && (
                 <button
                   type="button"
                   className="pill-btn"
@@ -124,19 +124,23 @@ export const SettingsView: React.FC<{
                 >
                   Sign out
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  onClick={() => api.openYtmLogin()}
-                >
-                  Sign in with Google
-                </button>
               )}
             </div>
           </div>
 
           {showQr && <PhoneQrCard />}
+          {integrations?.connect_history_linked && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <div>
+                <div className="settings-title">Your devices</div>
+                <div className="settings-desc">{integrations.connect_history_last_contact ? `Last relay contact ${new Date(integrations.connect_history_last_contact).toLocaleString()}` : "Waiting for first history sync"}</div>
+              </div>
+              <button type="button" className="pill-btn" onClick={async () => {
+                await api.unlinkConnectHistory();
+                await onRefreshIntegrations();
+              }}>Unlink</button>
+            </div>
+          )}
           {channels.length > 1 && (
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 4 }}>
               <span className="settings-desc">Active YouTube Music channel</span>

@@ -21,4 +21,26 @@ class AccountHistoryMergeTest {
         // Merged once, a second read adds nothing.
         assertEquals(emptyList<PlayRecord>(), History.accountListens(here + added, sections, now))
     }
+
+    @Test fun concurrentAccountMergesDoNotDuplicatePlays() {
+        History.clear()
+        try {
+            val sections = listOf("Today" to (0 until 60).map { song("concurrent-$it") })
+            val start = java.util.concurrent.CountDownLatch(1)
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+            try {
+                val tasks = (0 until 8).map {
+                    pool.submit { start.await(); History.mergeAccount(sections) }
+                }
+                start.countDown()
+                tasks.forEach { it.get(30, java.util.concurrent.TimeUnit.SECONDS) }
+            } finally {
+                pool.shutdownNow()
+            }
+            assertEquals(60, History.records.value.size)
+            assertEquals(60, History.records.value.map { it.videoId }.distinct().size)
+        } finally {
+            History.clear()
+        }
+    }
 }

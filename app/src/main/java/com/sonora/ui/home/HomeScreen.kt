@@ -407,7 +407,7 @@ fun HomeScreen(
                     ?.substringBefore(' ')?.trim()?.takeIf { it.isNotBlank() }
                 Column(
                     Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
+                        .padding(start = 20.dp, end = 20.dp, top = 32.dp, bottom = 8.dp),
                 ) {
                     // The greeting sits right over the name, the buttons beside the pair.
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

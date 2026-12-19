@@ -1,6 +1,7 @@
 package com.sonora.data.podcasts
 
 import com.sonora.data.Http
+import com.sonora.core.RustCore
 import com.sonora.data.innertube.Innertube
 import java.io.StringReader
 import java.text.SimpleDateFormat
@@ -9,6 +10,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -56,6 +58,9 @@ object PodcastFeeds {
 
     /** Shows in Apple's directory for [query], each with its feed; [country] as a two-letter code. */
     suspend fun search(query: String, country: String? = Innertube.currentRegion): List<PodcastShow> {
+        if (country?.length == 2 && RustCore.available) {
+            withContext(Dispatchers.IO) { RustCore.searchRssPodcasts(query, country) }?.let { return it }
+        }
         val url = DIRECTORY.toHttpUrl().newBuilder()
             .addQueryParameter("media", "podcast").addQueryParameter("entity", "podcast")
             .addQueryParameter("limit", "30").addQueryParameter("term", query)
@@ -87,11 +92,35 @@ object PodcastFeeds {
     suspend fun load(showId: String, fresh: Boolean = false): PodcastShowPage {
         val now = System.currentTimeMillis()
         loaded[showId]?.takeIf { !fresh && now - it.at < FRESH_MS }?.let { return it.page }
+        if (RustCore.available) {
+            withContext(Dispatchers.IO) { RustCore.browsePodcastShow(showId) }?.let {
+                // Rust currently caps the feed before sorting. Use the full Kotlin parser when
+                // that cap is reached so newer episodes beyond it are not silently omitted.
+                if (it.episodes.size < MAX_EPISODES) {
+                    val page = normalizeRustFeed(it)
+                    loaded[showId] = Loaded(page, now)
+                    return page
+                }
+            }
+        }
         val url = feedUrlOf(showId)
         val body = get(url, MAX_FEED_BYTES) ?: throw java.io.IOException("Couldn't read the feed at $url")
         val page = parse(body, url) ?: throw java.io.IOException("$url isn't a podcast feed")
         loaded[showId] = Loaded(page, now)
         return page
+    }
+
+    /** Match the Android feed's date ordering and display formatting for Rust results. */
+    internal fun normalizeRustFeed(page: PodcastShowPage): PodcastShowPage {
+        val dated = page.episodes.map { it to dateOf(it.published) }
+        val ordered = if (dated.all { it.second != null }) dated.sortedByDescending { it.second } else dated
+        val formatter = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+        return page.copy(episodes = ordered.map { (episode, date) ->
+            episode.copy(
+                published = date?.let(formatter::format),
+                durationText = durationText(episode.durationText),
+            )
+        })
     }
 
     /** A feed's show and episodes, or null when [xml] isn't an RSS podcast feed. */

@@ -55,7 +55,7 @@ fun HeadphonePickerDialog(onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "A correction from AutoEq brings your headphones to a neutral sound, measured model by model.",
+                    "Optional AutoEq profiles change your headphones' sound using measurements. Results vary with fit, model and preference. A profile stays active even when the equalizer is off.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 OutlinedTextField(

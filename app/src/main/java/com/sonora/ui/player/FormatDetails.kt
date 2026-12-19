@@ -186,7 +186,7 @@ private fun DetailsCard(title: String? = null, content: @Composable () -> Unit) 
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (title != null) Text(title.uppercase(Locale.ROOT), style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.2.sp),
+        if (title != null) Text(title, style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
         content()
     }

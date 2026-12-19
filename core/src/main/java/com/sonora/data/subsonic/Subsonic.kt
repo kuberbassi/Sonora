@@ -2,9 +2,12 @@ package com.sonora.data.subsonic
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.sonora.core.RustCore
 import androidx.core.content.edit
 import com.sonora.data.DebugLog as Log
 import com.sonora.data.Http
+import com.sonora.data.KeystoreSealer
+import com.sonora.data.SecretSealer
 import com.sonora.data.model.Song
 import java.io.IOException
 import java.security.MessageDigest
@@ -34,7 +37,7 @@ import okhttp3.Request
  *
  * Sign-in uses the API's token scheme: md5(password + salt) with a random
  * salt. The password itself is never stored; the token and salt are, in
- * app-private storage left out of backups, since together they let anyone
+ * keystore-sealed app-private storage left out of backups, since together they let anyone
  * sign in to the server.
  *
  * Server songs are [Song]s whose id starts with [PREFIX]. Their cover is
@@ -69,17 +72,17 @@ object Subsonic {
 
     private val json = Json { ignoreUnknownKeys = true }
     private var prefs: SharedPreferences? = null
+    private var credentialStore: SubsonicCredentialStore? = null
     private val _server = MutableStateFlow<Server?>(null)
     val server: StateFlow<Server?> = _server.asStateFlow()
 
-    fun init(context: Context) {
+    fun init(context: Context, sealer: SecretSealer = KeystoreSealer("sonora.subsonic.session")) {
         val p = context.getSharedPreferences("subsonic", Context.MODE_PRIVATE)
         prefs = p
-        val url = p.getString(K_URL, null)
-        val user = p.getString(K_USER, null)
-        val token = p.getString(K_TOKEN, null)
-        val salt = p.getString(K_SALT, null)
-        if (url != null && user != null && token != null && salt != null) _server.value = Server(url, user, token, salt, p.getString(K_TYPE, null))
+        val store = SubsonicCredentialStore(p, sealer)
+        credentialStore = store
+        _server.value = store.load()
+        RustCore.syncSubsonicConfig(_server.value)
     }
 
     fun isSubsonic(id: String) = id.startsWith(PREFIX)
@@ -100,14 +103,11 @@ object Subsonic {
                 val pinged = runCatching { call(trial, "ping") }
                 pinged.onSuccess { body ->
                     val server = trial.copy(type = body["type"].string())
-                    prefs?.edit {
-                        putString(K_URL, server.url)
-                        putString(K_USER, server.user)
-                        putString(K_TOKEN, server.token)
-                        putString(K_SALT, server.salt)
-                        putString(K_TYPE, server.type)
+                    if (credentialStore?.save(server) != true) {
+                        throw IOException("Couldn't securely save the server account")
                     }
                     _server.value = server
+                    RustCore.syncSubsonicConfig(server)
                     return@runCatching server
                 }
                 lastError = pinged.exceptionOrNull()
@@ -119,6 +119,7 @@ object Subsonic {
     fun disconnect() {
         prefs?.edit { clear() }
         _server.value = null
+        RustCore.syncSubsonicConfig(null)
     }
 
     suspend fun albums(type: String = "newest", size: Int = 40): List<Album> =
@@ -291,9 +292,4 @@ object Subsonic {
     private fun JsonElement?.int(): Int? = (this as? JsonPrimitive)?.intOrNull
     private fun JsonElement?.long(): Long? = (this as? JsonPrimitive)?.longOrNull
 
-    private const val K_URL = "url"
-    private const val K_USER = "user"
-    private const val K_TOKEN = "token"
-    private const val K_SALT = "salt"
-    private const val K_TYPE = "type"
 }

@@ -51,8 +51,8 @@ internal fun PosterCaps(
     textAlign: TextAlign = TextAlign.Center,
 ) {
     Text(
-        text.uppercase(),
-        style = style.copy(letterSpacing = 3.sp),
+        text,
+        style = style,
         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
         color = color,
         textAlign = textAlign,

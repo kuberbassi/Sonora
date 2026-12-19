@@ -4,7 +4,7 @@ use crate::crypto::sapisid_hash_header;
 use crate::{YtmClient, YtmResult, parse_music_video_counterpart};
 use serde_json::{Value, json};
 use sonora_model::{CommentPage, CommentThread, SongComment};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 const YT_WEB_NEXT_URL: &str = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
@@ -92,7 +92,7 @@ pub fn parse_comment_page(root: &Value) -> CommentPage {
         ordered.push(attach_toolbar_actions(base, vm, &entities, replies_node));
     }
     if ordered.is_empty() {
-        ordered = keyed.into_values().collect();
+        ordered = comments_in_source_order(root, &keyed);
     }
 
     let next = items
@@ -115,6 +115,27 @@ pub fn parse_comment_page(root: &Value) -> CommentPage {
         next,
         create_params,
     }
+}
+
+fn comments_in_source_order(root: &Value, comments: &HashMap<String, SongComment>) -> Vec<SongComment> {
+    let Some(mutations) = root.pointer("/frameworkUpdates/entityBatchUpdate/mutations").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen_keys = HashSet::new();
+    let mut positions = HashMap::new();
+    let mut ordered: Vec<SongComment> = Vec::new();
+    for mutation in mutations {
+        let Some(key) = mutation.get("entityKey").and_then(Value::as_str) else { continue };
+        if !seen_keys.insert(key) { continue; }
+        let Some(comment) = comments.get(key).cloned() else { continue };
+        if let Some(&index) = positions.get(&comment.id) {
+            ordered[index] = comment;
+        } else {
+            positions.insert(comment.id.clone(), ordered.len());
+            ordered.push(comment);
+        }
+    }
+    ordered
 }
 
 fn extract_entities(root: &Value) -> HashMap<String, Value> {
@@ -423,6 +444,66 @@ fn collect_texts(node: &Value, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_without_view_models_keep_mutation_order() {
+        let mutations: Vec<Value> = (0..16).map(|index| json!({
+            "entityKey": format!("key-{index}"),
+            "payload": {"commentEntityPayload": {
+                "properties": {"commentId": format!("id-{index}"), "content": {"content": format!("Text {index}")}},
+                "author": {"displayName": "Listener"}
+            }}
+        })).collect();
+        let root = json!({"frameworkUpdates":{"entityBatchUpdate":{"mutations":mutations}}});
+        let page = parse_comment_page(&root);
+        let ids: Vec<_> = page.comments.iter().map(|comment| comment.id.as_str()).collect();
+        let expected: Vec<_> = (0..16).map(|index| format!("id-{index}")).collect();
+        assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn fallback_comments_keep_first_position_and_latest_value_for_duplicate_ids() {
+        let mutation = |key: &str, id: &str, text: &str| json!({
+            "entityKey": key,
+            "payload": {"commentEntityPayload": {"properties": {"commentId": id, "content": {"content": text}}}}
+        });
+        let root = json!({"frameworkUpdates":{"entityBatchUpdate":{"mutations":[
+            mutation("a", "one", "old"), mutation("b", "two", "middle"), mutation("c", "one", "new")
+        ]}}});
+        let page = parse_comment_page(&root);
+        assert_eq!(page.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["one", "two"]);
+        assert_eq!(page.comments[0].text, "new");
+    }
+
+    #[test]
+    fn parses_android_comment_fixtures_with_actions_and_replies() {
+        let load = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        let page = parse_comment_page(&load(include_str!("../../../core/src/test/resources/comments/page.json")));
+        assert_eq!(page.comments.len(), 5);
+        assert_eq!(page.comments[0].author, "@jhaber..2026");
+        assert_eq!(page.comments[0].likes.as_deref(), Some("429K"));
+        assert_eq!(page.comments[0].replies.as_deref(), Some("976"));
+        assert!(page.next.is_some());
+
+        let threads = parse_comment_page(&load(include_str!("../../../core/src/test/resources/comments/threads.json")));
+        assert_eq!(threads.comments.len(), 2);
+        assert!(threads.comments[0].replies_token.is_some());
+
+        let replies = parse_comment_page(&load(include_str!("../../../core/src/test/resources/comments/replies.json")));
+        assert_eq!(replies.comments.len(), 2);
+        assert!(replies.comments.iter().all(|c| c.is_reply && c.replies_token.is_none()));
+        assert!(replies.next.is_some());
+
+        let signed_in = parse_comment_page(&load(include_str!("../../../core/src/test/resources/comments/threads-signed-in.json")));
+        assert_eq!(signed_in.comments.len(), 2);
+        let mine = &signed_in.comments[0];
+        assert!(mine.liked);
+        assert_eq!(mine.like_action.as_deref(), Some("LIKE-ACTION"));
+        assert_eq!(mine.unlike_action.as_deref(), Some("UNLIKE-ACTION"));
+        assert_eq!(mine.reply_params.as_deref(), Some("REPLY-PARAMS"));
+        assert_eq!(mine.delete_action.as_deref(), Some("DELETE-ACTION"));
+        assert!(signed_in.comments[1].delete_action.is_none());
+    }
 
     #[test]
     fn parses_comment_thread_and_entity_page() {

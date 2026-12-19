@@ -119,6 +119,7 @@ object History {
         val store = com.sonora.data.SavedFile(f, "History").also { saved = it }
         // History that won't read is kept aside, never saved over with an empty list.
         _records.value = store.read(emptyList()) { json.decodeFromString(serializer, it) }
+        com.sonora.core.RustCore.importHistory(_records.value)
         scope.launch {
             _records.drop(1).onEach { store.dirty = true }.debounce(1_500).collect { list ->
                 runCatching { store.write(json.encodeToString(serializer, list)) }
@@ -165,9 +166,11 @@ object History {
         // of the same songs along with every list.
         com.sonora.data.library.LibraryStore.learnArtistLines(
             sections.flatMap { it.second }.associate { it.videoId to it.artist })
-        val added = accountListens(_records.value, sections, now)
-        if (added.isEmpty()) return
-        _records.update { (it + added).sortedByDescending { r -> r.playedAt }.take(MAX_RECORDS) }
+        _records.update { current ->
+            val added = accountListens(current, sections, now)
+            if (added.isEmpty()) current
+            else (current + added).sortedByDescending { r -> r.playedAt }.take(MAX_RECORDS)
+        }
     }
 
     internal fun accountListens(existing: List<PlayRecord>, sections: List<Pair<String, List<Song>>>, now: Long): List<PlayRecord> {
@@ -176,6 +179,7 @@ object History {
         clock.set(java.util.Calendar.HOUR_OF_DAY, 0); clock.set(java.util.Calendar.MINUTE, 0)
         clock.set(java.util.Calendar.SECOND, 0); clock.set(java.util.Calendar.MILLISECOND, 0)
         val today = clock.timeInMillis
+        com.sonora.core.RustCore.planAccountHistory(existing, sections, now, today)?.let { return it }
         val out = mutableListOf<PlayRecord>()
         for ((title, songs) in sections) {
             // The window the section covers, and where in it to place its songs.
@@ -211,7 +215,7 @@ object History {
                 }
             }
         }
-        updated?.let { r -> com.sonora.core.RustCore.recordListenOutcome(r.toSong(), listenedMs) }
+        updated?.let { r -> com.sonora.core.RustCore.recordListenOutcome(r.toSong(), listenedMs, playedAtMs = r.playedAt) }
     }
 
     /** What [addImportedCounted] took, and how many older plays the cap pushed out to keep it. */
@@ -271,14 +275,28 @@ object History {
         if (shared.isEmpty()) return 0
         var added = 0
         _records.update { current ->
-            val seen = current.mapTo(HashSet()) { it.videoId to it.playedAt }
-            val fresh = shared.filter { seen.add(it.videoId to it.playedAt) }
+            val merged = current.toMutableList()
+            val indices = current.withIndex().associate { (index, record) -> (record.videoId to record.playedAt) to index }.toMutableMap()
+            val fresh = mutableListOf<PlayRecord>()
+            for (record in shared) {
+                val key = record.videoId to record.playedAt
+                val index = indices[key]
+                if (index == null) {
+                    fresh += record
+                    indices[key] = merged.size
+                    merged += record
+                } else {
+                    val previous = merged[index]
+                    if (previous.device != null && previous.device == record.device && record.listenedMs > previous.listenedMs) {
+                        merged[index] = previous.copy(listenedMs = record.listenedMs)
+                    }
+                }
+            }
             added = fresh.size
-            if (fresh.isEmpty()) return@update current
             val day = 86_400_000L
             val echoes = fresh.groupBy { it.videoId }
-            val kept = current.filterNot { r -> r.fromAccount && echoes[r.videoId]?.any { kotlin.math.abs(it.playedAt - r.playedAt) < day } == true }
-            (kept + fresh).sortedByDescending { it.playedAt }.take(MAX_RECORDS)
+            merged.filterNot { r -> r.fromAccount && echoes[r.videoId]?.any { kotlin.math.abs(it.playedAt - r.playedAt) < day } == true }
+                .sortedByDescending { it.playedAt }.take(MAX_RECORDS)
         }
         return added
     }

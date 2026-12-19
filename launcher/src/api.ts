@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ArtistReleaseAlert, AudiobookItem, AudiobookPage, CommentPage, CommentThread,
+  FollowedArtist, PodcastShow, PodcastShowPage, SubsonicAlbum, SubsonicAlbumPage,
+  SubsonicArtist, SubsonicArtistPage, SubsonicPlaylist, SubsonicPlaylistPage, SubsonicSearchResults, SubsonicStatus,
   AccountProfile,
   AppConfig,
   BootstrapPayload,
@@ -34,6 +37,32 @@ import type {
 } from "./types";
 
 export const api = {
+  browsePodcastShow: (showId: string) => invoke<PodcastShowPage>("browse_podcast_show", { showId }),
+  searchRssPodcasts: (query: string) => invoke<PodcastShow[]>("search_rss_podcasts", { query }),
+  openCommentThread: (videoId: string) => invoke<CommentThread>("open_comment_thread", { videoId }),
+  fetchCommentPage: (continuationToken: string) => invoke<CommentPage>("fetch_comment_page", { continuationToken }),
+  followArtist: (browseId: string, name: string, thumbnailUrl?: string | null, knownReleaseIds?: string[] | null) =>
+    invoke<FollowedArtist[]>("follow_artist", { browseId, name, thumbnailUrl: thumbnailUrl ?? null, knownReleaseIds: knownReleaseIds ?? null }),
+  unfollowArtist: (browseId: string) => invoke<FollowedArtist[]>("unfollow_artist", { browseId }),
+  listFollowedArtists: () => invoke<FollowedArtist[]>("list_followed_artists"),
+  checkFollowedReleases: () => invoke<ArtistReleaseAlert[]>("check_followed_releases"),
+  subsonicConnect: (address: string, user: string, password: string) => invoke<SubsonicStatus>("subsonic_connect", { address, user, password }),
+  subsonicDisconnect: () => invoke<SubsonicStatus>("subsonic_disconnect"),
+  subsonicStatus: () => invoke<SubsonicStatus>("subsonic_status"),
+  subsonicSearch: (query: string) => invoke<SubsonicSearchResults>("subsonic_search", { query }),
+  subsonicAlbums: (listType?: string | null, size?: number | null) => invoke<SubsonicAlbum[]>("subsonic_albums", { listType: listType ?? null, size: size ?? null }),
+  subsonicAlbum: (albumId: string) => invoke<SubsonicAlbumPage>("subsonic_album", { albumId }),
+  subsonicArtists: () => invoke<SubsonicArtist[]>("subsonic_artists"),
+  subsonicArtist: (id: string) => invoke<SubsonicArtistPage>("subsonic_artist", { id }),
+  subsonicPlaylist: (id: string) => invoke<SubsonicPlaylistPage>("subsonic_playlist", { id }),
+  subsonicRandomSongs: (size?: number | null) => invoke<Track[]>("subsonic_random_songs", { size: size ?? null }),
+  subsonicPlaylists: () => invoke<SubsonicPlaylist[]>("subsonic_playlists"),
+  subsonicStreamUrl: (songId: string) => invoke<string>("subsonic_stream_url", { songId }),
+  subsonicResolveCoverUrl: (coverRef: string, size?: number | null) => invoke<string>("subsonic_resolve_cover_url", { coverRef, size: size ?? null }),
+  subsonicScrobble: (songId: string, timeMs: number, submission: boolean) => invoke<void>("subsonic_scrobble", { songId, timeMs, submission }),
+  searchAudiobooks: (query?: string | null, page?: number | null) => invoke<AudiobookItem[]>("search_audiobooks", { query: query ?? null, page: page ?? null }),
+  fetchAudiobook: (id: string) => invoke<AudiobookPage>("fetch_audiobook", { id }),
+  audiobookChapterUrl: (chapterId: string) => invoke<string | null>("audiobook_chapter_url", { chapterId }),
   bootstrap: () => invoke<BootstrapPayload>("get_bootstrap"),
   saveConfig: (config: AppConfig) => invoke<AppConfig>("save_config", { config }),
   openYtmLogin: () => invoke<void>("open_ytm_login"),
@@ -120,8 +149,8 @@ export const api = {
     invoke<RadioStation[]>("fetch_radio_stations", { query: query ?? null }),
   toggleLike: (track: Track, liked: boolean) => invoke<string[]>("toggle_like", { track, liked }),
   listLiked: () => invoke<Track[]>("list_liked"),
-  recordPlay: (track: Track, heardMs?: number | null) =>
-    invoke<PlayEntry[]>("record_play", { track, heardMs: heardMs ?? null }),
+  recordPlay: (track: Track, heardMs?: number | null, playedAtMs?: number) =>
+    invoke<PlayEntry[]>("record_play", { track, heardMs: heardMs ?? null, playedAtMs: playedAtMs ?? null }),
   getPlaylistTracks: (playlistId: string) =>
     invoke<Track[]>("get_playlist_tracks", { playlistId }),
   createPlaylist: (name: string) => invoke<PlaylistSummary[]>("create_playlist", { name }),
@@ -132,7 +161,7 @@ export const api = {
     invoke<PlaylistSummary[]>("add_track_to_playlist", { playlistId, track }),
   removePlaylistTrack: (playlistId: string, position: number) =>
     invoke<Track[]>("remove_playlist_track", { playlistId, position }),
-  syncYtmHistory: () => invoke<{ added_count: number; recent: PlayEntry[] }>("sync_ytm_history"),
+  syncYtmHistory: () => invoke<{ added_count: number; recent: PlayEntry[] }>("sync_ytm_history", { todayMs: new Date().setHours(0, 0, 0, 0) }),
   syncSpotifyPlaylist: (sourceUrl: string, autoSync: boolean) =>
     invoke<{
       link: SpotifySyncLink;
@@ -145,6 +174,7 @@ export const api = {
   removeDownload: (id: string) => invoke<DownloadedTrack[]>("remove_download", { id }),
   getReplayStats: (days: number) => invoke<ReplayStats>("get_replay_stats", { days }),
   getIntegrationsStatus: () => invoke<IntegrationsStatus>("get_integrations_status"),
+  unlinkConnectHistory: () => invoke<void>("unlink_connect_history"),
   setListenBrainzToken: (token: string) =>
     invoke<string | null>("set_listenbrainz_token", { token }),
   startLastfmAuth: () => invoke<LastFmTokenInit>("start_lastfm_auth"),
@@ -217,7 +247,8 @@ export const api = {
     heardMs: number,
     lengthMs: number | null,
     fromAutoplay: boolean,
-    upcomingAutoplay: Track[]
+    upcomingAutoplay: Track[],
+    playedAtMs?: number
   ) =>
     invoke<Track[] | null>("record_listen_outcome", {
       track,
@@ -225,6 +256,7 @@ export const api = {
       lengthMs,
       fromAutoplay,
       upcomingAutoplay,
+      playedAtMs: playedAtMs ?? null,
     }),
   fetchHomeRecommendations: () =>
     invoke<HomeRecommendationsBundle>("fetch_home_recommendations"),

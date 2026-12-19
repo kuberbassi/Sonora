@@ -6,10 +6,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsLayoutTest {
+    @Test fun soundSettingsExposeOnlyListeningChoices() {
+        val audio = SETTINGS_CATEGORIES.single { it.key == "audio" }
+        val names = audio.groups.flatMap { it.second }.toSet()
+        assertTrue(names.containsAll(listOf("On Wi-Fi", "On mobile data", "Loudness normalization", "Audio sources", "Equalizer")))
+        assertTrue(names.intersect(setOf("Bit-perfect output", "Output precision", "Prefer USB DAC", "Spatial audio", "Volume level")).isEmpty())
+    }
     /** A page left off the main list can only be reached by searching. */
     @Test fun everyPageIsOnTheMainList() {
         val listed = SETTINGS_HOME.flatMap { it.second }
         assertEquals(SETTINGS_CATEGORIES.map { it.key }.sorted(), listed.sorted())
+    }
+
+    @Test fun frequentlyUsedPlaybackOptionsStayVisible() {
+        val playback = SETTINGS_CATEGORIES.single { it.key == "playback" }
+        val groups = playback.groups.toMap()
+        for (name in listOf("Loading ahead", "Autoplay and suggestions", "Headphones and background")) {
+            val titles = groups.getValue(name)
+            val visible = FOLDED_GROUPS.getValue(name)
+            assertTrue("$name keeps main options visible", visible > 0 && visible < titles.size)
+        }
+        assertEquals("Autoplay", groups.getValue("Autoplay and suggestions").first())
     }
 
     /** Every setting on the Settings screen has a page and a group; none falls into a "More" pile. */

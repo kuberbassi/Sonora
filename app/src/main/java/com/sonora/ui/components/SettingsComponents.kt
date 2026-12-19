@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
 
-/** Small gray uppercase label above a group. */
+/** Small label above a group. */
 @Composable
 fun GroupLabel(text: String, modifier: Modifier = Modifier) {
     if (posterLayout()) {
@@ -66,7 +66,7 @@ fun GroupLabel(text: String, modifier: Modifier = Modifier) {
         return
     }
     Text(
-        com.sonora.ui.theme.tr(text).uppercase(),
+        com.sonora.ui.theme.tr(text),
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

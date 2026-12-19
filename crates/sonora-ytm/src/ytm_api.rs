@@ -271,7 +271,7 @@ impl YtmClient {
         }
 
         if browse_id == "FEmusic_home" {
-            crate::filter_regional_noise(&mut page);
+            crate::filter_discovery(&mut page);
         }
         Ok(page)
     }
@@ -501,14 +501,14 @@ impl YtmClient {
         });
         let resp = self.post_ytm(YTM_PLAYER_URL, payload, Some(cookie)).await?;
         let Some(tracking) = resp.get("playbackTracking").and_then(Value::as_object) else {
-            return Ok(());
+            return Err(YtmError::Parse("history tracking unavailable".into()));
         };
         let Some(playback_url) = tracking
             .get("videostatsPlaybackUrl")
             .and_then(|v| v.get("baseUrl"))
             .and_then(Value::as_str)
         else {
-            return Ok(());
+            return Err(YtmError::Parse("history playback URL unavailable".into()));
         };
 
         let cpn: String = {
@@ -536,9 +536,11 @@ impl YtmClient {
             let cr = cr.clone();
             let cookie = cookie.to_string();
             async move {
-                let Ok(mut parsed) = url::Url::parse(&base_url) else {
-                    return;
-                };
+                let mut parsed = url::Url::parse(&base_url)
+                    .map_err(|_| YtmError::Parse("invalid history URL".into()))?;
+                if parsed.scheme() != "https" || !matches!(parsed.host_str(), Some("s.youtube.com" | "www.youtube.com" | "music.youtube.com" | "youtube.com")) {
+                    return Err(YtmError::Parse("unexpected history URL origin".into()));
+                }
                 {
                     let mut pairs = parsed.query_pairs_mut();
                     pairs.append_pair("ver", "2");
@@ -574,17 +576,21 @@ impl YtmClient {
                 if let Some(auth) = sapisid_hash_header(&cookie, YTM_ORIGIN) {
                     req = req.header("Authorization", auth);
                 }
-                let _ = req.send().await;
+                req.send().await?.error_for_status()?;
+                Ok::<(), YtmError>(())
             }
         };
 
-        send_stats(playback_url.to_string(), vec![]).await;
+        send_stats(playback_url.to_string(), vec![]).await?;
         if let Some(atr_url) = tracking
             .get("atrUrl")
             .and_then(|v| v.get("baseUrl"))
             .and_then(Value::as_str)
         {
             if let Ok(mut u) = url::Url::parse(atr_url) {
+                if u.scheme() != "https" || !matches!(u.host_str(), Some("s.youtube.com" | "www.youtube.com" | "music.youtube.com" | "youtube.com")) {
+                    return Err(YtmError::Parse("unexpected history URL origin".into()));
+                }
                 u.query_pairs_mut().append_pair("cpn", &cpn);
                 let mut req = self
                     .http
@@ -604,7 +610,7 @@ impl YtmClient {
                 if let Some(auth) = sapisid_hash_header(cookie, YTM_ORIGIN) {
                     req = req.header("Authorization", auth);
                 }
-                let _ = req.send().await;
+                req.send().await?.error_for_status()?;
             }
         }
         if let Some(wt_url) = tracking
@@ -612,7 +618,7 @@ impl YtmClient {
             .and_then(|v| v.get("baseUrl"))
             .and_then(Value::as_str)
         {
-            let secs = watched_sec.max(12).to_string();
+            let secs = watched_sec.to_string();
             send_stats(
                 wt_url.to_string(),
                 vec![
@@ -622,7 +628,7 @@ impl YtmClient {
                     ("state", "playing".to_string()),
                 ],
             )
-            .await;
+            .await?;
         }
         Ok(())
     }

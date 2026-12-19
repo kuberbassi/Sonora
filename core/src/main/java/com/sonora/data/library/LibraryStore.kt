@@ -322,20 +322,35 @@ object LibraryStore {
     }
 
     private var saved: com.sonora.data.SavedFile? = null
+    @Volatile private var projectLibraryEnabled = false
+    private var projectionPrefs: android.content.SharedPreferences? = null
 
     @OptIn(FlowPreview::class)
     fun init(context: Context) {
         val f = com.sonora.data.SavedFile(File(context.filesDir, "library.json"), "LibraryStore").also { saved = it }
         // A library that won't read is kept aside, never saved over with an empty one.
         synchronized(credited) { credited.clear() }
-        publish(f.read(LibraryDocument()) { json.decodeFromString(LibraryDocument.serializer(), it) }.withoutSingleNameLines())
+        val existed = f.file.exists()
+        val loaded = f.read<LibraryDocument?>(null) { json.decodeFromString(LibraryDocument.serializer(), it) }
+        val prefs = context.getSharedPreferences("library_projection", Context.MODE_PRIVATE)
+        projectionPrefs = prefs
+        val damaged = loaded == null && (existed || f.file.parentFile?.listFiles()?.any { it.name.startsWith("library.json.broken-") } == true)
+        if (damaged) prefs.edit().putBoolean("paused_after_read_failure", true).apply()
+        projectLibraryEnabled = !damaged && !prefs.getBoolean("paused_after_read_failure", false)
+        publish((loaded ?: LibraryDocument()).withoutSingleNameLines())
+        if (loaded != null) projectLibrary(doc.value)
         _ready.value = true
         scope.launch {
             doc.drop(1).onEach { f.dirty = true }.debounce(800).collect { d ->
-                runCatching { f.write(json.encodeToString(LibraryDocument.serializer(), d)) }
+                runCatching { f.write(json.encodeToString(LibraryDocument.serializer(), d)); projectLibrary(d) }
                     .onFailure { Log.w("LibraryStore", "Couldn't save the library", it) }
             }
         }
+    }
+
+    private fun projectLibrary(d: LibraryDocument) {
+        if (!projectLibraryEnabled) return
+        com.sonora.core.RustCore.projectLibrary(d.liked, d.playlists.filter { !it.synced && it.spotifyId == null })
     }
 
     /** Saves at once a change still waiting for its save: the app is leaving the screen or closing. */
@@ -458,7 +473,6 @@ object LibraryStore {
         }
         // And in Spotify's Liked Songs, when Spotify is connected.
         com.sonora.data.spotify.SpotifyLikes.liked(song, liked)
-        com.sonora.core.RustCore.setLiked(song, liked)
     }
 
     // Every change to a playlist below is made here at once and, for one kept
@@ -502,8 +516,11 @@ object LibraryStore {
         }
         var added = emptyList<SongRef>()
         editPlaylist(id) { p ->
-            val have = p.songs.mapTo(HashSet()) { it.videoId }
-            added = songs.filter { have.add(it.videoId) }.map(SongRef::of)
+            val indices = com.sonora.core.RustCore.playlistAppendIndices(p.songs.map { it.videoId }, songs.map { it.videoId })
+            added = if (indices != null) indices.map { SongRef.of(songs[it]) } else {
+                val have = p.songs.mapTo(HashSet()) { it.videoId }
+                songs.filter { have.add(it.videoId) }.map(SongRef::of)
+            }
             p.copy(songs = p.songs + added)
         }
         mirror(id) { remote -> PlaylistEdit(PlaylistEdit.Kind.ADD, id, remote, videoIds = added.map { it.videoId }.filter(::isYouTubeId)) }
@@ -736,6 +753,8 @@ object LibraryStore {
     fun importJson(element: JsonElement) {
         synchronized(credited) { credited.clear() }
         publish(json.decodeFromJsonElement(LibraryDocument.serializer(), element).withoutSingleNameLines())
+        projectLibraryEnabled = true
+        projectionPrefs?.edit()?.remove("paused_after_read_failure")?.apply()
     }
 
     /** Lines saved before only lines naming several artists were kept: a single name widens nothing. */

@@ -14,9 +14,11 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -31,15 +33,35 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 object RustCore {
     private const val TAG = "RustCore"
-    private val lock = Any()
+    private val nativeHandle = NativeHandleGate()
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
     private val mirrorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    @Volatile
-    private var handle: Long = 0L
+    private val orderedMirrors = Channel<Pair<String, String>>(Channel.UNLIMITED)
+    private val libraryProjection = Channel<LibraryProjectionInput>(Channel.CONFLATED)
+    private val sessionMirror = SessionMirror { action, payload -> dispatchData(action, payload) != null }
+    init {
+        mirrorScope.launch {
+            for ((action, payload) in orderedMirrors) dispatchData(action, payload)
+        }
+        mirrorScope.launch {
+            for (first in libraryProjection) {
+                var input = first
+                for (attempt in 0..2) {
+                    // A complete newer snapshot supersedes an older failed one.
+                    input = libraryProjection.tryReceive().getOrNull() ?: input
+                    val payload = LibraryProjectionPayload(
+                        input.likes.map { LibraryProjectionLike(TrackPayload.from(it.toSong()), it.likedAt) },
+                        input.playlists.map { LibraryProjectionPlaylist(it.id, it.name, it.songs.map { song -> TrackPayload.from(song.toSong()) }) },
+                    )
+                    if (dispatchData("project_android_library", json.encodeToString(payload)) != null) break
+                    if (attempt < 2) kotlinx.coroutines.delay(1_000L * (attempt + 1))
+                }
+            }
+        }
+    }
 
     val loaded: Boolean = run {
         val coreOk = runCatching { System.loadLibrary("sonora_core") }.isSuccess
@@ -48,7 +70,7 @@ object RustCore {
     }
 
     val available: Boolean
-        get() = loaded && handle != 0L
+        get() = loaded && nativeHandle.use { true } == true
 
     @Serializable
     data class TrackPayload(
@@ -266,6 +288,12 @@ object RustCore {
     )
 
     @Serializable
+    private data class SubsonicArtistPageDto(val artist: SubsonicArtistDto, val albums: List<SubsonicAlbumDto>)
+
+    @Serializable
+    private data class SubsonicPlaylistPageDto(val playlist: SubsonicPlaylistDto, val songs: List<TrackPayload>)
+
+    @Serializable
     private data class AudiobookItemDto(
         val id: String,
         val title: String,
@@ -300,12 +328,27 @@ object RustCore {
     private data class SyncSubsonicPayload(val config: SubsonicServerConfigDto? = null)
 
     @Serializable
+    private data class FollowedArtistImport(
+        val browse_id: String,
+        val name: String,
+        val thumbnail_url: String?,
+        val known_release_ids: List<String>,
+        val followed_at_ms: Long,
+    )
+
+    @Serializable
+    private data class ImportFollowedArtistsPayload(val artists: List<FollowedArtistImport>)
+
+    @Serializable
     private data class FollowArtistPayload(
         val browse_id: String,
         val name: String,
         val thumbnail_url: String? = null,
         val known_release_ids: List<String> = emptyList(),
     )
+
+    @Serializable
+    private data class UpdateFollowedKnownPayload(val browse_id: String, val known_release_ids: List<String>)
 
     @Serializable
     private data class BrowsePayload(val browse_id: String)
@@ -315,6 +358,9 @@ object RustCore {
 
     @Serializable
     private data class QueryPayload(val query: String)
+
+    @Serializable
+    private data class PodcastQueryPayload(val query: String, val country: String)
 
     @Serializable
     private data class VideoIdPayload(val video_id: String)
@@ -381,14 +427,9 @@ object RustCore {
     private data class ListenOutcomePayload(
         val track: TrackPayload,
         val heard_ms: Long,
+        val played_at_ms: Long? = null,
         val length_ms: Long? = null,
         val from_autoplay: Boolean = false,
-    )
-
-    @Serializable
-    private data class SetLikePayload(
-        val track: TrackPayload,
-        val liked: Boolean,
     )
 
     @Serializable
@@ -423,41 +464,31 @@ object RustCore {
             AppLog.add('W', TAG, "Native Rust core libraries not packaged; falling back to Kotlin path")
             return false
         }
-        synchronized(lock) {
-            if (handle != 0L) return true
+        val created = nativeHandle.open {
             val dir = File(context.filesDir, "rust_core").apply { mkdirs() }
-            val created = runCatching { nativeInit(dir.absolutePath) }.getOrDefault(0L)
-            handle = created
-            if (created != 0L) {
-                AppLog.add('I', TAG, "Initialized shared Rust SonoraCore v${version().orEmpty()} at ${dir.absolutePath}")
-                return true
-            }
-            AppLog.add('W', TAG, "sonora_core_init returned null handle")
-            return false
+            runCatching { nativeInit(dir.absolutePath) }.getOrDefault(0L)
         }
+        if (created != 0L) return true
+        AppLog.add('W', TAG, "sonora_core_init returned null handle")
+        return false
     }
 
     fun shutdown() {
-        synchronized(lock) {
-            if (handle != 0L) {
-                runCatching { nativeFree(handle) }
-                handle = 0L
-            }
-        }
+        sessionMirror.reset()
+        nativeHandle.close { h -> runCatching { nativeFree(h) } }
+        sessionMirror.reset()
     }
 
     fun version(): String? = if (!loaded) null else runCatching { nativeVersion() }.getOrNull()
 
     fun snapshotJson(): String? {
-        val h = handle
-        if (!loaded || h == 0L) return null
-        return runCatching { nativeSnapshotJson(h) }.getOrNull()
+        if (!loaded) return null
+        return nativeHandle.use { h -> runCatching { nativeSnapshotJson(h) }.getOrNull() }
     }
 
     fun dispatchRaw(action: String, payloadJson: String = "{}"): String? {
-        val h = handle
-        if (!loaded || h == 0L) return null
-        return runCatching { nativeDispatchJson(h, action, payloadJson) }.getOrNull()
+        if (!loaded || !sessionMirror.allows(action)) return null
+        return nativeHandle.use { h -> runCatching { nativeDispatchJson(h, action, payloadJson) }.getOrNull() }
     }
 
     /** Calls a C-ABI action and returns the unwrapped `data` element when `ok == true`. */
@@ -471,6 +502,28 @@ object RustCore {
         }
         return root["data"]
     }
+
+    @Serializable private data class ConnectGroupPayload(val secret: String, val text: String? = null)
+
+    /** Opening a message under a former group can fail normally. Do not log the payload. */
+    fun connectGroupCipher(action: String, secret: String, text: String? = null): String? {
+        val raw = dispatchRaw(action, json.encodeToString(ConnectGroupPayload(secret, text))) ?: return null
+        return runCatching {
+            val envelope = json.parseToJsonElement(raw).jsonObject
+            if (envelope["ok"]?.jsonPrimitive?.booleanOrNull == true) envelope["data"]?.jsonPrimitive?.content else null
+        }.getOrNull()
+    }
+
+    @Serializable private data class ConnectEventPayload(val key: String, val kind: Int, val tags: List<List<String>>, val content: String, val created_at: Long)
+
+    fun signConnectEvent(key: ByteArray, kind: Int, tags: List<List<String>>, content: String): com.sonora.data.together.NostrEvent? {
+        val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(key)
+        val payload = ConnectEventPayload(encoded, kind, tags, content, System.currentTimeMillis() / 1000)
+        return (dispatchData("connect_event_sign", json.encodeToString(payload)) as? JsonObject)?.let(com.sonora.data.together.NostrEvent::parse)
+    }
+
+    fun verifyConnectEvent(event: com.sonora.data.together.NostrEvent): Boolean =
+        dispatchData("connect_event_verify", event.toJson().toString())?.jsonPrimitive?.booleanOrNull == true
 
     fun evaluateQueuePreload(unmetered: Boolean, boost: Boolean): JsonObject? {
         val payload = """{"unmetered":$unmetered,"boost":$boost}"""
@@ -507,17 +560,29 @@ object RustCore {
         mirrorScope.launch { dispatchData("record_play", payload) }
     }
 
+    fun importHistory(records: List<com.sonora.data.history.PlayRecord>) {
+        if (!available || records.isEmpty()) return
+        mirrorScope.launch {
+            val entries = records.map { record ->
+                RecordPlayPayload(TrackPayload.from(record.toSong()), record.playedAt, record.listenedMs)
+            }
+            dispatchData("migrate_android_history", json.encodeToString(entries))
+        }
+    }
+
     fun recordListenOutcome(
         song: Song,
         heardMs: Long,
         lengthMs: Long? = null,
         fromAutoplay: Boolean = false,
+        playedAtMs: Long? = null,
     ) {
         if (!available) return
         val payload = json.encodeToString(
             ListenOutcomePayload(
                 track = TrackPayload.from(song),
                 heard_ms = heardMs,
+                played_at_ms = playedAtMs,
                 length_ms = lengthMs ?: song.durationMillis().takeIf { it > 0L },
                 from_autoplay = fromAutoplay,
             )
@@ -525,10 +590,42 @@ object RustCore {
         mirrorScope.launch { dispatchData("record_listen_outcome", payload) }
     }
 
-    fun setLiked(song: Song, liked: Boolean) {
-        if (!available) return
-        val payload = json.encodeToString(SetLikePayload(track = TrackPayload.from(song), liked = liked))
-        mirrorScope.launch { dispatchData("set_liked", payload) }
+    private data class LibraryProjectionInput(
+        val likes: List<com.sonora.data.library.SongRef>,
+        val playlists: List<com.sonora.data.library.LocalPlaylist>,
+    )
+
+    @Serializable private data class LibraryProjectionLike(val track: TrackPayload, val liked_at_ms: Long)
+    @Serializable private data class LibraryProjectionPlaylist(val id: String, val name: String, val tracks: List<TrackPayload>)
+    @Serializable private data class LibraryProjectionPayload(val likes: List<LibraryProjectionLike>, val playlists: List<LibraryProjectionPlaylist>)
+    @Serializable private data class PlaylistAppendPayload(val existing: List<String>, val incoming: List<String>)
+
+    fun projectLibrary(likes: List<com.sonora.data.library.SongRef>, playlists: List<com.sonora.data.library.LocalPlaylist>) {
+        if (available) libraryProjection.trySend(LibraryProjectionInput(likes, playlists))
+    }
+
+    fun playlistAppendIndices(existing: List<String>, incoming: List<String>): List<Int>? {
+        if (!available) return null
+        val result = dispatchData("playlist_unique_append", json.encodeToString(PlaylistAppendPayload(existing, incoming))) ?: return null
+        return runCatching { json.decodeFromJsonElement(ListSerializer(Int.serializer()), result) }.getOrNull()
+    }
+
+    @Serializable private data class HistoryIdentityPayload(val video_id: String, val played_at_ms: Long)
+    @Serializable private data class HistorySectionPayload(val title: String, val tracks: List<TrackPayload>)
+    @Serializable private data class AccountHistoryPlanPayload(val existing: List<HistoryIdentityPayload>, val sections: List<HistorySectionPayload>, val now: Long, val today: Long)
+
+    fun planAccountHistory(existing: List<com.sonora.data.history.PlayRecord>, sections: List<Pair<String, List<Song>>>, now: Long, today: Long): List<com.sonora.data.history.PlayRecord>? {
+        if (!available) return null
+        val payload = AccountHistoryPlanPayload(existing.map { HistoryIdentityPayload(it.videoId, it.playedAt) }, sections.map { HistorySectionPayload(it.first, it.second.map(TrackPayload::from)) }, now, today)
+        val result = dispatchData("plan_account_listens", json.encodeToString(payload)) ?: return null
+        val sources = LinkedHashMap<String, Song>()
+        sections.forEach { (_, songs) -> songs.forEach { sources.putIfAbsent(it.videoId, it) } }
+        return runCatching {
+            json.decodeFromJsonElement(ListSerializer(RecordPlayPayload.serializer()), result).map { entry ->
+                val song = sources[entry.track.id] ?: entry.track.toSong()
+                com.sonora.data.history.PlayRecord(song.videoId, song.title, song.artist, song.thumbnailUrl, song.durationText, song.albumName, entry.played_at_ms, entry.heard_ms, song.isExplicit, song.artistId, fromAccount = true)
+            }
+        }.getOrNull()
     }
 
     fun recordOriginImpression(originKey: String, started: Boolean) {
@@ -559,7 +656,7 @@ object RustCore {
     fun setYtmCookie(cookie: String?) {
         if (!available) return
         val payload = json.encodeToString(CookiePayload(cookie = cookie))
-        mirrorScope.launch { dispatchData("set_ytm_cookie", payload) }
+        sessionMirror.update("set_ytm_session_cookie", payload)
     }
 
     fun browsePodcastShow(showId: String): PodcastShowPage? {
@@ -574,9 +671,9 @@ object RustCore {
         )
     }
 
-    fun searchRssPodcasts(query: String): List<PodcastShow>? {
+    fun searchRssPodcasts(query: String, country: String): List<PodcastShow>? {
         if (!available) return null
-        val payload = json.encodeToString(QueryPayload(query = query))
+        val payload = json.encodeToString(PodcastQueryPayload(query = query, country = country))
         val data = dispatchData("search_rss_podcasts", payload) ?: return null
         return runCatching {
             json.decodeFromJsonElement(ListSerializer(PodcastShowDto.serializer()), data).map { it.toModel() }
@@ -608,6 +705,16 @@ object RustCore {
         )
     }
 
+    internal fun followedArtistsImportPayload(artists: List<com.sonora.data.releases.NewReleases.Followed>): String {
+        val entries = artists.map { FollowedArtistImport(it.browseId, it.name, it.thumbnailUrl, it.known.sorted(), it.followedAt) }
+        return json.encodeToString(ImportFollowedArtistsPayload(entries))
+    }
+
+    fun importFollowedArtists(artists: List<com.sonora.data.releases.NewReleases.Followed>) {
+        if (!available) return
+        orderedMirrors.trySend("migrate_android_followed_artists" to followedArtistsImportPayload(artists))
+    }
+
     fun followArtist(
         browseId: String,
         name: String,
@@ -623,13 +730,19 @@ object RustCore {
                 known_release_ids = knownReleaseIds.toList(),
             )
         )
-        mirrorScope.launch { dispatchData("follow_artist", payload) }
+        orderedMirrors.trySend("follow_artist" to payload)
+    }
+
+    fun updateFollowedKnown(browseId: String, knownReleaseIds: Collection<String>) {
+        if (!available) return
+        val payload = json.encodeToString(UpdateFollowedKnownPayload(browseId, knownReleaseIds.sorted()))
+        orderedMirrors.trySend("update_followed_known" to payload)
     }
 
     fun unfollowArtist(browseId: String) {
         if (!available) return
         val payload = json.encodeToString(BrowsePayload(browse_id = browseId))
-        mirrorScope.launch { dispatchData("unfollow_artist", payload) }
+        orderedMirrors.trySend("unfollow_artist" to payload)
     }
 
     fun syncSubsonicConfig(server: Subsonic.Server?) {
@@ -644,7 +757,7 @@ object RustCore {
             )
         }
         val payload = json.encodeToString(SyncSubsonicPayload(config = cfg))
-        mirrorScope.launch { dispatchData("sync_subsonic_config", payload) }
+        sessionMirror.update("sync_subsonic_session_config", payload)
     }
 
     fun subsonicStatus(): SubsonicStatusDto? {
@@ -676,6 +789,27 @@ object RustCore {
         return runCatching {
             json.decodeFromJsonElement(ListSerializer(SubsonicArtistDto.serializer()), data).map { it.toModel() }
         }.getOrNull()
+    }
+
+    fun subsonicArtist(id: String): Pair<Subsonic.Artist, List<Subsonic.Album>>? {
+        if (!available) return null
+        val data = dispatchData("subsonic_artist", json.encodeToString(IdPayload(id))) ?: return null
+        val dto = runCatching { json.decodeFromJsonElement(SubsonicArtistPageDto.serializer(), data) }.getOrNull() ?: return null
+        return dto.artist.toModel() to dto.albums.map { it.toModel() }
+    }
+
+    fun subsonicPlaylist(id: String): Pair<Subsonic.Playlist, List<Song>>? {
+        if (!available) return null
+        val data = dispatchData("subsonic_playlist", json.encodeToString(IdPayload(id))) ?: return null
+        val dto = runCatching { json.decodeFromJsonElement(SubsonicPlaylistPageDto.serializer(), data) }.getOrNull() ?: return null
+        return dto.playlist.toModel() to dto.songs.map { it.toSong() }
+    }
+
+    fun subsonicRandomSongs(size: Int = 50): List<Song>? {
+        if (!available) return null
+        val payload = json.encodeToString(SubsonicAlbumsPayload(list_type = "newest", size = size))
+        val data = dispatchData("subsonic_random_songs", payload) ?: return null
+        return runCatching { json.decodeFromJsonElement(ListSerializer(TrackPayload.serializer()), data).map { it.toSong() } }.getOrNull()
     }
 
     fun subsonicPlaylists(): List<Subsonic.Playlist>? {

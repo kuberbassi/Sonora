@@ -1,3 +1,23 @@
+export interface PodcastShow { browse_id: string; title: string; author: string; thumbnail_url: string | null; description: string | null }
+export interface PodcastEpisode { video_id: string; title: string; show_title: string; show_browse_id: string | null; thumbnail_url: string | null; description: string | null; published: string | null; duration_text: string | null; played_percent: number }
+export interface PodcastShowPage { show: PodcastShow; episodes: PodcastEpisode[]; continuation: string | null }
+export interface SongComment { id: string; author: string; avatar_url: string | null; text: string; published: string | null; likes: string | null; replies: string | null; by_creator: boolean; mine: boolean; likes_with_mine: string | null; liked: boolean; like_action: string | null; unlike_action: string | null; reply_params: string | null; delete_action: string | null; replies_token: string | null; is_reply: boolean }
+export interface CommentPage { comments: SongComment[]; next: string | null; create_params: string | null }
+export interface CommentThread { video_id: string; first_token: string | null; turned_off: boolean; from_video: boolean }
+export interface FollowedArtist { browse_id: string; name: string; thumbnail_url: string | null; known_release_ids: string[]; followed_at_ms: number }
+export interface ArtistReleaseAlert { artist_browse_id: string; artist_name: string; item: ShelfItem }
+export interface SubsonicStatus { connected: boolean; url: string | null; user: string | null; server_type: string | null }
+export interface SubsonicAlbum { id: string; name: string; artist: string; artist_id: string | null; cover: string | null; song_count: number; year: number | null }
+export interface SubsonicArtist { id: string; name: string; cover: string | null; album_count: number }
+export interface SubsonicPlaylist { id: string; name: string; song_count: number; cover: string | null }
+export interface SubsonicSearchResults { artists: SubsonicArtist[]; albums: SubsonicAlbum[]; songs: Track[] }
+export interface SubsonicAlbumPage { album: SubsonicAlbum; songs: Track[] }
+export interface SubsonicArtistPage { artist: SubsonicArtist; albums: SubsonicAlbum[] }
+export interface SubsonicPlaylistPage { playlist: SubsonicPlaylist; songs: Track[] }
+export interface AudiobookItem { id: string; title: string; author: string; runtime: string | null; cover_url: string }
+export interface AudiobookChapter { id: string; number: number; title: string; duration_ms: number }
+export interface AudiobookPage { book: AudiobookItem; description: string | null; chapters: AudiobookChapter[] }
+
 export interface Track {
   id: string;
   title: string;
@@ -226,6 +246,8 @@ export interface StreamPlaybackInfo {
 
 export interface IntegrationsStatus {
   ytm_signed_in: boolean;
+  connect_history_linked?: boolean;
+  connect_history_last_contact?: number | null;
   spotify_connected: boolean;
   listenbrainz_user?: string | null;
   lastfm_user?: string | null;

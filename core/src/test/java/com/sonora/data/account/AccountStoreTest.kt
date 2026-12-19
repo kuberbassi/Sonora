@@ -99,45 +99,47 @@ class AccountStoreTest {
     }
 
     @Test
-    fun withoutItsKeyTheStoredSessionIsClearedAndNothingReadableIsWritten() {
+    fun transientKeystoreFailurePreservesSealedAccountForRecovery() {
         AccountStore.init(context, sealer)
         AccountStore.signIn(cookieA)
-        assertNotNull(prefs.getString("accounts_sealed_v1", null))
-        // A backup restored onto another phone, or a key the system invalidated: another key.
-        val other = FakeSealer(key = 7)
-        AccountStore.init(context, other)
+        val stored = prefs.getString("accounts_sealed_v1", null)
+        sealer.unavailable = true
+        AccountStore.init(context, sealer)
         assertFalse(AccountStore.signedIn.value)
-        assertNull(Innertube.cookie)
-        assertTrue(AccountStore.accounts.value.isEmpty())
-        assertTrue(prefs.all.isEmpty())
-        assertEquals(1, other.forgotten)
-        // No key at all clears it the same way.
-        AccountStore.signIn(cookieB)
-        other.key = null
-        AccountStore.init(context, other)
-        assertFalse(AccountStore.signedIn.value)
-        assertTrue(prefs.all.isEmpty())
-        // Signing in again works with a fresh key.
-        AccountStore.signIn(cookieB)
-        AccountStore.init(context, other)
-        assertEquals(cookieB, Innertube.cookie)
+        assertEquals(stored, prefs.getString("accounts_sealed_v1", null))
+        assertEquals(0, sealer.forgotten)
+        sealer.unavailable = false
+        AccountStore.init(context, sealer)
+        assertTrue(AccountStore.signedIn.value)
+        assertEquals(cookieA, Innertube.cookie)
     }
 
     @Test
-    fun aKeystoreThatWontSealNeverLeavesTheCookieReadable() {
-        prefs.edit().putString("accounts_v2", """[{"id":"a","cookie":"$cookieA","name":"Asha"}]""").commit()
+    fun failedMigrationPreservesExistingAccountUntilSealingSucceeds() {
+        val legacy = """[{"id":"a","cookie":"$cookieA","name":"Asha"}]"""
+        prefs.edit().putString("accounts_v2", legacy).commit()
         sealer.unavailable = true
         AccountStore.init(context, sealer)
-        // Usable until the app closes, but stored nowhere readable.
+        assertEquals(cookieA, Innertube.cookie)
+        assertEquals(legacy, prefs.getString("accounts_v2", null))
+        sealer.unavailable = false
+        AccountStore.init(context, sealer)
         assertEquals(cookieA, Innertube.cookie)
         assertFalse(prefs.contains("accounts_v2"))
-        assertFalse(prefs.contains("accounts_sealed_v1"))
-        AccountStore.signIn(cookieB)
         assertNothingReadable()
-        // Next start: signed out, to sign in again.
+    }
+
+    @Test
+    fun failedAccountUpdateKeepsLastVerifiedSealedCopy() {
         AccountStore.init(context, sealer)
-        assertFalse(AccountStore.signedIn.value)
-        assertNothingReadable()
+        AccountStore.signIn(cookieA)
+        val stored = prefs.getString("accounts_sealed_v1", null)
+        sealer.unavailable = true
+        AccountStore.signIn(cookieB)
+        assertEquals(stored, prefs.getString("accounts_sealed_v1", null))
+        sealer.unavailable = false
+        AccountStore.init(context, sealer)
+        assertEquals(cookieA, Innertube.cookie)
     }
 
     @Test

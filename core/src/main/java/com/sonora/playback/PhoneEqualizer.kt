@@ -25,7 +25,10 @@ object PhoneEqualizer {
         context.packageManager.queryIntentActivities(intent(context), PackageManager.MATCH_DEFAULT_ONLY).isNotEmpty()
 
     /** Opens it; false when there's none or it wouldn't open. */
-    fun open(context: Context): Boolean = runCatching {
+    fun open(context: Context): Boolean {
+        if (session == AudioManager.AUDIO_SESSION_ID_GENERATE) return false
+        return runCatching {
         context.startActivity(intent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.isSuccess
+        }.isSuccess
+    }
 }

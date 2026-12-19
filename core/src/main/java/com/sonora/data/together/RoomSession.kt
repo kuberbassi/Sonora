@@ -58,6 +58,8 @@ internal interface RoomTransport {
     val connected: StateFlow<Int>
     fun start()
     fun publish(event: NostrEvent): Boolean
+    /** Durable messages wait for relay acceptance; in-memory transports may accept immediately. */
+    suspend fun publishConfirmed(event: NostrEvent): Boolean = publish(event)
     fun close()
     /** Reconnects now to the relays it's waiting to try again. */
     fun wake() {}

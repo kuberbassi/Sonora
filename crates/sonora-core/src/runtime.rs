@@ -51,6 +51,8 @@ pub enum CoreError {
     Db(#[from] DbError),
     #[error("youtube music error: {0}")]
     Ytm(#[from] YtmError),
+    #[error("connect error: {0}")]
+    Connect(#[from] crate::connect::ConnectError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("internal lock poisoned")]
@@ -94,6 +96,8 @@ pub struct SonoraCore {
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
     pub db: Mutex<SonoraDb>,
+    session_cookie: Mutex<Option<Option<String>>>,
+    session_subsonic: Mutex<Option<Option<SubsonicServerConfig>>>,
     pub config: RwLock<AppConfig>,
     pub ytm: Arc<YtmClient>,
     pub queue: Mutex<PlaybackQueueEngine>,
@@ -122,6 +126,8 @@ impl SonoraCore {
             data_dir: data_dir.to_path_buf(),
             config_path,
             db: Mutex::new(db),
+            session_cookie: Mutex::new(if cfg!(target_os = "android") { Some(None) } else { None }),
+            session_subsonic: Mutex::new(if cfg!(target_os = "android") { Some(None) } else { None }),
             config: RwLock::new(cfg),
             ytm: Arc::new(ytm),
             queue: Mutex::new(PlaybackQueueEngine::default()),
@@ -170,16 +176,9 @@ impl SonoraCore {
             .lock()
             .map_err(|_| CoreError::LockPoisoned)?
             .clone();
-        let (ytm_signed_in, spotify_connected) = {
-            let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
-            let ytm = db
-                .get_setting("ytm_cookie")?
-                .is_some_and(|s| !s.trim().is_empty());
-            let sp = db
-                .get_setting("spotify_sp_dc")?
-                .is_some_and(|s| !s.trim().is_empty());
-            (ytm, sp)
-        };
+        let ytm_signed_in = self.ytm_cookie()?.is_some_and(|s| !s.trim().is_empty());
+        let spotify_connected = self.db.lock().map_err(|_| CoreError::LockPoisoned)?
+            .get_setting("spotify_sp_dc")?.is_some_and(|s| !s.trim().is_empty());
         Ok(CoreSnapshot {
             player,
             queue,
@@ -434,6 +433,7 @@ impl SonoraCore {
         length_ms: Option<i64>,
         from_autoplay: bool,
         upcoming_autoplay: Vec<Track>,
+        played_at_ms: Option<i64>,
     ) -> CoreResult<Option<Vec<Track>>> {
         if heard_ms < 1_000 {
             return Ok(None);
@@ -451,8 +451,12 @@ impl SonoraCore {
         };
 
         let (history_entries, liked_tracks, liked_ids) = {
-            let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
-            let _ = db.update_latest_play_heard(&track.id, heard_ms);
+            let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+            if let Some(at) = played_at_ms {
+                db.record_play(track, at, Some(heard_ms))?;
+            } else {
+                db.update_latest_play_heard(&track.id, heard_ms)?;
+            }
             (
                 db.list_play_history(600).unwrap_or_default(),
                 db.list_liked().unwrap_or_default(),
@@ -607,10 +611,10 @@ impl SonoraCore {
         seed: &Track,
         queue_context: &[Track],
     ) -> CoreResult<Vec<Track>> {
-        let (cookie, sp_dc, history_entries, liked_tracks, liked_ids) = {
+        let cookie = self.ytm_cookie()?;
+        let (sp_dc, history_entries, liked_tracks, liked_ids) = {
             let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
             (
-                db.get_setting("ytm_cookie").ok().flatten(),
                 db.get_setting("spotify_sp_dc")
                     .ok()
                     .flatten()
@@ -722,10 +726,10 @@ impl SonoraCore {
     }
 
     pub async fn fetch_home_recommendations(&self) -> CoreResult<HomeRecommendationsBundle> {
-        let (cookie, history_entries, liked_tracks, liked_ids) = {
+        let cookie = self.ytm_cookie()?;
+        let (history_entries, liked_tracks, liked_ids) = {
             let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
             (
-                db.get_setting("ytm_cookie").ok().flatten(),
                 db.list_play_history(800).unwrap_or_default(),
                 db.list_liked().unwrap_or_default(),
                 db.liked_ids().unwrap_or_default(),
@@ -846,20 +850,12 @@ impl SonoraCore {
     // ---- Search, Browse, Lyrics, Stream & Local Library ----------------------------------
 
     pub async fn search_all(&self, query: &str) -> CoreResult<SearchBundle> {
-        let cookie = self
-            .db
-            .lock()
-            .map_err(|_| CoreError::LockPoisoned)?
-            .get_setting("ytm_cookie")?;
+        let cookie = self.ytm_cookie()?;
         Ok(self.ytm.search_all(query, cookie.as_deref()).await?)
     }
 
     pub async fn browse(&self, browse_id: &str) -> CoreResult<BrowsePage> {
-        let cookie = self
-            .db
-            .lock()
-            .map_err(|_| CoreError::LockPoisoned)?
-            .get_setting("ytm_cookie")?;
+        let cookie = self.ytm_cookie()?;
         Ok(self.ytm.browse(browse_id, cookie.as_deref()).await?)
     }
 
@@ -884,11 +880,7 @@ impl SonoraCore {
         artist: Option<&str>,
     ) -> CoreResult<ResolvedStream> {
         let cfg = self.config.read().await.clone();
-        let cookie = self
-            .db
-            .lock()
-            .map_err(|_| CoreError::LockPoisoned)?
-            .get_setting("ytm_cookie")?;
+        let cookie = self.ytm_cookie()?;
         let prefer_lossless = cfg.audio_quality.eq_ignore_ascii_case("lossless");
         let hint = match (title, artist) {
             (Some(t), Some(a)) => Some((t, a)),
@@ -993,9 +985,139 @@ impl SonoraCore {
         Ok(())
     }
 
+    pub fn migrate_android_history(&self, entries: &[PlayEntry]) -> CoreResult<bool> {
+        if entries.len() > 10_000 || entries.iter().any(|entry| entry.track.id.trim().is_empty() || entry.played_at_ms <= 0) {
+            return Err(CoreError::InvalidInput("Invalid Android history migration".into()));
+        }
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        Ok(db.migrate_android_history(entries)?)
+    }
+
+    /// Synchronize history for a currently linked device. The opaque enrollment
+    /// value is checked before and after network work to prevent stale imports.
+    pub async fn sync_connect_history(&self, secret: &str, device: &str, since_ms: i64, enrollment: &str) -> CoreResult<usize> {
+        use crate::connect::{PlayMail, PublicationPlan, PublicationState, exchange_play_mail, history_boxes, imported_plays};
+        let mail = PlayMail::from_encoded_secret(secret)?;
+        let now = now_ms();
+        let cutoff = since_ms.max(now.saturating_sub(400 * 86_400_000));
+        let rows = {
+            let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+            if db.get_setting("connect_enrollment")?.as_deref() != Some(enrollment) {
+                return Err(CoreError::InvalidInput("Connect enrollment changed".into()));
+            }
+            db.list_local_play_history(cutoff, 10_000)?
+        };
+        let boxes = history_boxes(device, rows);
+        let mut connected = false;
+        let mut received = 0usize;
+        for relay in ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net"] {
+            let key = format!("connect_plays_publication:{}:{}:{}", mail.author(), device, relay);
+            let publication = {
+                let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+                if db.get_setting("connect_enrollment")?.as_deref() != Some(enrollment) {
+                    return Err(CoreError::InvalidInput("Connect enrollment changed".into()));
+                }
+                db.get_setting(&key)?.and_then(|s| serde_json::from_str::<PublicationState>(&s).ok()).unwrap_or_default()
+            };
+            let plan = PublicationPlan::prepare(&mail, &boxes, publication, now)?;
+            let Ok(result) = exchange_play_mail(relay, &mail, &plan.events).await else { continue; };
+            let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+            if db.get_setting("connect_enrollment")?.as_deref() != Some(enrollment) {
+                return Err(CoreError::InvalidInput("Connect enrollment changed".into()));
+            }
+            for b in result.received {
+                if b.device == device { continue; }
+                let origin = format!("{}:{}", mail.author(), b.device);
+                let entries = imported_plays(b);
+                db.merge_device_plays(&origin, &entries)?;
+                received += entries.len();
+            }
+            let state = plan.acknowledged(&result.accepted);
+            db.set_setting(&key, &serde_json::to_string(&state).map_err(|_| CoreError::InvalidInput("Invalid Connect publication state".into()))?)?;
+            connected = true;
+        }
+        if connected { Ok(received) } else { Err(crate::connect::ConnectError::Relay.into()) }
+    }
+
     pub fn list_playlists(&self) -> CoreResult<Vec<PlaylistSummary>> {
         let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
         Ok(db.list_playlists()?)
+    }
+
+    pub fn list_liked(&self) -> CoreResult<Vec<Track>> {
+        Ok(self.db.lock().map_err(|_| CoreError::LockPoisoned)?.list_liked()?)
+    }
+
+    pub fn playlist_tracks(&self, id: &str) -> CoreResult<Vec<Track>> {
+        Ok(self.db.lock().map_err(|_| CoreError::LockPoisoned)?.list_playlist_tracks(id)?)
+    }
+
+    pub fn create_local_playlist(&self, name: &str) -> CoreResult<Vec<PlaylistSummary>> {
+        use ring::rand::{SecureRandom, SystemRandom};
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let mut random = [0u8; 16];
+        SystemRandom::new().fill(&mut random).map_err(|_| CoreError::InvalidInput("Playlist ID generation failed".into()))?;
+        let id = format!("pl-{}", URL_SAFE_NO_PAD.encode(random));
+        let name = name.trim();
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.create_playlist(&id, if name.is_empty() { "New playlist" } else { name })?;
+        Ok(db.list_playlists()?)
+    }
+
+    pub fn rename_local_playlist(&self, id: &str, name: &str) -> CoreResult<Vec<PlaylistSummary>> {
+        let name = name.trim();
+        let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        if !name.is_empty() { db.rename_playlist(id, name)?; }
+        Ok(db.list_playlists()?)
+    }
+
+    pub fn delete_local_playlist(&self, id: &str) -> CoreResult<Vec<PlaylistSummary>> {
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.delete_playlist(id)?;
+        Ok(db.list_playlists()?)
+    }
+
+    pub fn add_playlist_track(&self, id: &str, track: &Track) -> CoreResult<Vec<PlaylistSummary>> {
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.add_to_playlist(id, track)?;
+        Ok(db.list_playlists()?)
+    }
+
+    pub fn remove_playlist_track(&self, id: &str, position: usize) -> CoreResult<Vec<Track>> {
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.remove_from_playlist(id, position)?;
+        Ok(db.list_playlist_tracks(id)?)
+    }
+
+    pub fn project_android_library(&self, projection: &sonora_db::AndroidLibraryProjection) -> CoreResult<()> {
+        use std::collections::HashSet;
+        let mut ids = HashSet::new();
+        let tracks = projection.playlists.iter().try_fold(0usize, |count, p| count.checked_add(p.tracks.len()));
+        if projection.likes.len() > 100_000 || projection.playlists.len() > 10_000 || tracks.is_none_or(|n| n > 100_000)
+            || projection.playlists.iter().any(|p| p.id.trim().is_empty() || p.name.trim().is_empty() || !ids.insert(&p.id) || p.tracks.iter().any(|t| t.id.trim().is_empty()))
+            || projection.likes.iter().any(|l| l.track.id.trim().is_empty() || l.liked_at_ms < 0) {
+            return Err(CoreError::InvalidInput("Invalid Android library projection".into()));
+        }
+        self.db.lock().map_err(|_| CoreError::LockPoisoned)?.project_android_library(projection)?;
+        Ok(())
+    }
+
+    /// Merge the coarse date groups supplied by the account without shifting
+    /// the apparent play time on each refresh.
+    pub fn merge_account_history(&self, sections: &[crate::account_history::HistorySection], today: i64, now: i64, expected_cookie: &str) -> CoreResult<(usize, Vec<PlayEntry>)> {
+        if today > now || now.saturating_sub(today) > 90_000_000 {
+            return Err(CoreError::InvalidInput("Invalid local history day".into()));
+        }
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        if db.get_setting("ytm_cookie")?.as_deref() != Some(expected_cookie) {
+            return Err(CoreError::InvalidInput("The account changed during history sync. Try again.".into()));
+        }
+        let existing = db.play_identities_since(today.saturating_sub(7 * 86_400_000))?.into_iter()
+            .map(|(video_id, played_at_ms)| crate::account_history::HistoryIdentity { video_id, played_at_ms }).collect::<Vec<_>>();
+        let additions = crate::account_history::plan_account_listens(&existing, sections, now, today);
+        let pairs = additions.into_iter().map(|p| (p.track, p.played_at_ms)).collect::<Vec<_>>();
+        let count = db.merge_remote_plays(&pairs, 0)?;
+        Ok((count, db.list_recent(40)?))
     }
 
     pub fn list_spotify_syncs(&self) -> CoreResult<Vec<SpotifySyncLink>> {
@@ -1298,11 +1420,21 @@ impl SonoraCore {
     // ---- Podcasts, Comments, Followed Releases, Subsonic & Audiobooks --------------------
 
     fn ytm_cookie(&self) -> CoreResult<Option<String>> {
+        if let Some(cookie) = self.session_cookie.lock().map_err(|_| CoreError::LockPoisoned)?.as_ref() {
+            return Ok(cookie.clone());
+        }
         Ok(self
             .db
             .lock()
             .map_err(|_| CoreError::LockPoisoned)?
             .get_setting("ytm_cookie")?)
+    }
+
+    /// Set a process-only session, including an explicit signed-out state.
+    pub fn set_ytm_session_cookie(&self, cookie: Option<&str>) -> CoreResult<()> {
+        let session = cookie.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        *self.session_cookie.lock().map_err(|_| CoreError::LockPoisoned)? = Some(session);
+        Ok(())
     }
 
     pub fn set_ytm_cookie(&self, cookie: Option<&str>) -> CoreResult<()> {
@@ -1312,6 +1444,23 @@ impl SonoraCore {
             .map_err(|_| CoreError::LockPoisoned)?
             .set_setting("ytm_cookie", cleaned)?;
         Ok(())
+    }
+
+    /// Set an in-memory Subsonic session without changing the stored desktop server.
+    pub fn sync_subsonic_session_config(&self, cfg: Option<&SubsonicServerConfig>) -> CoreResult<SubsonicStatus> {
+        if cfg.is_some_and(|server| server.url.trim().is_empty() || server.user.trim().is_empty()) {
+            return Err(CoreError::InvalidInput("Subsonic server URL and username are required".into()));
+        }
+        let status = cfg.map(SubsonicStatus::from_config).unwrap_or_else(SubsonicStatus::disconnected);
+        *self.session_subsonic.lock().map_err(|_| CoreError::LockPoisoned)? = Some(cfg.cloned());
+        Ok(status)
+    }
+
+    fn subsonic_config(&self) -> CoreResult<Option<SubsonicServerConfig>> {
+        if let Some(cfg) = self.session_subsonic.lock().map_err(|_| CoreError::LockPoisoned)?.as_ref() {
+            return Ok(cfg.clone());
+        }
+        Ok(self.db.lock().map_err(|_| CoreError::LockPoisoned)?.get_subsonic_server()?)
     }
 
     pub fn sync_subsonic_config(&self, cfg: Option<&SubsonicServerConfig>) -> CoreResult<SubsonicStatus> {
@@ -1329,10 +1478,7 @@ impl SonoraCore {
     }
 
     fn subsonic_cfg(&self) -> CoreResult<SubsonicServerConfig> {
-        self.db
-            .lock()
-            .map_err(|_| CoreError::LockPoisoned)?
-            .get_subsonic_server()?
+        self.subsonic_config()?
             .ok_or_else(|| CoreError::InvalidInput("Subsonic server not connected".to_string()))
     }
 
@@ -1349,11 +1495,15 @@ impl SonoraCore {
     }
 
     pub async fn search_rss_podcasts(&self, query: &str) -> CoreResult<Vec<PodcastShow>> {
+        self.search_rss_podcasts_for_country(query, None).await
+    }
+
+    pub async fn search_rss_podcasts_for_country(&self, query: &str, country: Option<&str>) -> CoreResult<Vec<PodcastShow>> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self.ytm.search_rss_podcasts(trimmed).await?)
+        Ok(self.ytm.search_rss_podcasts_for_country(trimmed, country).await?)
     }
 
     pub async fn open_comment_thread(&self, video_id: &str) -> CoreResult<CommentThread> {
@@ -1382,6 +1532,15 @@ impl SonoraCore {
             .await?)
     }
 
+    /// Import an Android follow list once after validating the entire payload.
+    pub fn migrate_android_followed_artists(&self, artists: &[FollowedArtist]) -> CoreResult<bool> {
+        if artists.iter().any(|artist| artist.browse_id.trim().is_empty() || artist.name.trim().is_empty()) {
+            return Err(CoreError::InvalidInput("Followed artist id and name must not be empty".into()));
+        }
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        Ok(db.migrate_android_followed_artists(artists)?)
+    }
+
     pub fn follow_artist(
         &self,
         browse_id: &str,
@@ -1407,6 +1566,17 @@ impl SonoraCore {
         Ok(db.list_followed_artists()?)
     }
 
+    /// Update the seen releases only if the artist is still followed.
+    pub fn update_followed_known(&self, browse_id: &str, known_release_ids: &[String]) -> CoreResult<()> {
+        let id = browse_id.trim();
+        if id.is_empty() {
+            return Err(CoreError::InvalidInput("browse_id must not be empty".into()));
+        }
+        let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.update_followed_known(id, known_release_ids)?;
+        Ok(())
+    }
+
     pub fn unfollow_artist(&self, browse_id: &str) -> CoreResult<Vec<FollowedArtist>> {
         let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
         let _ = db.remove_followed_artist(browse_id.trim())?;
@@ -1419,13 +1589,8 @@ impl SonoraCore {
     }
 
     pub async fn check_followed_releases(&self) -> CoreResult<Vec<ArtistReleaseAlert>> {
-        let (followed, cookie) = {
-            let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
-            (
-                db.list_followed_artists()?,
-                db.get_setting("ytm_cookie").ok().flatten(),
-            )
-        };
+        let cookie = self.ytm_cookie()?;
+        let followed = self.db.lock().map_err(|_| CoreError::LockPoisoned)?.list_followed_artists()?;
         if followed.is_empty() {
             return Ok(Vec::new());
         }
@@ -1468,8 +1633,7 @@ impl SonoraCore {
     }
 
     pub fn subsonic_status(&self) -> CoreResult<SubsonicStatus> {
-        let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
-        Ok(match db.get_subsonic_server()? {
+        Ok(match self.subsonic_config()? {
             Some(cfg) => SubsonicStatus::from_config(&cfg),
             None => SubsonicStatus::disconnected(),
         })
@@ -1506,6 +1670,23 @@ impl SonoraCore {
     pub async fn subsonic_artists(&self) -> CoreResult<Vec<SubsonicArtist>> {
         let cfg = self.subsonic_cfg()?;
         Ok(self.ytm.subsonic_artists(&cfg).await?)
+    }
+
+    pub async fn subsonic_artist(&self, id: &str) -> CoreResult<SubsonicArtistPage> {
+        let cfg = self.subsonic_cfg()?;
+        let (artist, albums) = self.ytm.subsonic_artist(&cfg, id.trim()).await?;
+        Ok(SubsonicArtistPage { artist, albums })
+    }
+
+    pub async fn subsonic_playlist(&self, id: &str) -> CoreResult<SubsonicPlaylistPage> {
+        let cfg = self.subsonic_cfg()?;
+        let (playlist, songs) = self.ytm.subsonic_playlist(&cfg, id.trim()).await?;
+        Ok(SubsonicPlaylistPage { playlist, songs })
+    }
+
+    pub async fn subsonic_random_songs(&self, size: usize) -> CoreResult<Vec<Track>> {
+        let cfg = self.subsonic_cfg()?;
+        Ok(self.ytm.subsonic_random_songs(&cfg, size.clamp(1, 500)).await?)
     }
 
     pub async fn subsonic_playlists(&self) -> CoreResult<Vec<SubsonicPlaylist>> {
@@ -1591,9 +1772,79 @@ pub struct SubsonicAlbumPage {
     pub songs: Vec<Track>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubsonicArtistPage {
+    pub artist: SubsonicArtist,
+    pub albums: Vec<SubsonicAlbum>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubsonicPlaylistPage {
+    pub playlist: SubsonicPlaylist,
+    pub songs: Vec<Track>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_cookie_overrides_persisted_cookie_without_writing_it() {
+        let dir = std::env::temp_dir().join(format!("sonora_session_{}_{}", std::process::id(), now_ms()));
+        let core = SonoraCore::open(&dir).unwrap();
+        core.set_ytm_cookie(Some("desktop-cookie")).unwrap();
+        core.set_ytm_session_cookie(Some("android-cookie")).unwrap();
+        assert_eq!(core.ytm_cookie().unwrap().as_deref(), Some("android-cookie"));
+        assert_eq!(core.db.lock().unwrap().get_setting("ytm_cookie").unwrap().as_deref(), Some("desktop-cookie"));
+        assert!(core.snapshot().unwrap().ytm_signed_in);
+        core.set_ytm_session_cookie(None).unwrap();
+        assert_eq!(core.ytm_cookie().unwrap(), None);
+        assert!(!core.snapshot().unwrap().ytm_signed_in);
+        assert_eq!(core.db.lock().unwrap().get_setting("ytm_cookie").unwrap().as_deref(), Some("desktop-cookie"));
+        drop(core);
+        let reopened = SonoraCore::open(&dir).unwrap();
+        assert_eq!(reopened.ytm_cookie().unwrap().as_deref(), Some("desktop-cookie"));
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn session_subsonic_switch_and_disconnect_do_not_write_persisted_server() {
+        let dir = std::env::temp_dir().join(format!("sonora_subsonic_session_{}_{}", std::process::id(), now_ms()));
+        let core = SonoraCore::open(&dir).unwrap();
+        let server = |host: &str| SubsonicServerConfig {
+            url: format!("https://{host}.example"), user: "listener".into(), token: "token".into(),
+            salt: "salt".into(), server_type: None,
+        };
+        core.sync_subsonic_config(Some(&server("stored"))).unwrap();
+        core.sync_subsonic_session_config(Some(&server("first"))).unwrap();
+        assert!(core.subsonic_stream_url("subsonic:track").unwrap().starts_with("https://first.example/"));
+        core.sync_subsonic_session_config(Some(&server("second"))).unwrap();
+        assert!(core.subsonic_stream_url("subsonic:track").unwrap().starts_with("https://second.example/"));
+        assert_eq!(core.db.lock().unwrap().get_subsonic_server().unwrap().unwrap().url, "https://stored.example");
+        core.sync_subsonic_session_config(None).unwrap();
+        assert!(!core.subsonic_status().unwrap().connected);
+        assert!(core.subsonic_stream_url("subsonic:track").is_err());
+        drop(core);
+        let reopened = SonoraCore::open(&dir).unwrap();
+        assert!(reopened.subsonic_stream_url("subsonic:track").unwrap().starts_with("https://stored.example/"));
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn updating_seen_releases_never_recreates_an_unfollowed_artist() {
+        let dir = std::env::temp_dir().join(format!("sonora_known_{}_{}", std::process::id(), now_ms()));
+        let core = SonoraCore::open(&dir).unwrap();
+        core.follow_artist("UCtest", "Artist", None, vec!["old".into()]).unwrap();
+        core.update_followed_known("UCtest", &["new".into()]).unwrap();
+        assert_eq!(core.list_followed_artists().unwrap()[0].known_release_ids, vec!["new"]);
+        core.unfollow_artist("UCtest").unwrap();
+        core.update_followed_known("UCtest", &["late".into()]).unwrap();
+        assert!(core.list_followed_artists().unwrap().is_empty());
+        drop(core);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn mk(id: &str, artist: &str) -> Track {
         Track {

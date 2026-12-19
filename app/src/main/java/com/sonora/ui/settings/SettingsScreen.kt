@@ -5,7 +5,6 @@ import com.sonora.ui.theme.AppShapes
 import android.content.Context
 import com.sonora.ui.components.launchSafely
 import android.content.Intent
-import android.media.AudioManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -36,7 +35,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.sonora.data.settings.bitPerfectMode
 import androidx.compose.material3.FilterChip
 import com.sonora.ui.theme.Icon
 import androidx.compose.material3.IconButton
@@ -105,11 +103,9 @@ import com.sonora.data.settings.PlayerStyle
 import com.sonora.data.settings.Recommender
 import com.sonora.data.settings.SEED_COLORS
 import com.sonora.data.settings.ThemeMode
-import com.sonora.data.settings.VolumeLevel
 import com.sonora.data.sponsorblock.SponsorBlock
 import com.sonora.data.subsonic.Subsonic
 import com.sonora.playback.AudioCache
-import com.sonora.playback.BitPerfectUsb
 import com.sonora.ui.components.AppSwitch
 import com.sonora.ui.components.Artwork
 import com.sonora.ui.components.ChoiceSheet
@@ -153,7 +149,7 @@ private class Placed(val entry: Entry, val category: SettingsCategory, val group
 fun SettingsScreen(
     contentPadding: PaddingValues,
     onBack: () -> Unit,
-    onOpenEqualizer: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
     onOpenReplay: () -> Unit,
     onOpenWrapped: () -> Unit = {},
     onSignIn: () -> Unit = {},
@@ -215,7 +211,7 @@ fun SettingsScreen(
                             group in UNLABELLED_GROUPS -> androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
                             // The side-by-side group wears its label in the middle, over the pair.
                             group in SIDE_BY_SIDE_GROUPS -> Text(
-                                com.sonora.ui.theme.tr(group).uppercase(),
+                                com.sonora.ui.theme.tr(group),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -229,7 +225,7 @@ fun SettingsScreen(
                         val shown = FOLDED_GROUPS[group]?.takeIf { group !in unfolded && it < rows.size }
                         if (group in SIDE_BY_SIDE_GROUPS) {
                             // No card behind this group: the pair sits on the page itself, together in the middle,
-                            // in the layout's order on every screen — the first name sits on the left.
+                            // in the layout's order on every screen, with the first name on the left.
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(48.dp, Alignment.CenterHorizontally),
@@ -245,7 +241,7 @@ fun SettingsScreen(
                                     row.entry.content()
                                 }
                                 if (FOLDED_GROUPS[group]?.let { it < rows.size } == true) {
-                                    RowDivider()
+                                    if (shown != 0) RowDivider()
                                     SeeMoreRow(open = shown == null, hidden = rows.size - (FOLDED_GROUPS[group] ?: 0)) {
                                         unfolded = if (group in unfolded) unfolded - group else unfolded + group
                                     }
@@ -364,16 +360,18 @@ private fun audioSourcesSummary(): String {
     }
 }
 
-/** One developer on the About page: the photo, the name under it, and a GitHub badge on the photo's corner — the badge alone is the button, and it opens the profile. */
+/** A developer profile on the About page. */
 @Composable
 private fun DeveloperCard(name: String, avatarUrl: String, profileUrl: String) {
     val context = LocalContext.current
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(vertical = 8.dp),
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, profileUrl.toUri())) } }
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            Artwork(avatarUrl, Modifier.size(64.dp), CircleShape)
+            Artwork(avatarUrl, Modifier.size(60.dp), CircleShape)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -381,13 +379,16 @@ private fun DeveloperCard(name: String, avatarUrl: String, profileUrl: String) {
                     .size(30.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
-                    .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
-                    .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, profileUrl.toUri())) } },
+                    .border(2.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape),
             ) {
-                Icon(githubLogo, "GitHub", Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurface)
+                Icon(githubLogo, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurface)
             }
         }
-        Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+        Column(Modifier.weight(1f).padding(start = 16.dp)) {
+            Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("GitHub", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(ImageVector.vectorResource(AppIcons.OpenInNew), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -461,7 +462,6 @@ private fun settingsSections(
     var downloadQualityDialog by remember { mutableStateOf(false) }
     var downloadedPlaybackDialog by remember { mutableStateOf(false) }
     var lyricsSourcesDialog by remember { mutableStateOf(false) }
-    var bitPerfectSheet by remember { mutableStateOf(false) }
     var lastFmDialog by remember { mutableStateOf(false) }
     var serverDialog by remember { mutableStateOf(false) }
     var listenBrainzDialog by remember { mutableStateOf(false) }
@@ -560,10 +560,11 @@ private fun settingsSections(
                         put("settings", AppSettings.exportJson())
                         put("history", History.exportJson())
                         put("library", LibraryStore.exportJson())
+                        put("audiobooks", com.sonora.data.audiobooks.Audiobooks.exportProgressJson())
                     }
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(doc.toString().toByteArray()) }
+                    writeBackup(context.contentResolver.openOutputStream(uri), doc.toString().toByteArray())
                 }
-                "Exported settings, history, likes and playlists."
+                "Exported settings, history, library and audiobook progress."
             }.getOrElse { com.sonora.i18n.Tr.f("Export failed: {0}", it.message) }
         }
     }
@@ -573,12 +574,13 @@ private fun settingsSections(
             message = runCatching {
                 val doc = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { AppSettings.json.parseToJsonElement(it.readBytes().decodeToString()) }
-                } as? JsonObject ?: error("not a Sonora export")
-                doc["settings"]?.let(AppSettings::importJson)
-                doc["history"]?.let(History::importJson)
-                doc["library"]?.let(LibraryStore::importJson)
-                "Imported settings, history, likes and playlists."
-            }.getOrElse { com.sonora.i18n.Tr.f("Import failed: {0}", it.message) }
+                } ?: error("Could not open the backup")
+                com.sonora.data.backup.restoreSonoraBackup(doc)
+                "Imported settings, history, library and any saved audiobook progress."
+            }.getOrElse {
+                if (it.suppressed.isNotEmpty()) "Import failed and the previous data could not be fully restored."
+                else com.sonora.i18n.Tr.f("Import failed: {0}", it.message)
+            }
         }
     }
 
@@ -825,7 +827,7 @@ private fun settingsSections(
     if (downloadQualityDialog) {
         ChoiceSheet(
             title = "Download quality",
-            options = AudioQuality.entries,
+            options = AudioQuality.entries.filterNot { it == AudioQuality.AUTO },
             selected = lib.downloadQuality,
             label = { "${it.label} · ${if (it == AudioQuality.MAX) "Lossless from add-ons when available; YouTube fallback" else it.summary}" },
             onSelect = { q -> AppSettings.updateLibrary { it.copy(downloadQuality = q) } },
@@ -989,54 +991,18 @@ private fun settingsSections(
                 Entry("On mobile data", "stream quality bitrate cellular") {
                     NavRow("On mobile data", { qualityDialog = false }, summary = if (metered) "In use now" else null, icon = ImageVector.vectorResource(AppIcons.NetworkCell), value = pb.mobileQuality.label)
                 },
-                Entry("Output precision", "16-bit 32-bit float sample rate") {
-                    SettingRow("Output precision", summary = outputSummary(context, pb.floatOutput), icon = ImageVector.vectorResource(AppIcons.GraphicEq), beta = true, below = {
-                        PillSegmented(listOf(false, true), pb.floatOutput, { if (it) "32-bit float" else "16-bit PCM" }, { v -> AppSettings.updatePlayback { it.copy(floatOutput = v) } })
-                        Text(
-                            "Float keeps hi-res files in 32-bit all the way to the output, effects included. 16-bit is dithered once, after the effects. Takes effect after a restart.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    })
-                },
-                Entry("Lossless streaming", "flac lossless addons") {
-                    ToggleRow("Lossless at other quality levels", pb.losslessStreaming, { v -> AppSettings.updatePlayback { it.copy(losslessStreaming = v) } }, summary = "Checks your add-ons at other quality levels too", icon = ImageVector.vectorResource(AppIcons.HighQuality))
-                },
-                Entry("Unmetered networks only", "flac saavn mobile wifi data") {
-                    ToggleRow("Unmetered networks only", pb.losslessWifiOnly, { v -> AppSettings.updatePlayback { it.copy(losslessWifiOnly = v) } }, summary = "Uses YouTube on mobile data, even with Lossless on", icon = ImageVector.vectorResource(AppIcons.Wifi))
-                },
-                Entry("Not on the phone's speaker", "flac lossless speaker headphones bluetooth output") {
-                    ToggleRow("Not on the phone's speaker", pb.losslessOffSpeaker, { v -> AppSettings.updatePlayback { it.copy(losslessOffSpeaker = v) } }, summary = "When on, the phone's own speaker plays YouTube even with Lossless selected. Headphones, Bluetooth, USB and other outputs still get FLAC", icon = ImageVector.vectorResource(AppIcons.HighQuality))
-                },
+                if (pb.mobileQuality == AudioQuality.MAX || pb.losslessStreaming) Entry("Lossless on mobile data", "lossless mobile data wifi") {
+                    ToggleRow("Lossless on mobile data", !pb.losslessWifiOnly, { v -> AppSettings.updatePlayback { it.copy(losslessWifiOnly = !v) } }, summary = "Uses more mobile data when a lossless source is available", icon = ImageVector.vectorResource(AppIcons.NetworkCell))
+                } else null,
+                if (pb.losslessOffSpeaker) Entry("Lossless on phone speaker", "lossless speaker") {
+                    ToggleRow("Lossless on phone speaker", false, { v -> AppSettings.updatePlayback { it.copy(losslessOffSpeaker = !v) } }, summary = "Previously disabled for this device", icon = ImageVector.vectorResource(AppIcons.Speaker))
+                } else null,
+                if (pb.losslessStreaming) Entry("Lossless at other quality levels", "lossless quality") {
+                    ToggleRow("Lossless at other quality levels", true, { v -> AppSettings.updatePlayback { it.copy(losslessStreaming = v) } }, summary = "Previously enabled even when Lossless is not selected", icon = ImageVector.vectorResource(AppIcons.HighQuality))
+                } else null,
                 // On the main Settings page; here only so searching finds it.
                 Entry("Audio sources", "audio add-ons addons source URL manifest order priority lossless flac high res") {
                     NavRow("Audio sources", { audioAddons = true }, summary = audioSourcesSummary(), icon = ImageVector.vectorResource(AppIcons.Extension))
-                },
-                Entry("Bit-perfect output", "dac exclusive mode usb audio player pro hiby passthrough hi-fi audiophile mixer bypass sample rate switching direct driver aaudio built-in") {
-                    val usb by BitPerfectUsb.status.collectAsState()
-                    val direct by com.sonora.playback.nativeout.UsbDirect.status.collectAsState()
-                    val mode = pb.bitPerfectMode
-                    NavRow(
-                        "Bit-perfect output",
-                        { bitPerfectSheet = true },
-                        summary = when (val s = usb) {
-                            is BitPerfectUsb.Status.Active -> com.sonora.i18n.Tr.f("{0}: {1} at {2} kHz, bit for bit", s.device, s.format.ifEmpty { "${s.bits}-bit" }, s.sampleRate / 1000.0)
-                            is BitPerfectUsb.Status.NoMatch -> com.sonora.i18n.Tr.f("The DAC has no bit-perfect mode for {0} kHz, so this song goes through Android's mixer", s.sampleRate / 1000.0)
-                            else -> when (val d = direct) {
-                                is com.sonora.playback.nativeout.UsbDirect.Status.NeedsPermission -> com.sonora.i18n.Tr.f("Tap to allow {0}", d.device)
-                                is com.sonora.playback.nativeout.UsbDirect.Status.Failed -> "${d.device}: ${d.why}"
-                                com.sonora.playback.nativeout.UsbDirect.Status.NoDac -> "Plug in a USB DAC and the music moves to it"
-                                else -> mode.summary
-                            }
-                        },
-                        icon = ImageVector.vectorResource(AppIcons.Usb),
-                        value = mode.label,
-                    )
-                    if (bitPerfectSheet) BitPerfectSheet(mode, onDismiss = { bitPerfectSheet = false })
-                },
-                Entry("System audio effects", "dolby atmos soundalive equalizer device effects") {
-                    ToggleRow("System audio effects", pb.systemEffects, { v -> AppSettings.updatePlayback { it.copy(systemEffects = v) } }, summary = "Lets your phone's sound effects process playback", icon = ImageVector.vectorResource(AppIcons.SurroundSound))
                 },
                 Entry("Background playback", "battery optimization doze killed stops samsung") {
                     val ignoring = remember { context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true }
@@ -1047,31 +1013,43 @@ private fun settingsSections(
                         icon = ImageVector.vectorResource(AppIcons.BatteryChargingFull),
                     )
                 },
-                Entry("Prefer USB DAC", "external dac usb audio") {
-                    ToggleRow("Prefer USB DAC", pb.preferUsbDac, { v -> AppSettings.updatePlayback { it.copy(preferUsbDac = v) } }, summary = "Send audio to a USB DAC whenever one is plugged in", icon = ImageVector.vectorResource(AppIcons.Usb), beta = true)
-                },
             ),
         ),
         Section(
             "Playback",
             listOfNotNull(
-                Entry("Loudness normalization", "volume level") {
-                    ToggleRow("Loudness normalization", pb.loudnessNormalization, { v -> AppSettings.updatePlayback { it.copy(loudnessNormalization = v) } }, summary = "Keeps every song at one steady volume", icon = ImageVector.vectorResource(AppIcons.VolumeUp))
+                Entry("Equalizer", "eq tone headphones") {
+                    NavRow("Equalizer", onOpenEqualizer, summary = "Adjust the sound to your taste", icon = ImageVector.vectorResource(AppIcons.GraphicEq))
                 },
-                if (pb.loudnessNormalization) Entry("Volume level", "loud louder quiet normal volume level loudness target boost") {
-                    SettingRow("Volume level", summary = pb.volumeLevel.summary, icon = ImageVector.vectorResource(AppIcons.VolumeUp), below = {
-                        PillSegmented(VolumeLevel.entries, pb.volumeLevel, { it.label }, { v -> AppSettings.updatePlayback { it.copy(volumeLevel = v) } })
-                    })
+                Entry("Device sound effects", "system audio effects dolby") {
+                    ToggleRow("Device sound effects", pb.systemEffects, { v -> AppSettings.updatePlayback { it.copy(systemEffects = v) } }, summary = "Allow sound effects provided by your device", icon = ImageVector.vectorResource(AppIcons.SurroundSound))
+                },
+                if (pb.clarity) Entry("Clarity", "sound effect clarity") {
+                    ToggleRow("Clarity", true, { v -> AppSettings.updatePlayback { it.copy(clarity = v) } }, summary = "Previously enabled sound effect", icon = ImageVector.vectorResource(AppIcons.AutoAwesome))
                 } else null,
-                if (pb.loudnessNormalization) Entry("Normalize on the phone speaker", "loudness volume speaker louder quiet normalization level") {
-                    ToggleRow(
-                        "Normalize on the phone speaker",
-                        pb.normalizeOnSpeaker,
-                        { v -> AppSettings.updatePlayback { it.copy(normalizeOnSpeaker = v) } },
-                        summary = if (pb.normalizeOnSpeaker) "Songs are levelled on the speaker too, which turns loud ones down"
-                        else "Off: the speaker never turns a song down, only lifts quiet ones; headphones and Bluetooth are fully levelled",
-                        icon = ImageVector.vectorResource(AppIcons.Speaker),
-                    )
+                if (pb.spatialAudio) Entry("Stereo widening", "spatial audio effect") {
+                    ToggleRow("Stereo widening", true, { v -> AppSettings.updatePlayback { it.copy(spatialAudio = v) } }, summary = "Previously enabled sound effect", icon = ImageVector.vectorResource(AppIcons.SurroundSound))
+                } else null,
+                if (pb.bitPerfectUsb || pb.bitPerfectOutput != com.sonora.data.settings.BitPerfectOutput.OFF) Entry("Exclusive audio output", "bit perfect bypass output") {
+                    ToggleRow("Exclusive audio output", true, { v -> if (!v) AppSettings.updatePlayback { it.copy(bitPerfectUsb = false, bitPerfectOutput = com.sonora.data.settings.BitPerfectOutput.OFF) } }, summary = "Previously enabled; bypasses Sonora's sound processing", icon = ImageVector.vectorResource(AppIcons.Usb))
+                } else null,
+                if (!pb.floatOutput) Entry("Standard audio output", "output precision float") {
+                    ToggleRow("Standard audio output", false, { v -> if (v) AppSettings.updatePlayback { it.copy(floatOutput = true) } }, summary = "Restore the default output format; takes effect after restart", icon = ImageVector.vectorResource(AppIcons.GraphicEq))
+                } else null,
+                if (!pb.preferUsbDac) Entry("Automatic USB audio", "usb output") {
+                    ToggleRow("Automatic USB audio", false, { v -> if (v) AppSettings.updatePlayback { it.copy(preferUsbDac = true) } }, summary = "Prefer a connected USB audio device", icon = ImageVector.vectorResource(AppIcons.Usb))
+                } else null,
+                Entry("Loudness normalization", "volume level") {
+                    ToggleRow("Loudness normalization", pb.loudnessNormalization, { v -> AppSettings.updatePlayback { it.copy(loudnessNormalization = v) } }, summary = "Reduces loud songs when their loudness is known", icon = ImageVector.vectorResource(AppIcons.VolumeUp))
+                },
+                if (pb.loudnessNormalization) Entry("Normalize phone speaker", "loudness speaker volume") {
+                    ToggleRow("Normalize phone speaker", pb.normalizeOnSpeaker, { v -> AppSettings.updatePlayback { it.copy(normalizeOnSpeaker = v) } }, summary = "Also reduce loud songs on the phone speaker", icon = ImageVector.vectorResource(AppIcons.Speaker))
+                } else null,
+                if (pb.loudnessNormalization && pb.volumeLevel != com.sonora.data.settings.VolumeLevel.LOUD) Entry("Restore default loudness", "volume loudness target") {
+                    NavRow("Restore default loudness", { AppSettings.updatePlayback { it.copy(volumeLevel = com.sonora.data.settings.VolumeLevel.LOUD) } }, summary = "Return the previous volume target to Sonora's default", icon = ImageVector.vectorResource(AppIcons.VolumeUp))
+                } else null,
+                if (!pb.qualityUpgrade) Entry("Improve quality while playing", "upgrade stream quality") {
+                    ToggleRow("Improve quality while playing", false, { v -> AppSettings.updatePlayback { it.copy(qualityUpgrade = v) } }, summary = "Switch to a better stream when available", icon = ImageVector.vectorResource(AppIcons.HighQuality))
                 } else null,
                 Entry("Data saver", "data saver usage mobile data cellular metered hotspot megabytes buffer pause preload save internet") {
                     SettingRow(
@@ -1105,9 +1083,6 @@ private fun settingsSections(
                         disabledReason = "Off while Data saver is set to Always",
                     )
                 } else null,
-                Entry("Upgrade quality while playing", "better stream premium 256 opus swap") {
-                    ToggleRow("Upgrade quality while playing", pb.qualityUpgrade, { v -> AppSettings.updatePlayback { it.copy(qualityUpgrade = v) } }, summary = "Switches to a better stream mid-song when one appears", icon = ImageVector.vectorResource(AppIcons.HighQuality), beta = true)
-                },
                 Entry("Video mode", "video music video watch song video switch player") {
                     ToggleRow("Video mode", pb.videoModeEnabled, { v -> AppSettings.updatePlayback { it.copy(videoModeEnabled = v) } }, summary = "Adds a Song / Video switch to the player", icon = ImageVector.vectorResource(AppIcons.PlayCircle), beta = true)
                 },
@@ -1233,15 +1208,6 @@ private fun settingsSections(
                 } else null,
                 Entry("Skip silence", "gaps") {
                     ToggleRow("Skip silence", pb.skipSilence, { v -> AppSettings.updatePlayback { it.copy(skipSilence = v) } }, summary = "Trim gaps longer than a second", icon = ImageVector.vectorResource(AppIcons.SpaceBar))
-                },
-                Entry("Clarity", "studio master clarity presence air bass clear enhance") {
-                    ToggleRow("Clarity", pb.clarity, { v -> AppSettings.updatePlayback { it.copy(clarity = v) } }, summary = "Firmer bass and clearer sound at the same loudness", icon = ImageVector.vectorResource(AppIcons.AutoAwesome), beta = true)
-                },
-                Entry("Spatial audio", "stereo widen immersive") {
-                    ToggleRow("Spatial audio", pb.spatialAudio, { v -> AppSettings.updatePlayback { it.copy(spatialAudio = v) } }, summary = "Widens stereo tracks for a more open sound", icon = ImageVector.vectorResource(AppIcons.SurroundSound), beta = true)
-                },
-                Entry("Equalizer", "eq bands tone balance bass treble") {
-                    NavRow("Equalizer", onOpenEqualizer, summary = "Fifteen bands, tone and balance", icon = ImageVector.vectorResource(AppIcons.Equalizer))
                 },
                 Entry("Autoplay", "radio continue") {
                     ToggleRow("Autoplay", pb.autoplay, AppSettings::setAutoplay, summary = "Keep playing similar songs when the queue ends", icon = ImageVector.vectorResource(AppIcons.PlaylistPlay))
@@ -2119,10 +2085,10 @@ private fun settingsSections(
                     NavRow("Wrapped", onOpenWrapped, summary = "Your listening as an animated story", icon = ImageVector.vectorResource(AppIcons.AutoAwesome))
                 },
                 Entry("Export data", "backup json") {
-                    NavRow("Export data", { exporter.launchSafely(context, "sonora-backup.json") }, summary = "Settings, history, likes and playlists, as one JSON file", icon = ImageVector.vectorResource(AppIcons.Upload))
+                    NavRow("Export data", { exporter.launchSafely(context, "sonora-backup.json") }, summary = "Settings, history, library and audiobook progress in one file", icon = ImageVector.vectorResource(AppIcons.Upload))
                 },
                 Entry("Import data", "restore json") {
-                    NavRow("Import data", { importer.launchSafely(context, arrayOf("application/json")) }, summary = "Replaces the settings, history, likes and playlists on this device", icon = ImageVector.vectorResource(AppIcons.Download))
+                    NavRow("Import data", { importer.launchSafely(context, arrayOf("application/json")) }, summary = "Replaces settings, history, library and audiobook progress when included", icon = ImageVector.vectorResource(AppIcons.Download))
                 },
                 Entry("Clear listening history", "delete history") {
                     NavRow("Clear listening history", { History.clear(); com.sonora.data.history.ListenedCollections.clear(); message = "Listening history cleared." }, summary = "Removes Recents and Replay data", icon = ImageVector.vectorResource(AppIcons.DeleteSweep))
@@ -2357,73 +2323,10 @@ private fun followEntries(links: com.sonora.data.config.AppConfig, context: Cont
 
 private val SOCIAL_NAMES = mapOf("x" to "X", "instagram" to "Instagram", "youtube" to "YouTube", "telegram" to "Telegram", "reddit" to "Reddit")
 
-private fun outputSummary(context: Context, float: Boolean): String {
-    val am = context.getSystemService(AudioManager::class.java)
-    val rate = am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
-    val khz = rate?.let { "%.1f kHz".format(it / 1000f) } ?: "unknown rate"
-    return "AudioTrack · ${Build.MODEL} · $khz · ${if (float) "32-bit float" else "16-bit PCM"}"
-}
-
 /** A fade's length as seconds to a tenth: "0.3", "1.0", "2.5". */
 private fun fadeSeconds(ms: Int): String = "%.1f".format(ms / 1000f)
 
 private fun formatMb(mb: Int): String =if (mb >= 1024) "%.1f GB".format(mb / 1024f) else com.sonora.i18n.Tr.f("{0} MB", mb)
-
-/** Spotify's green disc, for its rows in Account. */
-/**
- * The four bit-perfect paths, each with what it does, and USB access for the direct driver.
- * A choice like any other in Settings: a sheet or a page of its own, as Choice menus says.
- * The Android-14 path shows dimmed where it isn't there; picking the direct driver stays
- * open until USB access is given, with the button to ask for it again.
- */
-@Composable
-private fun BitPerfectSheet(mode: com.sonora.data.settings.BitPerfectOutput, onDismiss: () -> Unit) {
-    val direct by com.sonora.playback.nativeout.UsbDirect.status.collectAsState()
-    val needsUsb = { o: com.sonora.data.settings.BitPerfectOutput ->
-        o == com.sonora.data.settings.BitPerfectOutput.USB_DIRECT &&
-                com.sonora.playback.nativeout.UsbDirect.status.value is com.sonora.playback.nativeout.UsbDirect.Status.NeedsPermission
-    }
-    // The phone's own DAC and jack open through AAudio, which isn't safe before Android 10 (#72).
-    val aaudio = { o: com.sonora.data.settings.BitPerfectOutput ->
-        o == com.sonora.data.settings.BitPerfectOutput.BUILT_IN || o == com.sonora.data.settings.BitPerfectOutput.HEADPHONE_JACK
-    }
-    val available = { o: com.sonora.data.settings.BitPerfectOutput ->
-        (o != com.sonora.data.settings.BitPerfectOutput.USB_ANDROID || BitPerfectUsb.supported) &&
-                (!aaudio(o) || android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q)
-    }
-    com.sonora.ui.components.ChoiceSheet(
-        title = "Bit-perfect output",
-        options = com.sonora.data.settings.BitPerfectOutput.entries,
-        selected = mode,
-        label = { o ->
-            com.sonora.i18n.Tr.t(o.label) + " · " +
-                    com.sonora.i18n.Tr.t(if (available(o)) o.summary else if (aaudio(o)) "Needs Android 10 or newer" else "Needs Android 14 or newer")
-        },
-        onSelect = { option ->
-            AppSettings.updatePlayback {
-                it.copy(bitPerfectOutput = option, bitPerfectUsb = option == com.sonora.data.settings.BitPerfectOutput.USB_ANDROID)
-            }
-            if (option == com.sonora.data.settings.BitPerfectOutput.USB_DIRECT) com.sonora.playback.nativeout.UsbDirect.requestPermission()
-        },
-        onDismiss = onDismiss,
-        enabled = available,
-        keepOpen = needsUsb,
-        footer = {
-            Column {
-                if (mode == com.sonora.data.settings.BitPerfectOutput.USB_DIRECT && direct is com.sonora.playback.nativeout.UsbDirect.Status.NeedsPermission) {
-                    androidx.compose.material3.Button(
-                        onClick = { com.sonora.playback.nativeout.UsbDirect.requestPermission() },
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                    ) { Text("Allow USB access") }
-                }
-                Text(
-                    "Sends the track to the DAC unchanged. The equalizer, loudness normalization, crossfade, Automix and playback speed are bypassed; the volume is set by the app.",
-                    Modifier.padding(horizontal = 20.dp, vertical = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-    )
-}
 
 /** A card's own action, as plain centred text across the row: Sign out, Disconnect. */
 @Composable

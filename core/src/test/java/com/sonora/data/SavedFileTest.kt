@@ -39,4 +39,14 @@ class SavedFileTest {
         assertEquals("two", file.readText())
         assertFalse(saved.dirty)
     }
+
+    @Test fun failedReplacementKeepsPreviousDataAndDirtyState() {
+        val target = File(dir, "blocked.json").apply { mkdir() }
+        val original = File(target, "original").apply { writeText("keep me") }
+        val saved = SavedFile(target, "Test")
+        saved.dirty = true
+        assertTrue(runCatching { saved.write("replacement") }.isFailure)
+        assertEquals("keep me", original.readText())
+        assertTrue(saved.dirty)
+    }
 }

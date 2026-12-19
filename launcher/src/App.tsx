@@ -44,6 +44,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
+import { shouldReportYouTubePlay } from "./audio/historyThreshold";
 import { ArtistLinks } from "./ArtistLinks";
 import { SonoraMark } from "./SonoraMark";
 import {
@@ -354,6 +355,7 @@ export const App: React.FC = () => {
   const scrobbledCurrentRef = useRef<string | null>(null);
   const ytmReportedRef = useRef<string | null>(null);
   const playStartWallRef = useRef<number>(0);
+  const recordedPlayAtRef = useRef<number>(0);
   const playHeardMsRef = useRef<number>(0);
   const lastTickWallMsRef = useRef<number>(0);
   const autoplayIdsRef = useRef<Set<string>>(new Set());
@@ -560,7 +562,7 @@ export const App: React.FC = () => {
       const home = await api.browseYtm("FEmusic_home").catch(() => null);
       if (home) setHomePage(home);
     });
-    const unlistenPhone = listen<{ ytm?: boolean; spotify?: boolean; lastfm?: boolean; discord?: boolean } | boolean>(
+    const unlistenPhone = listen<{ ytm?: boolean; spotify?: boolean; lastfm?: boolean; discord?: boolean; connect?: boolean } | boolean>(
       "sonora://phone-paired",
       async (event) => {
         setAccountOpen(false);
@@ -573,6 +575,7 @@ export const App: React.FC = () => {
             p.spotify ? "Spotify" : null,
             p.lastfm ? "Last.fm" : null,
             p.discord ? "Discord" : null,
+            p.connect ? "Your devices" : null,
           ].filter(Boolean);
           showToast(`Paired ${extras.join(", ")} from Sonora mobile`);
         } else {
@@ -582,6 +585,10 @@ export const App: React.FC = () => {
         if (home) setHomePage(home);
       }
     );
+    const unlistenConnect = listen<PlayEntry[]>("sonora://connect-history-updated", (event) => {
+      setRecent(event.payload);
+      void refreshIntegrations();
+    });
     const unlistenSpProgress = listen<{ current: string; index: number; count: number }>(
       "sonora://spotify-sync-progress",
       (event) => {
@@ -606,6 +613,7 @@ export const App: React.FC = () => {
     return () => {
       unlistenYtm.then((u) => u());
       unlistenPhone.then((u) => u());
+      unlistenConnect.then((u) => u());
       unlistenSpProgress.then((u) => u());
       unlistenSp.then((u) => u());
     };
@@ -831,9 +839,9 @@ export const App: React.FC = () => {
               applyResolvedDurations({ [song.id]: fmt });
             }
           }
-          if (cur >= 15 && ytmReportedRef.current !== `${song.id}:${playStartWallRef.current}`) {
+          if (shouldReportYouTubePlay(song.id, playHeardMsRef.current, dur * 1000) && ytmReportedRef.current !== `${song.id}:${playStartWallRef.current}`) {
             ytmReportedRef.current = `${song.id}:${playStartWallRef.current}`;
-            api.reportYtmPlay(song.id, Math.max(15, Math.round(cur))).catch(() => {});
+            api.reportYtmPlay(song.id, Math.floor(playHeardMsRef.current / 1000)).catch(() => {});
           }
         }
         if (song && dur > 30 && scrobbledCurrentRef.current !== song.id) {
@@ -1147,7 +1155,8 @@ export const App: React.FC = () => {
             setPlaySeq((s) => s + 1);
             setCurrentSec(cur);
             if (st.duration_ms > 0) setDurationSec(dur);
-            api.recordPlay(nextTrack, null).then(setRecent).catch(() => {});
+            recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
+            api.recordPlay(nextTrack, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
             return;
           }
         }
@@ -1175,12 +1184,11 @@ export const App: React.FC = () => {
 
         if (song && dur > 0) {
           if (
-            !song.id.startsWith("local_") &&
-            cur >= 15 &&
+            shouldReportYouTubePlay(song.id, playHeardMsRef.current, dur * 1000) &&
             ytmReportedRef.current !== `${song.id}:${playStartWallRef.current}`
           ) {
             ytmReportedRef.current = `${song.id}:${playStartWallRef.current}`;
-            api.reportYtmPlay(song.id, Math.max(15, Math.round(cur))).catch(() => {});
+            api.reportYtmPlay(song.id, Math.floor(playHeardMsRef.current / 1000)).catch(() => {});
           }
           if (dur > 30 && scrobbledCurrentRef.current !== song.id && cur >= Math.min(dur * 0.5, 240)) {
             scrobbledCurrentRef.current = song.id;
@@ -1385,7 +1393,7 @@ export const App: React.FC = () => {
         : null;
 
     api
-      .recordListenOutcome(prevTrack, heardMs, lengthMs, fromAutoplay, upcomingAutoplay)
+      .recordListenOutcome(prevTrack, heardMs, lengthMs, fromAutoplay, upcomingAutoplay, recordedPlayAtRef.current || undefined)
       .then((reordered) => {
         if (!reordered || reordered.length < 2) return;
         setQueue((q) => {
@@ -1482,13 +1490,15 @@ export const App: React.FC = () => {
         setNativeAudioActive(false);
         api.audioControl("stop").catch(() => {});
       }
+      recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
+      const playedAt = recordedPlayAtRef.current;
       setQueue(list);
       setQueueIndex(index);
       setPlaySeq((s) => s + 1);
       setCurrentSec(0);
       setPlaying(true);
       try {
-        const updatedRecent = await api.recordPlay(song, null);
+        const updatedRecent = await api.recordPlay(song, null, playedAt);
         setRecent(updatedRecent);
       } catch {
         // ignore local DB error
@@ -1557,6 +1567,10 @@ export const App: React.FC = () => {
       if (autoEnded && repeatMode === "one" && engineRef.current) {
         reportCompletedListen();
         scrobbledCurrentRef.current = null;
+        ytmReportedRef.current = null;
+        playStartWallRef.current = Date.now();
+        recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
+        if (currentSong) api.recordPlay(currentSong, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
         playHeardMsRef.current = 0;
         lastTickWallMsRef.current = Date.now();
         setCurrentSec(0);
@@ -4879,11 +4893,11 @@ export const App: React.FC = () => {
             </div>
 
             <p className="settings-desc" style={{ marginTop: 8 }}>
-              Use your Google account popup or scan a pairing QR code from Sonora on your phone.
+              Scan a pairing QR code from Sonora on your phone.
             </p>
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
-              {integrations?.ytm_signed_in ? (
+              {integrations?.ytm_signed_in && (
                 <button
                   type="button"
                   className="pill-btn"
@@ -4894,17 +4908,6 @@ export const App: React.FC = () => {
                   }}
                 >
                   Sign out
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  onClick={() => {
-                    setAccountOpen(false);
-                    api.openYtmLogin();
-                  }}
-                >
-                  Sign in with Google
                 </button>
               )}
 

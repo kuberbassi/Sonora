@@ -99,6 +99,9 @@ describe('sharing plays', () => {
       expect(kept.size).toBe(2);
       // Heard again, the phone's play stays one play.
       expect(SharedPlays.merge(phone.plays.map((p) => ({ ...p, device: 'phone' })))).toBe(0);
+      const longer = { ...phone.plays[0]!, device: 'phone', listenedMs: 200_000 };
+      expect(SharedPlays.merge([longer, { ...longer, listenedMs: 180_000 }])).toBe(0);
+      expect(SharedPlays.rows().find((r) => r.videoId === 'p1')?.listenedMs).toBe(200_000);
       sync.stop();
     } finally {
       vi.useRealTimers();

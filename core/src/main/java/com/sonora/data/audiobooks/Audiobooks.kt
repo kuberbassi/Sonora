@@ -5,6 +5,10 @@ import com.sonora.data.Http
 import com.sonora.data.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.json.JSONArray
@@ -35,6 +39,7 @@ object Audiobooks {
     // ---- Where each book is up to ----------------------------------------------
 
     /** How far into a book: the chapter, the place in it, and the book's name for the shelf. */
+    @Serializable
     data class Progress(val bookId: String, val chapterId: String, val positionMs: Long, val updatedAt: Long, val title: String, val author: String)
 
     private var prefs: android.content.SharedPreferences? = null
@@ -63,6 +68,30 @@ object Audiobooks {
             arr.put(JSONObject().put("book", p.bookId).put("chapter", p.chapterId).put("pos", p.positionMs).put("at", p.updatedAt).put("title", p.title).put("author", p.author))
         }
         prefs?.edit()?.putString("progress", arr.toString())?.apply()
+    }
+
+    /** Export playback positions without account credentials or downloaded media. */
+    fun exportProgressJson(): JsonElement = Json.encodeToJsonElement(ListSerializer(Progress.serializer()), _progress.value.values.toList())
+
+    private fun decodeProgressJson(element: JsonElement): List<Progress> {
+        val entries = Json.decodeFromJsonElement(ListSerializer(Progress.serializer()), element)
+        require(entries.size <= MAX_BOOKS && entries.map { it.bookId }.distinct().size == entries.size) { "Invalid audiobook progress" }
+        require(entries.all { it.bookId.isNotBlank() && it.chapterId.startsWith(PREFIX) && bookOf(it.chapterId) == it.bookId }) { "Invalid audiobook chapter" }
+        return entries
+    }
+
+    fun validateProgressJson(element: JsonElement) { decodeProgressJson(element) }
+
+    /** Restore validated positions; a failed write leaves the in-memory list unchanged. */
+    fun importProgressJson(element: JsonElement) {
+        val entries = decodeProgressJson(element)
+        val p = checkNotNull(prefs) { "Audiobooks are not initialized" }
+        val arr = JSONArray()
+        entries.forEach { entry ->
+            arr.put(JSONObject().put("book", entry.bookId).put("chapter", entry.chapterId).put("pos", entry.positionMs).put("at", entry.updatedAt).put("title", entry.title).put("author", entry.author))
+        }
+        check(p.edit().putString("progress", arr.toString()).commit()) { "Could not save audiobook progress" }
+        _progress.value = entries.associateBy { it.bookId }
     }
 
     /** Where to pick [chapterId] up, when it's the chapter its book was left in. */

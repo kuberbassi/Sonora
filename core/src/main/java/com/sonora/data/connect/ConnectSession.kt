@@ -299,6 +299,7 @@ internal class ConnectSession(
                 if (event.pubkey == myPub || event.kind != KIND) return@collect
                 val heard = System.nanoTime()
                 val (msg, from) = withContext(Dispatchers.Default) {
+                    if (com.sonora.core.RustCore.available && !com.sonora.core.RustCore.verifyConnectEvent(event)) return@withContext null
                     group.open(event.content)?.let(ConnectMsg::decode)?.let { it to group }
                         ?: former.firstNotNullOfOrNull { g -> g.open(event.content)?.let(ConnectMsg::decode)?.let { it to g } }
                 } ?: return@collect
@@ -313,7 +314,18 @@ internal class ConnectSession(
         scope.launch(Dispatchers.Default) {
             for ((m, g) in outbox) {
                 val start = System.nanoTime()
-                val event = NostrEvent.signed(key, KIND, listOf(listOf("t", g.tag)), ConnectMsg.fit(m, g))
+                val event = try {
+                    val tags = listOf(listOf("t", g.tag))
+                    val content = ConnectMsg.fit(m, g)
+                    if (com.sonora.core.RustCore.available) {
+                        com.sonora.core.RustCore.signConnectEvent(key, KIND, tags, content) ?: error("Connect signing failed")
+                    } else NostrEvent.signed(key, KIND, tags, content)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    Log.w(TAG, "Could not prepare encrypted Connect message")
+                    continue
+                }
                 val signed = System.nanoTime()
                 if (!transport.publish(event)) Log.w(TAG, "no relay connected for ${m::class.simpleName}")
                 if (m !is Presence) timing("out ${m::class.simpleName} waited=${clock() - m.at}ms sign=${(signed - start) / 1_000_000}ms")

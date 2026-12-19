@@ -2,7 +2,7 @@ use crate::state::{AppState, err_str, now_ms, sync_proxy_settings};
 use serde::{Deserialize, Serialize};
 use sonora_core::{
     sonora_mix::{AutomixOptions, Ending, MixPlan, Opening},
-    HomeRecommendationsBundle, LocalLibraryBundle, QueuePreloadPlan, SubsonicAlbumPage,
+    HomeRecommendationsBundle, LocalLibraryBundle, QueuePreloadPlan, SubsonicAlbumPage, SubsonicArtistPage, SubsonicPlaylistPage,
     SubsonicStatus,
 };
 use sonora_db::{PlaylistSummary, SpotifySyncLink};
@@ -38,6 +38,8 @@ pub struct StreamPlaybackInfo {
 #[derive(Debug, Serialize)]
 pub struct IntegrationsStatus {
     pub ytm_signed_in: bool,
+    pub connect_history_linked: bool,
+    pub connect_history_last_contact: Option<i64>,
     pub spotify_connected: bool,
     pub listenbrainz_user: Option<String>,
     pub lastfm_user: Option<String>,
@@ -183,6 +185,9 @@ pub async fn resolve_stream_info(
                 state.proxy.put_cached(&video_id, direct.clone());
                 direct
             } else {
+                if sonora_ytm::subsonic::is_subsonic_track_id(&video_id) {
+                    return Err("Subsonic server is not connected or the track ID is invalid".into());
+                }
                 let cookie = state
                     .db
                     .lock()
@@ -338,8 +343,10 @@ pub async fn open_ytm_login(app: AppHandle) -> Result<(), String> {
 pub async fn sign_out_ytm(state: State<'_, AppState>) -> Result<bool, String> {
     {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.set_setting(crate::device_connect::ENROLLMENT_KEY, "").map_err(err_str)?;
         db.set_setting("ytm_cookie", "").map_err(err_str)?;
     }
+    state.connect_changed.notify_one();
     state.ytm.clear_session_cache().await;
     state.ytm.select_channel(None, None, None);
     sync_proxy_settings(&state);
@@ -854,12 +861,23 @@ pub async fn get_integrations_status(
 
     Ok(IntegrationsStatus {
         ytm_signed_in,
+        connect_history_linked: db.get_setting(crate::device_connect::ENROLLMENT_KEY).map_err(err_str)?.is_some_and(|s| !s.is_empty()),
+        connect_history_last_contact: db.get_setting("connect_history_last_contact").map_err(err_str)?.and_then(|s| s.parse().ok()),
         spotify_connected,
         listenbrainz_user,
         lastfm_user,
         lastfm_has_keys: has_keys,
         discord_app_id_configured: has_discord,
     })
+}
+
+#[tauri::command]
+pub async fn unlink_connect_history(state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    db.set_setting(crate::device_connect::ENROLLMENT_KEY, "").map_err(err_str)?;
+    db.set_setting("connect_history_last_contact", "").map_err(err_str)?;
+    state.connect_changed.notify_one();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1023,9 +1041,7 @@ pub async fn add_track_to_playlist(
     playlist_id: String,
     track: Track,
 ) -> Result<Vec<PlaylistSummary>, String> {
-    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.add_to_playlist(&playlist_id, &track).map_err(err_str)?;
-    db.list_playlists().map_err(err_str)
+    state.core.add_playlist_track(&playlist_id, &track).map_err(err_str)
 }
 
 #[tauri::command]
@@ -1034,9 +1050,7 @@ pub async fn remove_playlist_track(
     playlist_id: String,
     position: usize,
 ) -> Result<Vec<Track>, String> {
-    let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.remove_from_playlist(&playlist_id, position).map_err(err_str)?;
-    db.list_playlist_tracks(&playlist_id).map_err(err_str)
+    state.core.remove_playlist_track(&playlist_id, position).map_err(err_str)
 }
 
 #[tauri::command]
@@ -1045,9 +1059,7 @@ pub async fn rename_playlist(
     playlist_id: String,
     name: String,
 ) -> Result<Vec<PlaylistSummary>, String> {
-    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.rename_playlist(&playlist_id, name.trim()).map_err(err_str)?;
-    db.list_playlists().map_err(err_str)
+    state.core.rename_local_playlist(&playlist_id, &name).map_err(err_str)
 }
 
 #[tauri::command]
@@ -1483,11 +1495,7 @@ pub async fn report_ytm_play(
     let Some(cookie) = read_ytm_cookie(&state) else {
         return Ok(());
     };
-    let ytm = state.ytm.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = ytm.report_ytm_playback(&video_id, &cookie, watched_sec).await;
-    });
-    Ok(())
+    state.ytm.report_ytm_playback(&video_id, &cookie, watched_sec).await.map_err(err_str)
 }
 
 #[tauri::command]
@@ -1505,6 +1513,9 @@ pub async fn select_ytm_channel(
     data_sync_id: Option<String>,
     auth_user: Option<String>,
 ) -> Result<(), String> {
+    state.db.lock().map_err(|_| "db lock poisoned".to_string())?
+        .set_setting(crate::device_connect::ENROLLMENT_KEY, "").map_err(err_str)?;
+    state.connect_changed.notify_one();
     state.ytm.select_channel(page_id, data_sync_id, auth_user);
     Ok(())
 }
@@ -1583,10 +1594,11 @@ pub async fn record_listen_outcome(
     length_ms: Option<i64>,
     from_autoplay: bool,
     upcoming_autoplay: Vec<Track>,
+    played_at_ms: Option<i64>,
 ) -> Result<Option<Vec<Track>>, String> {
     state
         .core
-        .record_listen_outcome(&track, heard_ms, length_ms, from_autoplay, upcoming_autoplay)
+        .record_listen_outcome(&track, heard_ms, length_ms, from_autoplay, upcoming_autoplay, played_at_ms)
         .map_err(err_str)
 }
 
@@ -1868,6 +1880,21 @@ pub async fn subsonic_album(
 #[tauri::command]
 pub async fn subsonic_artists(state: State<'_, AppState>) -> Result<Vec<SubsonicArtist>, String> {
     state.core.subsonic_artists().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_artist(state: State<'_, AppState>, id: String) -> Result<SubsonicArtistPage, String> {
+    state.core.subsonic_artist(&id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_playlist(state: State<'_, AppState>, id: String) -> Result<SubsonicPlaylistPage, String> {
+    state.core.subsonic_playlist(&id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn subsonic_random_songs(state: State<'_, AppState>, size: Option<usize>) -> Result<Vec<Track>, String> {
+    state.core.subsonic_random_songs(size.unwrap_or(50)).await.map_err(err_str)
 }
 
 #[tauri::command]

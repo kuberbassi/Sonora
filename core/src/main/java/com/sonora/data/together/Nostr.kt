@@ -127,6 +127,7 @@ class RelayPool(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?) = size > 2000
     }
     private val jobs = mutableListOf<Job>()
+    private val acknowledgements = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Boolean>>()
     @Volatile private var closed = false
     /** Cuts short every relay's wait before its next try (see [wake]). */
     private val wakeups = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -179,7 +180,13 @@ class RelayPool(
                 val fresh = synchronized(seen) { seen.put(event.id, Unit) == null }
                 if (fresh) _events.tryEmit(event)
             }
-            "OK" -> if ((msg.getOrNull(2) as? JsonPrimitive)?.content == "false") Log.w(TAG, "$url refused: ${msg.getOrNull(3)}")
+            "OK" -> {
+                val id = (msg.getOrNull(1) as? JsonPrimitive)?.contentOrNull
+                when ((msg.getOrNull(2) as? JsonPrimitive)?.content) {
+                    "true" -> if (id != null) acknowledgements[id]?.complete(true)
+                    "false" -> Log.w(TAG, "$url refused history or room event")
+                }
+            }
             "NOTICE", "CLOSED" -> Log.w(TAG, "$url: $text")
         }
     }
@@ -189,8 +196,20 @@ class RelayPool(
         synchronized(seen) { seen[event.id] = Unit } // our own copy coming back isn't news
         val frame = buildJsonArray { add(JsonPrimitive("EVENT")); add(event.toJson()) }.toString()
         val targets = synchronized(open) { open.toList() }.mapNotNull { synchronized(sockets) { sockets[it] } }
-        targets.forEach { it.send(frame) }
-        return targets.isNotEmpty()
+        var queued = false
+        targets.forEach { if (it.send(frame)) queued = true }
+        return queued
+    }
+
+    override suspend fun publishConfirmed(event: NostrEvent): Boolean {
+        val pending = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        if (acknowledgements.putIfAbsent(event.id, pending) != null) return false
+        try {
+            if (!publish(event)) return false
+            return kotlinx.coroutines.withTimeoutOrNull(8_000L) { pending.await() } == true
+        } finally {
+            acknowledgements.remove(event.id, pending)
+        }
     }
 
     /** The device is back in use (its screen on): relays dropped meanwhile are tried again now. */
@@ -200,6 +219,8 @@ class RelayPool(
 
     override fun close() {
         closed = true
+        acknowledgements.values.forEach { it.complete(false) }
+        acknowledgements.clear()
         synchronized(sockets) { sockets.values.forEach { it.close(1000, null) }; sockets.clear() }
         scope.cancel()
         _connected.value = 0

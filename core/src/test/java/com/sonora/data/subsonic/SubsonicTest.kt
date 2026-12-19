@@ -30,6 +30,16 @@ class SubsonicTest {
     }
 
     @Test
+    fun requestUrlPreservesBaseQueryAndFragment() {
+        val configured = server.copy(url = "https://music.example.com/navidrome/?tenant=one#section")
+        val url = Subsonic.url(configured, "stream", "id" to "track with spaces")
+        assertEquals("/navidrome/rest/stream", url.encodedPath)
+        assertEquals("one", url.queryParameter("tenant"))
+        assertEquals("track with spaces", url.queryParameter("id"))
+        assertEquals("section", url.fragment)
+    }
+
+    @Test
     fun addressWithoutSchemeTriesHttpsThenHttp() {
         assertEquals(listOf("https://192.168.1.10:4533", "http://192.168.1.10:4533"), Subsonic.baseUrls(" 192.168.1.10:4533/ "))
         assertEquals(listOf("http://nas.local:4040"), Subsonic.baseUrls("http://nas.local:4040"))

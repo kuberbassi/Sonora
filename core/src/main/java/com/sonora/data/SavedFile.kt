@@ -1,6 +1,10 @@
 package com.sonora.data
 
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 
 /**
  * A file kept whole: written to a temporary file and renamed over, so a save
@@ -10,29 +14,40 @@ import java.io.File
  */
 internal class SavedFile(val file: File, private val tag: String) {
     private val lock = Any()
+    private var unreadableNotMoved = false
 
     /** Whether something changed that isn't on disk yet; see [flushIfDirty]. */
     @Volatile var dirty = false
 
-    fun <T> read(empty: T, decode: (String) -> T): T {
-        if (!file.exists()) return empty
-        return try {
+    fun <T> read(empty: T, decode: (String) -> T): T = synchronized(lock) {
+        if (!file.exists()) return@synchronized empty
+        try {
             decode(file.readText())
         } catch (e: Exception) {
-            val aside = File(file.parentFile, "${file.name}.broken-${System.currentTimeMillis()}")
-            val kept = runCatching { file.renameTo(aside) }.getOrDefault(false)
-            DebugLog.w(tag, "Couldn't read ${file.name} (${e.javaClass.simpleName}); ${if (kept) "kept it as ${aside.name}" else "left it"} and started empty")
+            val kept = runCatching { preserveUnreadable() }.isSuccess
+            unreadableNotMoved = !kept
+            DebugLog.w(tag, "Couldn't read ${file.name} (${e.javaClass.simpleName}); ${if (kept) "kept a recovery copy" else "left it"} and started empty")
             empty
         }
     }
 
+    private fun preserveUnreadable() {
+        val aside = File(file.parentFile, "${file.name}.broken-${System.currentTimeMillis()}-${UUID.randomUUID()}")
+        Files.move(file.toPath(), aside.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
+
     fun write(text: String) = synchronized(lock) {
+        dirty = true
+        if (unreadableNotMoved && file.exists()) preserveUnreadable()
+        unreadableNotMoved = false
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            tmp.renameTo(file)
+        FileOutputStream(tmp).use { stream ->
+            stream.write(text.toByteArray(Charsets.UTF_8))
+            stream.fd.sync()
         }
+        // On unsupported or failed atomic replacement, leave the prior file intact
+        // and propagate the error so a dirty save can be retried.
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         dirty = false
     }
 

@@ -23,6 +23,7 @@ const FULL_KEY = 'plays-last-full';
 const MAX_SHARED = 10_000;
 const FULL_EVERY_MS = 7 * 86_400_000;
 const SETTLE_MS = 20_000;
+const CHECK_EVERY_MS = 5 * 60_000;
 const MERGE_AFTER_MS = 1_500;
 const PACE_MS = 300;
 
@@ -50,18 +51,31 @@ export const SharedPlays = {
   /** Takes in [rows]; a play is the song and the moment, so one heard twice is kept once. Returns how many were new. */
   merge(rows: readonly SharedRow[]): number {
     const current = sharedRows();
-    const seen = new Set(current.map((r) => `${r.videoId}@${r.playedAt}`));
-    const fresh = rows.filter((r) => {
+    const merged = [...current];
+    const indices = new Map(current.map((r, i) => [`${r.videoId}@${r.playedAt}`, i]));
+    let added = 0;
+    let changed = false;
+    for (const r of rows) {
       const key = `${r.videoId}@${r.playedAt}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    if (!fresh.length) return 0;
-    shared = [...current, ...fresh].sort((a, b) => b.playedAt - a.playedAt).slice(0, MAX_SHARED);
+      const index = indices.get(key);
+      if (index === undefined) {
+        indices.set(key, merged.length);
+        merged.push(r);
+        added++;
+        changed = true;
+      } else {
+        const previous = merged[index]!;
+        if (previous.device === r.device && r.listenedMs > previous.listenedMs) {
+          merged[index] = { ...previous, listenedMs: r.listenedMs };
+          changed = true;
+        }
+      }
+    }
+    if (!changed) return 0;
+    shared = merged.sort((a, b) => b.playedAt - a.playedAt).slice(0, MAX_SHARED);
     saveShared();
     for (const l of listeners) l();
-    return fresh.length;
+    return added;
   },
 
   /** Hears plays arriving; returns how to stop. */
@@ -145,6 +159,7 @@ export class PlaysSync {
   private heard: SharedRow[] = [];
   private mergeTimer: ReturnType<typeof setTimeout> | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  private checkTimer: ReturnType<typeof setInterval> | null = null;
   private offAdd: (() => void) | null = null;
   private stopped = false;
 
@@ -164,6 +179,9 @@ export class PlaysSync {
       if (before === 0 && n > 0) void this.sayChanged();
     });
     this.pool.start();
+    this.checkTimer = setInterval(() => {
+      if (this.connected > 0) void this.sayChanged();
+    }, CHECK_EVERY_MS);
     this.offAdd = ListenLog.onAdd(() => {
       if (this.settleTimer) clearTimeout(this.settleTimer);
       this.settleTimer = setTimeout(() => {
@@ -177,6 +195,7 @@ export class PlaysSync {
     this.offAdd?.();
     if (this.mergeTimer) clearTimeout(this.mergeTimer);
     if (this.settleTimer) clearTimeout(this.settleTimer);
+    if (this.checkTimer) clearInterval(this.checkTimer);
     this.flush();
     this.pool?.close();
     this.pool = null;
@@ -206,8 +225,10 @@ export class PlaysSync {
     const pool = this.pool;
     if (!pool || this.stopped) return;
     const now = this.clock();
-    const full = now - (Number(readStored(FULL_KEY)) || 0) > FULL_EVERY_MS;
-    const said = full ? {} : ((readStored(SAID_KEY) as Record<string, string> | null) ?? {});
+    const fullKey = `${FULL_KEY}:${this.mail.author}`;
+    const saidKey = `${SAID_KEY}:${this.mail.author}`;
+    const full = now - (Number(readStored(fullKey)) || 0) > FULL_EVERY_MS;
+    const said = full ? {} : ((readStored(saidKey) as Record<string, string> | null) ?? {});
     const boxes = boxesOf(this.myId, this.own());
     const keys = new Set(boxes.map((b) => `${b.day}/${b.part}`));
     // Days gone past the window are forgotten; a box not said yet keeps its old fingerprint.
@@ -224,8 +245,8 @@ export class PlaysSync {
       next[key] = print;
       if (this.pace > 0) await new Promise((r) => setTimeout(r, this.pace));
     }
-    writeStored(SAID_KEY, next);
-    if (full && !stoppedShort) writeStored(FULL_KEY, now);
+    writeStored(saidKey, next);
+    if (full && !stoppedShort) writeStored(fullKey, now);
   }
 
   /** Seconds, always after the last: a relay keeps the box with the later time. */

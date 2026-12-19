@@ -101,7 +101,7 @@ fun FontSettingsSheet(onDismiss: () -> Unit) {
                     .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(c.primary.copy(alpha = 0.22f), c.tertiary.copy(alpha = 0.10f))))
                     .padding(horizontal = 20.dp, vertical = 18.dp),
             ) {
-                Text("MADE FOR YOU", style = MaterialTheme.typography.labelMedium, fontFamily = family, color = c.primary, letterSpacing = 1.sp)
+                Text("Made for you", style = MaterialTheme.typography.labelMedium, fontFamily = family, color = c.primary, letterSpacing = 1.sp)
                 Text("Music feels closer.", style = MaterialTheme.typography.headlineSmall, fontFamily = family,
                     fontWeight = FontWeight(maxOf(600, theme.textWeight.minimum)), modifier = Modifier.padding(top = 4.dp))
                 Text("And every word of it sings along with you", style = MaterialTheme.typography.titleMedium, fontFamily = family,
@@ -170,7 +170,7 @@ fun FontSettingsSheet(onDismiss: () -> Unit) {
 
 @Composable
 private fun Label(text: String) {
-    Text(com.sonora.ui.theme.tr(text).uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+    Text(com.sonora.ui.theme.tr(text), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 20.dp, bottom = 10.dp))
 }
 

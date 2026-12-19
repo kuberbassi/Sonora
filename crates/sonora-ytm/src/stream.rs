@@ -365,7 +365,9 @@ impl YtmClient {
 
         if jiosaavn_enabled {
             if let Some((title, artist)) = track_hint {
-                if let Ok(Some(stream)) = self.try_jiosaavn(video_id, title, artist).await {
+                let duration = short_fallback.as_ref().and_then(|s| s.duration_sec)
+                    .or_else(|| mux_fallback.as_ref().and_then(|s| s.duration_sec));
+                if let Ok(Some(stream)) = self.try_jiosaavn(video_id, title, artist, duration).await {
                     return Ok(stream);
                 }
             }
@@ -1159,6 +1161,7 @@ impl YtmClient {
         video_id: &str,
         title: &str,
         artist: &str,
+        expected_duration: Option<u32>,
     ) -> YtmResult<Option<ResolvedStream>> {
         let q = format!("{title} {artist}");
         let url = url::Url::parse_with_params(
@@ -1183,6 +1186,9 @@ impl YtmClient {
             return Ok(None);
         };
         let Some(first) = results.iter().take(6).find(|cand| {
+            if !cand.pointer("/more_info/320kbps").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("true"))) {
+                return false;
+            }
             let song_title = cand.get("song").and_then(Value::as_str).unwrap_or("");
             let song_artist = cand
                 .pointer("/more_info/artistMap/primary_artists")
@@ -1199,6 +1205,10 @@ impl YtmClient {
         }) else {
             return Ok(None);
         };
+        let Some(duration) = first.pointer("/more_info/duration")
+            .and_then(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .filter(|&d| d > 0) else { return Ok(None); };
+        if expected_duration.is_some_and(|expected| expected.abs_diff(duration) > 5) { return Ok(None); }
         if let Some(media_url) = first
             .get("media_preview_url")
             .and_then(Value::as_str)
@@ -1207,25 +1217,45 @@ impl YtmClient {
                     .replace("_96_p.mp4", "_320.mp4")
             })
         {
-            if !self.verify_stream_url_playable(&media_url, crate::USER_AGENT, None).await {
+            let Ok(parsed) = url::Url::parse(&media_url) else { return Ok(None); };
+            if parsed.scheme() != "https" || !parsed.host_str().is_some_and(|h| h == "saavncdn.com" || h.ends_with(".saavncdn.com")) {
                 return Ok(None);
             }
+            let mut response = self.http.get(parsed).timeout(Duration::from_millis(4500))
+                .header("User-Agent", crate::USER_AGENT).header("Range", "bytes=0-63").send().await?;
+            if response.status().as_u16() != 206 { return Ok(None); }
+            let total = response.headers().get("content-range").and_then(|v| v.to_str().ok())
+                .filter(|s| s.starts_with("bytes 0-"))
+                .and_then(|s| s.rsplit_once('/')).and_then(|(_, total)| total.parse::<u64>().ok());
+            let mut prefix = Vec::new();
+            while prefix.len() < 12 {
+                let Some(chunk) = response.chunk().await? else { break; };
+                prefix.extend_from_slice(&chunk[..chunk.len().min(64 - prefix.len())]);
+            }
+            let Some(bitrate) = verified_aac_bitrate(&prefix, total, duration) else { return Ok(None); };
             return Ok(Some(ResolvedStream {
                 video_id: video_id.to_string(),
                 url: media_url,
                 mime_type: "audio/mp4".to_string(),
-                bitrate_kbps: 320,
+                bitrate_kbps: bitrate,
                 user_agent: crate::USER_AGENT.to_string(),
-                source_label: "Hi-Fi · AAC 320 kbps".to_string(),
+                source_label: "JioSaavn · AAC".to_string(),
                 lossless: false,
                 loudness_db: None,
-                duration_sec: None,
-                sample_rate_hz: Some(44100),
+                duration_sec: Some(duration),
+                sample_rate_hz: None,
                 origin: None,
             }));
         }
         Ok(None)
     }
+}
+
+/// A bounded container/size check, matching Android's accepted bitrate range.
+fn verified_aac_bitrate(prefix: &[u8], total: Option<u64>, duration: u32) -> Option<u32> {
+    if prefix.len() < 12 || &prefix[4..8] != b"ftyp" || duration == 0 { return None; }
+    let kbps = total?.checked_mul(8)? / (u64::from(duration) * 1000);
+    (256..=380).contains(&kbps).then_some(kbps as u32)
 }
 
 pub fn extract_player_duration_sec(root: &Value) -> Option<u32> {
@@ -1552,6 +1582,15 @@ pub fn strict_track_match(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aac_bitrate_requires_container_and_full_size() {
+        let prefix = b"\x00\x00\x00\x18ftypM4A ";
+        assert_eq!(super::verified_aac_bitrate(prefix, Some(7_200_000), 180), Some(320));
+        assert_eq!(super::verified_aac_bitrate(prefix, Some(2_160_000), 180), None);
+        assert_eq!(super::verified_aac_bitrate(b"<html>not audio", Some(7_200_000), 180), None);
+        assert_eq!(super::verified_aac_bitrate(prefix, None, 180), None);
+        assert_eq!(super::verified_aac_bitrate(prefix, Some(u64::MAX), 180), None);
+    }
     use super::*;
 
     #[test]

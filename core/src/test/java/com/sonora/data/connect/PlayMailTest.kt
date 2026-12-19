@@ -91,6 +91,19 @@ class PlayMailTest {
         History.clear()
     }
 
+    @Test fun laterListeningDurationSurvivesDuplicateAndStaleDelivery() {
+        History.clear()
+        try {
+            val initial = record("song", 1_765_190_000_000L, 30_000, device = "pc")
+            assertEquals(1, History.mergeShared(listOf(initial)))
+            assertEquals(0, History.mergeShared(listOf(initial.copy(listenedMs = 90_000), initial)))
+            assertEquals(1, History.records.value.size)
+            assertEquals(90_000L, History.records.value.single().listenedMs)
+        } finally {
+            History.clear()
+        }
+    }
+
     /** Relays that keep each box's newest version. */
     private class Relay(up: Boolean = true) {
         val kept = mutableMapOf<String, NostrEvent>()
@@ -116,6 +129,7 @@ class PlayMailTest {
     private class Store : PlaysStore {
         override var said: Map<String, String> = emptyMap()
         override var lastFull: Long = 0
+        override var fullInProgress: Boolean = false
     }
 
     @Test fun eachDeviceSaysOnlyWhatChangedAndTakesInTheOthers() = runBlocking {
@@ -167,6 +181,28 @@ class PlayMailTest {
             sync.sayChanged()
             assertEquals(1, store.said.size)
             assertNotNull(relay.kept.values.firstOrNull())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun queuedButUnconfirmedHistoryStaysPending() = runBlocking {
+        val relay = Relay()
+        val store = Store()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val underlying = relay.transport()
+            val transport = object : RoomTransport by underlying {
+                override suspend fun publishConfirmed(event: NostrEvent): Boolean {
+                    underlying.publish(event)
+                    return false
+                }
+            }
+            val sync = PlaysSync(PlayMail(secret), "phone", transport, store, scope, { listOf(record("p1", System.currentTimeMillis())) }, { 0 }, pace = 0)
+            sync.sayChanged()
+            assertEquals(1, relay.said)
+            assertTrue(store.said.isEmpty())
+            assertEquals(0L, store.lastFull)
         } finally {
             scope.cancel()
         }

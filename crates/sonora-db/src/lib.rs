@@ -14,6 +14,8 @@ pub enum DbError {
     Sqlite(#[from] rusqlite::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Android library playlist identity conflicts with an existing native playlist")]
+    LibraryIdentityConflict,
 }
 
 pub type DbResult<T> = Result<T, DbError>;
@@ -42,6 +44,31 @@ pub struct PlayEntry {
     pub track: Track,
     pub played_at_ms: i64,
     pub heard_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AndroidLibraryPlaylist {
+    pub id: String,
+    pub name: String,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AndroidLibraryLike {
+    pub track: Track,
+    pub liked_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AndroidLibraryProjection {
+    pub likes: Vec<AndroidLibraryLike>,
+    pub playlists: Vec<AndroidLibraryPlaylist>,
+}
+
+/// Positions of incoming tracks which do not already occur in the playlist.
+pub fn unique_append_indices(existing: &[String], incoming: &[String]) -> Vec<usize> {
+    let mut seen: HashSet<&str> = existing.iter().map(String::as_str).collect();
+    incoming.iter().enumerate().filter_map(|(index, id)| seen.insert(id.as_str()).then_some(index)).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +125,7 @@ impl SonoraDb {
                 id TEXT PRIMARY KEY,
                 at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS android_library_likes(id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS plays(
                 id TEXT NOT NULL,
                 at INTEGER NOT NULL
@@ -178,6 +206,7 @@ impl SonoraDb {
         Self::ensure_columns(&conn, "songs", &["album", "album_id", "artist_id"], "TEXT")?;
         Self::ensure_columns(&conn, "songs", &["is_video"], "INTEGER DEFAULT 0")?;
         Self::ensure_columns(&conn, "plays", &["heard"], "INTEGER")?;
+        Self::ensure_columns(&conn, "plays", &["origin_device"], "TEXT")?;
         Self::ensure_columns(
             &conn,
             "playlists",
@@ -326,13 +355,39 @@ impl SonoraDb {
 
     pub fn record_play(&mut self, track: &Track, at_ms: i64, heard_ms: Option<i64>) -> DbResult<()> {
         let tx = self.conn.transaction()?;
-        Self::upsert_song_on(&tx, track)?;
-        tx.execute(
-            "INSERT INTO plays(id, at, heard) VALUES (?1, ?2, ?3)",
-            params![track.id, at_ms, heard_ms],
-        )?;
+        Self::record_play_on(&tx, track, at_ms, heard_ms)?;
         tx.commit()?;
         Ok(())
+    }
+
+    fn record_play_on(conn: &Connection, track: &Track, at_ms: i64, heard_ms: Option<i64>) -> DbResult<()> {
+        Self::upsert_song_on(conn, track)?;
+        let changed = conn.execute(
+            "UPDATE plays SET heard = CASE WHEN ?3 IS NULL THEN heard
+                ELSE MAX(COALESCE(heard, 0), ?3) END WHERE id = ?1 AND at = ?2 AND origin_device IS NULL",
+            params![track.id, at_ms, heard_ms.map(|ms| ms.max(0))],
+        )?;
+        if changed == 0 {
+            conn.execute(
+                "INSERT INTO plays(id, at, heard) VALUES (?1, ?2, ?3)",
+                params![track.id, at_ms, heard_ms.map(|ms| ms.max(0))],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Import the Android history once, preserving existing exact play records.
+    pub fn migrate_android_history(&mut self, entries: &[PlayEntry]) -> DbResult<bool> {
+        const MARKER: &str = "migration.android_history.v1";
+        let tx = self.conn.transaction()?;
+        let done = tx.query_row("SELECT 1 FROM settings WHERE key = ?1", [MARKER], |row| row.get::<_, i64>(0)).optional()?.is_some();
+        if done { return Ok(false); }
+        for entry in entries {
+            Self::record_play_on(&tx, &entry.track, entry.played_at_ms, entry.heard_ms)?;
+        }
+        tx.execute("INSERT INTO settings(key, value) VALUES (?1, '1')", [MARKER])?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Merges remote YT Music history tracks without duplicating plays already recorded nearby.
@@ -363,10 +418,10 @@ impl SonoraDb {
     pub fn list_recent(&self, limit: usize) -> DbResult<Vec<PlayEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
-                    MAX(p.at) AS latest_at, MAX(p.heard) AS latest_heard,
+                    p.at AS latest_at, p.heard AS latest_heard,
                     COALESCE(s.is_video, 0) AS is_video
              FROM plays p JOIN songs s ON p.id = s.id
-             GROUP BY p.id
+             WHERE p.rowid = (SELECT q.rowid FROM plays q WHERE q.id = p.id ORDER BY q.at DESC, q.rowid DESC LIMIT 1)
              ORDER BY latest_at DESC
              LIMIT ?1",
         )?;
@@ -399,6 +454,47 @@ impl SonoraDb {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    pub fn play_identities_since(&self, since_ms: i64) -> DbResult<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare("SELECT id, at FROM plays WHERE at >= ?1")?;
+        let rows = stmt.query_map([since_ms], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Only local listening events may be published back to linked devices.
+    pub fn list_local_play_history(&self, since_ms: i64, limit: usize) -> DbResult<Vec<PlayEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    p.at, p.heard, COALESCE(s.is_video, 0)
+             FROM plays p JOIN songs s ON p.id = s.id
+             WHERE p.origin_device IS NULL AND p.heard IS NOT NULL AND p.at >= ?1
+             ORDER BY p.at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![since_ms, limit as i64], |row| Ok(PlayEntry {
+            track: row_to_track(row)?, played_at_ms: row.get(8)?, heard_ms: row.get(9)?,
+        }))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Merge authenticated device history without re-publishing imported plays.
+    pub fn merge_device_plays(&mut self, device: &str, entries: &[PlayEntry]) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        for entry in entries {
+            let known = tx.query_row("SELECT 1 FROM songs WHERE id = ?1", [&entry.track.id], |row| row.get::<_, i64>(0)).optional()?.is_some();
+            if !known { Self::upsert_song_on(&tx, &entry.track)?; }
+            let changed = tx.execute(
+                "UPDATE plays SET heard = MAX(COALESCE(heard, 0), ?3)
+                 WHERE id = ?1 AND at = ?2 AND origin_device = ?4",
+                params![entry.track.id, entry.played_at_ms, entry.heard_ms.unwrap_or(0).max(0), device],
+            )?;
+            if changed == 0 {
+                tx.execute("INSERT INTO plays(id, at, heard, origin_device) VALUES (?1, ?2, ?3, ?4)",
+                    params![entry.track.id, entry.played_at_ms, entry.heard_ms, device])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn update_latest_play_heard(&self, video_id: &str, heard_ms: i64) -> DbResult<()> {
         self.conn.execute(
             "UPDATE plays SET heard = ?2
@@ -409,6 +505,7 @@ impl SonoraDb {
         )?;
         Ok(())
     }
+
 
     pub fn create_playlist(&mut self, id: &str, name: &str) -> DbResult<()> {
         let next_pos: i64 = self.conn.query_row(
@@ -458,6 +555,10 @@ impl SonoraDb {
 
     pub fn add_to_playlist(&mut self, playlist_id: &str, track: &Track) -> DbResult<()> {
         let tx = self.conn.transaction()?;
+        let exists = tx.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE id = ?1)", [playlist_id], |r| r.get::<_, bool>(0))?;
+        if !exists { return Ok(()); }
+        let exists = tx.query_row("SELECT EXISTS(SELECT 1 FROM playlist_songs WHERE playlist = ?1 AND id = ?2)", params![playlist_id, track.id], |r| r.get::<_, bool>(0))?;
+        if exists { return Ok(()); }
         Self::upsert_song_on(&tx, track)?;
         let next_pos: i64 = tx.query_row(
             "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_songs WHERE playlist = ?1",
@@ -468,6 +569,49 @@ impl SonoraDb {
             "INSERT INTO playlist_songs(playlist, position, id) VALUES (?1, ?2, ?3)",
             params![playlist_id, next_pos, track.id],
         )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Keep Android-owned local playlists and likes available in the shared store.
+    /// Native-only records are preserved. A projection must come from a valid
+    /// Android document, never from a failed or missing file read.
+    pub fn project_android_library(&mut self, projection: &AndroidLibraryProjection) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        let wanted: HashSet<&str> = projection.playlists.iter().map(|p| p.id.as_str()).collect();
+        let owned: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM playlists WHERE source = 'android-local'")?;
+            stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        for id in owned.iter().filter(|id| !wanted.contains(id.as_str())) {
+            tx.execute("DELETE FROM playlist_songs WHERE playlist = ?1", [id])?;
+            tx.execute("DELETE FROM playlists WHERE id = ?1 AND source = 'android-local'", [id])?;
+        }
+        for (position, playlist) in projection.playlists.iter().enumerate() {
+            let created = tx.execute("INSERT OR IGNORE INTO playlists(id, name, position, source) VALUES (?1, ?2, ?3, 'android-local')", params![playlist.id, playlist.name, position as i64])?;
+            if created == 0 && tx.execute("UPDATE playlists SET name = ?2, position = ?3 WHERE id = ?1 AND source = 'android-local'", params![playlist.id, playlist.name, position as i64])? == 0 {
+                return Err(DbError::LibraryIdentityConflict);
+            }
+            tx.execute("DELETE FROM playlist_songs WHERE playlist = ?1", [&playlist.id])?;
+            for (index, track) in playlist.tracks.iter().enumerate() {
+                Self::upsert_song_on(&tx, track)?;
+                tx.execute("INSERT INTO playlist_songs(playlist, position, id) VALUES (?1, ?2, ?3)", params![playlist.id, index as i64, track.id])?;
+            }
+        }
+        let likes: HashSet<&str> = projection.likes.iter().map(|l| l.track.id.as_str()).collect();
+        let previous: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM android_library_likes")?;
+            stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        for id in previous.iter().filter(|id| !likes.contains(id.as_str())) {
+            tx.execute("DELETE FROM liked WHERE id = ?1", [id])?;
+            tx.execute("DELETE FROM android_library_likes WHERE id = ?1", [id])?;
+        }
+        for like in &projection.likes {
+            Self::upsert_song_on(&tx, &like.track)?;
+            tx.execute("INSERT INTO liked(id, at) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET at = excluded.at", params![like.track.id, like.liked_at_ms])?;
+            tx.execute("INSERT OR IGNORE INTO android_library_likes(id) VALUES (?1)", [&like.track.id])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1059,6 +1203,42 @@ impl SonoraDb {
         })
     }
 
+    /// Import Android's earlier followed artists once, without overwriting existing Rust data.
+    pub fn migrate_android_followed_artists(&mut self, artists: &[FollowedArtist]) -> DbResult<bool> {
+        const MARKER: &str = "android_followed_artists_imported_v1";
+        let tx = self.conn.transaction()?;
+        let done: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = ?1", [MARKER], |row| row.get(0)).optional()?;
+        if done.is_some() {
+            tx.commit()?;
+            return Ok(false);
+        }
+        for artist in artists {
+            let existing: Option<String> = tx.query_row(
+                "SELECT known_release_ids FROM followed_artists WHERE browse_id = ?1",
+                [&artist.browse_id], |row| row.get(0),
+            ).optional()?;
+            let mut known = existing.as_deref().map(decode_release_ids).unwrap_or_default();
+            let mut seen: HashSet<String> = known.iter().cloned().collect();
+            for id in &artist.known_release_ids {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                    known.push(trimmed.to_string());
+                }
+            }
+            if existing.is_some() {
+                tx.execute("UPDATE followed_artists SET known_release_ids = ?2 WHERE browse_id = ?1", params![artist.browse_id, known.join("\n")])?;
+            } else {
+                tx.execute(
+                    "INSERT INTO followed_artists (browse_id, name, thumbnail_url, known_release_ids, followed_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![artist.browse_id, artist.name, artist.thumbnail_url, known.join("\n"), artist.followed_at_ms],
+                )?;
+            }
+        }
+        tx.execute("INSERT INTO settings(key, value) VALUES (?1, '1')", [MARKER])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn upsert_followed_artist(&self, artist: &FollowedArtist) -> DbResult<()> {
         let joined = encode_release_ids(&artist.known_release_ids);
         self.conn.execute(
@@ -1243,6 +1423,31 @@ mod tests {
     }
 
     #[test]
+    fn legacy_follow_migration_is_atomic_idempotent_and_preserves_existing_rows() {
+        let mut db = SonoraDb::open_in_memory().unwrap();
+        let artist = |id: &str, name: &str| FollowedArtist {
+            browse_id: id.into(), name: name.into(), thumbnail_url: None,
+            known_release_ids: vec!["release-1".into()], followed_at_ms: 123,
+        };
+        let mut existing = artist("existing", "Rust");
+        existing.known_release_ids = vec!["rust-release".into()];
+        db.upsert_followed_artist(&existing).unwrap();
+        db.conn.execute_batch("CREATE TRIGGER fail_follow_import BEFORE INSERT ON followed_artists WHEN NEW.browse_id = 'fail' BEGIN SELECT RAISE(ABORT, 'test failure'); END;").unwrap();
+        assert!(db.migrate_android_followed_artists(&[artist("new", "New"), artist("fail", "Fail")]).is_err());
+        assert_eq!(db.list_followed_artists().unwrap().len(), 1);
+        db.conn.execute_batch("DROP TRIGGER fail_follow_import;").unwrap();
+        assert_eq!(db.migrate_android_followed_artists(&[artist("existing", "Old"), artist("new", "New")]).unwrap(), true);
+        let entries = db.list_followed_artists().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.iter().find(|a| a.browse_id == "existing").unwrap().name, "Rust");
+        assert_eq!(entries.iter().find(|a| a.browse_id == "existing").unwrap().known_release_ids, vec!["rust-release", "release-1"]);
+        assert_eq!(entries.iter().find(|a| a.browse_id == "new").unwrap().followed_at_ms, 123);
+        db.remove_followed_artist("new").unwrap();
+        assert_eq!(db.migrate_android_followed_artists(&[artist("new", "New")]).unwrap(), false);
+        assert_eq!(db.list_followed_artists().unwrap().len(), 1);
+    }
+
+    #[test]
     fn migrates_legacy_schema_without_new_columns() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
@@ -1262,6 +1467,94 @@ mod tests {
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].track.title, "Old Song");
         assert_eq!(recent[0].heard_ms, None);
+    }
+
+    #[test]
+    fn delayed_play_update_targets_original_listen() {
+        let mut db = SonoraDb::open_in_memory().unwrap();
+        let track = sample_track("songA", "Superhero");
+        db.record_play(&track, 1000, Some(30_000)).unwrap();
+        db.record_play(&track, 2000, Some(5000)).unwrap();
+        db.record_play(&track, 1000, Some(90_000)).unwrap();
+        db.record_play(&track, 1000, Some(40_000)).unwrap();
+        let rows = db.list_play_history(10).unwrap();
+        assert_eq!(rows[0].heard_ms, Some(5000));
+        assert_eq!(rows[1].heard_ms, Some(90_000));
+        db.record_play(&track, 1000, Some(30_000)).unwrap();
+        assert_eq!(db.list_play_history(10).unwrap().len(), 2);
+        assert_eq!(db.list_recent(10).unwrap()[0].heard_ms, Some(5000));
+    }
+
+    #[test]
+    fn android_history_migration_preserves_existing_and_is_idempotent() {
+        let mut db = SonoraDb::open_in_memory().unwrap();
+        let track = sample_track("songA", "Superhero");
+        db.record_play(&track, 1000, Some(90_000)).unwrap();
+        let entries = vec![
+            PlayEntry { track: track.clone(), played_at_ms: 1000, heard_ms: Some(30_000) },
+            PlayEntry { track, played_at_ms: 2000, heard_ms: Some(40_000) },
+        ];
+        assert!(db.migrate_android_history(&entries).unwrap());
+        assert!(!db.migrate_android_history(&entries).unwrap());
+        let rows = db.list_play_history(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].heard_ms, Some(90_000));
+    }
+
+    #[test]
+    fn imported_device_plays_are_idempotent_and_never_exported_as_local() {
+        let mut db = SonoraDb::open_in_memory().unwrap();
+        let track = sample_track("songA", "Superhero");
+        db.record_play(&track, 1000, Some(30_000)).unwrap();
+        let entry = PlayEntry { track: track.clone(), played_at_ms: 1000, heard_ms: Some(90_000) };
+        db.merge_device_plays("phone", &[entry.clone()]).unwrap();
+        db.merge_device_plays("phone", &[PlayEntry { heard_ms: Some(40_000), ..entry }]).unwrap();
+        db.record_play(&track, 1000, Some(50_000)).unwrap();
+        assert_eq!(db.list_play_history(10).unwrap().len(), 2);
+        let local = db.list_local_play_history(0, 10).unwrap();
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].heard_ms, Some(50_000));
+    }
+
+    #[test]
+    fn android_library_projection_preserves_native_rows_and_playlist_order() {
+        let mut db = SonoraDb::open_in_memory().unwrap();
+        let a = sample_track("songA", "A");
+        let b = sample_track("songB", "B");
+        let c = sample_track("songC", "C");
+        db.create_playlist("native", "Native").unwrap();
+        db.add_to_playlist("native", &c).unwrap();
+        db.set_liked(&c, true, 10).unwrap();
+        let mut projection = AndroidLibraryProjection {
+            likes: vec![AndroidLibraryLike { track: a.clone(), liked_at_ms: 20 }],
+            playlists: vec![AndroidLibraryPlaylist { id: "phone".into(), name: "Phone".into(), tracks: vec![b.clone(), a.clone()] }],
+        };
+        db.project_android_library(&projection).unwrap();
+        db.project_android_library(&projection).unwrap();
+        assert_eq!(db.list_playlist_tracks("phone").unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["songB", "songA"]);
+        let conflict = AndroidLibraryProjection { likes: vec![], playlists: vec![AndroidLibraryPlaylist { id: "native".into(), name: "Conflict".into(), tracks: vec![a.clone()] }] };
+        assert!(matches!(db.project_android_library(&conflict), Err(DbError::LibraryIdentityConflict)));
+        assert_eq!(db.list_playlist_tracks("phone").unwrap().len(), 2);
+        assert_eq!(db.list_playlist_tracks("native").unwrap()[0].id, "songC");
+        projection.playlists[0].tracks = vec![a.clone(), b];
+        projection.playlists[0].name = "Renamed".into();
+        projection.likes.clear();
+        db.project_android_library(&projection).unwrap();
+        assert_eq!(db.list_playlist_tracks("phone").unwrap()[0].id, "songA");
+        assert_eq!(db.list_liked().unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["songC"]);
+        projection.playlists.clear();
+        db.project_android_library(&projection).unwrap();
+        assert_eq!(db.list_playlists().unwrap().len(), 1);
+        assert_eq!(db.list_playlist_tracks("native").unwrap()[0].id, "songC");
+        db.add_to_playlist("native", &c).unwrap();
+        assert_eq!(db.list_playlist_tracks("native").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn playlist_append_preserves_first_occurrence_and_order() {
+        let existing = vec!["a".into()];
+        let incoming = vec!["a".into(), "b".into(), "b".into(), "c".into()];
+        assert_eq!(unique_append_indices(&existing, &incoming), vec![1, 3]);
     }
 
     #[test]

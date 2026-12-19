@@ -22,6 +22,14 @@ internal val FOLDED_GROUPS = mapOf(
     "Pages" to 3,
     "Music videos" to 3,
     "On the player" to 3,
+    "Loading ahead" to 2,
+    "Autoplay and suggestions" to 2,
+    "Headphones and background" to 2,
+    "Cover art" to 3,
+    "Hide from the player" to 2,
+    "Smoothness" to 2,
+    "Home and tabs" to 3,
+    "Space used" to 2,
 )
 
 /** Subsections drawn as a card with no heading over it: the page's title already says what it is. */
@@ -37,6 +45,7 @@ internal val MAIN_PAGE_ONLY = setOf("Audio sources")
 internal val GROUP_NOTES = mapOf(
     "YouTube Music" to "A Google account can have Personal and Brand profiles. Each has its own library, likes and history.",
     "Connected services" to "Each one is optional. Spotify brings over your playlists; songs still play through Sonora's own sources.",
+    "Backup and restore" to "Save a copy outside the app so you can import it after reinstalling or changing phones.",
 )
 
 /**
@@ -58,13 +67,11 @@ internal val SETTINGS_CATEGORIES = listOf(
         ),
     ),
     SettingsCategory(
-        "audio", "Sound and quality", "Streaming quality, lossless, loudness, effects and bit-perfect output", AppIcons.GraphicEq,
+        "audio", "Sound and quality", "Streaming, loudness and output", AppIcons.GraphicEq,
         listOf(
-            "Streaming quality" to listOf("On Wi-Fi", "On mobile data", "Upgrade quality while playing"),
-            "Lossless" to listOf("Lossless streaming", "Audio sources", "Unmetered networks only", "Not on the phone's speaker"),
-            "Loudness" to listOf("Loudness normalization", "Volume level", "Normalize on the phone speaker"),
-            "Effects" to listOf("Equalizer", "Clarity", "Spatial audio", "System audio effects"),
-            "Output and bit-perfect" to listOf("Bit-perfect output", "Output precision", "Prefer USB DAC"),
+            "Streaming quality" to listOf("On Wi-Fi", "On mobile data", "Lossless on mobile data", "Lossless on phone speaker", "Lossless at other quality levels"),
+            "Sources" to listOf("Audio sources"),
+            "Sound" to listOf("Equalizer", "Loudness normalization", "Normalize phone speaker", "Device sound effects", "Clarity", "Stereo widening", "Exclusive audio output", "Standard audio output", "Automatic USB audio", "Restore default loudness", "Improve quality while playing"),
         ),
     ),
     SettingsCategory(
@@ -133,6 +140,7 @@ internal val SETTINGS_CATEGORIES = listOf(
     SettingsCategory(
         "data", "Downloads and storage", "Download quality, offline songs, music on this phone, space used and backups", AppIcons.Storage,
         listOf(
+            "Backup and restore" to listOf("Export data", "Import data"),
             "Downloads" to listOf(
                 "Downloaded songs", "Download quality", "Download on Wi-Fi only", "Stream downloaded songs",
                 "Prefer the download when it's as good", "Export compatible downloads",
@@ -140,7 +148,6 @@ internal val SETTINGS_CATEGORIES = listOf(
             "Smart downloads" to listOf("Smart downloads", "Keep today's mixes offline", "Smart download limit", "Smart download battery"),
             "Music on this phone" to listOf("Local music folder", "Filter non-music audio"),
             "Space used" to listOf("Song cache limit", "Clear song cache", "Cache playlists", "Clear playlist cache", "Clear image cache", "Delete downloaded updates"),
-            "Backup" to listOf("Export data", "Import data"),
         ),
     ),
     SettingsCategory(

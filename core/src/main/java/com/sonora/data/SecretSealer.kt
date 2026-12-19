@@ -2,8 +2,8 @@ package com.sonora.data
 
 /**
  * Seals a secret for storage and opens it again. [open] throws when the text
- * can't be opened (no key, a changed key, altered text); callers then forget
- * what they stored rather than keep anything readable.
+ * can't be opened (no key, a changed key, altered text); callers must handle
+ * failure without exposing the stored value.
  */
 interface SecretSealer {
     fun seal(plain: String): String

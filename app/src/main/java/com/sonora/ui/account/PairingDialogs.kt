@@ -191,6 +191,7 @@ private fun names(kinds: Set<String>): String =
         "Spotify".takeIf { PairingExtras.SPOTIFY in kinds },
         "Discord".takeIf { PairingExtras.DISCORD in kinds },
         "Last.fm".takeIf { PairingExtras.LASTFM in kinds },
+        "Your devices".takeIf { PairingExtras.CONNECT in kinds },
     ).joinToString(" and ")
 
 /**
@@ -208,17 +209,20 @@ private class ShareChoices(
     val discordName = discordAccount?.takeIf { hasDiscord }?.let(::discordLabel)
     val lastFmName = lastFm?.user?.takeIf { PairingExtras.LASTFM in take && LastFm.shared() != null }
     val hasSpotify = !spotifyCookie.isNullOrBlank() && PairingExtras.SPOTIFY in take
+    val hasConnect = PairingExtras.CONNECT in take && com.sonora.data.connect.Connect.enabled.value
+    var connect by mutableStateOf(false)
     var discord by mutableStateOf(hasDiscord)
     var lastFm by mutableStateOf(lastFmName != null)
     var spotify by mutableStateOf(hasSpotify)
-    val offered: Boolean get() = hasDiscord || lastFmName != null || hasSpotify
+    val offered: Boolean get() = hasDiscord || lastFmName != null || hasSpotify || hasConnect
     /** Something ticked to send. */
-    val any: Boolean get() = (discord && hasDiscord) || (lastFm && lastFmName != null) || (spotify && hasSpotify)
+    val any: Boolean get() = (discord && hasDiscord) || (lastFm && lastFmName != null) || (spotify && hasSpotify) || (connect && hasConnect)
 
     fun extras() = PairingExtras(
         discordAccount?.token?.takeIf { discord && hasDiscord }?.let(PairingExtras::Discord),
         if (lastFm && lastFmName != null) LastFm.shared() else null,
         spotifyCookie?.takeIf { spotify && hasSpotify }?.let(PairingExtras::Spotify),
+        if (connect && hasConnect) com.sonora.data.connect.Connect.ensureGroup().encoded else null,
     )
 }
 
@@ -262,6 +266,9 @@ private fun AlsoShare(label: String, checked: Boolean, enabled: Boolean, onChang
 
 @Composable
 private fun ShareChoiceRows(choices: ShareChoices, enabled: Boolean) {
+    if (choices.hasConnect) {
+        AlsoShare("Share encrypted listening history with Your devices", choices.connect, enabled) { on -> choices.connect = on }
+    }
     if (choices.hasSpotify) {
         AlsoShare("Also connect Spotify", choices.spotify, enabled) { on -> choices.spotify = on }
     }

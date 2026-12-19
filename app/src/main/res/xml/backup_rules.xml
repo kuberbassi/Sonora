@@ -9,4 +9,9 @@
     <exclude domain="sharedpref" path="subsonic.xml" />
     <exclude domain="sharedpref" path="telegram.xml" />
     <exclude domain="sharedpref" path="listenbrainz.xml" />
+    <!-- Rust's database may currently contain mirrored session credentials. -->
+    <exclude domain="file" path="rust_core/library.db" />
+    <exclude domain="file" path="rust_core/library.db-wal" />
+    <exclude domain="file" path="rust_core/library.db-shm" />
+    <exclude domain="file" path="rust_core/library.db-journal" />
 </full-backup-content>

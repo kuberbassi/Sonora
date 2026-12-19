@@ -118,6 +118,13 @@ struct QueryArg {
 }
 
 #[derive(Debug, Deserialize)]
+struct PodcastQueryArg {
+    query: String,
+    #[serde(default)]
+    country: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct BrowseArg {
     browse_id: String,
 }
@@ -249,6 +256,7 @@ struct RecordPlayArg {
 struct ListenOutcomeArg {
     track: Track,
     heard_ms: i64,
+    played_at_ms: Option<i64>,
     length_ms: Option<i64>,
     #[serde(default)]
     from_autoplay: bool,
@@ -268,6 +276,17 @@ struct ShowIdArg {
 #[derive(Debug, Deserialize)]
 struct TokenArg {
     continuation_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ImportFollowedArtistsArg {
+    artists: Vec<sonora_model::FollowedArtist>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateFollowedKnownArg {
+    browse_id: String,
+    known_release_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -566,6 +585,60 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "recorded": true }))
         }
+        "migrate_android_history" => {
+            let entries: Vec<sonora_db::PlayEntry> = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let imported = handle.core.migrate_android_history(&entries).map_err(|e| e.to_string())?;
+            Ok(json!({ "imported": imported }))
+        }
+        "connect_play_mail_author" | "connect_play_mail_seal" | "connect_play_mail_open" => {
+            #[derive(Deserialize)]
+            struct Args {
+                secret: String,
+                #[serde(default)]
+                box_data: Option<crate::connect::PlaysBox>,
+                #[serde(default)]
+                created_at: Option<u64>,
+                #[serde(default)]
+                event: Option<crate::connect::NostrEvent>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|_| "Invalid Connect payload".to_string())?;
+            let mail = crate::connect::PlayMail::from_encoded_secret(&args.secret).map_err(|e| e.to_string())?;
+            match action {
+                "connect_play_mail_author" => Ok(json!(mail.author())),
+                "connect_play_mail_seal" => {
+                    let b = args.box_data.ok_or("Missing Connect box")?;
+                    let event = mail.seal(&b, args.created_at.ok_or("Missing Connect timestamp")?).map_err(|e| e.to_string())?;
+                    serde_json::to_value(event).map_err(|e| e.to_string())
+                }
+                _ => {
+                    let event = args.event.ok_or("Missing Connect event")?;
+                    let b = mail.open(&event).map_err(|e| e.to_string())?;
+                    serde_json::to_value(b).map_err(|e| e.to_string())
+                }
+            }
+        }
+        "connect_group_tag" | "connect_group_seal" | "connect_group_open" => {
+            #[derive(Deserialize)]
+            struct Args { secret: String, text: Option<String> }
+            let args: Args = serde_json::from_str(payload_str).map_err(|_| "Invalid Connect group payload".to_string())?;
+            let group = crate::connect::GroupCipher::from_encoded_secret(&args.secret).map_err(|e| e.to_string())?;
+            match action {
+                "connect_group_tag" => Ok(json!(group.tag)),
+                "connect_group_seal" => Ok(json!(group.seal(&args.text.ok_or("Missing Connect text")?).map_err(|e| e.to_string())?)),
+                _ => Ok(json!(group.open(&args.text.ok_or("Missing Connect text")?).map_err(|e| e.to_string())?)),
+            }
+        }
+        "connect_event_sign" => {
+            #[derive(Deserialize)]
+            struct Args { key: String, kind: u32, tags: Vec<Vec<String>>, content: String, created_at: u64 }
+            let args: Args = serde_json::from_str(payload_str).map_err(|_| "Invalid Connect event payload".to_string())?;
+            let event = crate::connect::NostrEvent::sign_device_event(&args.key, args.kind, args.tags, args.content, args.created_at).map_err(|e| e.to_string())?;
+            serde_json::to_value(event).map_err(|e| e.to_string())
+        }
+        "connect_event_verify" => {
+            let event: crate::connect::NostrEvent = serde_json::from_str(payload_str).map_err(|_| "Invalid Connect event".to_string())?;
+            Ok(json!(event.verify().is_ok()))
+        }
         "record_listen_outcome" => {
             let args: ListenOutcomeArg =
                 serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
@@ -577,6 +650,7 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                     args.length_ms,
                     args.from_autoplay,
                     args.upcoming_autoplay,
+                    args.played_at_ms,
                 )
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(reordered).map_err(|e| e.to_string())
@@ -584,6 +658,26 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
         "list_playlists" => {
             let list = handle.core.list_playlists().map_err(|e| e.to_string())?;
             serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        "project_android_library" => {
+            let projection: sonora_db::AndroidLibraryProjection = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            handle.core.project_android_library(&projection).map_err(|e| e.to_string())?;
+            Ok(json!({"projected": true}))
+        }
+        "playlist_unique_append" => {
+            #[derive(Deserialize)]
+            struct Args { existing: Vec<String>, incoming: Vec<String> }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!(sonora_db::unique_append_indices(&args.existing, &args.incoming)))
+        }
+        "plan_account_listens" => {
+            #[derive(Deserialize)]
+            struct Args { existing: Vec<crate::account_history::HistoryIdentity>, sections: Vec<crate::account_history::HistorySection>, now: i64, today: i64 }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            if args.existing.len() > 100_000 || args.today > args.now || args.now.saturating_sub(args.today) > 90_000_000 || args.sections.iter().map(|s| s.tracks.len()).sum::<usize>() > 10_000 {
+                return Err("Invalid account history input".into());
+            }
+            serde_json::to_value(crate::account_history::plan_account_listens(&args.existing, &args.sections, args.now, args.today)).map_err(|e| e.to_string())
         }
         "replay_stats" => {
             let args: SinceArg =
@@ -736,11 +830,11 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
             serde_json::to_value(page).map_err(|e| e.to_string())
         }
         "search_rss_podcasts" => {
-            let args: QueryArg =
+            let args: PodcastQueryArg =
                 serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
             let list = handle
                 .tokio
-                .block_on(handle.core.search_rss_podcasts(&args.query))
+                .block_on(handle.core.search_rss_podcasts_for_country(&args.query, args.country.as_deref()))
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(list).map_err(|e| e.to_string())
         }
@@ -762,6 +856,11 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(page).map_err(|e| e.to_string())
         }
+        "migrate_android_followed_artists" => {
+            let args: ImportFollowedArtistsArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let imported = handle.core.migrate_android_followed_artists(&args.artists).map_err(|e| e.to_string())?;
+            Ok(json!({ "imported": imported }))
+        }
         "follow_artist" => {
             let args: FollowArtistArg =
                 serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
@@ -775,6 +874,11 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                 )
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        "update_followed_known" => {
+            let args: UpdateFollowedKnownArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            handle.core.update_followed_known(&args.browse_id, &args.known_release_ids).map_err(|e| e.to_string())?;
+            Ok(json!({ "processed": true }))
         }
         "unfollow_artist" => {
             let args: BrowseArg =
@@ -799,6 +903,15 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(alerts).map_err(|e| e.to_string())
         }
+        "set_ytm_session_cookie" => {
+            let payload: Value = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            if payload.get("cookie").is_none() {
+                return Err("cookie field is required".to_string());
+            }
+            let args: CookieArg = serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            handle.core.set_ytm_session_cookie(args.cookie.as_deref()).map_err(|e| e.to_string())?;
+            Ok(json!({ "updated": true }))
+        }
         "set_ytm_cookie" => {
             let args: CookieArg =
                 serde_json::from_str(payload_str).unwrap_or(CookieArg { cookie: None });
@@ -807,6 +920,15 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                 .set_ytm_cookie(args.cookie.as_deref())
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "saved": true }))
+        }
+        "sync_subsonic_session_config" => {
+            let payload: Value = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            if payload.get("config").is_none() {
+                return Err("config field is required".to_string());
+            }
+            let args: SyncSubsonicArg = serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let status = handle.core.sync_subsonic_session_config(args.config.as_ref()).map_err(|e| e.to_string())?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
         }
         "sync_subsonic_config" => {
             let args: SyncSubsonicArg =
@@ -874,6 +996,21 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                 .tokio
                 .block_on(handle.core.subsonic_artists())
                 .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "subsonic_artist" => {
+            let args: IdArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let res = handle.tokio.block_on(handle.core.subsonic_artist(&args.id)).map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "subsonic_playlist" => {
+            let args: IdArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let res = handle.tokio.block_on(handle.core.subsonic_playlist(&args.id)).map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "subsonic_random_songs" => {
+            let args: SubsonicAlbumsArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let res = handle.tokio.block_on(handle.core.subsonic_random_songs(args.size)).map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
         "subsonic_playlists" => {
@@ -1076,6 +1213,17 @@ mod tests {
             serde_json::from_str(&s).unwrap()
         };
 
+        let session = call("set_ytm_session_cookie", r#"{"cookie":"session-only"}"#);
+        assert_eq!(session["ok"], true);
+        let bad_session = call("set_ytm_session_cookie", "{}");
+        assert_eq!(bad_session["ok"], false);
+        let snap_ptr = sonora_core_snapshot_json(handle);
+        let snapshot: Value = serde_json::from_str(unsafe { CStr::from_ptr(snap_ptr) }.to_str().unwrap()).unwrap();
+        sonora_core_string_free(snap_ptr);
+        assert_eq!(snapshot["data"]["ytm_signed_in"], true);
+        let signed_out = call("set_ytm_session_cookie", r#"{"cookie":null}"#);
+        assert_eq!(signed_out["ok"], true);
+
         let traits_saved = call(
             "record_song_traits",
             r#"{"video_id":"a","traits":{"bpm":124.0,"camelot":8,"minor":true,"energy":0.7,"reads":1}}"#,
@@ -1103,6 +1251,41 @@ mod tests {
         assert_eq!(replay["ok"], true);
         assert_eq!(replay["data"]["total_plays"], 1);
 
+        let migration = r#"[{"track":{"id":"legacy","title":"Legacy","artist":"Artist","is_explicit":false},"played_at_ms":1700000010000,"heard_ms":45000}]"#;
+        assert_eq!(call("migrate_android_history", migration)["data"]["imported"], true);
+        assert_eq!(call("migrate_android_history", migration)["data"]["imported"], false);
+        assert_eq!(call("replay_stats", r#"{"since_ms":0}"#)["data"]["total_plays"], 2);
+        let projection = json!({"likes": [{"track": {"id":"liked-test","title":"Liked","artist":"Artist","is_explicit":false},"liked_at_ms":20}], "playlists": [{"id":"android-list","name":"Android list","tracks":[{"id":"track-test","title":"Track","artist":"Artist","is_explicit":false}]}]});
+        assert_eq!(call("project_android_library", &projection.to_string())["data"]["projected"], true);
+        assert_eq!(call("list_playlists", "{}")["data"][0]["id"], "android-list");
+        assert_eq!(call("playlist_unique_append", r#"{"existing":["a"],"incoming":["a","b","b","c"]}"#)["data"], json!([1,3]));
+        let history = json!({"existing": [], "sections": [{"title":"Today","tracks":[{"id":"history-track","title":"Track","artist":"Artist","is_explicit":false,"duration_ms":120000}]}], "now": 1800043200000i64, "today":1800000000000i64});
+        let planned = call("plan_account_listens", &history.to_string());
+        assert_eq!(planned["data"][0]["track"]["id"], "history-track");
+        assert_eq!(planned["data"][0]["heard_ms"], 120000);
+        let control: Value = serde_json::from_str(include_str!("../../../web/app/src/connect/vectors.json")).unwrap();
+        let group = call("connect_group_tag", &json!({"secret": control["secret"]}).to_string());
+        assert_eq!(group["data"], control["tag"]);
+        let opened_control = call("connect_group_open", &json!({"secret": control["secret"], "text": control["sealed"]}).to_string());
+        assert_eq!(opened_control["data"], control["plain"]);
+        let signed_control = call("connect_event_sign", &json!({"key": control["secret"], "kind": 21421, "tags": [["t", control["tag"]]], "content": control["sealed"], "created_at": 1800000000}).to_string());
+        assert_eq!(signed_control["ok"], true);
+        assert_eq!(call("connect_event_verify", &signed_control["data"].to_string())["data"], true);
+        let vector: Value = serde_json::from_str(include_str!("../../../web/app/src/connect/playsVectors.json")).unwrap();
+        let args = json!({"secret": vector["secret"], "event": vector["event"]});
+        let opened = call("connect_play_mail_open", &args.to_string());
+        assert_eq!(opened["ok"], true);
+        let sealed = call("connect_play_mail_seal", &json!({"secret": vector["secret"], "box_data": opened["data"], "created_at": 1800000000}).to_string());
+        assert_eq!(sealed["ok"], true);
+        assert_eq!(call("connect_play_mail_open", &json!({"secret": vector["secret"], "event": sealed["data"]}).to_string())["data"], opened["data"]);
+
+        let sub_session = call("sync_subsonic_session_config", r#"{"config":{"url":"https://music.example","user":"test","token":"sample","salt":"sample","server_type":null}}"#);
+        assert_eq!(sub_session["data"]["connected"], true);
+        let bad_sub_session = call("sync_subsonic_session_config", "{}");
+        assert_eq!(bad_sub_session["ok"], false);
+        assert_eq!(call("subsonic_status", "{}")["data"]["connected"], true);
+        assert_eq!(call("sync_subsonic_session_config", r#"{"config":null}"#)["data"]["connected"], false);
+
         let sub_status = call("subsonic_status", "{}");
         assert_eq!(sub_status["ok"], true);
         assert_eq!(sub_status["data"]["connected"], false);
@@ -1117,6 +1300,21 @@ mod tests {
         let unfollowed = call("unfollow_artist", r#"{"browse_id":"UCartist1"}"#);
         assert_eq!(unfollowed["ok"], true);
         assert!(unfollowed["data"].as_array().unwrap().is_empty());
+
+        let invalid = call("migrate_android_followed_artists", r#"{"artists":[{"browse_id":"","name":"Bad","followed_at_ms":1}]}"#);
+        assert_eq!(invalid["ok"], false);
+        let migration = call("migrate_android_followed_artists", r#"{"artists":[{"browse_id":"UClegacy","name":"Legacy","thumbnail_url":null,"known_release_ids":["release"],"followed_at_ms":42}]}"#);
+        assert_eq!(migration["data"]["imported"], true);
+        let imported = call("list_followed_artists", "{}");
+        assert_eq!(imported["data"][0]["known_release_ids"], json!(["release"]));
+        assert_eq!(imported["data"][0]["followed_at_ms"], 42);
+        assert_eq!(call("migrate_android_followed_artists", r#"{"artists":[]}"#)["data"]["imported"], false);
+        let known = call("update_followed_known", r#"{"browse_id":"UClegacy","known_release_ids":["next"]}"#);
+        assert_eq!(known["ok"], true);
+        assert_eq!(call("list_followed_artists", "{}")["data"][0]["known_release_ids"], json!(["next"]));
+        assert_eq!(call("unfollow_artist", r#"{"browse_id":"UClegacy"}"#)["ok"], true);
+        assert_eq!(call("update_followed_known", r#"{"browse_id":"UClegacy","known_release_ids":["late"]}"#)["ok"], true);
+        assert!(call("list_followed_artists", "{}")["data"].as_array().unwrap().is_empty());
 
         let chapter_url = call(
             "audiobook_chapter_url",

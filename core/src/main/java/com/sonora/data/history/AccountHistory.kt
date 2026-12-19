@@ -29,6 +29,8 @@ object AccountHistory {
         val pb = AppSettings.playback.value
         if (!pb.importAccountHistory) return
         if (!AccountStore.signedIn.value) return
+        val accountId = AccountStore.accounts.value.firstOrNull { it.active }?.id ?: return
+        val cookie = Innertube.cookie ?: return
         val now = SystemClock.elapsedRealtime()
         if (!force && lastAt != 0L && now - lastAt < EVERY_MS) return
         if (job?.isActive == true) return
@@ -36,6 +38,8 @@ object AccountHistory {
         job = scope.launch {
             runCatching {
                 val sections = InnertubeParser.parseHistory(Innertube.browse("FEmusic_history"))
+                if (!AppSettings.playback.value.importAccountHistory ||
+                    AccountStore.accounts.value.firstOrNull { it.active }?.id != accountId || Innertube.cookie != cookie) return@runCatching
                 History.mergeAccount(sections)
             }.onFailure { Log.w("AccountHistory", "Couldn't read the account's history", it) }
         }

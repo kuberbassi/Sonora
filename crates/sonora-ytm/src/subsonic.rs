@@ -7,7 +7,7 @@ use sonora_model::{
     format_duration_sec, SubsonicAlbum, SubsonicArtist, SubsonicPlaylist, SubsonicSearchResults,
     SubsonicServerConfig, Track,
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 pub const SUBSONIC_PREFIX: &str = "subsonic:";
 pub const SUBSONIC_COVER_PREFIX: &str = "subsonic://cover/";
@@ -50,12 +50,51 @@ pub fn auth_token_and_salt(password: &str, salt: &str) -> (String, String) {
     (token, salt.to_string())
 }
 
-pub fn generate_salt() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{:016x}", nanos ^ 0x9E37_79B9_7F4A_7C15u128)
+/// Generate a 12-byte authentication salt using the operating system's random source.
+///
+/// # Errors
+/// Returns an error if the system random source is unavailable.
+pub fn generate_salt() -> std::io::Result<String> {
+    salt_from(fill_random)
+}
+
+fn salt_from(fill: impl FnOnce(&mut [u8; 12]) -> std::io::Result<()>) -> std::io::Result<String> {
+    use std::fmt::Write;
+    let mut bytes = [0u8; 12];
+    fill(&mut bytes)?;
+    let mut salt = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(&mut salt, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    Ok(salt)
+}
+
+#[cfg(unix)]
+fn fill_random(bytes: &mut [u8; 12]) -> std::io::Result<()> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")?.read_exact(bytes)
+}
+
+#[cfg(windows)]
+fn fill_random(bytes: &mut [u8; 12]) -> std::io::Result<()> {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(algorithm: *mut std::ffi::c_void, buffer: *mut u8, size: u32, flags: u32) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+    // SAFETY: The system provider accepts a null handle, and the buffer is valid for all 12 bytes.
+    let status = unsafe {
+        BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), 12, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+    };
+    if status < 0 {
+        return Err(std::io::Error::other(format!("BCryptGenRandom failed with status {status:#x}")));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn fill_random(_bytes: &mut [u8; 12]) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "secure random source unavailable"))
 }
 
 pub fn build_rest_url(
@@ -63,9 +102,13 @@ pub fn build_rest_url(
     method: &str,
     extra_params: &[(&str, &str)],
 ) -> YtmResult<String> {
-    let base = cfg.url.trim_end_matches('/');
-    let mut parsed =
-        url::Url::parse(&format!("{base}/rest/{method}")).map_err(|e| YtmError::Parse(e.to_string()))?;
+    let mut parsed = url::Url::parse(&cfg.url).map_err(|e| YtmError::Parse(e.to_string()))?;
+    parsed
+        .path_segments_mut()
+        .map_err(|_| YtmError::Parse("Invalid Subsonic server address".to_string()))?
+        .pop_if_empty()
+        .push("rest")
+        .push(method);
     {
         let mut q = parsed.query_pairs_mut();
         q.append_pair("u", &cfg.user)
@@ -103,7 +146,7 @@ pub fn parse_subsonic_response(body_text: &str) -> YtmResult<Value> {
         .ok_or_else(|| YtmError::Parse("Missing subsonic-response envelope".to_string()))?;
     let status = body.get("status").and_then(Value::as_str).unwrap_or("");
     if status != "ok" {
-        let code = body.pointer("/error/code").and_then(Value::as_i64).unwrap_or(0);
+        let code = body.pointer("/error/code").and_then(integer_i64).unwrap_or(0);
         let msg = body
             .pointer("/error/message")
             .and_then(Value::as_str)
@@ -125,9 +168,18 @@ fn obj_or_array(val: Option<&Value>) -> Vec<&Value> {
     }
 }
 
+fn integer_i64(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn integer_u32(value: &Value) -> Option<u32> {
+    value.as_u64().and_then(|n| u32::try_from(n).ok())
+        .or_else(|| value.as_str()?.parse().ok())
+}
+
 fn map_song(v: &Value) -> Track {
     let id = v.get("id").and_then(Value::as_str).unwrap_or("");
-    let sec = v.get("duration").and_then(Value::as_u64).map(|s| s as u32);
+    let sec = v.get("duration").and_then(integer_u32);
     Track {
         id: format!("{SUBSONIC_PREFIX}{id}"),
         title: v
@@ -163,8 +215,8 @@ fn map_album(v: &Value) -> SubsonicAlbum {
         id: v.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
         name: v
             .get("name")
-            .or_else(|| v.get("title"))
             .and_then(Value::as_str)
+            .or_else(|| v.get("title").and_then(Value::as_str))
             .unwrap_or("")
             .to_string(),
         artist: v
@@ -177,8 +229,8 @@ fn map_album(v: &Value) -> SubsonicAlbum {
             .and_then(Value::as_str)
             .map(ToString::to_string),
         cover: cover_ref(v.get("coverArt").and_then(Value::as_str)),
-        song_count: v.get("songCount").and_then(Value::as_u64).unwrap_or(0) as u32,
-        year: v.get("year").and_then(Value::as_i64).map(|y| y as i32),
+        song_count: v.get("songCount").and_then(integer_u32).unwrap_or(0),
+        year: v.get("year").and_then(integer_i64).and_then(|y| i32::try_from(y).ok()),
     }
 }
 
@@ -191,7 +243,7 @@ fn map_artist(v: &Value) -> SubsonicArtist {
             .unwrap_or("")
             .to_string(),
         cover: cover_ref(v.get("coverArt").and_then(Value::as_str)),
-        album_count: v.get("albumCount").and_then(Value::as_u64).unwrap_or(0) as u32,
+        album_count: v.get("albumCount").and_then(integer_u32).unwrap_or(0),
     }
 }
 
@@ -203,7 +255,7 @@ fn map_playlist(v: &Value) -> SubsonicPlaylist {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        song_count: v.get("songCount").and_then(Value::as_u64).unwrap_or(0) as u32,
+        song_count: v.get("songCount").and_then(integer_u32).unwrap_or(0),
         cover: cover_ref(v.get("coverArt").and_then(Value::as_str)),
     }
 }
@@ -238,7 +290,7 @@ impl YtmClient {
         if bases.is_empty() {
             return Err(YtmError::Parse("Invalid server address".to_string()));
         }
-        let salt = generate_salt();
+        let salt = generate_salt().map_err(YtmError::Random)?;
         let (token, salt) = auth_token_and_salt(password, &salt);
         let mut last_err = YtmError::Parse("Couldn't reach the Subsonic server".to_string());
         for url in bases {
@@ -358,6 +410,26 @@ impl YtmClient {
             .collect())
     }
 
+    pub async fn subsonic_artist(&self, cfg: &SubsonicServerConfig, id: &str) -> YtmResult<(SubsonicArtist, Vec<SubsonicAlbum>)> {
+        let body = self.subsonic_call(cfg, "getArtist", &[("id", id)]).await?;
+        let artist = body.get("artist").filter(|v| v.is_object())
+            .ok_or_else(|| YtmError::Parse("Artist not found".to_string()))?;
+        Ok((map_artist(artist), obj_or_array(artist.get("album")).into_iter().map(map_album).collect()))
+    }
+
+    pub async fn subsonic_playlist(&self, cfg: &SubsonicServerConfig, id: &str) -> YtmResult<(SubsonicPlaylist, Vec<Track>)> {
+        let body = self.subsonic_call(cfg, "getPlaylist", &[("id", id)]).await?;
+        let playlist = body.get("playlist").filter(|v| v.is_object())
+            .ok_or_else(|| YtmError::Parse("Playlist not found".to_string()))?;
+        Ok((map_playlist(playlist), obj_or_array(playlist.get("entry")).into_iter().map(map_song).collect()))
+    }
+
+    pub async fn subsonic_random_songs(&self, cfg: &SubsonicServerConfig, size: usize) -> YtmResult<Vec<Track>> {
+        let size = size.to_string();
+        let body = self.subsonic_call(cfg, "getRandomSongs", &[("size", &size)]).await?;
+        Ok(obj_or_array(body.pointer("/randomSongs/song")).into_iter().map(map_song).collect())
+    }
+
     pub async fn subsonic_scrobble(
         &self,
         cfg: &SubsonicServerConfig,
@@ -382,6 +454,101 @@ impl YtmClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_url_preserves_base_query_and_fragment() {
+        let cfg = SubsonicServerConfig {
+            url: "https://music.example.com/navidrome/?tenant=one#section".into(),
+            user: "alice".into(), token: "tok".into(), salt: "salt".into(), server_type: None,
+        };
+        let url = url::Url::parse(&build_rest_url(&cfg, "stream", &[("id", "track with spaces")]).unwrap()).unwrap();
+        assert_eq!(url.path(), "/navidrome/rest/stream");
+        let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(params.get("tenant").map(String::as_str), Some("one"));
+        assert_eq!(params.get("id").map(String::as_str), Some("track with spaces"));
+        assert_eq!(url.fragment(), Some("section"));
+    }
+
+    #[tokio::test]
+    async fn fetches_artist_playlist_and_random_songs() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for (endpoint, payload) in [
+                ("getArtist", r#"{"artist":{"id":"ar","name":"Artist","album":{"id":"al","name":"Album"}}}"#),
+                ("getPlaylist", r#"{"playlist":{"id":"pl","name":"List","entry":[{"id":"one","title":"One"},{"id":"two","title":"Two"}]}}"#),
+                ("getRandomSongs", r#"{"randomSongs":{"song":{"id":"random","title":"Random"}}}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = [0; 8192];
+                let n = stream.read(&mut buf).unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]);
+                assert!(request.starts_with(&format!("GET /rest/{endpoint}?")));
+                let expected = match endpoint { "getArtist" => "id=ar", "getPlaylist" => "id=pl", _ => "size=5" };
+                assert!(request.lines().next().unwrap().contains(expected));
+                let body = format!(r#"{{"subsonic-response":{{"status":"ok",{}}}}}"#, &payload[1..payload.len()-1]);
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let cfg = SubsonicServerConfig { url: format!("http://{address}"), user: "u".into(), token: "t".into(), salt: "s".into(), server_type: None };
+        let client = YtmClient::new(None).unwrap();
+        let (artist, albums) = client.subsonic_artist(&cfg, "ar").await.unwrap();
+        assert_eq!(artist.id, "ar");
+        assert_eq!(albums[0].id, "al");
+        let (playlist, songs) = client.subsonic_playlist(&cfg, "pl").await.unwrap();
+        assert_eq!(playlist.id, "pl");
+        assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["subsonic:one", "subsonic:two"]);
+        assert_eq!(client.subsonic_random_songs(&cfg, 5).await.unwrap()[0].id, "subsonic:random");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn parses_numeric_strings_in_server_responses() {
+        let album = map_album(&serde_json::json!({"id":"a", "name":"Album", "songCount":"12", "year":"2024"}));
+        assert_eq!(album.song_count, 12);
+        assert_eq!(album.year, Some(2024));
+        let artist = map_artist(&serde_json::json!({"id":"b", "name":"Artist", "albumCount":"3"}));
+        assert_eq!(artist.album_count, 3);
+        let playlist = map_playlist(&serde_json::json!({"id":"c", "name":"List", "songCount":"7"}));
+        assert_eq!(playlist.song_count, 7);
+        let song = map_song(&serde_json::json!({"id":"d", "title":"Song", "duration":"245"}));
+        assert_eq!(song.duration_ms, Some(245_000));
+        assert_eq!(song.duration_text.as_deref(), Some("4:05"));
+        let error = parse_subsonic_response(r#"{"subsonic-response":{"status":"failed","error":{"code":"40"}}}"#).unwrap_err();
+        assert!(error.to_string().contains("Wrong username or password"));
+        let invalid = map_album(&serde_json::json!({"songCount":"-1", "year":"9999999999999"}));
+        assert_eq!(invalid.song_count, 0);
+        assert_eq!(invalid.year, None);
+    }
+
+    #[test]
+    fn album_title_falls_back_when_name_is_null() {
+        let album = map_album(&serde_json::json!({"id": "a", "name": null, "title": "Album title"}));
+        assert_eq!(album.name, "Album title");
+        let empty = map_album(&serde_json::json!({"name": "", "title": "Album title"}));
+        assert_eq!(empty.name, "");
+    }
+
+    #[test]
+    fn salt_encodes_random_bytes_and_propagates_rng_failure() {
+        let salt = salt_from(|buffer| {
+            buffer.copy_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 255]);
+            Ok(())
+        }).unwrap();
+        assert_eq!(salt, "000102030405060708090aff");
+        assert!(salt_from(|_| Err(std::io::Error::other("rng unavailable"))).is_err());
+    }
+
+    #[test]
+    fn operating_system_salts_are_hex_and_differ() {
+        let first = generate_salt().unwrap();
+        let second = generate_salt().unwrap();
+        assert_eq!(first.len(), 24);
+        assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(first, second);
+    }
 
     #[test]
     fn computes_token_and_handles_single_object_vs_array_responses() {

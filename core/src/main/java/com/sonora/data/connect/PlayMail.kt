@@ -45,11 +45,16 @@ data class PlaysBox(val device: String, val day: String, val part: Int, val play
  * with the same keys.
  */
 class PlayMail(secret: ByteArray) {
+    private val encodedSecret = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(secret)
+    private val useRust = com.sonora.core.RustCore.available
     private val signing = ConnectGroup.hkdf(secret, "sonora/plays/sign", 32)
     private val key = SecretKeySpec(ConnectGroup.hkdf(secret, "sonora/plays/key", 32), "AES")
     private val salt = ConnectGroup.hkdf(secret, "sonora/plays/d", 32)
 
-    val author: String = Schnorr.publicKey(signing).toHex()
+    val author: String = if (useRust) {
+        val result = com.sonora.core.RustCore.dispatchData("connect_play_mail_author", buildJsonObject { put("secret", JsonPrimitive(encodedSecret)) }.toString())
+        (result as? JsonPrimitive)?.content ?: error("Connect author unavailable")
+    } else Schnorr.publicKey(signing).toHex()
 
     fun tag(device: String, day: String, part: Int): String =
         ConnectGroup.hkdf(salt + "plays/$device/$day/$part".toByteArray(), "sonora/plays/tag", 16).toHex()
@@ -60,12 +65,29 @@ class PlayMail(secret: ByteArray) {
     }
 
     fun event(box: PlaysBox, createdAt: Long): NostrEvent {
+        if (useRust) {
+            val payload = buildJsonObject {
+                put("secret", JsonPrimitive(encodedSecret))
+                put("box_data", json.encodeToJsonElement(PlaysBox.serializer(), box))
+                put("created_at", JsonPrimitive(createdAt))
+            }
+            val result = com.sonora.core.RustCore.dispatchData("connect_play_mail_seal", payload.toString()) as? JsonObject
+            return result?.let(NostrEvent::parse) ?: error("Connect event unavailable")
+        }
         val d = tag(box.device, box.day, box.part)
         return NostrEvent.signed(signing, KIND, listOf(listOf("d", d)), gcmSeal(key, d, json.encodeToString(PlaysBox.serializer(), box)), createdAt)
     }
 
     /** What a box says, or null if it isn't one of this group's or its tag doesn't match what's in it. */
     fun open(event: NostrEvent): PlaysBox? {
+        if (useRust) {
+            val payload = buildJsonObject {
+                put("secret", JsonPrimitive(encodedSecret))
+                put("event", event.toJson())
+            }
+            val result = com.sonora.core.RustCore.dispatchData("connect_play_mail_open", payload.toString()) ?: return null
+            return runCatching { json.decodeFromJsonElement(PlaysBox.serializer(), result) }.getOrNull()
+        }
         if (event.kind != KIND || event.pubkey != author) return null
         val d = event.tags.firstOrNull { it.size >= 2 && it[0] == "d" }?.get(1) ?: return null
         val plain = gcmOpen(key, d, event.content) ?: return null

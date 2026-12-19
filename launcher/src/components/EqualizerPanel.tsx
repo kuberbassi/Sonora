@@ -71,6 +71,8 @@ export const EqualizerPanel: React.FC<{
 
   return (
     <div className="eq-panel">
+      <details>
+      <summary className="settings-title">Advanced equalizer</summary>
       <div className="eq-header">
         <div>
           <div className="settings-title">10-band equalizer</div>
@@ -123,6 +125,7 @@ export const EqualizerPanel: React.FC<{
         })}
       </div>
 
+      </details>
       <div className="settings-group" style={{ marginTop: 16 }}>
         <div className="settings-row">
           <div>
@@ -194,6 +197,8 @@ export const EqualizerPanel: React.FC<{
           </div>
         </div>
 
+        <details>
+        <summary className="settings-title" style={{ padding: "16px" }}>Advanced sound options</summary>
         <div className="settings-row">
           <div>
             <div className="settings-title">Spatial Studio soundstage</div>
@@ -308,6 +313,7 @@ export const EqualizerPanel: React.FC<{
             />
           </div>
         </div>
+        </details>
       </div>
     </div>
   );

@@ -12,6 +12,22 @@ pub const EPISODE_PREFIX_RSS: &str = "pod:";
 const EPISODE_TYPE: &str = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE";
 const ITUNES_DIRECTORY: &str = "https://itunes.apple.com/search";
 const MAX_FEED_EPISODES: usize = 1_000;
+const MAX_DIRECTORY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FEED_BYTES: usize = 20 * 1024 * 1024;
+
+async fn bounded_text(mut response: reqwest::Response, limit: usize) -> YtmResult<String> {
+    if response.content_length().is_some_and(|len| len > limit as u64) {
+        return Err(YtmError::Parse("Podcast response too large".into()));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
+            return Err(YtmError::Parse("Podcast response too large".into()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|e| YtmError::Parse(e.to_string()))
+}
 
 pub fn is_rss_show(id: &str) -> bool {
     id.starts_with(SHOW_PREFIX_RSS)
@@ -383,7 +399,7 @@ pub fn parse_rss_feed_xml(xml: &str, feed_url: &str) -> Option<PodcastShowPage> 
 
     let mut drafts = Vec::new();
     let mut cursor = first_item_pos.unwrap_or(channel_block.len());
-    while cursor < channel_block.len() && drafts.len() < MAX_FEED_EPISODES {
+    while cursor < channel_block.len() {
         let rest = &channel_block[cursor..];
         let Some(open_rel) = find_ascii_ci(rest, "<item") else {
             break;
@@ -455,6 +471,7 @@ pub fn parse_rss_feed_xml(xml: &str, feed_url: &str) -> Option<PodcastShowPage> 
                 played_percent: 0,
             })
         })
+        .take(MAX_FEED_EPISODES)
         .collect();
 
     Some(PodcastShowPage {
@@ -530,24 +547,86 @@ fn extract_between<'a>(src: &'a str, open_prefix: &str, close_tag: &str) -> Opti
     Some(&src[start..start + end + close_tag.len()])
 }
 
-fn extract_start_tag<'a>(src: &'a str, tag_name: &str) -> Option<&'a str> {
+fn find_start_tag(src: &str, tag_name: &str) -> Option<usize> {
     let needle = format!("<{tag_name}");
-    let start = find_ascii_ci(src, &needle)?;
-    let close = src[start..].find('>')?;
-    Some(&src[start..start + close + 1])
+    let mut offset = 0;
+    loop {
+        let candidate = offset + find_ascii_ci(&src[offset..], &needle)?;
+        let after = candidate + needle.len();
+        if src.as_bytes().get(after).is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')) {
+            return Some(candidate);
+        }
+        offset = after;
+    }
+}
+
+fn extract_start_tag<'a>(src: &'a str, tag_name: &str) -> Option<&'a str> {
+    let start = find_start_tag(src, tag_name)?;
+    let mut quote = None;
+    for (offset, byte) in src[start..].bytes().enumerate() {
+        match (quote, byte) {
+            (Some(active), b) if active == b => quote = None,
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'>') => return Some(&src[start..start + offset + 1]),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
-    let pattern = format!("{attr_name}=");
-    let pos = find_ascii_ci(tag, &pattern)? + pattern.len();
-    let rest = tag[pos..].trim_start();
-    let quote = rest.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
+    let bytes = tag.as_bytes();
+    let mut pos = 1;
+    while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() && bytes[pos] != b'>' && bytes[pos] != b'/' {
+        pos += 1;
     }
-    let inner = &rest[1..];
-    let end = inner.find(quote)?;
-    Some(inner[..end].trim().to_string())
+    loop {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() { pos += 1; }
+        if pos >= bytes.len() || matches!(bytes[pos], b'>' | b'/') { return None; }
+        let start = pos;
+        while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() && !matches!(bytes[pos], b'=' | b'>' | b'/') { pos += 1; }
+        if pos == start { return None; }
+        let name = &tag[start..pos];
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() { pos += 1; }
+        if bytes.get(pos) != Some(&b'=') { return None; }
+        pos += 1;
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() { pos += 1; }
+        let quote = *bytes.get(pos)?;
+        if quote != b'"' && quote != b'\'' { return None; }
+        pos += 1;
+        let value_start = pos;
+        while pos < bytes.len() && bytes[pos] != quote { pos += 1; }
+        if pos == bytes.len() { return None; }
+        if name.eq_ignore_ascii_case(attr_name) {
+            return Some(decode_xml_attribute(tag[value_start..pos].trim()));
+        }
+        pos += 1;
+    }
+}
+
+fn decode_xml_attribute(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(index) = rest.find('&') {
+        out.push_str(&rest[..index]);
+        rest = &rest[index..];
+        let Some(end) = rest.find(';') else {
+            out.push_str(rest);
+            return out;
+        };
+        let entity = &rest[1..end];
+        let decoded = match entity {
+            "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'),
+            "quot" => Some('"'), "apos" => Some('\''),
+            _ => entity.strip_prefix("#x").and_then(|s| u32::from_str_radix(s, 16).ok())
+                .or_else(|| entity.strip_prefix('#').and_then(|s| s.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        if let Some(ch) = decoded { out.push(ch); } else { out.push_str(&rest[..=end]); }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn extract_itunes_image_href(xml: &str) -> Option<String> {
@@ -557,28 +636,15 @@ fn extract_itunes_image_href(xml: &str) -> Option<String> {
 }
 
 fn extract_tag_text(xml: &str, tag_name: &str) -> Option<String> {
-    let open = format!("<{tag_name}");
-    let start = find_ascii_ci(xml, &open)?;
-    let after_name = xml[start + open.len()..].chars().next()?;
-    if !matches!(after_name, '>' | ' ' | '\t' | '\r' | '\n') {
-        return None;
-    }
-    let gt = xml[start..].find('>')?;
-    let body_start = start + gt + 1;
+    let start = find_start_tag(xml, tag_name)?;
+    let body_start = start + extract_start_tag(&xml[start..], tag_name)?.len();
     let close = format!("</{tag_name}>");
     let body_end_rel = find_ascii_ci(&xml[body_start..], &close)?;
-    let mut raw = xml[body_start..body_start + body_end_rel].trim();
-    if let Some(stripped) = raw.strip_prefix("<![CDATA[").and_then(|s| s.strip_suffix("]]>")) {
-        raw = stripped.trim();
+    let raw = xml[body_start..body_start + body_end_rel].trim();
+    if let Some(cdata) = raw.strip_prefix("<![CDATA[").and_then(|s| s.strip_suffix("]]>")) {
+        return Some(cdata.trim().to_string());
     }
-    Some(
-        raw.replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'"),
-    )
+    Some(decode_xml_attribute(raw))
 }
 
 impl YtmClient {
@@ -601,7 +667,11 @@ impl YtmClient {
     }
 
     pub async fn search_rss_podcasts(&self, query: &str) -> YtmResult<Vec<PodcastShow>> {
-        let gl = self.get_country_code().to_ascii_lowercase();
+        self.search_rss_podcasts_for_country(query, None).await
+    }
+
+    pub async fn search_rss_podcasts_for_country(&self, query: &str, country: Option<&str>) -> YtmResult<Vec<PodcastShow>> {
+        let gl = country.map(str::to_owned).unwrap_or_else(|| self.get_country_code()).to_ascii_lowercase();
         let url = url::Url::parse_with_params(
             ITUNES_DIRECTORY,
             &[
@@ -620,7 +690,7 @@ impl YtmClient {
             .send()
             .await?
             .error_for_status()?;
-        let body = resp.text().await?;
+        let body = bounded_text(resp, MAX_DIRECTORY_BYTES).await?;
         Ok(parse_itunes_podcast_directory(&body))
     }
 
@@ -635,7 +705,7 @@ impl YtmClient {
             .send()
             .await?
             .error_for_status()?;
-        let xml = resp.text().await?;
+        let xml = bounded_text(resp, MAX_FEED_BYTES).await?;
         parse_rss_feed_xml(&xml, &feed_url)
             .ok_or_else(|| YtmError::Parse("Not a valid RSS podcast feed".to_string()))
     }
@@ -769,6 +839,61 @@ fn b64url_decode(input: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rss_titles_decode_xml_entities_once_and_preserve_cdata() {
+        let xml = r#"<rss><channel><title>Caf&#233; &amp;lt; Mix</title><item><title><![CDATA[Rock &amp; Roll]]></title><enclosure url="https://audio.example/track.mp3"/></item></channel></rss>"#;
+        let page = parse_rss_feed_xml(xml, "https://example.test/feed").unwrap();
+        assert_eq!(page.show.title, "Caf\u{e9} &lt; Mix");
+        assert_eq!(page.episodes[0].title, "Rock &amp; Roll");
+    }
+
+    #[test]
+    fn rss_enclosures_match_whole_attribute_names_and_allow_whitespace() {
+        let xml = r#"<rss><channel><title>Show</title><item><title>Track</title><enclosure data-url="https://wrong.example/wrong.mp3" url = "https://audio.example/track.mp3?x=1&amp;y=2" type = 'audio/mpeg'/></item></channel></rss>"#;
+        let page = parse_rss_feed_xml(xml, "https://example.test/feed").unwrap();
+        assert_eq!(page.episodes.len(), 1);
+        assert_eq!(rss_audio_url(&page.episodes[0].video_id).as_deref(), Some("https://audio.example/track.mp3?x=1&y=2"));
+    }
+
+    #[test]
+    fn rss_enclosure_allows_greater_than_inside_quoted_attribute() {
+        let xml = r#"<rss><channel><title>Show</title><item><title>Track</title><enclosure note="1 > 0" url="https://audio.example/track.mp3"/></item></channel></rss>"#;
+        let page = parse_rss_feed_xml(xml, "https://example.test/feed").unwrap();
+        assert_eq!(page.episodes.len(), 1);
+        assert_eq!(rss_audio_url(&page.episodes[0].video_id).as_deref(), Some("https://audio.example/track.mp3"));
+    }
+
+    #[test]
+    fn rss_ignores_tags_with_enclosure_prefix() {
+        let xml = r#"<rss><channel><title>Show</title><item><title>Track</title><enclosureOther url="https://wrong.example/track.mp3"/><enclosure url="https://audio.example/track.mp3"/></item></channel></rss>"#;
+        let page = parse_rss_feed_xml(xml, "https://example.test/feed").unwrap();
+        assert_eq!(page.episodes.len(), 1);
+        assert_eq!(rss_audio_url(&page.episodes[0].video_id).as_deref(), Some("https://audio.example/track.mp3"));
+    }
+
+    #[test]
+    fn rss_ignores_similar_tag_names_before_the_actual_title() {
+        let xml = r#"<rss><channel><titleExtra>Wrong</titleExtra><title>Correct</title><item><titleMeta>Wrong episode</titleMeta><title>Track</title><enclosure url="https://audio.example/track.mp3"/></item></channel></rss>"#;
+        let page = parse_rss_feed_xml(xml, "https://example.test/feed").unwrap();
+        assert_eq!(page.show.title, "Correct");
+        assert_eq!(page.episodes[0].title, "Track");
+    }
+
+    #[test]
+    fn decodes_feed_enclosure_attribute_entities() {
+        let xml = r#"<rss><channel><title>Show</title><item><title>Episode</title><enclosure url="https://audio.example/a.mp3?x=1&amp;y=2&amp;id=&#x33;" type="audio/mpeg"/></item></channel></rss>"#;
+        let page = parse_rss_feed_xml(xml, "https://example.test/feed").unwrap();
+        assert_eq!(rss_audio_url(&page.episodes[0].video_id).as_deref(), Some("https://audio.example/a.mp3?x=1&y=2&id=3"));
+    }
+
+    #[test]
+    fn duplicate_episodes_do_not_consume_feed_limit() {
+        let repeated = r#"<item><title>Repeated</title><enclosure url="https://audio.example/repeated.mp3"/></item>"#;
+        let xml = format!("<rss><channel><title>Show</title>{}<item><title>Unique</title><enclosure url=\"https://audio.example/unique.mp3\"/></item></channel></rss>", repeated.repeat(MAX_FEED_EPISODES));
+        let page = parse_rss_feed_xml(&xml, "https://example.test/feed").unwrap();
+        assert_eq!(page.episodes.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), vec!["Repeated", "Unique"]);
+    }
 
     #[test]
     fn parses_rss_feed_and_roundtrips_base64_ids() {

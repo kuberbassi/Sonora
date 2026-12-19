@@ -28,10 +28,19 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 @Serializable
 enum class AudioQuality(val label: String, val summary: String, val maxKbps: Int) {
+    AUTO("Auto", "Chooses quality for the connection when a song starts", 160),
     LOW("Low", "About 64 kbps", 64),
     NORMAL("Normal", "About 128 kbps", 128),
     HIGH("High", "Opus up to 160 kbps", 160),
     MAX("Lossless", "Best available lossless from add-ons, with a lossy fallback", Int.MAX_VALUE),
+}
+
+/** Conservative stream selection; unknown estimates retain High quality. */
+fun automaticAudioQuality(downstreamKbps: Int): AudioQuality = when {
+    downstreamKbps <= 0 -> AudioQuality.HIGH
+    downstreamKbps < 200 -> AudioQuality.LOW
+    downstreamKbps < 400 -> AudioQuality.NORMAL
+    else -> AudioQuality.HIGH
 }
 
 @Serializable
@@ -434,8 +443,8 @@ enum class EqPreset(val label: String, val bands: List<Float>, val summary: Stri
 data class PlaybackSettings(
     /** The sleep timer fades the music out over its last minutes instead of stopping it dead. */
     val sleepWindDown: Boolean = true,
-    val wifiQuality: AudioQuality = AudioQuality.MAX,
-    val mobileQuality: AudioQuality = AudioQuality.MAX,
+    val wifiQuality: AudioQuality = AudioQuality.HIGH,
+    val mobileQuality: AudioQuality = AudioQuality.HIGH,
     /**
      * Carry the signal to the output as 32-bit float. With float output on, the
      * decoder is asked for high-res PCM rather than 16-bit (Android 12+ FLAC
@@ -1237,7 +1246,13 @@ object AppSettings {
 
     /** Read by StreamResolver on every resolve: the ceiling for the network in use. */
     val effectiveAudioQuality: AudioQuality
-        get() = _playback.value.let { if (onMeteredNetwork()) it.mobileQuality else it.wifiQuality }
+        get() = _playback.value.let {
+            val selected = if (onMeteredNetwork()) it.mobileQuality else it.wifiQuality
+            if (selected != AudioQuality.AUTO) selected else {
+                val caps = connectivity?.let { cm -> cm.getNetworkCapabilities(cm.activeNetwork) }
+                automaticAudioQuality(caps?.linkDownstreamBandwidthKbps ?: 0)
+            }
+        }
 
     /** Whether the phone has a working internet connection right now. */
     fun isOnline(): Boolean {

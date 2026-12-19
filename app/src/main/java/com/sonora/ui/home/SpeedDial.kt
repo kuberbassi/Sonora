@@ -102,7 +102,7 @@ internal fun SpeedDialSection(
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 if (strapline.isNotBlank()) {
-                    Text(com.sonora.ui.theme.tr(strapline).uppercase(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text(com.sonora.ui.theme.tr(strapline), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
                 Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 1)
             }

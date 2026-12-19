@@ -1,9 +1,12 @@
+pub mod connect;
+pub mod account_history;
 pub mod downloads;
 pub mod ffi;
 pub mod player_state;
 pub mod preload;
 pub mod queue;
 pub mod runtime;
+pub mod sync;
 
 pub use downloads::{
     build_range_plan, device_download_verdict, download_selection, download_url_ranged,
@@ -32,6 +35,6 @@ pub use queue::{
 };
 pub use runtime::{
     CoreError, CoreResult, CoreSnapshot, HomeRecommendationsBundle, LocalLibraryBundle,
-    SonoraCore, SubsonicAlbumPage, SubsonicStatus,
+    SonoraCore, SubsonicAlbumPage, SubsonicArtistPage, SubsonicPlaylistPage, SubsonicStatus,
 };
 pub use sonora_mix;

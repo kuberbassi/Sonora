@@ -22,6 +22,15 @@ class NewReleasesTest {
         name = "Artist",
     )
 
+    @Test fun checkedResultsDoNotOverwriteAnUnfollowedAndRefollowedArtist() {
+        val old = NewReleases.Followed("UCx", "Artist", known = setOf("old"), followedAt = 10)
+        val refollowed = old.copy(known = emptySet(), followedAt = 20)
+        val checked = old.copy(known = setOf("new"))
+        assertEquals(listOf(refollowed), mergeCheckedFollows(listOf(refollowed), listOf(checked)))
+        assertEquals(listOf(checked), mergeCheckedFollows(listOf(old), listOf(checked)))
+        assertTrue(mergeCheckedFollows(emptyList(), listOf(checked)).isEmpty())
+    }
+
     @Test fun releasesAreAlbumsAndSinglesOnly() {
         assertEquals(listOf("MPREb_new", "MPREb_old", "MPREb_single"), NewReleases.releasesOf(page).map { it.browseId })
     }

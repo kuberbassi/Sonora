@@ -525,7 +525,7 @@ object Connect {
             mailbox = box
             box.start()
             playMail?.let { plays ->
-                playsSync = PlaysSync(plays, myId, pool, PrefsPlaysStore(prefs ?: error("Connect not initialised")), mailJobs ?: mailScope()).also { it.start() }
+                playsSync = PlaysSync(plays, myId, pool, PrefsPlaysStore(prefs ?: error("Connect not initialised"), plays.author), mailJobs ?: mailScope()).also { it.start() }
             }
             main.launch { box.waiting.collect { _waiting.value = it } }.also { waitingJob = it }
             session = made.also { it.start() }

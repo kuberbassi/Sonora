@@ -7,10 +7,46 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.sonora.core.RustCore
+import java.net.ServerSocket
+import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class)
 class PodcastFeedsTest {
+    @Test fun rustFeedUsesAndroidDateOrderAndDurationFormatting() {
+        val show = PodcastShow("rss:test", "Show")
+        val page = PodcastShowPage(show, listOf(
+            PodcastEpisode("pod:one", "First", "Show", published = "Mon, 02 Mar 2026 09:00:00 +0000", durationText = "45:10"),
+            PodcastEpisode("pod:two", "Second", "Show", published = "Tue, 14 Apr 2026 09:00:00 +0000", durationText = "1:06:52"),
+        ), null)
+        val result = PodcastFeeds.normalizeRustFeed(page)
+        assertEquals(listOf("Second", "First"), result.episodes.map { it.title })
+        assertEquals(listOf("1 hr 7 min", "45 min"), result.episodes.map { it.durationText })
+        assertTrue(result.episodes.all { it.published != null && !it.published!!.contains("09:00") })
+    }
+
+    @Test fun loadFallsBackToKotlinWithoutNativeCore() = runBlocking {
+        assertFalse(RustCore.available)
+        val server = ServerSocket(0)
+        val worker = thread {
+            server.accept().use { socket ->
+                val input = socket.getInputStream().bufferedReader()
+                while (!input.readLine().isNullOrEmpty()) { }
+                val body = "<rss><channel><title>Fallback show</title></channel></rss>"
+                socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray())
+            }
+        }
+        try {
+            val id = PodcastFeeds.showId("http://127.0.0.1:${server.localPort}/feed")
+            assertEquals("Fallback show", PodcastFeeds.load(id, fresh = true).show.title)
+        } finally {
+            server.close()
+            worker.join()
+        }
+    }
     private val feedUrl = "https://feeds.example.org/tiny-show.rss"
 
     private val feed = """<?xml version="1.0" encoding="UTF-8"?>

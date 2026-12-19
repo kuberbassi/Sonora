@@ -105,12 +105,18 @@ pub fn resolve_direct_non_ytm_stream(
 
 impl StreamProxyState {
     pub fn get_cached(&self, video_id: &str) -> Option<ResolvedStream> {
+        if sonora_ytm::subsonic::is_subsonic_track_id(video_id) {
+            return None;
+        }
         let guard = self.cache.lock().ok()?;
         let (at, stream) = guard.get(video_id)?;
         (at.elapsed() < CACHE_TTL).then(|| stream.clone())
     }
 
     pub fn put_cached(&self, video_id: &str, stream: ResolvedStream) {
+        if sonora_ytm::subsonic::is_subsonic_track_id(video_id) {
+            return;
+        }
         if let Ok(mut guard) = self.cache.lock() {
             guard.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
             if guard.len() >= 64 {
@@ -630,6 +636,9 @@ async fn resolve_for_proxy_mode(
         }
     }
     let subsonic_cfg = state.subsonic_cfg.lock().ok().and_then(|g| g.clone());
+    if sonora_ytm::subsonic::is_subsonic_track_id(video_id) {
+        return resolve_direct_non_ytm_stream(video_id, subsonic_cfg.as_ref());
+    }
     if let Some(direct) = resolve_direct_non_ytm_stream(video_id, subsonic_cfg.as_ref()) {
         state.put_cached(video_id, direct.clone());
         return Some(direct);
@@ -858,6 +867,34 @@ async fn serve_local_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn subsonic_resolution_tracks_current_server_and_never_caches_credentials() {
+        let st = StreamProxyState {
+            ytm: Arc::new(YtmClient::new(None).unwrap()),
+            cache: Arc::new(Mutex::new(HashMap::new())),
+            downloads: Arc::new(Mutex::new(HashMap::new())),
+            cookie: Arc::new(Mutex::new(None)),
+            lossless_url: Arc::new(Mutex::new(None)),
+            prefer_lossless: Arc::new(Mutex::new(false)),
+            jiosaavn_enabled: Arc::new(Mutex::new(false)),
+            subsonic_cfg: Arc::new(Mutex::new(None)),
+        };
+        let cfg = SubsonicServerConfig {
+            url: "https://one.example".into(), user: "user".into(), token: "token".into(),
+            salt: "salt".into(), server_type: None,
+        };
+        *st.subsonic_cfg.lock().unwrap() = Some(cfg.clone());
+        let first = resolve_for_proxy_mode(&st, "subsonic:123", None, None, false, false).await.unwrap();
+        assert!(first.url.starts_with("https://one.example/"));
+        st.put_cached("subsonic:123", first);
+        assert!(st.cache.lock().unwrap().is_empty());
+        *st.subsonic_cfg.lock().unwrap() = Some(SubsonicServerConfig { url: "https://two.example".into(), ..cfg });
+        let second = resolve_for_proxy_mode(&st, "subsonic:123", None, None, false, false).await.unwrap();
+        assert!(second.url.starts_with("https://two.example/"));
+        *st.subsonic_cfg.lock().unwrap() = None;
+        assert!(resolve_for_proxy_mode(&st, "subsonic:123", None, None, false, false).await.is_none());
+    }
 
     #[tokio::test]
     #[ignore]

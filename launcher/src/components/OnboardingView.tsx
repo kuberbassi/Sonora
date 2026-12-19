@@ -224,16 +224,9 @@ export const OnboardingView: React.FC<{
             <div className="onboarding-section">
               <div className="settings-title">Optional account sync</div>
               <div className="settings-desc" style={{ marginBottom: 10 }}>
-                Sign in anytime later in Settings, or connect now in one click
+                {ytmSignedIn ? "YouTube Music connected" : "Link your account from Sonora on your phone"}
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className={`pill-btn${ytmSignedIn ? " primary" : ""}`}
-                  onClick={() => api.openYtmLogin()}
-                >
-                  {ytmSignedIn ? "YouTube Music connected" : "Sign in with Google"}
-                </button>
                 <button
                   type="button"
                   className={`pill-btn${spotifyConnected ? " primary" : ""}`}

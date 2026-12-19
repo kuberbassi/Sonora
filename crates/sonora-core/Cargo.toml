@@ -8,6 +8,12 @@ license.workspace = true
 crate-type = ["rlib", "cdylib", "staticlib"]
 
 [dependencies]
+base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
+k256 = { version = "0.13.4", default-features = false, features = ["std", "schnorr"] }
+ring = "0.17"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+time = "0.3.55"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -2,6 +2,7 @@ pub mod audiobooks;
 pub mod comments;
 pub mod covers;
 pub mod crypto;
+pub mod discovery_filter;
 pub mod lyrics;
 pub mod podcasts;
 pub mod reco;
@@ -37,6 +38,8 @@ pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 pub enum YtmError {
     #[error("network request failed: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("secure random source failed: {0}")]
+    Random(#[source] std::io::Error),
     #[error("invalid response payload: {0}")]
     Parse(String),
     #[error("invalid spotify playlist reference: {0}")]
@@ -455,6 +458,8 @@ impl YtmClient {
             playlists_fut
         );
         let (top_track, top_item) = top_res.unwrap_or((None, None));
+        let top_track = top_track.filter(|t| !discovery_filter::hide(&t.title, &t.artist, t.is_video));
+        let top_item = top_item.filter(|item| item.video_id.is_none() || !discovery_filter::hide(&item.title, &item.subtitle, item.is_video));
         let mut videos_list = videos.unwrap_or_default();
         for v in &mut videos_list {
             v.is_video = true;
@@ -462,8 +467,9 @@ impl YtmClient {
                 v.queue_source = Some("video".to_string());
             }
         }
+        videos_list.retain(|v| !discovery_filter::hide(&v.title, &v.artist, true));
         Ok(SearchBundle {
-            songs: songs.unwrap_or_default(),
+            songs: songs.unwrap_or_default().into_iter().filter(|t| !discovery_filter::hide(&t.title, &t.artist, t.is_video)).collect(),
             videos: videos_list,
             albums: albums.unwrap_or_default(),
             artists: artists.unwrap_or_default(),
@@ -569,23 +575,11 @@ impl YtmClient {
     }
 }
 
-pub(crate) fn filter_regional_noise(page: &mut BrowsePage) {
-    let blocked = [
-        "bhojpuri", "bihari", "maithili", "magahi", "haryanvi arch", "tiktok viral",
-        "dj remix", "reels trending", "status song",
-    ];
-    let is_noise = |text: &str| {
-        let l = text.to_lowercase();
-        blocked.iter().any(|b| l.contains(b))
-    };
+pub(crate) fn filter_discovery(page: &mut BrowsePage) {
     for sec in &mut page.sections {
-        if is_noise(&sec.title) {
-            sec.items.clear();
-        } else {
-            sec.items.retain(|i| !is_noise(&i.title) && !is_noise(&i.subtitle));
-        }
+        sec.items.retain(|i| i.video_id.is_none() || !discovery_filter::hide(&i.title, &i.subtitle, i.is_video));
     }
-    page.sections.retain(|s| !s.items.is_empty());
+    page.sections.retain(|s| !s.items.is_empty() || s.more_browse_id.is_some());
 }
 
 pub fn parse_account_profile(root: &Value) -> Option<AccountProfile> {

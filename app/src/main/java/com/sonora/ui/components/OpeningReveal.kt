@@ -53,9 +53,7 @@ val OPENING_FIELD = Color.Black
  * toward you until the app fills the screen, as if flying through the logo. The app behind the
  * window never moves: it is simply revealed. [onDive] reports the dive, 0 to 1,
  * so the app behind can come forward as it's revealed. Its motion is driven by the drawn frames
- * themselves, each frame counting for at most a frame and a half of time: when the app is busy
- * and a frame comes late, the opening slows down instead of freezing and leaping — it breathes
- * through the busy moments at the app's start, and runs at full speed the rest of the time.
+ * themselves. A late frame advances by at most 25 ms to avoid a sudden jump on a busy startup.
  * [onDone] removes this. [icon] is the chosen icon unless one is given.
  */
 @Composable
@@ -73,6 +71,7 @@ internal fun OpeningReveal(onDive: (Float) -> Unit, onDone: () -> Unit, icon: co
     val done by rememberUpdatedState(onDone)
     val report by rememberUpdatedState(onDive)
     LaunchedEffect(Unit) {
+        awaitReadyFrames()
         runPhase(settle, SETTLE_MS, CubicBezierEasing(0.2f, 0f, 0f, 1f))
         delay(HOLD_MS)
         // Through the mark the camera gathers speed.
@@ -174,17 +173,28 @@ private fun averageInk(bitmap: android.graphics.Bitmap): Color? {
     return if (n == 0) null else Color((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
 }
 
+/** Let the first screen settle before starting the motion, with a bounded wait. */
+private suspend fun awaitReadyFrames() {
+    val start = withFrameNanos { it }
+    var last = start
+    var steady = 0
+    while (steady < 2) {
+        val now = withFrameNanos { it }
+        steady = if (now - last <= 25_000_000L) steady + 1 else 0
+        if (now - start >= 500_000_000L) break
+        last = now
+    }
+}
+
 /**
- * Advances [target] over [ms] of counted frame time: each drawn frame
- * adds its real length, capped, so a late frame slows the phase instead
- * of skipping it forward.
+ * Advances [target] on drawn frames, limiting jumps when the device misses a frame.
  */
 private suspend fun runPhase(target: Animatable<Float, AnimationVector1D>, ms: Int, easing: Easing, onProgress: (Float) -> Unit = {}) {
     var progress = 0f
     var last = -1L
     while (progress < 1f) {
         val t = withFrameNanos { it }
-        if (last >= 0) progress += (t - last).coerceAtMost(25_000_000L).toFloat() / (ms * 1_000_000f)
+        if (last >= 0) progress += (t - last).coerceIn(0L, 25_000_000L).toFloat() / (ms * 1_000_000f)
         last = t
         target.snapTo(easing.transform(progress.coerceAtMost(1f)))
         onProgress(target.value)

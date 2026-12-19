@@ -111,7 +111,7 @@ export const PhoneQrCard: React.FC<{
           </div>
           <div className="qr-pair-meta">
             <p className="settings-desc">
-              Open Sonora on your phone -&gt; Settings -&gt; Link a device -&gt; Computer and scan this code on the same Wi-Fi. Transfers YouTube Music, Spotify, Last.fm, and Discord together.
+              Open Sonora on your phone, go to Settings, Link a device, Computer, and scan this code on the same Wi-Fi. Choose which accounts and listening history to share.
             </p>
             <div className="qr-pair-status">
               <span className="quality-pill">

@@ -2898,7 +2898,7 @@ private fun RowScope.TitleRow(
     onTap: (() -> Unit)? = null,
 ) {
     val apple = AppSettings.ui.collectAsState().value.playerStyle == PlayerStyle.APPLE_MUSIC
-    // The Poster layout: the title heavy, who it's by in spaced capitals, the menu in clear glass.
+    // The Poster layout keeps a heavier title and a clear-glass menu.
     val poster = com.sonora.ui.components.posterLayout()
     Column(Modifier.weight(1f).then(if (onTap != null) Modifier.quietTap("Expand the cover", onTap) else Modifier)) {
         // In the player, a tap on the title or an artist opens the song sheet, which leads on to
@@ -2939,30 +2939,7 @@ private fun RowScope.TitleRow(
         // Each artist's name opens their own page; in the player, the whole line opens the song sheet.
         val named = menu?.viewArtistNamed?.takeIf { !song.videoId.startsWith("local:") && songSheet == null }
         val sheetTap = if (songSheet != null) Modifier.quietTap("Song info", songSheet) else Modifier
-        if (poster && !compact) {
-            // In capitals; a tapped name is matched back to how the song spells it.
-            com.sonora.ui.components.ArtistLinks(
-                song.artist.uppercase(),
-                onArtist = named?.let { open ->
-                    { name: String ->
-                        open(
-                            song,
-                            Regex(
-                                Regex.escape(name),
-                                RegexOption.IGNORE_CASE
-                            ).find(song.artist)?.value ?: name
-                        )
-                    }
-                },
-                explicit = song.isExplicit == true,
-                style = MaterialTheme.typography.titleSmall.copy(
-                    letterSpacing = 2.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                modifier = Modifier.padding(top = 4.dp).then(sheetTap),
-            )
-        } else com.sonora.ui.components.ArtistLinks(
+        com.sonora.ui.components.ArtistLinks(
             song.artist,
             onArtist = named?.let { open -> { name: String -> open(song, name) } },
             explicit = song.isExplicit == true,

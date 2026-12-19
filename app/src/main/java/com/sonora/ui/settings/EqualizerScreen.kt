@@ -120,15 +120,15 @@ fun EqualizerScreen(contentPadding: PaddingValues, onBack: () -> Unit) {
                     "Equalizer",
                     eq.enabled,
                     { v -> AppSettings.updateEqualizer { it.copy(enabled = v) } },
-                    summary = "Boosts are balanced with automatic headroom, so they don't distort",
+                    summary = "Adjusts tone with automatic headroom for boosts",
                     icon = ImageVector.vectorResource(AppIcons.Equalizer),
                 )
                 // The output media is routed to, kept up as the route changes.
                 val output = com.sonora.playback.OutputEqualizer.output.collectAsState().value?.name
                 ToggleRow(
-                    "Each output its own",
+                    "Separate settings for each device",
                     eq.perOutput,
-                    { v -> AppSettings.updateEqualizer { it.copy(perOutput = v, outputs = if (v) it.outputs else emptyMap()) } },
+                    { v -> AppSettings.updateEqualizer { it.copy(perOutput = v) } },
                     summary = if (eq.perOutput && output != null) com.sonora.i18n.Tr.f("Now set for {0}. Headphones, each Bluetooth device, USB and the speaker keep their own settings", output)
                         else "Headphones, each Bluetooth device, USB and the speaker keep their own settings",
                     icon = com.sonora.ui.player.PlayerIcons.Headphones,
@@ -199,10 +199,10 @@ fun EqualizerScreen(contentPadding: PaddingValues, onBack: () -> Unit) {
             GroupCard {
                 val hp = eq.headphone
                 NavRow(
-                    hp?.name ?: "Correct for your headphones",
+                    hp?.name ?: "Headphone profiles",
                     { picking = true },
                     summary = hp?.let { com.sonora.i18n.Tr.f("AutoEq correction measured by {0} · {1} filters, {2} preamp", it.source, it.filters.size, formatDb(it.preampDb)) }
-                        ?: "Pick your model from AutoEq's thousands of measurements",
+                        ?: "Optional AutoEq profiles change the sound for a selected model",
                     icon = com.sonora.ui.player.PlayerIcons.Headphones,
                 )
                 if (hp != null) {
@@ -220,13 +220,26 @@ fun EqualizerScreen(contentPadding: PaddingValues, onBack: () -> Unit) {
                         {
                             // It only reaches playback while the phone's effects are let in.
                             if (!effectsOn) AppSettings.updatePlayback { it.copy(systemEffects = true) }
-                            com.sonora.playback.PhoneEqualizer.open(context)
+                            if (!com.sonora.playback.PhoneEqualizer.open(context)) {
+                                android.widget.Toast.makeText(context, "Start a song first, then try again. Your device may not provide an equalizer panel.", android.widget.Toast.LENGTH_LONG).show()
+                            }
                         },
-                        summary = if (effectsOn) "The equalizer that came with your phone, on top of this one"
-                        else "The equalizer that came with your phone. Opening it turns on System audio effects",
+                        summary = if (effectsOn) "Opens your device's audio effects if supported. Start playing first"
+                        else "Opens device effects if supported and enables Device sound effects",
                         icon = ImageVector.vectorResource(AppIcons.PhoneAndroid),
                     )
                 }
+            }
+        }
+        item {
+            GroupCard {
+                NavRow(
+                    "Device sound settings",
+                    { runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SOUND_SETTINGS)) }
+                        .onFailure { android.widget.Toast.makeText(context, "Device sound settings are unavailable", android.widget.Toast.LENGTH_SHORT).show() } },
+                    summary = "Open your phone's sound settings if its equalizer panel is unavailable",
+                    icon = ImageVector.vectorResource(AppIcons.PhoneAndroid),
+                )
             }
         }
         item { GroupLabel("Tone") }

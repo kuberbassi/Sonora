@@ -524,8 +524,8 @@ private fun StageRow(stage: Stage, last: Boolean, reportNodeY: (LayoutCoordinate
             }
             Column(Modifier.padding(start = 10.dp, top = 20.dp, bottom = 16.dp)) {
                 Text(
-                    stage.title.uppercase(Locale.ROOT),
-                    style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.sp),
+                    stage.title,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp),

@@ -19,6 +19,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.sonora.core.R
+import com.sonora.core.RustCore
 import com.sonora.data.DebugLog as Log
 import com.sonora.data.innertube.Innertube
 import com.sonora.data.innertube.InnertubeParser
@@ -64,6 +65,8 @@ object NewReleases {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
+    private val stateLock = Any()
+    private var lastFollowedAt = 0L
     private var file: File? = null
     private var appContext: Context? = null
     private val _followed = MutableStateFlow<List<Followed>>(emptyList())
@@ -73,7 +76,10 @@ object NewReleases {
         appContext = context.applicationContext
         val f = File(context.filesDir, "followed-artists.json")
         file = f
-        _followed.value = runCatching { json.decodeFromString(ListSerializer(Followed.serializer()), f.readText()) }.getOrDefault(emptyList())
+        val saved = runCatching { json.decodeFromString(ListSerializer(Followed.serializer()), f.readText()) }.getOrNull()
+        _followed.value = saved ?: emptyList()
+        lastFollowedAt = _followed.value.maxOfOrNull { it.followedAt } ?: 0L
+        if (saved != null) RustCore.importFollowedArtists(saved)
         schedule(context)
     }
 
@@ -96,14 +102,22 @@ object NewReleases {
         add(context, Followed(browseId, name, thumbnailUrl))
 
     private fun add(context: Context, artist: Followed) {
-        _followed.value = listOf(artist) + _followed.value.filterNot { it.browseId == artist.browseId }
-        save()
+        synchronized(stateLock) {
+            lastFollowedAt = maxOf(artist.followedAt, lastFollowedAt + 1)
+            val current = artist.copy(followedAt = lastFollowedAt)
+            RustCore.followArtist(current.browseId, current.name, current.thumbnailUrl, current.known)
+            _followed.value = listOf(current) + _followed.value.filterNot { it.browseId == current.browseId }
+            save()
+        }
         schedule(context)
     }
 
     fun unfollow(context: Context, browseId: String) {
-        _followed.value = _followed.value.filterNot { it.browseId == browseId }
-        save()
+        synchronized(stateLock) {
+            RustCore.unfollowArtist(browseId)
+            _followed.value = _followed.value.filterNot { it.browseId == browseId }
+            save()
+        }
         schedule(context)
     }
 
@@ -131,10 +145,15 @@ object NewReleases {
             fresh.forEach { out += Release(artist, it) }
             artist.copy(known = known, thumbnailUrl = page.thumbnailUrl ?: artist.thumbnailUrl)
         }
-        // Someone may have followed or unfollowed while the pages were read.
-        _followed.value = _followed.value.map { now -> updated.firstOrNull { it.browseId == now.browseId }?.copy(followedAt = now.followedAt) ?: now }
-        save()
-        out
+        // Apply only results for the same follow generation, in mirror queue order.
+        synchronized(stateLock) {
+            val current = _followed.value
+            val accepted = updated.filter { checked -> current.any { it.browseId == checked.browseId && it.followedAt == checked.followedAt } }
+            _followed.value = mergeCheckedFollows(current, accepted)
+            accepted.forEach { RustCore.updateFollowedKnown(it.browseId, it.known) }
+            save()
+            out.filter { release -> accepted.any { it.browseId == release.artist.browseId && it.followedAt == release.artist.followedAt } }
+        }
     }
 
     /**
@@ -226,3 +245,7 @@ object NewReleases {
         }
     }
 }
+
+/** Keep a newer follow unchanged when a previous network check completes late. */
+internal fun mergeCheckedFollows(current: List<NewReleases.Followed>, checked: List<NewReleases.Followed>): List<NewReleases.Followed> =
+    current.map { now -> checked.firstOrNull { it.browseId == now.browseId && it.followedAt == now.followedAt } ?: now }

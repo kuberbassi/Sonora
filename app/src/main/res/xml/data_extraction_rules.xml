@@ -11,6 +11,10 @@
         <exclude domain="sharedpref" path="subsonic.xml" />
         <exclude domain="sharedpref" path="telegram.xml" />
         <exclude domain="sharedpref" path="listenbrainz.xml" />
+        <exclude domain="file" path="rust_core/library.db" />
+        <exclude domain="file" path="rust_core/library.db-wal" />
+        <exclude domain="file" path="rust_core/library.db-shm" />
+        <exclude domain="file" path="rust_core/library.db-journal" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="audio_addons.xml" />
@@ -20,5 +24,9 @@
         <exclude domain="sharedpref" path="subsonic.xml" />
         <exclude domain="sharedpref" path="telegram.xml" />
         <exclude domain="sharedpref" path="listenbrainz.xml" />
+        <exclude domain="file" path="rust_core/library.db" />
+        <exclude domain="file" path="rust_core/library.db-wal" />
+        <exclude domain="file" path="rust_core/library.db-shm" />
+        <exclude domain="file" path="rust_core/library.db-journal" />
     </device-transfer>
 </data-extraction-rules>

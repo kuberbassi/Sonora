@@ -645,7 +645,7 @@ fun SectionHeader(
         Column(Modifier.weight(1f)) {
             if (!subtitle.isNullOrBlank()) {
                 Text(
-                    com.sonora.ui.theme.tr(subtitle).uppercase(),
+                    com.sonora.ui.theme.tr(subtitle),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

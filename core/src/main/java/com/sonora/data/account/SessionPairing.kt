@@ -140,7 +140,7 @@ class PairingOffer private constructor(
  * ticked it for this scan: `{discord?:{token}, lastfm?:{session,username,apiKey?,secret?}, spotify?:{sp_dc}}`.
  * Never printed: [toString] names only what's inside.
  */
-class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null, val spotify: Spotify? = null) {
+class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null, val spotify: Spotify? = null, val connect: String? = null) {
     class Discord(val token: String)
     class Spotify(val spDc: String)
 
@@ -155,14 +155,16 @@ class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null, va
         if (discord != null) add(DISCORD)
         if (lastFm != null) add(LASTFM)
         if (spotify != null) add(SPOTIFY)
+        if (connect != null) add(CONNECT)
     }
-    val isEmpty: Boolean get() = discord == null && lastFm == null && spotify == null
+    val isEmpty: Boolean get() = discord == null && lastFm == null && spotify == null && connect == null
 
     /** Just the ones among [allowed]. */
     fun only(allowed: Set<String>) = PairingExtras(
         discord.takeIf { DISCORD in allowed },
         lastFm.takeIf { LASTFM in allowed },
         spotify.takeIf { SPOTIFY in allowed },
+        connect.takeIf { CONNECT in allowed },
     )
 
     fun encode(): ByteArray = buildJsonObject {
@@ -176,6 +178,7 @@ class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null, va
             }
         }
         spotify?.let { putJsonObject(SPOTIFY) { put("sp_dc", it.spDc) } }
+        connect?.let { putJsonObject(CONNECT) { put("group", it) } }
     }.toString().toByteArray(UTF_8)
 
     override fun toString() = "PairingExtras($kinds)"
@@ -184,7 +187,8 @@ class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null, va
         const val DISCORD = "discord"
         const val LASTFM = "lastfm"
         const val SPOTIFY = "spotify"
-        val KINDS = setOf(DISCORD, LASTFM, SPOTIFY)
+        const val CONNECT = "connect"
+        val KINDS = setOf(DISCORD, LASTFM, SPOTIFY, CONNECT)
 
         private val TOKEN = Regex("[A-Za-z0-9._-]{20,512}")
         private val KEY = Regex("[A-Za-z0-9_-]{1,128}")
@@ -206,7 +210,8 @@ class PairingExtras(val discord: Discord? = null, val lastFm: LastFm? = null, va
             val spotify = (o[SPOTIFY] as? JsonObject)?.text("sp_dc")?.trim()
                 ?.takeIf { it.length in 10..8192 && it.none { c -> c.isISOControl() || c == ';' } }
                 ?.let(::Spotify)
-            return PairingExtras(discord, lastFm, spotify)
+            val connect = (o[CONNECT] as? JsonObject)?.text("group")?.let(com.sonora.data.connect.ConnectGroup::parse)?.encoded
+            return PairingExtras(discord, lastFm, spotify, connect)
         }
     }
 }
