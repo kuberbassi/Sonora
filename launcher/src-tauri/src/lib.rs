@@ -2,20 +2,23 @@ mod audio_proxy;
 mod discord_ipc;
 mod integrations;
 mod phone_pairing;
+mod secrets;
 mod device_connect;
 mod state;
 mod tray;
 mod webview_opt;
 #[cfg(windows)]
 mod native_audio;
+#[cfg(windows)]
+mod smtc;
 mod win32_taskbar;
 
 use audio_proxy::{StreamProxyState, spawn_stream_proxy};
 use discord_ipc::DiscordIpc;
 use serde::{Deserialize, Serialize};
-use sonora_config::{AppConfig, GlassStyle, ThemeMode};
+use sonora_config::AppConfig;
 use sonora_core::SonoraCore;
-use sonora_db::{PlayEntry, PlaylistSummary, SpotifySyncLink};
+use sonora_db::{PlayEntry, PlaylistFolder, PlaylistSummary, SpotifySyncLink};
 use sonora_model::Track;
 use sonora_wasapi::WasapiEngine;
 use sonora_ytm::BrowsePage;
@@ -24,7 +27,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::oneshot;
 
@@ -56,6 +58,8 @@ struct SpotifySyncResult {
 struct UpdatePlaybackArgs {
     title: Option<String>,
     artist: Option<String>,
+    #[serde(default)]
+    artwork_url: Option<String>,
     playing: bool,
     liked: bool,
 }
@@ -76,10 +80,7 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, S
     let liked_ids: Vec<String> = db.liked_ids().map_err(err_str)?.into_iter().collect();
     let recent = db.list_recent(40).map_err(err_str)?;
     let spotify_syncs = db.list_spotify_syncs().map_err(err_str)?;
-    let ytm_signed_in = db
-        .get_setting("ytm_cookie")
-        .map_err(err_str)?
-        .is_some_and(|s| !s.trim().is_empty());
+    let ytm_signed_in = secrets::get_secret(&db, "ytm_cookie").is_some();
     Ok(BootstrapPayload {
         config,
         playlists,
@@ -105,57 +106,22 @@ async fn save_config(
     Ok(config)
 }
 
-pub fn apply_window_material(app: &AppHandle, config: &AppConfig) {
+pub fn apply_window_material(app: &AppHandle, _config: &AppConfig) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
-    let is_light = matches!(config.theme_mode, ThemeMode::Light);
-    let effects = match config.glass_style {
-        GlassStyle::Solid => None,
-        GlassStyle::Frosted => {
-            // Native OS Acrylic frosted glass backdrop
-            let tint = if is_light {
-                Color(246, 246, 250, 175)
-            } else if config.pure_black {
-                Color(4, 4, 6, 195)
-            } else {
-                Color(16, 16, 22, 165)
-            };
-            Some(
-                EffectsBuilder::new()
-                    .effect(Effect::Acrylic)
-                    .state(EffectState::Active)
-                    .color(tint)
-                    .build(),
-            )
-        }
-        GlassStyle::Liquid => {
-            // Clear high-translucency Acrylic so specular Liquid Glass rim highlights & wallpaper colors refract cleanly
-            let tint = if is_light {
-                Color(250, 250, 255, 78)
-            } else if config.pure_black {
-                Color(0, 0, 0, 145)
-            } else {
-                Color(12, 14, 22, 72)
-            };
-            Some(
-                EffectsBuilder::new()
-                    .effects([Effect::Acrylic, Effect::Blur])
-                    .state(EffectState::Active)
-                    .color(tint)
-                    .build(),
-            )
-        }
-    };
-    let _ = win.set_effects(effects);
+    // Finalized Matt Brushed Metal aesthetic uses an opaque machined graphite chassis
+    // with zero OS Acrylic/Mica wallpaper bleed.
+    let _ = win.set_effects(None);
 }
 
 #[tauri::command]
 async fn set_ytm_cookie(state: State<'_, AppState>, cookie: String) -> Result<bool, String> {
     {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.set_setting("ytm_cookie", cookie.trim()).map_err(err_str)?;
+        secrets::set_secret(&db, "ytm_cookie", cookie.trim())?;
     }
+    let _ = state.core.set_ytm_session_cookie(Some(cookie.trim()));
     state.ytm.clear_session_cache().await;
     sync_proxy_settings(&state);
     Ok(!cookie.trim().is_empty())
@@ -167,7 +133,7 @@ async fn browse_ytm(state: State<'_, AppState>, browse_id: String) -> Result<Bro
         .db
         .lock()
         .ok()
-        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+        .and_then(|db| secrets::get_secret(&db, "ytm_cookie"));
     let mut page = state
         .ytm
         .browse(&browse_id, cookie.as_deref())
@@ -183,7 +149,7 @@ async fn search_songs(state: State<'_, AppState>, query: String) -> Result<Vec<T
         .db
         .lock()
         .ok()
-        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+        .and_then(|db| secrets::get_secret(&db, "ytm_cookie"));
     state
         .ytm
         .search_songs(&query, cookie.as_deref())
@@ -201,7 +167,7 @@ async fn fetch_next_up(
         .db
         .lock()
         .ok()
-        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+        .and_then(|db| secrets::get_secret(&db, "ytm_cookie"));
     let mut tracks = state
         .ytm
         .next_up(&video_id, playlist_id.as_deref(), cookie.as_deref())
@@ -221,8 +187,8 @@ async fn toggle_like(
     let (cookie, sp_dc) = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         (
-            db.get_setting("ytm_cookie").ok().flatten().unwrap_or_default(),
-            db.get_setting("spotify_sp_dc").ok().flatten().unwrap_or_default(),
+            secrets::get_secret(&db, "ytm_cookie").unwrap_or_default(),
+            secrets::get_secret(&db, "spotify_sp_dc").unwrap_or_default(),
         )
     };
     if !cookie.trim().is_empty() {
@@ -286,12 +252,156 @@ async fn delete_playlist(
 }
 
 #[tauri::command]
+async fn list_playlist_folders(state: State<'_, AppState>) -> Result<Vec<PlaylistFolder>, String> {
+    state.core.list_playlist_folders().map_err(err_str)
+}
+
+#[tauri::command]
+async fn create_playlist_folder(
+    state: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<Vec<PlaylistFolder>, String> {
+    state
+        .core
+        .create_playlist_folder(&name, parent_id.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn rename_playlist_folder(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<Vec<PlaylistFolder>, String> {
+    state.core.rename_playlist_folder(&id, &name).map_err(err_str)
+}
+
+#[tauri::command]
+async fn delete_playlist_folder(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(Vec<PlaylistFolder>, Vec<PlaylistSummary>), String> {
+    state.core.delete_playlist_folder(&id).map_err(err_str)
+}
+
+#[tauri::command]
+async fn reorder_playlist_folders(
+    state: State<'_, AppState>,
+    folder_ids: Vec<String>,
+) -> Result<Vec<PlaylistFolder>, String> {
+    state
+        .core
+        .reorder_playlist_folders(&folder_ids)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn move_playlist_to_folder(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    folder_id: Option<String>,
+) -> Result<Vec<PlaylistSummary>, String> {
+    state
+        .core
+        .move_playlist_to_folder(&playlist_id, folder_id.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn set_playlist_pinned(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    pinned: bool,
+) -> Result<Vec<PlaylistSummary>, String> {
+    state
+        .core
+        .set_playlist_pinned(&playlist_id, pinned)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn reorder_playlists(
+    state: State<'_, AppState>,
+    playlist_ids: Vec<String>,
+) -> Result<Vec<PlaylistSummary>, String> {
+    state.core.reorder_playlists(&playlist_ids).map_err(err_str)
+}
+
+#[tauri::command]
+async fn update_playlist_details(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    name: Option<String>,
+    description: Option<String>,
+    cover_url: Option<String>,
+) -> Result<Vec<PlaylistSummary>, String> {
+    state
+        .core
+        .update_playlist_details(
+            &playlist_id,
+            name.as_deref(),
+            description.as_deref(),
+            cover_url.as_deref(),
+        )
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn reorder_playlist_tracks(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    from_index: usize,
+    to_index: usize,
+) -> Result<Vec<Track>, String> {
+    state
+        .core
+        .reorder_playlist_tracks(&playlist_id, from_index, to_index)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn add_tracks_to_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    tracks: Vec<Track>,
+    skip_duplicates: Option<bool>,
+) -> Result<(usize, Vec<PlaylistSummary>), String> {
+    state
+        .core
+        .add_tracks_to_playlist(&playlist_id, &tracks, skip_duplicates.unwrap_or(true))
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn remove_tracks_from_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    positions: Vec<usize>,
+) -> Result<(usize, Vec<Track>), String> {
+    state
+        .core
+        .remove_tracks_from_playlist(&playlist_id, &positions)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn duplicate_playlist(
+    state: State<'_, AppState>,
+    source_id: String,
+    new_name: Option<String>,
+) -> Result<Vec<PlaylistSummary>, String> {
+    state
+        .core
+        .duplicate_local_playlist(&source_id, new_name.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
 async fn sync_ytm_history(state: State<'_, AppState>, today_ms: Option<i64>) -> Result<HistorySyncResult, String> {
     let cookie = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.get_setting("ytm_cookie")
-            .map_err(err_str)?
-            .unwrap_or_default()
+        secrets::get_secret(&db, "ytm_cookie").unwrap_or_default()
     };
     if cookie.trim().is_empty() {
         return Err("Link your phone in Account Settings to sync history.".into());
@@ -300,15 +410,40 @@ async fn sync_ytm_history(state: State<'_, AppState>, today_ms: Option<i64>) -> 
     let mut remote = page.tracks;
     integrations::fill_missing_track_durations(&state, &mut remote).await;
     let mut by_id = HashMap::new();
-    for track in remote { by_id.entry(track.id.clone()).or_insert(track); }
-    let sections: Vec<_> = page.sections.into_iter().map(|section| {
-        let mut seen = std::collections::HashSet::new();
-        let tracks = section.items.into_iter().filter_map(|item| item.video_id).filter(|id| seen.insert(id.clone())).filter_map(|id| by_id.get(&id).cloned()).collect();
-        sonora_core::account_history::HistorySection { title: section.title, tracks }
-    }).collect();
+    for track in &remote {
+        by_id.entry(track.id.clone()).or_insert_with(|| track.clone());
+    }
+    let mut sections: Vec<_> = page
+        .sections
+        .into_iter()
+        .map(|section| {
+            let mut seen = std::collections::HashSet::new();
+            let tracks: Vec<Track> = section
+                .items
+                .into_iter()
+                .filter_map(|item| item.video_id)
+                .filter(|id| seen.insert(id.clone()))
+                .filter_map(|id| by_id.get(&id).cloned())
+                .collect();
+            sonora_core::account_history::HistorySection {
+                title: section.title,
+                tracks,
+            }
+        })
+        .filter(|s| !s.tracks.is_empty())
+        .collect();
+    if sections.is_empty() && !remote.is_empty() {
+        sections.push(sonora_core::account_history::HistorySection {
+            title: "Today".to_string(),
+            tracks: remote,
+        });
+    }
     let base_time = now_ms();
     let today = today_ms.unwrap_or(base_time - base_time.rem_euclid(86_400_000));
-    let (added_count, recent) = state.core.merge_account_history(&sections, today, base_time, &cookie).map_err(err_str)?;
+    let (added_count, recent) = state
+        .core
+        .merge_account_history(&sections, today, base_time, &cookie)
+        .map_err(err_str)?;
     Ok(HistorySyncResult { added_count, recent })
 }
 
@@ -320,10 +455,7 @@ async fn sync_spotify_playlist(
 ) -> Result<SpotifySyncResult, String> {
     let sp_dc = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.get_setting("spotify_sp_dc")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty())
+        secrets::get_secret(&db, "spotify_sp_dc")
     };
     let sp = state
         .ytm
@@ -397,7 +529,15 @@ async fn update_playback_metadata(
     }
 
     #[cfg(windows)]
-    win32_taskbar::sync_buttons(args.playing, args.liked);
+    {
+        win32_taskbar::sync_buttons(args.playing, args.liked);
+        smtc::update(
+            title_ref,
+            artist_ref,
+            args.artwork_url.as_deref(),
+            args.playing,
+        );
+    }
 
     Ok(())
 }
@@ -406,6 +546,8 @@ pub fn run() {
     let dir = data_dir();
     let downloads_dir = dir.join("downloads");
     let core = Arc::new(SonoraCore::open(&dir).expect("failed to initialize sonora-core"));
+    secrets::migrate_plaintext_credentials(&core);
+    secrets::load_session_credentials_into_core(&core);
     let ytm_warm = core.ytm.clone();
     std::thread::spawn(move || {
         if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -429,12 +571,8 @@ pub fn run() {
                 download_map.insert(item.track.id, (PathBuf::from(item.file_path), mime.to_string()));
             }
         }
-        cookie_init = db
-            .get_setting("ytm_cookie")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
-        subsonic_init = db.get_subsonic_server().ok().flatten();
+        cookie_init = secrets::get_secret(&db, "ytm_cookie");
+        subsonic_init = secrets::get_subsonic_server(&db);
     }
 
     let (lossless_url, prefer_lossless, jiosaavn_enabled) = {
@@ -472,6 +610,7 @@ pub fn run() {
             discord: Mutex::new(DiscordIpc::default()),
             pairing_cancel: Mutex::new(None),
             connect_changed: tokio::sync::Notify::new(),
+            connect_control: Mutex::new(None),
             ctx_track_json: Mutex::new(None),
             worker_pending: worker_pending.clone(),
             worker_seq: worker_seq.clone(),
@@ -519,6 +658,7 @@ pub fn run() {
             {
                 win32_taskbar::set_wry_handle(app.handle().clone());
                 win32_taskbar::install(app.handle());
+                smtc::install(app.handle());
             }
 
             if let Ok(cfg) = app.state::<AppState>().config.try_read() {
@@ -715,6 +855,26 @@ pub fn run() {
             integrations::search_audiobooks,
             integrations::fetch_audiobook,
             integrations::audiobook_chapter_url,
+            device_connect::connect_get_view,
+            device_connect::connect_report_local_state,
+            device_connect::connect_ack_command,
+            device_connect::connect_send_command,
+            device_connect::connect_transfer_to,
+            device_connect::get_sync_status,
+            device_connect::trigger_device_sync,
+            list_playlist_folders,
+            create_playlist_folder,
+            rename_playlist_folder,
+            delete_playlist_folder,
+            reorder_playlist_folders,
+            move_playlist_to_folder,
+            set_playlist_pinned,
+            reorder_playlists,
+            update_playlist_details,
+            reorder_playlist_tracks,
+            add_tracks_to_playlist,
+            remove_tracks_from_playlist,
+            duplicate_playlist,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sonora");

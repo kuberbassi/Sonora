@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useCallback, useRef } from "react";
+import { Activity, RotateCcw } from "lucide-react";
 import { EQ_FREQUENCIES, EQ_PRESETS } from "../audio/AudioEngine";
 import type { AppConfig, NormalizationLevel, SpatialMode } from "../types";
 import { ElasticSlider } from "./ElasticSlider";
@@ -9,12 +10,102 @@ function formatHz(hz: number): string {
   return hz >= 1000 ? `${hz / 1000}k` : `${hz}`;
 }
 
+const VerticalBandFader: React.FC<{
+  hzLabel: string;
+  db: number;
+  disabled: boolean;
+  onChange: (db: number) => void;
+}> = ({ hzLabel, db, disabled, onChange }) => {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+
+  const updateFromClientY = useCallback(
+    (clientY: number) => {
+      const el = trackRef.current;
+      if (!el || disabled) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const ratio = 1 - Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      const raw = -10 + ratio * 20;
+      const snapped = Math.max(-10, Math.min(10, Math.round(raw * 2) / 2));
+      onChange(snapped);
+    },
+    [disabled, onChange]
+  );
+
+  const pct = Math.max(0, Math.min(100, ((db + 10) / 20) * 100));
+  const zeroPct = 50;
+  const barBottom = db >= 0 ? zeroPct : pct;
+  const barHeight = Math.abs(pct - zeroPct);
+
+  return (
+    <div className={`metal-eq-band${disabled ? " is-disabled" : ""}`}>
+      <span className="metal-eq-db">
+        {db > 0 ? `+${db % 1 === 0 ? db : db.toFixed(1)}` : db === 0 ? "0" : db % 1 === 0 ? db : db.toFixed(1)}
+      </span>
+      <div
+        ref={trackRef}
+        role="slider"
+        tabIndex={disabled ? -1 : 0}
+        aria-label={`${hzLabel} Hz gain`}
+        aria-valuemin={-10}
+        aria-valuemax={10}
+        aria-valuenow={db}
+        className="metal-eq-fader-slot"
+        onDoubleClick={() => !disabled && onChange(0)}
+        onWheel={(e) => {
+          if (disabled) return;
+          e.preventDefault();
+          const step = e.shiftKey ? 0.5 : 1;
+          const next = Math.max(-10, Math.min(10, db + (e.deltaY < 0 ? step : -step)));
+          onChange(next);
+        }}
+        onPointerDown={(e) => {
+          if (disabled) return;
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          updateFromClientY(e.clientY);
+        }}
+        onPointerMove={(e) => {
+          if (!disabled && e.currentTarget.hasPointerCapture(e.pointerId)) {
+            updateFromClientY(e.clientY);
+          }
+        }}
+        onPointerUp={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (disabled) return;
+          if (e.key === "ArrowUp") {
+            e.preventDefault();
+            onChange(Math.min(10, db + 0.5));
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            onChange(Math.max(-10, db - 0.5));
+          }
+        }}
+      >
+        <div className="metal-eq-rail">
+          <span className="metal-eq-zero-tick" />
+          <div
+            className="metal-eq-fill"
+            style={{ bottom: `${barBottom}%`, height: `${barHeight}%` }}
+          />
+          <span className="metal-eq-knob" style={{ bottom: `${pct}%` }} />
+        </div>
+      </div>
+      <span className="metal-eq-hz">{hzLabel}</span>
+    </div>
+  );
+};
+
 export const EqualizerPanel: React.FC<{
   config: AppConfig;
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
   onOpenSignalPath?: () => void;
 }> = ({ config, onUpdateConfig, onOpenSignalPath }) => {
-  const eqEnabled = config.eq_enabled ?? true;
+  const eqEnabled = (config.eq_enabled ?? true) && !config.dac_passthrough;
   const bands = config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat;
   const crossfadeSec = Math.round((config.crossfade_ms ?? 0) / 1000);
 
@@ -36,6 +127,7 @@ export const EqualizerPanel: React.FC<{
         : config.device_eq_profiles;
     onUpdateConfig({
       eq_enabled: true,
+      dac_passthrough: false,
       ab_bypass_matched: false,
       eq_preset: name,
       eq_bands: [...preset],
@@ -62,6 +154,7 @@ export const EqualizerPanel: React.FC<{
         : config.device_eq_profiles;
     onUpdateConfig({
       eq_enabled: true,
+      dac_passthrough: false,
       ab_bypass_matched: false,
       eq_preset: "Custom",
       eq_bands: next,
@@ -70,110 +163,137 @@ export const EqualizerPanel: React.FC<{
   };
 
   return (
-    <div className="eq-panel">
-      <details>
-      <summary className="settings-title">Advanced equalizer</summary>
-      <div className="eq-header">
+    <div className="metal-sound-panel">
+      <div className="metal-sound-top">
         <div>
-          <div className="settings-title">10-band equalizer</div>
-          <div className="settings-desc">
-            {eqEnabled ? "Shape output frequencies in real time" : "Equalizer bypassed (flat response)"}
+          <div className="metal-sound-heading">Sound &amp; Equalizer</div>
+          <div className="metal-sound-sub">
+            {config.dac_passthrough
+              ? "Bit-perfect reference bypass active"
+              : eqEnabled
+              ? `${config.eq_preset || "Custom"} curve · 10-band studio EQ`
+              : "Equalizer bypassed (flat response)"}
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div className="metal-sound-top-actions">
+          {onOpenSignalPath && (
+            <button
+              type="button"
+              className="metal-sound-ActionBtn"
+              onClick={onOpenSignalPath}
+              title="Inspect live audio signal path"
+            >
+              <Activity size={13} />
+              <span>Signal path</span>
+            </button>
+          )}
           <SquishSwitch
-            checked={eqEnabled}
-            onChange={(next) => onUpdateConfig({ eq_enabled: next })}
-            label={eqEnabled ? "On" : "Off"}
-            width={44}
-            height={24}
+            checked={Boolean(config.eq_enabled ?? true)}
+            onChange={(next) => onUpdateConfig({ eq_enabled: next, dac_passthrough: false })}
+            ariaLabel="Toggle 10-band equalizer"
+            width={42}
+            height={23}
           />
-          <div className="chip-row" style={{ marginBottom: 0 }}>
-            {Object.keys(EQ_PRESETS).map((name) => (
-              <button
-                key={name}
-                type="button"
-                className={`chip${eqEnabled && config.eq_preset === name ? " active" : ""}`}
-                onClick={() => setPreset(name)}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
         </div>
       </div>
 
-      <div className={`eq-sliders${!eqEnabled ? " disabled" : ""}`}>
-        {EQ_FREQUENCIES.map((hz, i) => {
-          const val = bands[i] ?? 0;
-          return (
-            <div key={hz} className="eq-band-col">
-              <span className="eq-db">{val > 0 ? `+${val}` : val}</span>
-              <input
-                type="range"
-                min={-10}
-                max={10}
-                step={0.5}
-                value={val}
-                disabled={!eqEnabled}
-                className="eq-range-vert"
-                onChange={(e) => setBand(i, Number(e.target.value))}
-              />
-              <span className="eq-hz">{formatHz(hz)}</span>
-            </div>
-          );
-        })}
+      <div className="metal-eq-presets-row">
+        {Object.keys(EQ_PRESETS).map((name) => (
+          <button
+            key={name}
+            type="button"
+            className={`metal-eq-preset-pill${eqEnabled && config.eq_preset === name ? " is-active" : ""}`}
+            onClick={() => setPreset(name)}
+          >
+            {name}
+          </button>
+        ))}
+        {config.eq_preset === "Custom" && (
+          <button
+            type="button"
+            className="metal-eq-preset-pill"
+            title="Reset all bands to 0 dB"
+            onClick={() => setPreset("Flat")}
+          >
+            <RotateCcw size={11} />
+            <span>Reset</span>
+          </button>
+        )}
       </div>
 
-      </details>
-      <div className="settings-group" style={{ marginTop: 16 }}>
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Playback speed</div>
-            <div className="settings-desc">Adjust tempo without restarting track</div>
+      <div className="metal-eq-faders-grid">
+        {EQ_FREQUENCIES.map((hz, i) => (
+          <VerticalBandFader
+            key={hz}
+            hzLabel={formatHz(hz)}
+            db={bands[i] ?? 0}
+            disabled={!eqEnabled}
+            onChange={(val) => setBand(i, val)}
+          />
+        ))}
+      </div>
+
+      <div className="metal-sound-controls-card">
+        <div className="metal-sound-row">
+          <div className="metal-sound-row-copy">
+            <span className="metal-sound-label">Spatial stage</span>
+            <span className="metal-sound-hint">Crossfeed &amp; acoustic width</span>
           </div>
-          <RubberSegment
+          <RubberSegment<SpatialMode>
             size="sm"
-            aria-label="Playback speed"
-            value={String(
-              [0.75, 1.0, 1.25, 1.5].find((s) => Math.abs((config.playback_speed || 1) - s) < 0.02) ?? 1.0
-            )}
-            onChange={(val) => onUpdateConfig({ playback_speed: Number(val) })}
+            equalSlots={false}
+            aria-label="Spatial soundstage"
+            value={config.spatial_mode === "DolbyStage" ? "BinauralStage" : config.spatial_mode ?? "Off"}
+            onChange={(mode) => onUpdateConfig({ spatial_mode: mode, dac_passthrough: false })}
             items={[
-              { value: "0.75", label: "0.75x" },
-              { value: "1", label: "1x" },
-              { value: "1.25", label: "1.25x" },
-              { value: "1.5", label: "1.5x" },
+              { value: "Off", label: "Off" },
+              { value: "Crossfeed", label: "Crossfeed" },
+              { value: "Wide", label: "Wide" },
+              { value: "StudioSpace", label: "Studio" },
+              { value: "BinauralStage", label: "Binaural" },
             ]}
           />
         </div>
 
-        <div className="settings-row">
-          <div style={{ flex: 1 }}>
-            <div className="settings-title">Crossfade tracks</div>
-            <div className="settings-desc">
-              {crossfadeSec > 0 ? `Smooth ${crossfadeSec}s transition between songs` : "Off (gapless transition)"}
-            </div>
+        <div className="metal-sound-row">
+          <div className="metal-sound-row-copy">
+            <span className="metal-sound-label">Bass &amp; stereo width</span>
+            <span className="metal-sound-hint">
+              +{ (config.bass_boost_db ?? 0).toFixed(1) } dB · {Math.round((config.stereo_width ?? 1.0) * 100)}% width
+            </span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, width: 190 }}>
+          <div className="metal-sound-dual-sliders">
             <ElasticSlider
-              ariaLabel="Crossfade duration in seconds"
+              ariaLabel="Bass warmth dB"
               min={0}
-              max={12}
-              step={1}
-              value={crossfadeSec}
-              onChange={(val) => onUpdateConfig({ crossfade_ms: Math.round(val) * 1000 })}
+              max={9}
+              step={0.5}
+              wheelControl
+              disabled={config.dac_passthrough}
+              value={config.bass_boost_db ?? 0}
+              formatValueBubble={(v) => `+${v.toFixed(1)} dB`}
+              onChange={(v) => onUpdateConfig({ bass_boost_db: v })}
             />
-            <span className="track-dur" style={{ minWidth: 28 }}>{crossfadeSec}s</span>
+            <ElasticSlider
+              ariaLabel="Stereo width"
+              min={0.6}
+              max={1.4}
+              step={0.05}
+              wheelControl
+              disabled={config.dac_passthrough}
+              value={config.stereo_width ?? 1.0}
+              formatValueBubble={(v) => `${Math.round(v * 100)}%`}
+              onChange={(v) => onUpdateConfig({ stereo_width: v })}
+            />
           </div>
         </div>
 
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Volume normalization</div>
-            <div className="settings-desc">Keep perceived loudness steady across tracks</div>
+        <div className="metal-sound-row">
+          <div className="metal-sound-row-copy">
+            <span className="metal-sound-label">Loudness normalization</span>
+            <span className="metal-sound-hint">Consistent volume across songs</span>
           </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             {config.normalize_volume && (
               <RubberSegment<NormalizationLevel>
                 size="sm"
@@ -190,130 +310,63 @@ export const EqualizerPanel: React.FC<{
             <SquishSwitch
               checked={config.normalize_volume}
               onChange={(next) => onUpdateConfig({ normalize_volume: next })}
-              ariaLabel="Volume normalization"
-              width={44}
-              height={24}
+              ariaLabel="Loudness normalization"
+              width={40}
+              height={22}
             />
           </div>
         </div>
 
-        <details>
-        <summary className="settings-title" style={{ padding: "16px" }}>Advanced sound options</summary>
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Spatial Studio soundstage</div>
-            <div className="settings-desc">Binaural crossfeed, width, and early reflections (not Dolby Atmos decoding)</div>
-          </div>
-          <RubberSegment<SpatialMode>
-            size="sm"
-            equalSlots={false}
-            aria-label="Spatial Studio soundstage"
-            value={config.spatial_mode === "DolbyStage" ? "BinauralStage" : config.spatial_mode ?? "Off"}
-            onChange={(mode) => onUpdateConfig({ spatial_mode: mode })}
-            items={[
-              { value: "Off", label: "Off" },
-              { value: "Crossfeed", label: "Crossfeed" },
-              { value: "Wide", label: "Wide" },
-              { value: "StudioSpace", label: "Studio" },
-              { value: "ConcertHall", label: "Hall" },
-              { value: "BinauralStage", label: "Binaural" },
-            ]}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Studio Bass warmth &amp; width</div>
-            <div className="settings-desc">
-              {config.dac_passthrough
-                ? "Bypassed in DAC Reference mode"
-                : `Bass +${(config.bass_boost_db ?? 0).toFixed(1)} dB · Width ${Math.round((config.stereo_width ?? 1.0) * 100)}%`}
-            </div>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 14, width: 280 }}>
-            <ElasticSlider
-              ariaLabel="Bass boost dB"
-              min={0}
-              max={9}
-              step={0.5}
-              disabled={config.dac_passthrough}
-              value={config.bass_boost_db ?? 0}
-              onChange={(v) => onUpdateConfig({ bass_boost_db: v })}
-            />
-            <ElasticSlider
-              ariaLabel="Stereo width"
-              min={0.6}
-              max={1.4}
-              step={0.05}
-              disabled={config.dac_passthrough}
-              value={config.stereo_width ?? 1.0}
-              onChange={(v) => onUpdateConfig({ stereo_width: v })}
-            />
-          </div>
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Instant A/B loudness-matched bypass</div>
-            <div className="settings-desc">
-              {config.dac_passthrough
-                ? "Disabled while strict bit-perfect DAC bypass is active"
-                : config.ab_bypass_matched
-                ? "Comparing flat dry output at matched perceived loudness (zero-click fade)"
-                : "Toggle seamlessly between processed DSP and matched dry output"}
-            </div>
-          </div>
-          <RubberSegment<"dsp" | "bypass">
-            size="sm"
-            aria-label="A/B Reference compare"
-            value={!config.dac_passthrough && config.ab_bypass_matched ? "bypass" : "dsp"}
-            onChange={(mode) => {
-              if (!config.dac_passthrough) {
-                onUpdateConfig({ ab_bypass_matched: mode === "bypass" });
-              }
-            }}
-            items={[
-              { value: "dsp", label: "A: DSP" },
-              { value: "bypass", label: "B: Bypass" },
-            ]}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Remember EQ per output device</div>
-            <div className="settings-desc">Auto-save and restore EQ, bass boost, and width per DAC or speaker</div>
-          </div>
-          <SquishSwitch
-            checked={config.auto_device_eq !== false}
-            onChange={(next) => onUpdateConfig({ auto_device_eq: next })}
-            ariaLabel="Remember EQ per output device"
-            width={44}
-            height={24}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Reference DAC bypass</div>
-            <div className="settings-desc">Bypass EQ, bass, loudness, and spatial DSP for uncolored output</div>
+        <div className="metal-sound-row">
+          <div className="metal-sound-row-copy">
+            <span className="metal-sound-label">Crossfade &amp; tempo</span>
+            <span className="metal-sound-hint">
+              {crossfadeSec > 0 ? `${crossfadeSec}s crossfade` : "Gapless"} · {(config.playback_speed || 1)}x speed
+            </span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {onOpenSignalPath && (
-              <button type="button" className="pill-btn" onClick={onOpenSignalPath}>
-                Signal Path
-              </button>
-            )}
-            <SquishSwitch
-              checked={config.dac_passthrough}
-              onChange={(next) => onUpdateConfig({ dac_passthrough: next })}
-              ariaLabel="Reference DAC bypass"
-              width={44}
-              height={24}
+            <div style={{ width: 96 }}>
+              <ElasticSlider
+                ariaLabel="Crossfade seconds"
+                min={0}
+                max={12}
+                step={1}
+                wheelControl
+                value={crossfadeSec}
+                formatValueBubble={(v) => (v === 0 ? "Off" : `${Math.round(v)}s`)}
+                onChange={(val) => onUpdateConfig({ crossfade_ms: Math.round(val) * 1000 })}
+              />
+            </div>
+            <RubberSegment
+              size="sm"
+              aria-label="Playback speed"
+              value={String(
+                [0.75, 1.0, 1.25, 1.5].find((s) => Math.abs((config.playback_speed || 1) - s) < 0.02) ?? 1.0
+              )}
+              onChange={(val) => onUpdateConfig({ playback_speed: Number(val) })}
+              items={[
+                { value: "0.75", label: "0.75x" },
+                { value: "1", label: "1x" },
+                { value: "1.25", label: "1.25x" },
+                { value: "1.5", label: "1.5x" },
+              ]}
             />
           </div>
         </div>
-        </details>
+
+        <div className="metal-sound-row">
+          <div className="metal-sound-row-copy">
+            <span className="metal-sound-label">Reference DAC bypass</span>
+            <span className="metal-sound-hint">Uncolored bit-accurate output</span>
+          </div>
+          <SquishSwitch
+            checked={config.dac_passthrough}
+            onChange={(next) => onUpdateConfig({ dac_passthrough: next })}
+            ariaLabel="Reference DAC bypass"
+            width={40}
+            height={22}
+          />
+        </div>
       </div>
     </div>
   );

@@ -210,10 +210,11 @@ fun PlayerBackdrop(
 ) {
     val scheme = MaterialTheme.colorScheme
     val ui by com.sonora.data.settings.AppSettings.ui.collectAsState()
+    val matte = com.sonora.ui.theme.matteMetallicLook()
     val seed = rememberArtworkSeed(artworkUrl, keepLast = true)
     // With the setting on, the full-screen cover's own colour is the backdrop:
     // the cover fades into itself and the player reads as one surface.
-    val matched = if (ui.coverColorBackground && fullCover) seed else null
+    val matched = if (!matte && ui.coverColorBackground && fullCover) seed else null
     // Pure black: no colours, no Canvas and no full cover, but a music video still
     // shows in the cover's place (it did before the video took that place).
     val amoled = style == PlayerBackground.AMOLED
@@ -221,8 +222,11 @@ fun PlayerBackdrop(
     // Read only while drawing (tones.now()), so a new song's colours easing in redraw the
     // backdrop on each frame without composing it again.
     val tones = rememberCoverTones(artworkUrl)
-    Box(modifier.drawBehind { drawRect(if (amoled) Color.Black else matched ?: tones.now().base) }) {
-        if (matched == null && !amoled) {
+    Box(modifier.drawBehind {
+        if (matte) drawRect(Brush.verticalGradient(listOf(Color(0xFF2B2E35), Color(0xFF1E2026))))
+        else drawRect(if (amoled) Color.Black else matched ?: tones.now().base)
+    }) {
+        if (!matte && matched == null && !amoled) {
             when (style) {
                 PlayerBackground.AMOLED -> Unit
                 PlayerBackground.ECHO_GLOW -> EchoGlowBackground(animate && playing, Modifier.matchParentSize(), { tones.now().lights }, { tones.now().base })
@@ -1141,7 +1145,9 @@ fun SeekBar(
         else -> MaterialTheme.colorScheme.primary
     }
     val gradientEnd = MaterialTheme.colorScheme.tertiary
-    val gradient = look.seekbarColor == com.sonora.data.settings.SeekbarColor.GRADIENT
+    val matte = com.sonora.ui.theme.matteMetallicLook()
+    val gradient = matte || look.seekbarColor == com.sonora.data.settings.SeekbarColor.GRADIENT
+    val gradientColors = if (matte) com.sonora.ui.theme.MattePrismColors else listOf(active, gradientEnd)
     val shownMarks = if (look.seekbarMarks) marks else emptyList()
     val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
     val bufferedColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
@@ -1168,7 +1174,7 @@ fun SeekBar(
     // the cover glow breathes with: it drives the waves' flow and height, so
     // they move with the beat instead of rolling on their own.
     // Each layer's own dance, smoothed in the loop below: the back wave
-    // rides the lows, the middle the mids, the front the highs — so a clap
+    // rides the lows, the middle the mids, the front the highs  -  so a clap
     // moves the middle layer while the bass is quiet, and a soft hat
     // shimmers the front one.
     val waveLow = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
@@ -1182,14 +1188,14 @@ fun SeekBar(
     LaunchedEffect(wavesActive) {
         if (!wavesActive) return@LaunchedEffect
         var paceS = 0f
-        // Each layer's dance, with its spring velocity, stepped HERE —
+        // Each layer's dance, with its spring velocity, stepped HERE  -
         // once per drawn frame, with the frame's own dt. The levels
         // supply only the target each dance is chasing (their gliding
         // onset target, read through atSmooth): the ballistics that
         // shape it live at frame rate, the way dedicated visualizers
         // run theirs, because a spring stepped at the levels' 23 ms
         // slice rate reaches the screen as a staircase whatever its
-        // tuning — on dense beats most of a rise lands inside a
+        // tuning  -  on dense beats most of a rise lands inside a
         // single frame and the wave cuts instead of animating. (A
         // 10 ms one-pole sat here before: a one-pole spends most of a
         // step in its first frame, so it passed the staircase
@@ -1215,7 +1221,7 @@ fun SeekBar(
                 // One critically damped spring step, closed form like
                 // the levels' own. The stiffness grades with the gap:
                 // ω = 22 only when the goal is decisively above the
-                // dance (a real hit), easing to ω = 10 as it settles —
+                // dance (a real hit), easing to ω = 10 as it settles  -
                 // quick, but spread over enough frames to be seen
                 // moving, never a teleport.
                 fun step(xv: FloatArray, goal: Float) {
@@ -1349,7 +1355,7 @@ fun SeekBar(
                 // covers their feet, and spanning the bar's WHOLE width: bright
                 // over the played part, the same waves dimmed over the rest, the
                 // thumb covering their junction. Each leaves the bar's left tip,
-                // swells above the track, and lands at the far tip — the line's
+                // swells above the track, and lands at the far tip  -  the line's
                 // baseline is the bar's own outline, so the ends are one piece
                 // with the bar. Plain bar only.
                 if (visualizer && amplitude == 0f) {
@@ -1375,7 +1381,7 @@ fun SeekBar(
                         // The line's baseline IS the bar's own outline: it starts
                         // at the bar's tip centre, hugs the rounded corner up to
                         // the top edge, runs along it, and dives down the far
-                        // corner back to the tip centre — so at both ends the
+                        // corner back to the tip centre  -  so at both ends the
                         // line and the bar are one silhouette, nothing pokes out
                         // and nothing floats. (r = the bar's corner radius.)
                         val r = h / 2
@@ -1398,7 +1404,7 @@ fun SeekBar(
                         path.lineTo(span, mid)
                         // Close the shape along the bar's own outline, walking
                         // back underneath the curve, so the layer is a solid
-                        // wave standing on the bar — filled, not a hollow line.
+                        // wave standing on the bar  -  filled, not a hollow line.
                         // The two edges meet at the tips (both are mid there),
                         // so the fill pinches shut at the ends and never spills.
                         var bx = span - step
@@ -1432,7 +1438,7 @@ fun SeekBar(
                         )
                     }
                     // One brush for the layer's whole width: its colours run
-                    // uninterrupted from tip to tip, and only the ALPHA melts —
+                    // uninterrupted from tip to tip, and only the ALPHA melts  -
                     // bright on the played side, easing down across a window
                     // centred on the thumb, the thumb at its exact middle:
                     // half the melt on the played side, half on the unplayed
@@ -1445,7 +1451,7 @@ fun SeekBar(
                         // the fade-in must finish before the melt starts, and
                         // the fade-out must not begin before the melt ends.
                         // Otherwise the melt's two stops collapse onto the tip
-                        // stop and the junction turns back into a hard line —
+                        // stop and the junction turns back into a hard line  -
                         // the first seconds of a song showed exactly that.
                         val m0 = maxOf(0f, thumbX - melt / 2)
                         val m1 = minOf(span, thumbX + melt / 2)
@@ -1518,18 +1524,18 @@ fun SeekBar(
                         }
                         if (endX > 0f) lineTo(endX, waveY(endX))
                     }
-                    if (gradient) drawPath(wavePath, Brush.horizontalGradient(listOf(active, gradientEnd), endX = maxOf(size.width * f, 1f)), style = Stroke(width = h, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    if (gradient) drawPath(wavePath, Brush.horizontalGradient(gradientColors, endX = maxOf(size.width * f, 1f)), style = Stroke(width = h, cap = StrokeCap.Round, join = StrokeJoin.Round))
                     else drawPath(wavePath, active, style = Stroke(width = h, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 } else if (lineThumb && thumbRadius > 0.dp) {
                     // Clip the full capsule at the handle instead of rounding the
                     // played segment there. Its outer edge stays round; the join
                     // stays flush even with a thick track and a narrow line thumb.
                     clipRect(right = size.width * f) {
-                        if (gradient) drawRoundRect(Brush.horizontalGradient(listOf(active, gradientEnd), endX = maxOf(size.width * f, 1f)), Offset(0f, y), Size(size.width, h), r)
+                        if (gradient) drawRoundRect(Brush.horizontalGradient(gradientColors, endX = maxOf(size.width * f, 1f)), Offset(0f, y), Size(size.width, h), r)
                         else drawRoundRect(active, Offset(0f, y), Size(size.width, h), r)
                     }
                 } else if (gradient) {
-                    drawRoundRect(Brush.horizontalGradient(listOf(active, gradientEnd), endX = maxOf(size.width * f, 1f)), Offset(0f, y), Size(size.width * f, h), r)
+                    drawRoundRect(Brush.horizontalGradient(gradientColors, endX = maxOf(size.width * f, 1f)), Offset(0f, y), Size(size.width * f, h), r)
                 } else {
                     drawRoundRect(active, Offset(0f, y), Size(size.width * f, h), r)
                 }
@@ -1641,7 +1647,7 @@ fun MiniPlayer(
     val offsetY = remember { Animatable(0f) }
     // Swipe-down positions and releases arrive here as commands, and this
     // one writer executes them in order. Moves are chased with a stiff,
-    // critically damped spring — drawn per frame, so the card glides
+    // critically damped spring  -  drawn per frame, so the card glides
     // between the coarse steps of the incoming events instead of jumping
     // event to event (the trembling). One writer also means a release can
     // never fight an in-flight move: the command simply replaces it.
@@ -1677,21 +1683,23 @@ fun MiniPlayer(
     val scope = rememberCoroutineScope()
     val threshold = with(LocalDensity.current) { 72.dp.toPx() }
     val dismissThreshold = with(LocalDensity.current) { 56.dp.toPx() }
-    val accent = MaterialTheme.colorScheme.primary
-    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+    val matte = com.sonora.ui.theme.matteMetallicLook()
+    val accent = if (matte) Color(0xFF17191B) else MaterialTheme.colorScheme.primary
+    val track = if (matte) Color(0xFF17191B).copy(alpha = 0.16f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
     // The cover's own colour, faded into the glass, so each song tints the card.
     val seed = rememberArtworkSeed(song.thumbnailUrl, keepLast = true)
     val colourFromCover = com.sonora.data.settings.AppSettings.ui.collectAsState().value.miniPlayerTint
     // The Material look's card is one solid tonal surface, like the bar it sits on.
     val expressive = com.sonora.ui.theme.expressiveLook()
     val tint by animateColorAsState(
-        if (expressive) MaterialTheme.colorScheme.surfaceContainerHigh
+        if (matte) Color(0xDBE5E5E2)
+        else if (expressive) MaterialTheme.colorScheme.surfaceContainerHigh
         else ((if (colourFromCover) seed else null) ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(alpha = 0.38f),
         tween(600), label = "miniTint",
     )
 
     val solid = MaterialTheme.colorScheme.surfaceContainerHigh
-    val replicaFace = androidx.compose.ui.graphics.lerp(solid, tint.copy(alpha = 1f), tint.alpha)
+    val replicaFace = if (matte) Color(0xFFE5E5E2) else androidx.compose.ui.graphics.lerp(solid, tint.copy(alpha = 1f), tint.alpha)
     val landing: Modifier = if (replica) Modifier else with(com.sonora.ui.components.PlayerMorph) { Modifier.miniLanding().hiddenWhilePulled() }
     if (inline) {
         Box(
@@ -1699,7 +1707,7 @@ fun MiniPlayer(
                 .then(
                     if (replica) Modifier.background(replicaFace)
                     else with(com.sonora.ui.components.PlayerMorph) { Modifier.miniBarLanding(round = true).miniUnderCard() }
-                        .glass(CircleShape, tint, swell = false)
+                        .glass(CircleShape, tint, swell = false, matteChrome = true)
                         .pullToOpen(round = true, onOpen = onClick)
                         .clickable(onClick = onClick),
                 )
@@ -1732,6 +1740,7 @@ fun MiniPlayer(
         onClick = onClick,
         shape = shape,
         color = Color.Transparent,
+        contentColor = if (matte) Color(0xFF17191B) else androidx.compose.material3.LocalContentColor.current,
         modifier = modifier
             .then(with(com.sonora.ui.components.PlayerMorph) { Modifier.miniBarLanding(round = false).miniUnderCard() })
             .graphicsLayer {
@@ -1739,7 +1748,7 @@ fun MiniPlayer(
                 translationY = offsetY.value
                 alpha = 1f - (offsetY.value / (dismissThreshold * 2.2f)).coerceIn(0f, 0.8f)
             }
-            .glass(shape, tint, swell = false)
+            .glass(shape, tint, swell = false, matteChrome = true)
             .tipAnchor(miniTip)
             .pullToOpen(round = false, onOpen = onClick)
             .pointerInput(Unit) {
@@ -1792,7 +1801,7 @@ fun MiniPlayer(
                         // card moves with this very drag, so each event's
                         // position arrives expressed against a different
                         // card position and the difference measures the
-                        // card's own motion too — the two fight (the
+                        // card's own motion too  -  the two fight (the
                         // trembling). positionChange() is kept consistent
                         // by the framework, so it only ever measures the
                         // finger.
@@ -1828,13 +1837,14 @@ private fun MiniRow(
     song: Song, isPlaying: Boolean, isBuffering: Boolean, hasNext: Boolean, progress: () -> Float,
     accent: Color, track: Color, onTogglePlay: (() -> Unit)?, onNext: (() -> Unit)?, landing: Modifier,
 ) {
+    val matte = com.sonora.ui.theme.matteMetallicLook()
     Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         AnimatedContent(song, transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(200)) }, label = "mini", modifier = Modifier.weight(1f)) { s ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Artwork(s.thumbnailUrl.artworkAt(ROW_ART_PX), Modifier.size(44.dp).then(landing), AppShapes.small)
                 Column(Modifier.padding(start = 12.dp)) {
-                    Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    com.sonora.ui.components.SubtitleLine(s.artist, explicit = s.isExplicit == true, style = MaterialTheme.typography.bodySmall)
+                    Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = if (matte) Color(0xFF17191B) else androidx.compose.material3.LocalContentColor.current)
+                    com.sonora.ui.components.SubtitleLine(s.artist, explicit = s.isExplicit == true, style = MaterialTheme.typography.bodySmall, color = if (matte) Color(0xFF36393D) else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -1863,11 +1873,11 @@ private fun MiniRow(
                 if (isPlaying) ImageVector.vectorResource(AppIcons.Pause) else ImageVector.vectorResource(AppIcons.PlayArrow),
                 if (isPlaying) "Pause" else "Play",
                 Modifier.size(if (expressive) 20.dp else 24.dp),
-                tint = if (expressive) MaterialTheme.colorScheme.onPrimaryContainer else androidx.compose.material3.LocalContentColor.current,
+                tint = if (matte) Color(0xFF17191B) else if (expressive) MaterialTheme.colorScheme.onPrimaryContainer else androidx.compose.material3.LocalContentColor.current,
             )
         }
         MiniNext(onNext, hasNext) {
-            Icon(ImageVector.vectorResource(AppIcons.SkipNext), "Next", Modifier.size(26.dp))
+            Icon(ImageVector.vectorResource(AppIcons.SkipNext), "Next", Modifier.size(26.dp), tint = if (matte) Color(0xFF17191B).copy(alpha = if (hasNext) 1f else 0.38f) else androidx.compose.material3.LocalContentColor.current)
         }
     }
 }

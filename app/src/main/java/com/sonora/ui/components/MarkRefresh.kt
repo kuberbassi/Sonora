@@ -192,6 +192,6 @@ private fun MarkIndicator(state: PullToRefreshState, refreshing: Boolean, still:
 
 // Where the mark sits in the icon's 108-unit square.
 private const val MARK_LEFT = 23f
-private const val MARK_RIGHT = 85f
+private const val MARK_RIGHT = 86f
 private const val MARK_TOP = 22f
 private const val MARK_BOTTOM = 86f

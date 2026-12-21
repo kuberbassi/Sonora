@@ -246,9 +246,10 @@ async fn handle_phone_socket(
         let previous = db.get_setting(crate::device_connect::ENROLLMENT_KEY).map_err(err_str)?;
         db.set_setting(crate::device_connect::ENROLLMENT_KEY, "").map_err(err_str)?;
         db.set_setting("connect_history_last_contact", "").map_err(err_str)?;
-        db.set_setting("ytm_cookie", cookie.trim()).map_err(err_str)?;
+        crate::secrets::set_secret(&db, "ytm_cookie", cookie.trim())?;
         previous
     };
+    let _ = st.core.set_ytm_session_cookie(Some(cookie.trim()));
     st.connect_changed.notify_one();
     sync_proxy_settings(&st);
 
@@ -281,8 +282,9 @@ async fn handle_phone_socket(
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 8192 && !s.contains(['\n', '\r', ';']))
             && let Ok(db) = st.db.lock()
-            && db.set_setting("spotify_sp_dc", dc).is_ok()
+            && crate::secrets::set_secret(&db, "spotify_sp_dc", dc).is_ok()
         {
+            let _ = st.core.set_spotify_session_cookie(Some(dc));
             took.push("spotify");
             outcome.spotify = true;
         }
@@ -293,13 +295,13 @@ async fn handle_phone_socket(
                 && !user.is_empty()
                 && let Ok(db) = st.db.lock()
             {
-                let _ = db.set_setting("lastfm_session", sess);
+                let _ = crate::secrets::set_secret(&db, "lastfm_session", sess);
                 let _ = db.set_setting("lastfm_user", user);
                 if let Some(k) = lfm.get("apiKey").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                    let _ = db.set_setting("lastfm_key", k.trim());
+                    let _ = crate::secrets::set_secret(&db, "lastfm_key", k.trim());
                 }
                 if let Some(sec) = lfm.get("secret").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                    let _ = db.set_setting("lastfm_secret", sec.trim());
+                    let _ = crate::secrets::set_secret(&db, "lastfm_secret", sec.trim());
                 }
                 took.push("lastfm");
                 outcome.lastfm = true;
@@ -312,7 +314,7 @@ async fn handle_phone_socket(
             .filter(|t| !t.is_empty() && t.len() <= 512)
         {
             if let Ok(db) = st.db.lock() {
-                let _ = db.set_setting("discord_token", tok);
+                let _ = crate::secrets::set_secret(&db, "discord_token", tok);
             }
             let mut cfg = st.config.write().await;
             cfg.discord_rpc_enabled = true;

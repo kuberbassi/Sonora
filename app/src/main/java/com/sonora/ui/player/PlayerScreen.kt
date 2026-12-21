@@ -626,6 +626,7 @@ fun PlayerLayout(
     val backdrop = rememberLayerBackdrop()
     val style = state.ui.playerStyle
     val apple = style == PlayerStyle.APPLE_MUSIC
+    val matte = com.sonora.ui.theme.matteMetallicLook()
     val amoled = theme.playerBackground == com.sonora.data.settings.PlayerBackground.AMOLED
     // A Spotify Canvas is drawn behind the player, in the cover's place, by every background but
     // AMOLED black, which keeps the screen black and so never draws it. Only where it's drawn does
@@ -1139,7 +1140,7 @@ fun PlayerLayout(
                     logSwipe("closed")
                     // Closing from a list: the player goes back to its cover
                     // first, so the shrink starts from the cover page and the
-                    // player reopens whole — not with the list's header, its
+                    // player reopens whole  -  not with the list's header, its
                     // cover and info, left stuck at the top.
                     if (pane != Pane.COVER) {
                         liftSettle?.cancel()
@@ -1277,7 +1278,7 @@ fun PlayerLayout(
 
                 // Behind the lyrics, the cover's colours drift slowly.
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = pane == Pane.LYRICS && !landscape && !amoled && !apple,
+                    visible = pane == Pane.LYRICS && !landscape && !amoled && !apple && !matte,
                     enter = fadeIn(tween(220)),
                     exit = fadeOut(tween(180)),
                     modifier = Modifier.fillMaxSize(),
@@ -1452,9 +1453,9 @@ fun PlayerLayout(
                         // Parked off-screen, the lists are composed but never laid out at their
                         // real place or drawn, so a first opening pays for both inside its own
                         // flight and the flight is gone before the cover moves. They therefore
-                        // spend their first moments after being built where they belong —
+                        // spend their first moments after being built where they belong  -
                         // invisible under the cover, which sits above them and takes the
-                        // touches — long enough for both panes' own pre-build to finish and a
+                        // touches  -  long enough for both panes' own pre-build to finish and a
                         // few frames to draw, and only then park. No opening is ever delayed:
                         // an opening inside the warm-up finds them already in place.
                         var listsWarmed by remember { mutableStateOf(false) }
@@ -1707,8 +1708,8 @@ fun PlayerLayout(
                                         }
                                         // The video's pane: built as soon as the song has a video and
                                         // kept warm and measured under the cover. While the morph
-                                        // runs it IS the cover — the one cover, travelling to the
-                                        // box and back — and the layout's own cover underneath
+                                        // runs it IS the cover  -  the one cover, travelling to the
+                                        // box and back  -  and the layout's own cover underneath
                                         // fades on the same clock (see its alpha above).
                                         if (!landscape && (state.videoAvailable || videoBox)) {
                                             val videoPane: @Composable () -> Unit = {
@@ -1795,7 +1796,7 @@ fun PlayerLayout(
                                                     if (flight.active && bigTitle != null) 0f else 1f
                                             },
                                     )
-                                    // With the controls away over a Canvas, the title sits a little up from the bottom edge —
+                                    // With the controls away over a Canvas, the title sits a little up from the bottom edge  -
                                     // unless the lyric line is staying behind under it (canvasLyricsLine): then the
                                     // line takes the foot's place, at the exact distance it had before the slide.
                                     val lyricLineStays = controlsAway && state.ui.lyricsPreview &&
@@ -2443,7 +2444,7 @@ fun PlayerLayout(
                         // The video's box is wide and the header's cover square: flown between those
                         // two shapes, the still cover is scaled a different amount each way and
                         // stretches. In video mode it flies from the square at the box's heart
-                        // instead — hidden at the wide end anyway, it appears only as it shrinks,
+                        // instead  -  hidden at the wide end anyway, it appears only as it shrinks,
                         // already the cover's own shape. (A square passes through unchanged.)
                         fun coverEnd(r: androidx.compose.ui.geometry.Rect) =
                             if (videoBox) {

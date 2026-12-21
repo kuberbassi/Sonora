@@ -154,6 +154,7 @@ fun Modifier.glass(
     tint: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     touchResponse: Boolean = true,
     swell: Boolean = true,
+    matteChrome: Boolean = false,
 ): Modifier {
     val ui by AppSettings.ui.collectAsState()
     val liquidOn = liquidGlassOn()
@@ -181,6 +182,14 @@ fun Modifier.glass(
             GlassPerformance.glassShowing++
             onDispose { GlassPerformance.glassShowing-- }
         }
+    }
+    if (ui.glassStyle == GlassStyle.MATTE) {
+        val fill = if (matteChrome) Color(0xDBE5E5E2) else Color(0xF02B2E35)
+        val rim = Color(0xFFF4F4F1).copy(alpha = 0.18f)
+        return body
+            .clip(shape)
+            .background(fill, shape)
+            .border(1.dp, rim, shape)
     }
     if (backdrop != null && liquidOn && ui.glassStyle == GlassStyle.WEB) {
         // The web player's Liquid Glass, as the Poster layout's buttons have it, under the
@@ -520,11 +529,11 @@ fun GlassBackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 
 /**
 The glass pill the main pages keep at their top right: 48.dp tall, the playlist
-pages' button pill's size, holding plain buttons — the account button and
+pages' button pill's size, holding plain buttons  -  the account button and
 whatever page action rides beside it, like Home's song recogniser. One size
 everywhere, so no page's pill differs from another's. Its ends are padded
 2.dp: the account button is 44.dp, so a pill holding it alone is
-44 + 2 + 2, the pill's own 48 — a circle, not an oval — and the wider
+44 + 2 + 2, the pill's own 48  -  a circle, not an oval  -  and the wider
 pills hug their glass just as tight.
  */
 @Composable

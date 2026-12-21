@@ -525,6 +525,77 @@ object RustCore {
     fun verifyConnectEvent(event: com.sonora.data.together.NostrEvent): Boolean =
         dispatchData("connect_event_verify", event.toJson().toString())?.jsonPrimitive?.booleanOrNull == true
 
+    @Serializable private data class ConnectGuardPayload(val my_id: String, val msg_json: String)
+    @Serializable private data class ConnectFitPayload(val secret: String, val msg_json: String, val limit: Int)
+
+    fun connectGuardReset() {
+        if (!available) return
+        dispatchData("connect_guard_reset", "{}")
+    }
+
+    /** Returns "accept", "drop", "stale_leave", or null when native core is unavailable. */
+    fun connectGuardAccept(myId: String, msgJson: String): String? {
+        if (!available) return null
+        val data = dispatchData(
+            "connect_guard_accept",
+            json.encodeToString(ConnectGuardPayload(myId, msgJson)),
+        ) as? JsonObject ?: return null
+        return data["decision"]?.jsonPrimitive?.content
+    }
+
+    fun connectFitMsg(secret: String, msgJson: String, limit: Int): String? {
+        if (!available) return null
+        val data = dispatchData(
+            "connect_fit_msg",
+            json.encodeToString(ConnectFitPayload(secret, msgJson, limit)),
+        ) as? JsonObject ?: return null
+        return data["sealed"]?.jsonPrimitive?.content
+    }
+
+    @Serializable
+    private data class SyncSealPayload(
+        val secret: String,
+        val device_id: String,
+        val chunk_index: Int,
+        val doc_json: String,
+        val created_at: Long,
+    )
+
+    @Serializable
+    private data class SyncOpenPayload(
+        val secret: String,
+        val event: JsonElement,
+    )
+
+    @Serializable
+    private data class SyncMergePayload(
+        val local_json: String,
+        val remote_json: String,
+    )
+
+    fun syncStatusJson(): JsonObject? {
+        if (!available) return null
+        return dispatchData("sync_status", "{}") as? JsonObject
+    }
+
+    fun syncSealChunk(secret: String, deviceId: String, chunkIndex: Int, docJson: String, createdAt: Long): com.sonora.data.together.NostrEvent? {
+        if (!available) return null
+        val payload = json.encodeToString(SyncSealPayload(secret, deviceId, chunkIndex, docJson, createdAt))
+        return (dispatchData("sync_seal_chunk", payload) as? JsonObject)?.let(com.sonora.data.together.NostrEvent::parse)
+    }
+
+    fun syncOpenChunk(secret: String, event: com.sonora.data.together.NostrEvent): JsonObject? {
+        if (!available) return null
+        val payload = json.encodeToString(SyncOpenPayload(secret, json.parseToJsonElement(event.toJson().toString())))
+        return dispatchData("sync_open_chunk", payload) as? JsonObject
+    }
+
+    fun syncMergeDocuments(localJson: String, remoteJson: String): JsonObject? {
+        if (!available) return null
+        val payload = json.encodeToString(SyncMergePayload(localJson, remoteJson))
+        return dispatchData("sync_merge_documents", payload) as? JsonObject
+    }
+
     fun evaluateQueuePreload(unmetered: Boolean, boost: Boolean): JsonObject? {
         val payload = """{"unmetered":$unmetered,"boost":$boost}"""
         return dispatchData("evaluate_queue_preload", payload)?.jsonObject

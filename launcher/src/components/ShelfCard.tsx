@@ -1,6 +1,6 @@
 import React from "react";
-import { Play } from "lucide-react";
 import { CoverArt } from "./CoverArt";
+import { TransportPauseGlyph, TransportPlayGlyph, WaveformBars } from "./TransportGlyphs";
 
 export interface EditorialMixBadge {
   badge?: string;
@@ -26,18 +26,18 @@ export interface ShelfCardProps {
   round?: boolean;
   artistFallback?: boolean;
   editorialMix?: EditorialMixBadge;
+  active?: boolean;
+  playing?: boolean;
   sizePx?: number;
   className?: string;
   onOpen: () => void;
   onPlay?: () => void;
+  onTogglePlay?: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
   cornerTools?: React.ReactNode;
   children?: React.ReactNode;
 }
 
-/**
- * Shared square/circular release, playlist, mix, and artist card.
- * Single click opens the destination page safely; hovering exposes a floating Play trigger.
- */
 export const ShelfCard: React.FC<ShelfCardProps> = ({
   title,
   subtitle,
@@ -48,81 +48,114 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
   round = false,
   artistFallback = false,
   editorialMix,
+  active = false,
+  playing = false,
   sizePx = 480,
   className = "",
   onOpen,
   onPlay,
+  onTogglePlay,
+  onContextMenu,
   cornerTools,
   children,
-}) => (
-  <div
-    role="button"
-    tabIndex={0}
-    className={["shelf-card", round ? "is-artist" : "", className].filter(Boolean).join(" ")}
-    onClick={onOpen}
-    onKeyDown={(e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        onOpen();
-      }
-    }}
-  >
-    <div className="shelf-art-wrap">
-      {editorialMix ? (
-        <div
-          className="shelf-art editorial-mix-tile"
-          style={{
-            background:
-              EDITORIAL_MIX_THEMES[Math.abs(editorialMix.paletteIndex) % EDITORIAL_MIX_THEMES.length],
-          }}
-        >
-          {coverUrl && (
-            <img
-              src={coverUrl}
-              alt=""
-              loading="lazy"
-              className="editorial-mix-bg"
-            />
-          )}
-          <div className="editorial-mix-scrim" />
-          <div className="editorial-mix-content">
-            <span className="editorial-mix-badge">{editorialMix.badge || "Sonora Mix"}</span>
-            <span className="editorial-mix-label">{title}</span>
+}) => {
+  const isNowPlaying = active && playing;
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className={[
+        "shelf-card",
+        round ? "is-artist" : "",
+        active ? "is-active-source" : "",
+        isNowPlaying ? "is-playing-source" : "",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      onClick={onOpen}
+      onContextMenu={(e) => {
+        if (onContextMenu) {
+          e.preventDefault();
+          e.stopPropagation();
+          onContextMenu(e);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+    >
+      <div className="shelf-art-wrap">
+        {editorialMix ? (
+          <div
+            className="shelf-art editorial-mix-tile"
+            style={{
+              background:
+                EDITORIAL_MIX_THEMES[
+                  Math.abs(editorialMix.paletteIndex) % EDITORIAL_MIX_THEMES.length
+                ],
+            }}
+          >
+            {coverUrl && (
+              <img src={coverUrl} alt="" loading="lazy" className="editorial-mix-bg" />
+            )}
+            <div className="editorial-mix-scrim" />
+            <div className="editorial-mix-content">
+              <span className="editorial-mix-badge">{editorialMix.badge || "Sonora Mix"}</span>
+              <span className="editorial-mix-label">{title}</span>
+            </div>
           </div>
-        </div>
-      ) : (
-        <CoverArt
-          src={coverUrl}
-          collageUrls={collageUrls}
-          videoId={videoId}
-          fallbackArtist={fallbackArtist}
-          title={title}
-          round={round}
-          artistFallback={artistFallback}
-          sizePx={sizePx}
-        />
-      )}
-      {cornerTools && (
-        <div className="shelf-corner-tools" onClick={(e) => e.stopPropagation()}>
-          {cornerTools}
-        </div>
-      )}
-      {onPlay && (
-        <button
-          type="button"
-          className="shelf-card-play"
-          aria-label={`Play ${title}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onPlay();
-          }}
-        >
-          <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
-        </button>
-      )}
+        ) : (
+          <CoverArt
+            src={coverUrl}
+            collageUrls={collageUrls}
+            videoId={videoId}
+            fallbackArtist={fallbackArtist}
+            title={title}
+            round={round}
+            artistFallback={artistFallback}
+            sizePx={sizePx}
+          />
+        )}
+        {active && (
+          <span className="shelf-active-wave-pill">
+            <WaveformBars playing={isNowPlaying} size="sm" />
+          </span>
+        )}
+        {cornerTools && (
+          <div className="shelf-corner-tools" onClick={(e) => e.stopPropagation()}>
+            {cornerTools}
+          </div>
+        )}
+        {(onPlay || (active && onTogglePlay)) && (
+          <button
+            type="button"
+            className={`shelf-card-play${active ? " is-visible" : ""}`}
+            aria-label={isNowPlaying ? `Pause ${title}` : `Play ${title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (active && onTogglePlay) {
+                onTogglePlay();
+              } else if (onPlay) {
+                onPlay();
+              }
+            }}
+          >
+            {isNowPlaying ? (
+              <TransportPauseGlyph size={17} />
+            ) : (
+              <TransportPlayGlyph size={17} />
+            )}
+          </button>
+        )}
+      </div>
+      <div className="shelf-title">{title}</div>
+      {subtitle !== undefined && <div className="shelf-sub">{subtitle ?? ""}</div>}
+      {children}
     </div>
-    <div className="shelf-title">{title}</div>
-    {subtitle !== undefined && <div className="shelf-sub">{subtitle ?? ""}</div>}
-    {children}
-  </div>
-);
+  );
+};

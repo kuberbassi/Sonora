@@ -1,5 +1,23 @@
 import React, { useEffect, useState } from "react";
-import { ExternalLink, MessageCircle, QrCode, RefreshCw } from "lucide-react";
+import {
+  ExternalLink,
+  Keyboard,
+  QrCode,
+  RefreshCw,
+  Server,
+} from "lucide-react";
+
+const GitHubMarkSvg: React.FC<{ size?: number }> = ({ size = 15 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 1.27a11 11 0 0 0-3.48 21.46c.55.09.73-.28.73-.55v-1.84c-3.03.64-3.67-1.46-3.67-1.46-.55-1.29-1.28-1.65-1.28-1.65-.92-.65.1-.65.1-.65 1.1 0 1.73 1.1 1.73 1.1.92 1.65 2.57 1.2 3.21.92a2.16 2.16 0 0 1 .64-1.47c-2.47-.27-5.04-1.19-5.04-5.5 0-1.1.46-2.1 1.2-2.84a3.76 3.76 0 0 1 .09-2.76s.91-.28 3.11 1.1c1.8-.49 3.7-.49 5.5 0 2.1-1.38 3.02-1.1 3.02-1.1a3.76 3.76 0 0 1 .1 2.76c.83.74 1.2 1.74 1.2 2.84 0 4.31-2.58 5.23-5.06 5.5.45.37.82 1.1.82 2.2v3.03c0 .27.19.64.74.55A11 11 0 0 0 12 1.27Z" />
+  </svg>
+);
+
+const DiscordMarkSvg: React.FC<{ size?: number }> = ({ size = 15 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M20.32 4.37a19.79 19.79 0 0 0-4.89-1.51.07.07 0 0 0-.07.04c-.21.37-.44.86-.61 1.25a18.27 18.27 0 0 0-5.49 0 12.64 12.64 0 0 0-.62-1.25.08.08 0 0 0-.07-.04 19.74 19.74 0 0 0-4.89 1.51.07.07 0 0 0-.03.03C.53 9.05-.32 13.58.1 18.06a.08.08 0 0 0 .03.05 19.9 19.9 0 0 0 5.99 3.03.08.08 0 0 0 .08-.03c.46-.63.87-1.3 1.22-2a.08.08 0 0 0-.04-.11 13.1 13.1 0 0 1-1.87-.89.08.08 0 0 1-.01-.13c.13-.09.25-.19.37-.29a.07.07 0 0 1 .08-.01c3.93 1.79 8.18 1.79 12.06 0a.07.07 0 0 1 .08.01c.12.1.25.2.37.29a.08.08 0 0 1-.01.13c-.6.35-1.22.65-1.87.89a.08.08 0 0 0-.04.11c.36.7.77 1.37 1.22 2a.08.08 0 0 0 .08.03 19.83 19.83 0 0 0 6-3.03.08.08 0 0 0 .03-.05c.5-5.18-.84-9.68-3.55-13.66a.06.06 0 0 0-.03-.03ZM8.02 15.33c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.09 2.16 2.42 0 1.34-.96 2.42-2.16 2.42Zm7.97 0c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.09 2.16 2.42 0 1.34-.95 2.42-2.16 2.42Z" />
+  </svg>
+);
 import { api } from "../api";
 import type {
   AccountProfile,
@@ -7,19 +25,41 @@ import type {
   AudioBackend,
   AudioQuality,
   ChannelOption,
+  ConnectCTrack,
+  ConnectRemoteDevice,
+  ConnectSessionView,
   DeviceCapabilities,
   DeviceEndpointInfo,
-  GlassStyle,
   IntegrationsStatus,
-  ThemeMode,
+  SyncStatus,
   UpdateCheckResult,
   WindowControlStyle,
 } from "../types";
+import { ConnectDevicesCard } from "./ConnectDevicesCard";
 import { EqualizerPanel } from "./EqualizerPanel";
 import { GlideSelect } from "./GlideSelect";
 import { PhoneQrCard } from "./PhoneQrCard";
 import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
+
+const SHORTCUTS: Array<{ keys: string; desc: string }> = [
+  { keys: "Space", desc: "Play or pause" },
+  { keys: "Ctrl + K", desc: "Open Search & Discover" },
+  { keys: "Ctrl + Left / Right", desc: "Previous or next track" },
+  { keys: "Left / Right", desc: "Seek backward or forward 5 seconds" },
+  { keys: "Ctrl + Up / Down", desc: "Adjust volume" },
+  { keys: "L / Q / F", desc: "Toggle lyrics, queue, or fullscreen player" },
+];
+
+const SETTINGS_SECTIONS = [
+  { id: "settings-accounts", num: "01", label: "Accounts" },
+  { id: "settings-playback", num: "02", label: "Playback & Audio" },
+  { id: "settings-sound", num: "03", label: "Sound & EQ" },
+  { id: "settings-sync", num: "04", label: "Library & Sync" },
+  { id: "settings-lyrics", num: "05", label: "Lyrics & Metadata" },
+  { id: "settings-interface", num: "06", label: "Interface" },
+  { id: "settings-about", num: "07", label: "About" },
+] as const;
 
 export const SettingsView: React.FC<{
   config: AppConfig;
@@ -29,6 +69,19 @@ export const SettingsView: React.FC<{
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
   onRefreshIntegrations: () => Promise<void>;
   onNotify: (msg: string) => void;
+  connectView?: ConnectSessionView | null;
+  syncStatus?: SyncStatus | null;
+  activeConnectTargetId?: string | null;
+  currentQueue?: ConnectCTrack[];
+  currentIndex?: number;
+  positionMs?: number;
+  playing?: boolean;
+  onRefreshConnect?: () => Promise<void>;
+  onSelectLocalTarget?: (pullFromDevice?: ConnectRemoteDevice | null) => void;
+  onSelectRemoteTarget?: (dev: ConnectRemoteDevice) => void;
+  onPullFromDevice?: (dev: ConnectRemoteDevice) => void;
+  onTransferredAway?: () => void;
+  onOpenSubsonic?: () => void;
 }> = ({
   config,
   integrations,
@@ -37,7 +90,21 @@ export const SettingsView: React.FC<{
   onUpdateConfig,
   onRefreshIntegrations,
   onNotify,
+  connectView = null,
+  syncStatus = null,
+  activeConnectTargetId = null,
+  currentQueue = [],
+  currentIndex = -1,
+  positionMs = 0,
+  playing = false,
+  onRefreshConnect,
+  onSelectLocalTarget,
+  onSelectRemoteTarget,
+  onPullFromDevice,
+  onTransferredAway,
+  onOpenSubsonic,
 }) => {
+  const [activeAnchor, setActiveAnchor] = useState<string>(SETTINGS_SECTIONS[0].id);
   const [showQr, setShowQr] = useState(false);
   const [lbDraft, setLbDraft] = useState("");
   const [lfmToken, setLfmToken] = useState<string | null>(null);
@@ -48,6 +115,13 @@ export const SettingsView: React.FC<{
   const [wasapiDevices, setWasapiDevices] = useState<DeviceEndpointInfo[]>([]);
   const [probedCaps, setProbedCaps] = useState<DeviceCapabilities | null>(null);
   const [probingDevice, setProbingDevice] = useState(false);
+  const [addonUrl, setAddonUrl] = useState(config.endpoints.lossless_addon_url ?? "");
+  const [sigUrl, setSigUrl] = useState(config.endpoints.artist_signature_api ?? "");
+  const [showShortcuts, setShowShortcuts] = useState(false);
+
+  const updateEndpoint = (patch: Partial<AppConfig["endpoints"]>) => {
+    onUpdateConfig({ endpoints: { ...config.endpoints, ...patch } });
+  };
 
   useEffect(() => {
     if (!integrations?.ytm_signed_in) {
@@ -75,752 +149,977 @@ export const SettingsView: React.FC<{
     return () => navigator.mediaDevices.removeEventListener?.("devicechange", loadDevices);
   }, []);
 
+  useEffect(() => {
+    const scroller = document.querySelector(".main-scroll");
+    if (!scroller) return;
+    const onScroll = () => {
+      const topLine = scroller.getBoundingClientRect().top + 140;
+      let current: string = SETTINGS_SECTIONS[0].id;
+      for (const sec of SETTINGS_SECTIONS) {
+        const el = document.getElementById(sec.id);
+        if (el && el.getBoundingClientRect().top <= topLine) {
+          current = sec.id;
+        }
+      }
+      setActiveAnchor(current);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const jumpToSection = (id: string) => {
+    setActiveAnchor(id);
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
   return (
-    <div className="view-enter">
-      <div className="hero-header">
-        <h1 className="hero-title">Settings</h1>
-      </div>
+    <div className="view-enter settings-workspace">
+      <div className="settings-main-col">
+        <div className="hero-header" style={{ marginBottom: 16 }}>
+          <div>
+            <div className="home-metal-eyebrow">Preferences &amp; System</div>
+            <h1 className="hero-title">Settings</h1>
+          </div>
+        </div>
 
-      {/* Connected Accounts & Phone Pairing */}
-      <h2 className="section-heading">Account and connected services</h2>
-      <div className="settings-group">
-        <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              {profile?.avatar_url && (
-                <img className="account-avatar-lg" src={profile.avatar_url} alt="" />
-              )}
-              <div>
-                <div className="settings-title">
-                  {profile ? profile.name : "YouTube Music"}
+        {/* 01. ACCOUNTS */}
+        <section id="settings-accounts" className="settings-anchor-section">
+          <div className="settings-section-kicker">
+            <span className="settings-section-num">01</span>
+            <h2 className="section-heading">Accounts &amp; integrations</h2>
+          </div>
+          <div className="settings-group">
+            <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  {profile?.avatar_url && (
+                    <img className="account-avatar-lg" src={profile.avatar_url} alt="" />
+                  )}
+                  <div>
+                    <div className="settings-title">{profile ? profile.name : "YouTube Music"}</div>
+                    <div className="settings-desc">
+                      {integrations?.ytm_signed_in
+                        ? profile?.handle
+                          ? `Connected (${profile.handle})`
+                          : "Signed in to YouTube Music"
+                        : "Scan the pairing QR from Sonora on your phone"}
+                    </div>
+                  </div>
                 </div>
-                <div className="settings-desc">
-                  {integrations?.ytm_signed_in
-                    ? profile?.handle
-                      ? `Connected (${profile.handle})`
-                      : "Signed in to YouTube Music"
-                    : "Scan the pairing QR from Sonora on your phone"}
-                </div>
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <button
-                type="button"
-                className={`pill-btn${showQr ? " primary" : ""}`}
-                onClick={() => setShowQr((q) => !q)}
-              >
-                <QrCode size={14} />
-                <span>{showQr ? "Hide QR" : "Phone QR login"}</span>
-              </button>
-              {integrations?.ytm_signed_in && (
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={async () => {
-                    await api.signOutYtm();
-                    await onRefreshIntegrations();
-                    onNotify("Signed out of YouTube Music");
-                  }}
-                >
-                  Sign out
-                </button>
-              )}
-            </div>
-          </div>
-
-          {showQr && <PhoneQrCard />}
-          {integrations?.connect_history_linked && (
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-              <div>
-                <div className="settings-title">Your devices</div>
-                <div className="settings-desc">{integrations.connect_history_last_contact ? `Last relay contact ${new Date(integrations.connect_history_last_contact).toLocaleString()}` : "Waiting for first history sync"}</div>
-              </div>
-              <button type="button" className="pill-btn" onClick={async () => {
-                await api.unlinkConnectHistory();
-                await onRefreshIntegrations();
-              }}>Unlink</button>
-            </div>
-          )}
-          {channels.length > 1 && (
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 4 }}>
-              <span className="settings-desc">Active YouTube Music channel</span>
-              <GlideSelect
-                value={channels.find((c) => c.selected)?.page_id ?? channels[0]?.page_id ?? ""}
-                options={channels.map((ch, idx) => ({
-                  value: ch.page_id ?? `idx:${idx}`,
-                  label: ch.handle ? `${ch.name} (${ch.handle})` : ch.name,
-                }))}
-                onChange={async (val) => {
-                  const chosen = channels.find(
-                    (ch, idx) => (ch.page_id ?? `idx:${idx}`) === val
-                  );
-                  if (!chosen) return;
-                  await api.selectYtmChannel(
-                    chosen.page_id,
-                    chosen.data_sync_id,
-                    chosen.auth_user
-                  );
-                  setChannels((prev) =>
-                    prev.map((c) => ({
-                      ...c,
-                      selected: (c.page_id ?? "") === (chosen.page_id ?? ""),
-                    }))
-                  );
-                  await onRefreshIntegrations();
-                  onNotify(`Switched channel to ${chosen.name}`);
-                }}
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Spotify account</div>
-            <div className="settings-desc">
-              {integrations?.spotify_connected
-                ? "Connected via Spotify web session - playlists and personal mixes stay synced"
-                : "Connect Spotify to mirror all your playlists and personalized mixes"}
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            {integrations?.spotify_connected ? (
-              <>
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      const [, links] = await api.syncSpotifyAccount();
-                      onNotify(`Synced ${links.length} Spotify playlists`);
-                    } catch (e) {
-                      onNotify(String(e));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  <RefreshCw size={13} />
-                  <span>{busy ? "Syncing" : "Sync now"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={async () => {
-                    await api.signOutSpotify();
-                    await onRefreshIntegrations();
-                    onNotify("Disconnected Spotify");
-                  }}
-                >
-                  Disconnect
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="pill-btn primary"
-                onClick={() => api.openSpotifyLogin()}
-              >
-                Connect Spotify
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Sync likes with Spotify</div>
-            <div className="settings-desc">Save or remove tracks in your Spotify Liked Songs when toggling likes here</div>
-          </div>
-          <SquishSwitch
-            checked={config.spotify_save_likes ?? true}
-            onChange={(next) => onUpdateConfig({ spotify_save_likes: next })}
-            ariaLabel="Sync likes with Spotify"
-            width={44}
-            height={24}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Last.fm scrobbling</div>
-            <div className="settings-desc">
-              {integrations?.lastfm_user
-                ? `Signed in as ${integrations.lastfm_user}`
-                : integrations?.lastfm_has_keys
-                ? "Ready for 1-click Last.fm sign-in or phone QR transfer"
-                : "Sign in on your phone and pair via QR to transfer your Last.fm session"}
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            {integrations?.lastfm_user ? (
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={async () => {
-                  await api.signOutLastfm();
-                  await onRefreshIntegrations();
-                  onNotify("Signed out of Last.fm");
-                }}
-              >
-                Sign out
-              </button>
-            ) : integrations?.lastfm_has_keys ? (
-              !lfmToken ? (
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  onClick={async () => {
-                    try {
-                      const init = await api.startLastfmAuth();
-                      setLfmToken(init.token);
-                      window.open(init.auth_url, "_blank");
-                      onNotify("Approve Sonora on Last.fm, then click Complete sign in");
-                    } catch (e) {
-                      onNotify(String(e));
-                    }
-                  }}
-                >
-                  Sign in with Last.fm
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  onClick={async () => {
-                    try {
-                      const user = await api.finishLastfmAuth(lfmToken);
-                      setLfmToken(null);
-                      await onRefreshIntegrations();
-                      onNotify(`Signed in to Last.fm as ${user}`);
-                    } catch (e) {
-                      onNotify(String(e));
-                    }
-                  }}
-                >
-                  Complete sign in
-                </button>
-              )
-            ) : (
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={() => setShowQr(true)}
-              >
-                Pair via phone QR
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="settings-row">
-          <div style={{ flex: 1, marginRight: 16 }}>
-            <div className="settings-title">ListenBrainz</div>
-            <div className="settings-desc">
-              {integrations?.listenbrainz_user
-                ? `Scrobbling as ${integrations.listenbrainz_user}`
-                : "Free open-source scrobbling via listenbrainz.org user token"}
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            {integrations?.listenbrainz_user ? (
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={async () => {
-                  await api.setListenBrainzToken("");
-                  await onRefreshIntegrations();
-                  onNotify("Disconnected ListenBrainz");
-                }}
-              >
-                Disconnect
-              </button>
-            ) : (
-              <>
-                <input
-                  className="field-input"
-                  style={{ width: 210 }}
-                  type="password"
-                  placeholder="ListenBrainz token"
-                  value={lbDraft}
-                  onChange={(e) => setLbDraft(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  onClick={async () => {
-                    try {
-                      const user = await api.setListenBrainzToken(lbDraft);
-                      setLbDraft("");
-                      await onRefreshIntegrations();
-                      onNotify(user ? `Connected ListenBrainz as ${user}` : "Cleared ListenBrainz");
-                    } catch (e) {
-                      onNotify(String(e));
-                    }
-                  }}
-                >
-                  Connect
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Discord Rich Presence</div>
-            <div className="settings-desc">
-              {integrations?.discord_app_id_configured
-                ? "Broadcasts now-playing cover and timer to Discord desktop automatically"
-                : "Rich Presence enabled (active automatically in release builds)"}
-            </div>
-          </div>
-          <SquishSwitch
-            checked={config.discord_rpc_enabled}
-            onChange={(next) => onUpdateConfig({ discord_rpc_enabled: next })}
-            ariaLabel="Discord Rich Presence"
-            width={44}
-            height={24}
-          />
-        </div>
-      </div>
-
-      {/* Appearance & Desktop Window */}
-      <h2 className="section-heading">Appearance and layout</h2>
-      <div className="settings-group">
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Theme</div>
-            <div className="settings-desc">System, light, or dark appearance</div>
-          </div>
-          <RubberSegment<ThemeMode>
-            size="sm"
-            aria-label="Theme"
-            value={config.theme_mode}
-            onChange={(m) => onUpdateConfig({ theme_mode: m })}
-            items={[
-              { value: "System", label: "System" },
-              { value: "Light", label: "Light" },
-              { value: "Dark", label: "Dark" },
-            ]}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">AMOLED Black</div>
-            <div className="settings-desc">True pixel-off #000000 black surfaces in dark mode</div>
-          </div>
-          <SquishSwitch
-            checked={config.pure_black}
-            onChange={(next) => onUpdateConfig({ pure_black: next })}
-            ariaLabel="AMOLED Black"
-            width={44}
-            height={24}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Ambient artwork tint</div>
-            <div className="settings-desc">Soft color wash from the currently playing cover</div>
-          </div>
-          <SquishSwitch
-            checked={config.color_from_artwork}
-            onChange={(next) => onUpdateConfig({ color_from_artwork: next })}
-            ariaLabel="Ambient artwork tint"
-            width={44}
-            height={24}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Window controls</div>
-            <div className="settings-desc">Top-right macOS dots or Windows Glass buttons</div>
-          </div>
-          <RubberSegment<WindowControlStyle>
-            size="sm"
-            equalSlots={false}
-            aria-label="Window controls"
-            value={config.window_controls}
-            onChange={(wc) => onUpdateConfig({ window_controls: wc })}
-            items={[
-              { value: "MacOsTrafficLights", label: "macOS" },
-              { value: "WindowsGlass", label: "Windows Glass" },
-            ]}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Surface material</div>
-            <div className="settings-desc">Specular Liquid Glass, native Windows Acrylic, or opaque Solid</div>
-          </div>
-          <RubberSegment<GlassStyle>
-            size="sm"
-            aria-label="Surface material"
-            value={config.glass_style}
-            onChange={(g) => onUpdateConfig({ glass_style: g })}
-            items={[
-              { value: "Liquid", label: "Glass" },
-              { value: "Frosted", label: "Acrylic" },
-              { value: "Solid", label: "Solid" },
-            ]}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Compact library rows</div>
-            <div className="settings-desc">Spotify-style dense track lists to fit more songs on screen</div>
-          </div>
-          <SquishSwitch
-            checked={config.compact_rows}
-            onChange={(next) => onUpdateConfig({ compact_rows: next })}
-            ariaLabel="Compact library rows"
-            width={44}
-            height={24}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Close window to system tray</div>
-            <div className="settings-desc">Keep music playing in background tray when closing main window</div>
-          </div>
-          <SquishSwitch
-            checked={config.close_to_tray}
-            onChange={(next) => onUpdateConfig({ close_to_tray: next })}
-            ariaLabel="Close window to system tray"
-            width={44}
-            height={24}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Reduce motion</div>
-            <div className="settings-desc">Disable view transitions and animated surfaces</div>
-          </div>
-          <SquishSwitch
-            checked={config.reduce_motion}
-            onChange={(next) => onUpdateConfig({ reduce_motion: next })}
-            ariaLabel="Reduce motion"
-            width={44}
-            height={24}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Catalog region</div>
-            <div className="settings-desc">Country code used for home shelves and discovery charts</div>
-          </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <RubberSegment
-              size="sm"
-              aria-label="Catalog region"
-              value={config.country_code || "US"}
-              onChange={(code) => onUpdateConfig({ country_code: code })}
-              items={[
-                { value: "US", label: "US" },
-                { value: "IN", label: "IN" },
-                { value: "GB", label: "GB" },
-                { value: "CA", label: "CA" },
-                { value: "JP", label: "JP" },
-                { value: "DE", label: "DE" },
-              ]}
-            />
-            <button
-              type="button"
-              className="pill-btn"
-              onClick={() => onUpdateConfig({ onboarding_done: false })}
-            >
-              Setup wizard
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Audio Quality, Equalizer & Playback */}
-      <h2 className="section-heading">Audio quality and playback</h2>
-      <div className="settings-group" style={{ marginBottom: 16 }}>
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Streaming quality</div>
-            <div className="settings-desc">
-              Prefer OPUS web streams or Hi-Fi FLAC lossless when available
-              {hardwareSampleRateHz ? ` · DAC output ${(hardwareSampleRateHz / 1000).toFixed(1)} kHz` : ""}
-            </div>
-          </div>
-          <RubberSegment<AudioQuality>
-            size="sm"
-            equalSlots={false}
-            aria-label="Streaming quality"
-            value={config.audio_quality}
-            onChange={(q) => onUpdateConfig({ audio_quality: q })}
-            items={[
-              { value: "Auto", label: "Auto" },
-              { value: "High", label: "High" },
-              { value: "Lossless", label: "Lossless FLAC" },
-            ]}
-          />
-        </div>
-
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Windows audio output engine</div>
-            <div className="settings-desc">
-              Use native Symphonia + WASAPI Exclusive/Shared or Chromium WebAudio
-            </div>
-          </div>
-          <RubberSegment<AudioBackend>
-            size="sm"
-            equalSlots={false}
-            aria-label="Windows audio output engine"
-            value={config.audio_backend ?? "Auto"}
-            onChange={(b) => onUpdateConfig({ audio_backend: b })}
-            items={[
-              { value: "Auto", label: "Auto WASAPI" },
-              { value: "WasapiShared", label: "WASAPI Shared" },
-              { value: "WasapiExclusive", label: "WASAPI Exclusive" },
-              { value: "WebAudio", label: "WebAudio" },
-            ]}
-          />
-        </div>
-
-        {(wasapiDevices.length > 0 || outputDevices.length > 0) && (
-          <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-              <div>
-                <div className="settings-title">Audio output device</div>
-                <div className="settings-desc">Route playback to USB DAC, headphones, HDMI receiver, or speakers</div>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <GlideSelect
-                  style={{ width: 260 }}
-                  menuWidth={260}
-                  align="right"
-                  value={config.output_device_id ?? ""}
-                  onChange={(val) => {
-                    onUpdateConfig({ output_device_id: val || null });
-                    setProbedCaps(null);
-                  }}
-                  options={[
-                    { value: "", label: "System default output" },
-                    ...(wasapiDevices.length > 0
-                      ? wasapiDevices.map((dev) => ({
-                          value: dev.id,
-                          label: `${dev.name}${dev.is_default ? " (Default)" : ""}`,
-                        }))
-                      : outputDevices.map((dev, idx) => ({
-                          value: dev.deviceId,
-                          label: dev.label || `Audio Device ${idx + 1}`,
-                        }))),
-                  ]}
-                />
-                {wasapiDevices.length > 0 && (
+                <div style={{ display: "flex", gap: 8 }}>
                   <button
                     type="button"
-                    className="pill-btn"
-                    disabled={probingDevice}
-                    onClick={async () => {
-                      setProbingDevice(true);
-                      try {
-                        const caps = await api.audioProbeDevice(config.output_device_id ?? null);
-                        setProbedCaps(caps);
-                      } catch (e) {
-                        onNotify(`Probe failed: ${String(e)}`);
-                      } finally {
-                        setProbingDevice(false);
-                      }
-                    }}
+                    className={`pill-btn${showQr ? " primary" : ""}`}
+                    onClick={() => setShowQr((q) => !q)}
                   >
-                    <RefreshCw size={13} className={probingDevice ? "spin" : ""} />
-                    <span>{probingDevice ? "Probing" : "Probe hardware"}</span>
+                    <QrCode size={14} />
+                    <span>{showQr ? "Hide QR" : "Pair phone"}</span>
+                  </button>
+                  {integrations?.ytm_signed_in && (
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={async () => {
+                        await api.signOutYtm();
+                        await onRefreshIntegrations();
+                        onNotify("Signed out of YouTube Music");
+                      }}
+                    >
+                      Sign out
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {showQr && <PhoneQrCard />}
+              {channels.length > 1 && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    paddingTop: 4,
+                  }}
+                >
+                  <span className="settings-desc">Active YouTube Music profile</span>
+                  <GlideSelect
+                    value={channels.find((c) => c.selected)?.page_id ?? channels[0]?.page_id ?? ""}
+                    options={channels.map((ch, idx) => ({
+                      value: ch.page_id ?? `idx:${idx}`,
+                      label: ch.handle ? `${ch.name} (${ch.handle})` : ch.name,
+                    }))}
+                    onChange={async (val) => {
+                      const chosen = channels.find(
+                        (ch, idx) => (ch.page_id ?? `idx:${idx}`) === val
+                      );
+                      if (!chosen) return;
+                      await api.selectYtmChannel(
+                        chosen.page_id,
+                        chosen.data_sync_id,
+                        chosen.auth_user
+                      );
+                      setChannels((prev) =>
+                        prev.map((c) => ({
+                          ...c,
+                          selected: (c.page_id ?? "") === (chosen.page_id ?? ""),
+                        }))
+                      );
+                      await onRefreshIntegrations();
+                      onNotify(`Switched profile to ${chosen.name}`);
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Spotify</div>
+                <div className="settings-desc">
+                  {integrations?.spotify_connected
+                    ? "Connected - playlists, folders, and mixes stay mirrored"
+                    : "Mirror your Spotify playlists, folders, and personal mixes"}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                {integrations?.spotify_connected ? (
+                  <>
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const [, links] = await api.syncSpotifyAccount();
+                          onNotify(`Synced ${links.length} Spotify playlists`);
+                        } catch (e) {
+                          onNotify(String(e));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      <RefreshCw size={13} className={busy ? "spin" : ""} />
+                      <span>{busy ? "Syncing" : "Sync now"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={async () => {
+                        await api.signOutSpotify();
+                        await onRefreshIntegrations();
+                        onNotify("Disconnected Spotify");
+                      }}
+                    >
+                      Disconnect
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="pill-btn primary"
+                    onClick={() => api.openSpotifyLogin()}
+                  >
+                    Connect Spotify
                   </button>
                 )}
               </div>
             </div>
-            {probedCaps && (
-              <div
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  background: "rgba(255,255,255,0.04)",
-                  border: "1px solid rgba(255,255,255,0.09)",
-                  fontSize: 12,
-                  lineHeight: 1.5,
-                }}
-              >
-                <div>
-                  <strong>{probedCaps.endpoint.name}</strong> · Mix {probedCaps.endpoint.mix_sample_rate_hz / 1000} kHz ·{" "}
-                  {probedCaps.endpoint.mix_channel_layout} ·{" "}
-                  {probedCaps.exclusive_supported ? "WASAPI Exclusive Supported" : "Shared Mixer Only"}
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Last.fm</div>
+                <div className="settings-desc">
+                  {integrations?.lastfm_user
+                    ? `Scrobbling as ${integrations.lastfm_user}`
+                    : integrations?.lastfm_has_keys
+                      ? "Connect your Last.fm account to scrobble listens automatically"
+                      : "Sign in on Sonora mobile and pair via QR to transfer Last.fm"}
                 </div>
-                <div style={{ opacity: 0.78 }}>{probedCaps.endpoint.spatial.detail}</div>
-                {probedCaps.supported_exclusive_formats.length > 0 && (
-                  <div style={{ opacity: 0.78, marginTop: 4 }}>
-                    Exclusive formats:{" "}
-                    {Array.from(
-                      new Set(
-                        probedCaps.supported_exclusive_formats.map(
-                          (f) => `${f.valid_bits}-bit/${(f.sample_rate_hz / 1000).toFixed(1).replace(".0", "")}k ${f.channel_layout}`
-                        )
-                      )
-                    )
-                      .slice(0, 8)
-                      .join(", ")}
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                {integrations?.lastfm_user ? (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={async () => {
+                      await api.signOutLastfm();
+                      await onRefreshIntegrations();
+                      onNotify("Signed out of Last.fm");
+                    }}
+                  >
+                    Sign out
+                  </button>
+                ) : integrations?.lastfm_has_keys ? (
+                  !lfmToken ? (
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      onClick={async () => {
+                        try {
+                          const init = await api.startLastfmAuth();
+                          setLfmToken(init.token);
+                          window.open(init.auth_url, "_blank");
+                          onNotify("Approve Sonora on Last.fm, then click Complete sign in");
+                        } catch (e) {
+                          onNotify(String(e));
+                        }
+                      }}
+                    >
+                      Connect Last.fm
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      onClick={async () => {
+                        try {
+                          const user = await api.finishLastfmAuth(lfmToken);
+                          setLfmToken(null);
+                          await onRefreshIntegrations();
+                          onNotify(`Signed in to Last.fm as ${user}`);
+                        } catch (e) {
+                          onNotify(String(e));
+                        }
+                      }}
+                    >
+                      Complete sign in
+                    </button>
+                  )
+                ) : (
+                  <button type="button" className="pill-btn" onClick={() => setShowQr(true)}>
+                    Pair via QR
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div style={{ flex: 1, marginRight: 16 }}>
+                <div className="settings-title">ListenBrainz</div>
+                <div className="settings-desc">
+                  {integrations?.listenbrainz_user
+                    ? `Scrobbling as ${integrations.listenbrainz_user}`
+                    : "Open-source listening history via your ListenBrainz token"}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                {integrations?.listenbrainz_user ? (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={async () => {
+                      await api.setListenBrainzToken("");
+                      await onRefreshIntegrations();
+                      onNotify("Disconnected ListenBrainz");
+                    }}
+                  >
+                    Disconnect
+                  </button>
+                ) : (
+                  <>
+                    <input
+                      className="field-input"
+                      style={{ width: 200 }}
+                      type="password"
+                      placeholder="User token"
+                      value={lbDraft}
+                      onChange={(e) => setLbDraft(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      onClick={async () => {
+                        try {
+                          const user = await api.setListenBrainzToken(lbDraft);
+                          setLbDraft("");
+                          await onRefreshIntegrations();
+                          onNotify(
+                            user ? `Connected ListenBrainz as ${user}` : "Cleared ListenBrainz"
+                          );
+                        } catch (e) {
+                          onNotify(String(e));
+                        }
+                      }}
+                    >
+                      Connect
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Discord Rich Presence</div>
+                <div className="settings-desc">
+                  Show current song, album artwork, and progress on your Discord profile
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.discord_rpc_enabled}
+                onChange={(next) => onUpdateConfig({ discord_rpc_enabled: next })}
+                ariaLabel="Discord Rich Presence"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            {onOpenSubsonic && (
+              <div className="settings-row">
+                <div>
+                  <div className="settings-title">Personal media server</div>
+                  <div className="settings-desc">
+                    Connect a self-hosted Navidrome, Subsonic, or Jellyfin library
+                  </div>
+                </div>
+                <button type="button" className="pill-btn" onClick={onOpenSubsonic}>
+                  <Server size={13} />
+                  <span>Open server</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 02. PLAYBACK & AUDIO */}
+        <section id="settings-playback" className="settings-anchor-section">
+          <div className="settings-section-kicker">
+            <span className="settings-section-num">02</span>
+            <h2 className="section-heading">Playback &amp; audio output</h2>
+          </div>
+          <div className="settings-group">
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Streaming quality</div>
+                <div className="settings-desc">
+                  Choose automatic adaptive quality, high bitrate, or lossless FLAC
+                  {hardwareSampleRateHz
+                    ? ` · Active output ${(hardwareSampleRateHz / 1000).toFixed(1)} kHz`
+                    : ""}
+                </div>
+              </div>
+              <RubberSegment<AudioQuality>
+                size="sm"
+                equalSlots={false}
+                aria-label="Streaming quality"
+                value={config.audio_quality}
+                onChange={(q) => onUpdateConfig({ audio_quality: q })}
+                items={[
+                  { value: "Auto", label: "Auto" },
+                  { value: "High", label: "High" },
+                  { value: "Lossless", label: "Lossless" },
+                ]}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Audio engine</div>
+                <div className="settings-desc">
+                  Native Windows WASAPI audio engine or standard system mixer
+                </div>
+              </div>
+              <RubberSegment<AudioBackend>
+                size="sm"
+                equalSlots={false}
+                aria-label="Audio engine"
+                value={config.audio_backend ?? "Auto"}
+                onChange={(b) => onUpdateConfig({ audio_backend: b })}
+                items={[
+                  { value: "Auto", label: "Auto" },
+                  { value: "WasapiShared", label: "Shared" },
+                  { value: "WasapiExclusive", label: "Exclusive" },
+                  { value: "WebAudio", label: "System" },
+                ]}
+              />
+            </div>
+
+            {(wasapiDevices.length > 0 || outputDevices.length > 0) && (
+              <div
+                className="settings-row"
+                style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <div className="settings-title">Output device</div>
+                    <div className="settings-desc">
+                      Select headphones, speakers, or external USB DAC
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <GlideSelect
+                      style={{ width: 256 }}
+                      menuWidth={256}
+                      align="right"
+                      value={config.output_device_id ?? ""}
+                      onChange={(val) => {
+                        onUpdateConfig({ output_device_id: val || null });
+                        setProbedCaps(null);
+                      }}
+                      options={[
+                        { value: "", label: "System default" },
+                        ...(wasapiDevices.length > 0
+                          ? wasapiDevices.map((dev) => ({
+                              value: dev.id,
+                              label: `${dev.name}${dev.is_default ? " (Default)" : ""}`,
+                            }))
+                          : outputDevices.map((dev, idx) => ({
+                              value: dev.deviceId,
+                              label: dev.label || `Audio Device ${idx + 1}`,
+                            }))),
+                      ]}
+                    />
+                    {wasapiDevices.length > 0 && (
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        disabled={probingDevice}
+                        onClick={async () => {
+                          setProbingDevice(true);
+                          try {
+                            const caps = await api.audioProbeDevice(config.output_device_id ?? null);
+                            setProbedCaps(caps);
+                          } catch (e) {
+                            onNotify(`Check failed: ${String(e)}`);
+                          } finally {
+                            setProbingDevice(false);
+                          }
+                        }}
+                      >
+                        <RefreshCw size={13} className={probingDevice ? "spin" : ""} />
+                        <span>{probingDevice ? "Checking" : "Check"}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {probedCaps && (
+                  <div className="settings-probe-summary">
+                    <div>
+                      <strong>{probedCaps.endpoint.name}</strong> ·{" "}
+                      {probedCaps.endpoint.mix_sample_rate_hz / 1000} kHz ·{" "}
+                      {probedCaps.endpoint.mix_channel_layout} ·{" "}
+                      {probedCaps.exclusive_supported ? "Exclusive supported" : "Shared mixer"}
+                    </div>
                   </div>
                 )}
               </div>
             )}
-          </div>
-        )}
 
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">SponsorBlock skip segments</div>
-            <div className="settings-desc">Skip non-music intros, outros, and off-topic breaks</div>
-          </div>
-          <SquishSwitch
-            checked={config.endpoints.sponsorblock_enabled}
-            onChange={(next) =>
-              onUpdateConfig({
-                endpoints: {
-                  ...config.endpoints,
-                  sponsorblock_enabled: next,
-                },
-              })
-            }
-            ariaLabel="SponsorBlock skip segments"
-            width={44}
-            height={24}
-          />
-        </div>
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Direct DAC passthrough</div>
+                <div className="settings-desc">
+                  Bypass optional DSP processing when using an exclusive hardware output
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.dac_passthrough}
+                onChange={(next) => onUpdateConfig({ dac_passthrough: next })}
+                ariaLabel="Direct DAC passthrough"
+                width={44}
+                height={24}
+              />
+            </div>
 
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">AutoPlay similar radio</div>
-            <div className="settings-desc">Keep playing related tracks when queue finishes</div>
-          </div>
-          <SquishSwitch
-            checked={config.auto_play_radio}
-            onChange={(next) => onUpdateConfig({ auto_play_radio: next })}
-            ariaLabel="AutoPlay similar radio"
-            width={44}
-            height={24}
-          />
-        </div>
-      </div>
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">AutoPlay similar music</div>
+                <div className="settings-desc">
+                  Continue playing related tracks automatically when your queue finishes
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.auto_play_radio}
+                onChange={(next) => onUpdateConfig({ auto_play_radio: next })}
+                ariaLabel="AutoPlay similar music"
+                width={44}
+                height={24}
+              />
+            </div>
 
-      <EqualizerPanel config={config} onUpdateConfig={onUpdateConfig} />
-
-      {/* Updates & About */}
-      <h2 className="section-heading" style={{ marginTop: 24 }}>Updates and version</h2>
-      <div className="settings-group">
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Sonora Desktop 0.0.1</div>
-            <div className="settings-desc">
-              {updateResult
-                ? `Latest GitHub release: ${updateResult.tag_name}`
-                : "Checks official kuberbassi/Sonora GitHub releases"}
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Skip non-music segments</div>
+                <div className="settings-desc">
+                  Automatically skip intros, outros, and silence using SponsorBlock
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.endpoints.sponsorblock_enabled}
+                onChange={(next) => updateEndpoint({ sponsorblock_enabled: next })}
+                ariaLabel="Skip non-music segments"
+                width={44}
+                height={24}
+              />
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            {updateResult && (
-              <a
-                className="pill-btn primary"
-                href={updateResult.html_url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <ExternalLink size={13} />
-                <span>Open release</span>
-              </a>
+        </section>
+
+        {/* 03. SOUND & EQ */}
+        <section id="settings-sound" className="settings-anchor-section">
+          <div className="settings-section-kicker">
+            <span className="settings-section-num">03</span>
+            <h2 className="section-heading">Sound &amp; equalizer</h2>
+          </div>
+          <EqualizerPanel config={config} onUpdateConfig={onUpdateConfig} />
+          <div className="settings-group" style={{ marginTop: 14 }}>
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Remember EQ per output device</div>
+                <div className="settings-desc">
+                  Automatically restore saved EQ settings for each headphone or speaker
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.auto_device_eq ?? true}
+                onChange={(next) => onUpdateConfig({ auto_device_eq: next })}
+                ariaLabel="Remember EQ per output device"
+                width={44}
+                height={24}
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* 04. LIBRARY & SYNC */}
+        <section id="settings-sync" className="settings-anchor-section">
+          <div className="settings-section-kicker">
+            <span className="settings-section-num">04</span>
+            <h2 className="section-heading">Devices, library &amp; sync</h2>
+          </div>
+          <ConnectDevicesCard
+            connectView={connectView}
+            syncStatus={syncStatus}
+            activeTargetId={activeConnectTargetId}
+            currentQueue={currentQueue}
+            currentIndex={currentIndex}
+            positionMs={positionMs}
+            playing={playing}
+            onSelectLocalTarget={onSelectLocalTarget}
+            onSelectRemoteTarget={onSelectRemoteTarget}
+            onPullFromDevice={onPullFromDevice}
+            onTransferredAway={onTransferredAway}
+            onRefresh={onRefreshConnect ?? (async () => {})}
+            onNotify={onNotify}
+          />
+          <div className="settings-group" style={{ marginTop: 14 }}>
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Two-way YouTube Music history</div>
+                <div className="settings-desc">
+                  Keep your YouTube Music listening history synced across mobile and desktop
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.yt_history_two_way_sync}
+                onChange={(next) => onUpdateConfig({ yt_history_two_way_sync: next })}
+                ariaLabel="Two-way YouTube Music history"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Auto-sync Spotify playlists</div>
+                <div className="settings-desc">
+                  Refresh linked Spotify playlists and folders automatically in the background
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.spotify_auto_sync}
+                onChange={(next) => onUpdateConfig({ spotify_auto_sync: next })}
+                ariaLabel="Auto-sync Spotify playlists"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Sync likes with Spotify</div>
+                <div className="settings-desc">
+                  Mirror liked songs back to your Spotify Liked Songs library
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.spotify_save_likes ?? true}
+                onChange={(next) => onUpdateConfig({ spotify_save_likes: next })}
+                ariaLabel="Sync likes with Spotify"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            {integrations?.connect_history_linked && (
+              <div className="settings-row">
+                <div>
+                  <div className="settings-title">Paired device group</div>
+                  <div className="settings-desc">
+                    Unlink this computer from your paired Sonora phone group
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={async () => {
+                    await api.unlinkConnectHistory();
+                    await onRefreshIntegrations();
+                    onNotify("Unlinked paired device group");
+                  }}
+                >
+                  Unlink device
+                </button>
+              </div>
             )}
-            <button
-              type="button"
-              className="pill-btn"
-              onClick={async () => {
-                try {
-                  const res = await api.checkAppUpdate();
-                  setUpdateResult(res);
-                  if (!res) onNotify("No published releases found yet");
-                } catch (e) {
-                  onNotify(String(e));
-                }
-              }}
-            >
-              Check updates
-            </button>
           </div>
-        </div>
-      </div>
+        </section>
 
-      {/* About & Community */}
-      <h2 className="section-heading" style={{ marginTop: 24 }}>About and community</h2>
-      <div className="settings-group">
-        <div className="settings-row">
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <img
-              className="account-avatar-lg"
-              src="https://avatars.githubusercontent.com/u/110771545?v=4"
-              alt="Kuber Bassi"
-            />
-            <div>
-              <div className="settings-title">Kuber Bassi</div>
-              <div className="settings-desc">Creator and maintainer of Sonora</div>
+        {/* 05. LYRICS & METADATA */}
+        <section id="settings-lyrics" className="settings-anchor-section">
+          <div className="settings-section-kicker">
+            <span className="settings-section-num">05</span>
+            <h2 className="section-heading">Lyrics &amp; metadata</h2>
+          </div>
+          <div className="settings-group">
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Lyrics depth focus</div>
+                <div className="settings-desc">
+                  Softly defocus surrounding lyric lines so the active verse stands out clearly
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.lyrics_blur_lines}
+                onChange={(next) => onUpdateConfig({ lyrics_blur_lines: next })}
+                ariaLabel="Lyrics depth focus"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            {(
+              [
+                ["better_lyrics_enabled", "Word-by-word timed lyrics", "High-precision syllable and word sync"],
+                ["lrclib_enabled", "LRCLIB synced lyrics", "Community synced lyric lines"],
+                ["lyrics_plus_enabled", "LyricsPlus timings", "Multi-catalogue karaoke timings"],
+                ["simpmusic_enabled", "Fallback synced lyrics", "Secondary lyric timing lookup"],
+                ["apple_art_enabled", "High-resolution artwork", "Upgrade album covers and artist portraits automatically"],
+                ["musicbrainz_enabled", "Canonical release credits", "Match official album titles and release dates"],
+                ["jiosaavn_direct_enabled", "High-bitrate regional catalogue", "Use direct high-bitrate streams where available"],
+              ] as Array<[keyof AppConfig["endpoints"], string, string]>
+            ).map(([key, title, desc]) => (
+              <div className="settings-row" key={key}>
+                <div>
+                  <div className="settings-title">{title}</div>
+                  <div className="settings-desc">{desc}</div>
+                </div>
+                <SquishSwitch
+                  checked={Boolean(config.endpoints[key])}
+                  onChange={(next) => updateEndpoint({ [key]: next })}
+                  ariaLabel={title}
+                  width={44}
+                  height={24}
+                />
+              </div>
+            ))}
+
+            <details className="settings-advanced-drawer">
+              <summary className="settings-advanced-summary">Custom endpoints (optional)</summary>
+              <div className="settings-advanced-body">
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <input
+                    className="field-input"
+                    style={{ flex: 1, minWidth: 220 }}
+                    placeholder="Lossless add-on worker URL"
+                    value={addonUrl}
+                    onChange={(e) => setAddonUrl(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => {
+                      updateEndpoint({ lossless_addon_url: addonUrl.trim() || null });
+                      onNotify("Saved lossless endpoint");
+                    }}
+                  >
+                    Save
+                  </button>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <input
+                    className="field-input"
+                    style={{ flex: 1, minWidth: 220 }}
+                    placeholder="Artist signature API URL"
+                    value={sigUrl}
+                    onChange={(e) => setSigUrl(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => {
+                      updateEndpoint({ artist_signature_api: sigUrl.trim() || null });
+                      onNotify("Saved signature endpoint");
+                    }}
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        {/* 06. INTERFACE */}
+        <section id="settings-interface" className="settings-anchor-section">
+          <div className="settings-section-kicker">
+            <span className="settings-section-num">06</span>
+            <h2 className="section-heading">Interface &amp; window</h2>
+          </div>
+          <div className="settings-group">
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Window controls</div>
+                <div className="settings-desc">Choose top-right traffic lights or standard Windows controls</div>
+              </div>
+              <RubberSegment<WindowControlStyle>
+                size="sm"
+                equalSlots={false}
+                aria-label="Window controls"
+                value={config.window_controls}
+                onChange={(wc) => onUpdateConfig({ window_controls: wc })}
+                items={[
+                  { value: "MacOsTrafficLights", label: "macOS" },
+                  { value: "WindowsGlass", label: "Windows" },
+                ]}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Compact track rows</div>
+                <div className="settings-desc">Denser row spacing for large playlists and albums</div>
+              </div>
+              <SquishSwitch
+                checked={config.compact_rows}
+                onChange={(next) => onUpdateConfig({ compact_rows: next })}
+                ariaLabel="Compact track rows"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Close to system tray</div>
+                <div className="settings-desc">
+                  Keep music playing in the background when closing the main window
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.close_to_tray}
+                onChange={(next) => onUpdateConfig({ close_to_tray: next })}
+                ariaLabel="Close to system tray"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Reduce motion</div>
+                <div className="settings-desc">Minimize transitions and animated indicators</div>
+              </div>
+              <SquishSwitch
+                checked={config.reduce_motion}
+                onChange={(next) => onUpdateConfig({ reduce_motion: next })}
+                ariaLabel="Reduce motion"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Catalogue region</div>
+                <div className="settings-desc">Country used for charts and discovery shelves</div>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <RubberSegment
+                  size="sm"
+                  aria-label="Catalogue region"
+                  value={config.country_code || "US"}
+                  onChange={(code) => onUpdateConfig({ country_code: code })}
+                  items={[
+                    { value: "US", label: "US" },
+                    { value: "IN", label: "IN" },
+                    { value: "GB", label: "GB" },
+                    { value: "CA", label: "CA" },
+                    { value: "JP", label: "JP" },
+                    { value: "DE", label: "DE" },
+                  ]}
+                />
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => onUpdateConfig({ onboarding_done: false })}
+                >
+                  Taste setup
+                </button>
+              </div>
+            </div>
+
+            <div
+              className="settings-row"
+              style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <div className="settings-title">Keyboard shortcuts</div>
+                  <div className="settings-desc">Desktop playback and navigation hotkeys</div>
+                </div>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => setShowShortcuts((v) => !v)}
+                >
+                  <Keyboard size={13} />
+                  <span>{showShortcuts ? "Hide" : "View shortcuts"}</span>
+                </button>
+              </div>
+              {showShortcuts && (
+                <div className="settings-shortcuts-grid">
+                  {SHORTCUTS.map((sc) => (
+                    <div className="settings-shortcut-item" key={sc.keys}>
+                      <span>{sc.desc}</span>
+                      <kbd className="settings-kbd">{sc.keys}</kbd>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
-          <a
-            className="pill-btn"
-            href="https://github.com/kuberbassi"
-            target="_blank"
-            rel="noreferrer"
-          >
-            <ExternalLink size={13} />
-            <span>GitHub</span>
-          </a>
-        </div>
+        </section>
 
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Discord community</div>
-            <div className="settings-desc">Join the Sonora Discord server for updates, support, and feedback</div>
+        {/* 07. ABOUT */}
+        <section id="settings-about" className="settings-anchor-section">
+          <div className="settings-section-kicker">
+            <span className="settings-section-num">07</span>
+            <h2 className="section-heading">About Sonora</h2>
           </div>
-          <a
-            className="pill-btn primary"
-            style={{ background: "#5865F2", color: "#fff", borderColor: "rgba(88,101,242,0.5)" }}
-            href="https://discord.gg/nt9EJJUxXy"
-            target="_blank"
-            rel="noreferrer"
-          >
-            <MessageCircle size={13} />
-            <span>Join Discord</span>
-          </a>
-        </div>
+          <div className="settings-group">
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Sonora Desktop 0.0.1</div>
+                <div className="settings-desc">
+                  {updateResult
+                    ? `Latest release: ${updateResult.tag_name}`
+                    : "Official desktop client · Matt Brushed Metal edition"}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                {updateResult && (
+                  <a
+                    className="pill-btn primary"
+                    href={updateResult.html_url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <ExternalLink size={13} />
+                    <span>Open release</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={async () => {
+                    try {
+                      const res = await api.checkAppUpdate();
+                      setUpdateResult(res);
+                      if (!res) onNotify("You are on the latest version");
+                    } catch (e) {
+                      onNotify(String(e));
+                    }
+                  }}
+                >
+                  Check updates
+                </button>
+              </div>
+            </div>
 
-        <div className="settings-row">
-          <div>
-            <div className="settings-title">Open source</div>
-            <div className="settings-desc">github.com/kuberbassi/Sonora · GNU GPL v3</div>
+            <div className="settings-row">
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <img
+                  className="account-avatar-lg"
+                  src="https://avatars.githubusercontent.com/u/110771545?v=4"
+                  alt="Kuber Bassi"
+                />
+                <div>
+                  <div className="settings-title">Kuber Bassi</div>
+                  <div className="settings-desc">Creator and maintainer of Sonora</div>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <a
+                  className="pill-btn no-underline-btn"
+                  href="https://github.com/kuberbassi/Sonora"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <GitHubMarkSvg size={14} />
+                  <span>GitHub</span>
+                </a>
+                <a
+                  className="pill-btn primary no-underline-btn"
+                  href="https://discord.gg/nt9EJJUxXy"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <DiscordMarkSvg size={15} />
+                  <span>Discord</span>
+                </a>
+              </div>
+            </div>
           </div>
-          <a
-            className="pill-btn"
-            href="https://github.com/kuberbassi/Sonora"
-            target="_blank"
-            rel="noreferrer"
-          >
-            <ExternalLink size={13} />
-            <span>Source code</span>
-          </a>
-        </div>
+        </section>
       </div>
+
+      {/* Right-Hand Sticky Quick Navigation Rail */}
+      <aside className="settings-rail" aria-label="Settings sections">
+        <div className="settings-rail-card">
+          <div className="settings-rail-title">On this page</div>
+          <nav className="settings-rail-nav">
+            {SETTINGS_SECTIONS.map((sec) => {
+              const active = activeAnchor === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  className={`settings-rail-link${active ? " is-active" : ""}`}
+                  onClick={() => jumpToSection(sec.id)}
+                >
+                  <span className="settings-rail-num">{sec.num}</span>
+                  <span className="settings-rail-label">{sec.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </aside>
     </div>
   );
 };

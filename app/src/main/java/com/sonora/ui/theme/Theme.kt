@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.materialkolor.PaletteStyle
 import com.materialkolor.rememberDynamicColorScheme
+import com.sonora.data.settings.GlassStyle
 import com.sonora.data.settings.PaletteStyleOption
 import com.sonora.data.settings.ThemeMode
 import com.sonora.data.settings.ThemeSettings
@@ -87,6 +88,7 @@ fun SonoraTheme(
     // scheme tints every surface, which a warm wallpaper turns brown. Rounder shapes and springy
     // motion come with it.
     val expressive = expressiveLook()
+    val matte = matteMetallicLook()
     val context = LocalContext.current
 
     val generated = rememberDynamicColorScheme(
@@ -98,11 +100,12 @@ fun SonoraTheme(
     val wallpaper = if (useWallpaper) wallpaperScheme(context, dark) else null
     val accentSeed = seed ?: wallpaper?.primary ?: Color(settings.seedColor)
     val base = when {
+        matte -> remember(generated, dark, settings.pureBlack) { matteMetallicScheme(generated) }
         expressive -> remember(generated, accentSeed, dark) { expressiveScheme(generated, accentSeed, dark) }
         wallpaper != null -> wallpaper
         else -> generated
     }
-    val scheme = if (dark && settings.pureBlack) base.toPureBlack() else base
+    val scheme = if (dark && settings.pureBlack && !matte) base.toPureBlack() else base
     val shapes = shapesFor(expressive)
 
     MaterialTheme(
@@ -128,6 +131,7 @@ fun SonoraTheme(
 @Composable
 fun PlayerTheme(seed: Color?, settings: ThemeSettings, neutral: Boolean = false, active: Boolean = true, content: @Composable () -> Unit) {
     val expressive = expressiveLook()
+    val matte = matteMetallicLook()
     val scheme = rememberDynamicColorScheme(
         seedColor = seed ?: Color(settings.seedColor),
         isDark = true,
@@ -138,20 +142,79 @@ fun PlayerTheme(seed: Color?, settings: ThemeSettings, neutral: Boolean = false,
     )
     val amoled = settings.playerBackground == com.sonora.data.settings.PlayerBackground.AMOLED
     // Keep artwork-derived background tones even when the layout uses white controls.
-    val playerScheme = if (neutral) scheme.copy(
-        primary = Color.White, onPrimary = Color.Black, secondary = Color.White, tertiary = Color.White,
-        background = Color(0xFF202023), surface = Color(0xFF202023), onSurface = Color.White,
-        onBackground = Color.White, onSurfaceVariant = Color(0xFFCACACE),
-        surfaceContainer = Color(0xFF2B2B2E), surfaceContainerHigh = Color(0xFF36363A),
-    ) else scheme
+    val playerScheme = when {
+        matte -> remember(scheme, amoled) { matteMetallicScheme(scheme) }
+        neutral -> scheme.copy(
+            primary = Color.White, onPrimary = Color.Black, secondary = Color.White, tertiary = Color.White,
+            background = Color(0xFF202023), surface = Color(0xFF202023), onSurface = Color.White,
+            onBackground = Color.White, onSurfaceVariant = Color(0xFFCACACE),
+            surfaceContainer = Color(0xFF2B2B2E), surfaceContainerHigh = Color(0xFF36363A),
+        )
+        else -> scheme
+    }
     MaterialTheme(
-        colorScheme = if (!active) MaterialTheme.colorScheme else if (amoled) rememberSteadyScheme(playerScheme.toPureBlack()) else playerScheme.animated(),
+        colorScheme = if (!active) MaterialTheme.colorScheme else if (amoled && !matte) rememberSteadyScheme(playerScheme.toPureBlack()) else playerScheme.animated(),
         motionScheme = motionFor(expressive),
         typography = rememberAppTypography(settings),
         shapes = shapesFor(expressive),
     ) {
         CompositionLocalProvider(LocalAppShapes provides shapesFor(expressive), content = content)
     }
+}
+
+/** Whether the Matte Metallic Editorial look is active. */
+@Composable
+fun matteMetallicLook(): Boolean =
+    com.sonora.data.settings.AppSettings.ui.collectAsState().value.glassStyle == GlassStyle.MATTE
+
+/** Restrained iridescent prism stops for the single hairline playback indicator in Matte mode. */
+val MattePrismColors: List<Color> = listOf(
+    Color(0xFFE79BC9),
+    Color(0xFF9B9EF4),
+    Color(0xFF7EDBF0),
+    Color(0xFFF4F4F1),
+)
+
+/**
+ * Brushed graphite and stone-grey metallic editorial palette matching desktop `data-glass="matte"`.
+ * High-contrast chalk white and graphite ink stay crisp with zero saturated artwork tint wash.
+ */
+internal fun matteMetallicScheme(base: ColorScheme): ColorScheme {
+    val bg = Color(0xFF22252B)
+    return base.copy(
+        primary = Color(0xFFF4F4F1),
+        onPrimary = Color(0xFF17191B),
+        primaryContainer = Color(0xFFE5E5E2),
+        onPrimaryContainer = Color(0xFF17191B),
+        inversePrimary = Color(0xFF17191B),
+        secondary = Color(0xFFC4C6C6),
+        onSecondary = Color(0xFF17191B),
+        secondaryContainer = Color(0xFFE5E5E2),
+        onSecondaryContainer = Color(0xFF17191B),
+        tertiary = Color(0xFFC4C6C6),
+        onTertiary = Color(0xFF17191B),
+        tertiaryContainer = Color(0xFF2A2D34),
+        onTertiaryContainer = Color(0xFFE8EAEE),
+        background = bg,
+        onBackground = Color(0xFFF4F4F1),
+        surface = bg,
+        onSurface = Color(0xFFF4F4F1),
+        surfaceVariant = Color(0xFF2B2E35),
+        onSurfaceVariant = Color(0xFFC4C6C6),
+        surfaceDim = bg,
+        surfaceBright = Color(0xFF2F3239),
+        surfaceContainerLowest = Color(0xFF1E2026),
+        surfaceContainerLow = Color(0xFF25282F),
+        surfaceContainer = Color(0xFF2B2E35),
+        surfaceContainerHigh = Color(0xFF2B2E35),
+        surfaceContainerHighest = Color(0xFF2F3239),
+        outline = Color(0xFF3E424B),
+        outlineVariant = Color(0xFF3E424B),
+        inverseSurface = Color(0xFFF4F4F1),
+        inverseOnSurface = Color(0xFF17191B),
+        surfaceTint = Color(0xFFF4F4F1),
+        scrim = Color.Black,
+    )
 }
 
 /**
@@ -230,7 +293,8 @@ internal const val SCHEME_FADE_MS = 600
 @Composable
 internal fun schemeFades(): Boolean {
     val ui = com.sonora.data.settings.AppSettings.ui.collectAsState().value
-    return !ui.reduceAnimation && !ui.liteMode &&
+    return ui.glassStyle != GlassStyle.MATTE &&
+        !ui.reduceAnimation && !ui.liteMode &&
         ui.performanceProfile != com.sonora.data.settings.PerformanceProfile.BATTERY_SAVER &&
         !com.sonora.ui.components.GlassPerformance.lite
 }

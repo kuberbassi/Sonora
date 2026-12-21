@@ -787,7 +787,7 @@ data class InterfaceSettings(
     /** Anonymous usage telemetry is disabled by default. */
     val countUsage: Boolean = false,
     /** How the glass of the dock, buttons and bars looks. */
-    val glassStyle: GlassStyle = GlassStyle.WEB,
+    val glassStyle: GlassStyle = GlassStyle.MATTE,
     /**
      * The version of the glass style choices [glassStyle] was saved under, [GLASS_STYLE_VERSION]
      * for anything made now. Settings saved before it was written down, when Liquid (now
@@ -804,8 +804,8 @@ data class InterfaceSettings(
     /** How the dock's highlight travels between tabs. */
     val dockLens: DockLens = DockLens.STRETCH,
     /**
-     * On pages that are destinations in themselves — Liked, a playlist,
-     * an artist, Settings, History — the dock and Search slide away past
+     * On pages that are destinations in themselves  -  Liked, a playlist,
+     * an artist, Settings, History  -  the dock and Search slide away past
      * the screen's edge and the mini player has the bottom to itself.
      */
     val dockSlidesAway: Boolean = false,
@@ -915,10 +915,12 @@ enum class GlassStyle(val label: String, val summary: String) {
     WEB("Liquid Glass", "Clear glass, lightly blurred, that bends and brightens what's behind it at the edges, with a lit rim (Android 13+)"),
     /** Called Liquid once, and the default before [WEB]. */
     LIQUID("Frosted", "Softly frosted glass whose edges bend and split the light, with a bright rim (Android 13+)"),
+    /** Matte brushed metallic editorial theme with sharp chalk/graphite contrast and no heavy blur. */
+    MATTE("Matt Brushed Metal", "Graphite and satin aluminium surfaces with crisp monochrome contrast"),
 }
 
 /** The version of the [GlassStyle] choices; see [InterfaceSettings.glassStyleVersion]. */
-const val GLASS_STYLE_VERSION = 2
+const val GLASS_STYLE_VERSION = 3
 
 /** How strongly an artist's page takes the colour of their photo. */
 @Serializable
@@ -1339,8 +1341,8 @@ object AppSettings {
         _recentAddonSearches.value = s.recentAddonSearches
     }
 
-    // Settings arrive in bursts — a slider drag fires dozens of updates a
-    // second — so a change is published at once (the UI and the sound effects
+    // Settings arrive in bursts  -  a slider drag fires dozens of updates a
+    // second  -  so a change is published at once (the UI and the sound effects
     // stay live) but the document is written out on a short delay, once the
     // burst settles, instead of the whole document being serialized and
     // stored on every single tick.
@@ -1451,22 +1453,17 @@ object AppSettings {
 
 
 
-/**
- * Settings as saved, with the glass style moved to the new default, [GlassStyle.WEB] (Liquid
- * Glass), where it was saved before the styles changed. Then Liquid (now [GlassStyle.LIQUID],
- * shown as Frosted) was the default, and with every default written out there's no telling
- * whether it was picked; every other style saved then has since been dropped. So whatever was
- * saved then is moved, once. Saved settings that carry [InterfaceSettings.glassStyleVersion]
- * were saved since, and come back as they are (the same object), as does anything that isn't
- * settings at all. Nothing else in them is touched.
- */
+/** Move the former default to Matt Brushed Metal once, preserving explicit Frosted choices. */
 fun migrateGlassStyle(saved: JsonElement): JsonElement {
     val root = saved as? JsonObject ?: return saved
     val ui = root["ui"] as? JsonObject ?: return saved
-    if ("glassStyleVersion" in ui) return saved
+    val version = (ui["glassStyleVersion"] as? JsonPrimitive)?.content?.toIntOrNull()
+    if (version != null && version >= GLASS_STYLE_VERSION) return saved
     val movedUi = buildMap {
         putAll(ui)
-        if ("glassStyle" in ui) put("glassStyle", JsonPrimitive(GlassStyle.WEB.name))
+        if (version == null || (ui["glassStyle"] as? JsonPrimitive)?.content == GlassStyle.WEB.name) {
+            put("glassStyle", JsonPrimitive(GlassStyle.MATTE.name))
+        }
         put("glassStyleVersion", JsonPrimitive(GLASS_STYLE_VERSION))
     }
     return JsonObject(root + ("ui" to JsonObject(movedUi)))

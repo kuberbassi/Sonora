@@ -1,24 +1,83 @@
-import React from "react";
-import { Play, Trash2 } from "lucide-react";
+import React, { useId, useSyncExternalStore } from "react";
+import { Trash2 } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration } from "../audio/AudioEngine";
 import type { Track } from "../types";
 import { CoverArt } from "./CoverArt";
 import { PulseHeart } from "./PulseHeart";
+import { TransportPauseGlyph, TransportPlayGlyph, WaveformBars } from "./TransportGlyphs";
 import { WarmTooltip } from "./WarmTooltip";
+
+let globalSelectedRowId: string | null = null;
+const selectionListeners = new Set<() => void>();
+
+export function clearGlobalTrackSelection() {
+  if (globalSelectedRowId === null) return;
+  globalSelectedRowId = null;
+  selectionListeners.forEach((fn) => fn());
+}
+
+function setGlobalSelectedRow(id: string | null) {
+  if (globalSelectedRowId === id) return;
+  globalSelectedRowId = id;
+  selectionListeners.forEach((fn) => fn());
+}
+
+function subscribeSelection(cb: () => void) {
+  selectionListeners.add(cb);
+  return () => selectionListeners.delete(cb);
+}
+
+let playbackMirror: {
+  songId: string | null;
+  playing: boolean;
+  togglePlay: (() => void) | null;
+} = {
+  songId: null,
+  playing: false,
+  togglePlay: null,
+};
+const playbackListeners = new Set<() => void>();
+
+export function setTrackRowPlaybackMirror(
+  songId: string | null,
+  playing: boolean,
+  togglePlay: () => void
+) {
+  const changed =
+    playbackMirror.songId !== songId ||
+    playbackMirror.playing !== playing ||
+    playbackMirror.togglePlay !== togglePlay;
+  playbackMirror = { songId, playing, togglePlay };
+  if (changed) {
+    playbackListeners.forEach((fn) => fn());
+  }
+}
+
+function subscribePlayback(cb: () => void) {
+  playbackListeners.add(cb);
+  return () => playbackListeners.delete(cb);
+}
+
+function getPlaybackSnapshot() {
+  return playbackMirror;
+}
 
 interface TrackRowProps {
   index?: number;
   track: Track;
   active?: boolean;
+  isPlaying?: boolean;
   selected?: boolean;
   liked?: boolean;
   downloaded?: boolean;
   downloading?: boolean;
   compact?: boolean;
   showAlbum?: boolean;
+  playCount?: string | null;
   onSelect?: () => void;
   onPlay: () => void;
+  onTogglePlay?: () => void;
   onToggleLike: () => void;
   onOpenArtist: (name: string, id?: string | null) => void;
   onOpenAlbum?: (title: string, id: string) => void;
@@ -28,26 +87,51 @@ interface TrackRowProps {
   onContextMenu?: (e: React.MouseEvent, track: Track, onRemove?: () => void) => void;
 }
 
-/**
- * Spotify-styled track row requiring double-click (or explicit Play button) to play,
- * with Artist links directly below the title, optional Album column, hover Heart, and right duration.
- */
 export const TrackRow: React.FC<TrackRowProps> = ({
   index,
   track,
   active,
+  isPlaying: isPlayingProp,
   selected,
   liked,
   compact,
   showAlbum,
+  playCount,
   onSelect,
   onPlay,
+  onTogglePlay,
   onToggleLike,
   onOpenArtist,
   onOpenAlbum,
   onRemove,
   onContextMenu,
 }) => {
+  const rowUid = useId();
+  const globalSel = useSyncExternalStore(
+    subscribeSelection,
+    () => globalSelectedRowId,
+    () => null
+  );
+  const mirror = useSyncExternalStore(
+    subscribePlayback,
+    getPlaybackSnapshot,
+    getPlaybackSnapshot
+  );
+
+  const isCurrent = Boolean(active ?? (mirror.songId && mirror.songId === track.id));
+  const isNowPlaying = isCurrent && Boolean(isPlayingProp ?? mirror.playing);
+  const isRowSelected = !isCurrent && (Boolean(selected) || globalSel === rowUid);
+  const hasIndexCol = typeof index === "number";
+
+  const handlePrimaryPlayToggle = () => {
+    setGlobalSelectedRow(rowUid);
+    if (isCurrent && (onTogglePlay || mirror.togglePlay)) {
+      (onTogglePlay ?? mirror.togglePlay)!();
+    } else {
+      onPlay();
+    }
+  };
+
   const durationLabel =
     track.duration_text ||
     (track.duration_ms && track.duration_ms > 0
@@ -56,8 +140,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
   const rowClasses = [
     "track-row",
-    active ? "playing" : "",
-    selected ? "selected" : "",
+    isCurrent ? "playing" : "",
+    isCurrent && !isNowPlaying ? "is-paused" : "",
+    isRowSelected ? "selected" : "",
     compact ? "compact" : "",
     showAlbum ? "with-album" : "",
   ]
@@ -68,40 +153,57 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     <div
       className={rowClasses}
       tabIndex={0}
-      onClick={onSelect}
-      onDoubleClick={onPlay}
+      aria-selected={isRowSelected || isCurrent}
+      onClick={() => {
+        setGlobalSelectedRow(rowUid);
+        onSelect?.();
+      }}
+      onDoubleClick={() => {
+        setGlobalSelectedRow(rowUid);
+        onPlay();
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          onPlay();
+          handlePrimaryPlayToggle();
         }
       }}
       onContextMenu={(e) => {
         if (!onContextMenu) return;
         e.preventDefault();
+        setGlobalSelectedRow(rowUid);
         onContextMenu(e, track, onRemove);
       }}
     >
-      {typeof index === "number" && (
+      {hasIndexCol && (
         <button
           type="button"
           className="track-num"
-          aria-label={`Play ${track.title}`}
+          aria-label={isNowPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
           onClick={(e) => {
             e.stopPropagation();
-            onPlay();
+            handlePrimaryPlayToggle();
           }}
         >
-          {active ? (
-            <span className="eq-bars" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
+          {isCurrent ? (
+            <>
+              <span className="num-eq">
+                <WaveformBars playing={isNowPlaying} size="sm" />
+              </span>
+              <span className="num-play">
+                {isNowPlaying ? (
+                  <TransportPauseGlyph size={14} />
+                ) : (
+                  <TransportPlayGlyph size={14} />
+                )}
+              </span>
+            </>
           ) : (
             <>
               <span className="num-text">{index + 1}</span>
-              <Play size={13} fill="currentColor" className="num-play" />
+              <span className="num-play">
+                <TransportPlayGlyph size={14} />
+              </span>
             </>
           )}
         </button>
@@ -114,19 +216,30 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           fallbackArtist={track.artist}
           title={track.title}
           className="track-art"
-          sizePx={160}
+          sizePx={220}
         />
-        {typeof index !== "number" && (
+        {!hasIndexCol && (
           <button
             type="button"
-            className="track-art-play"
-            aria-label={`Play ${track.title}`}
+            className={`track-art-play${isCurrent ? " is-active" : ""}${isNowPlaying ? " is-playing" : ""}`}
+            aria-label={isNowPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
             onClick={(e) => {
               e.stopPropagation();
-              onPlay();
+              handlePrimaryPlayToggle();
             }}
           >
-            <Play size={14} fill="currentColor" style={{ marginLeft: 1.5 }} />
+            {isCurrent && (
+              <span className="art-eq">
+                <WaveformBars playing={isNowPlaying} size="sm" />
+              </span>
+            )}
+            <span className="art-play-glyph">
+              {isNowPlaying ? (
+                <TransportPauseGlyph size={16} />
+              ) : (
+                <TransportPlayGlyph size={16} />
+              )}
+            </span>
           </button>
         )}
       </div>
@@ -166,7 +279,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           <PulseHeart
             liked={Boolean(liked)}
             onToggle={onToggleLike}
-            size={15}
+            size={16}
             compactInline
             label={liked ? "Unlike" : "Like"}
           />
@@ -184,6 +297,8 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           </WarmTooltip>
         )}
       </div>
+
+      {playCount && <span className="track-play-count">{playCount}</span>}
 
       <span className="track-dur">{durationLabel}</span>
     </div>

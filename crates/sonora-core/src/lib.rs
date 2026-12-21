@@ -1,12 +1,19 @@
+pub mod addons;
+pub mod android_audio;
+pub mod backup;
 pub mod connect;
+pub mod connect_session;
 pub mod account_history;
 pub mod downloads;
 pub mod ffi;
 pub mod player_state;
 pub mod preload;
 pub mod queue;
+pub mod recognize;
 pub mod runtime;
 pub mod sync;
+pub mod telegram;
+pub mod together;
 
 pub use downloads::{
     build_range_plan, device_download_verdict, download_selection, download_url_ranged,

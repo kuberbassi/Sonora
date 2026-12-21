@@ -36,12 +36,21 @@ pub fn plan_account_listens(
     }
     let mut out = Vec::new();
     for section in sections {
-        let (from, to) = match section.title.trim().to_ascii_lowercase().as_str() {
-            "today" => (today, now),
+        let low = section.title.trim().to_ascii_lowercase();
+        let (from, to) = match low.as_str() {
+            "" | "today" | "recent" => (today, now),
             "yesterday" => (today.saturating_sub(DAY_MS), today),
             "this week" => (
                 today.saturating_sub(6 * DAY_MS),
                 today.saturating_sub(DAY_MS),
+            ),
+            "last week" => (
+                today.saturating_sub(13 * DAY_MS),
+                today.saturating_sub(6 * DAY_MS),
+            ),
+            "this month" => (
+                today.saturating_sub(30 * DAY_MS),
+                today.saturating_sub(13 * DAY_MS),
             ),
             _ => continue,
         };

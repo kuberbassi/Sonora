@@ -278,6 +278,7 @@ internal class ConnectSession(
     fun start() {
         // Numbered from the clock, so a restarted device's messages still count as newer than its last ones.
         seq = maxOf(seq, clock())
+        com.sonora.core.RustCore.connectGuardReset()
         view.value = ConnectView(myId, myName)
         transport.start()
         jobs += scope.launch {
@@ -595,27 +596,48 @@ internal class ConnectSession(
 
     internal fun handle(msg: ConnectMsg) {
         if (msg.from == myId) return
-        // Another relay's copy, or one heard again after a relay came back.
-        if (seen.put("${msg.from}/${msg.seq}", Unit) != null) return
-        // Said before the device said goodbye: over.
-        leftAt[msg.from]?.let { if (msg.seq <= it) return }
-        val latest = lastSeq[msg.from] ?: Long.MIN_VALUE
-        lastSeq[msg.from] = maxOf(latest, msg.seq)
         val now = clock()
         val known = devices[msg.from]
+        val guardDecision = if (com.sonora.core.RustCore.available) {
+            com.sonora.core.RustCore.connectGuardAccept(myId, ConnectMsg.encode(msg))
+        } else null
+        if (guardDecision != null) {
+            if (guardDecision == "drop") {
+                touch(msg.from, now)
+                return
+            }
+            if (guardDecision == "stale_leave") {
+                if (known != null) { sayPresence(); sayState(force = true) }
+                return
+            }
+            // Also keep local replay maps clean for any fallback check.
+            seen["${msg.from}/${msg.seq}"] = Unit
+            lastSeq[msg.from] = maxOf(lastSeq[msg.from] ?: Long.MIN_VALUE, msg.seq)
+            if (msg is Presence) lastPresence[msg.from] = msg.seq
+            if (msg is State) lastState[msg.from] = msg.seq
+            if ((msg is Command && msg.to == myId) || (msg is Transfer && msg.to == myId)) lastControl[msg.from] = msg.seq
+            if (msg is Leave) leftAt[msg.from] = msg.seq
+        } else {
+            // Another relay's copy, or one heard again after a relay came back.
+            if (seen.put("${msg.from}/${msg.seq}", Unit) != null) return
+            // Said before the device said goodbye: over.
+            leftAt[msg.from]?.let { if (msg.seq <= it) return }
+            val latest = lastSeq[msg.from] ?: Long.MIN_VALUE
+            lastSeq[msg.from] = maxOf(latest, msg.seq)
+        }
         when (msg) {
             is Presence -> {
-                if (!newer(lastPresence, msg)) return touch(msg.from, now)
+                if (guardDecision == null && !newer(lastPresence, msg)) return touch(msg.from, now)
                 setDevice((known ?: Device(msg.from, msg.name, msg.form, now)).copy(name = msg.name, form = msg.form, lastSeen = now))
                 // A device just arrived: tell it about this one straight away, and learn its clock.
                 if (known == null) { sayPresence(); sayState(force = true); ping(msg.from, now) }
             }
-            is State -> onState(msg, known, now)
+            is State -> onState(msg, known, now, preAccepted = guardDecision == "accept")
             is Leave -> {
                 // A goodbye from before something newer it said (a restart's hello overtaking it) is stale.
                 // That hello found this device still known, so nothing went back: the restarted one
                 // hasn't heard of it, and a paused one won't say its state again unasked.
-                if (msg.seq < latest) {
+                if (guardDecision == null && msg.seq < (lastSeq[msg.from] ?: Long.MIN_VALUE)) {
                     if (known != null) { sayPresence(); sayState(force = true) }
                     return
                 }
@@ -628,7 +650,7 @@ internal class ConnectSession(
             }
             is Command -> {
                 touch(msg.from, now)
-                if (msg.to != myId || !newer(lastControl, msg)) return
+                if (msg.to != myId || (guardDecision == null && !newer(lastControl, msg))) return
                 val ok = apply(msg)
                 send(Ack(myId, ++seq, now, to = msg.from, id = msg.id, ok = ok, reason = if (ok) null else "unplayable"))
                 // A play or pause shows in the player's state a moment later; its own change sends it then.
@@ -638,7 +660,7 @@ internal class ConnectSession(
             is Transfer -> {
                 touch(msg.from, now)
                 // A copy of one taken already, or one older than a command that came after it, isn't taken again.
-                if (msg.to != myId || !newer(lastControl, msg)) return
+                if (msg.to != myId || (guardDecision == null && !newer(lastControl, msg))) return
                 // Playing, it has gone on for as long as the message took, measured on one clock (the sender's,
                 // turned into this one's); the two clocks' difference, seconds at times, is no part of it. Paused, it stays put.
                 val pos = msg.pos + if (msg.playing) transit(msg, now) else 0
@@ -665,8 +687,8 @@ internal class ConnectSession(
         }
     }
 
-    private fun onState(msg: State, known: Device?, now: Long) {
-        if (!newer(lastState, msg)) return touch(msg.from, now)
+    private fun onState(msg: State, known: Device?, now: Long, preAccepted: Boolean = false) {
+        if (!preAccepted && !newer(lastState, msg)) return touch(msg.from, now)
         var st: State = msg
         // Something pressed here a moment ago: a report from before it landed doesn't undo it on screen.
         guesses[msg.from]?.let { g0 ->

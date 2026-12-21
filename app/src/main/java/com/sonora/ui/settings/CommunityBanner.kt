@@ -39,6 +39,8 @@ import com.sonora.ui.theme.AppIcons
 @Composable
 internal fun CommunityBanner(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val matte = com.sonora.ui.theme.matteMetallicLook()
+    val ink = if (matte) Color(0xFF17191B) else Color.White
     Row(
         modifier
             .fillMaxWidth()
@@ -48,23 +50,23 @@ internal fun CommunityBanner(modifier: Modifier = Modifier) {
                     .clip(AppShapes.large)
                 else Modifier,
             )
-            .background(DISCORD_BLURPLE)
+            .background(if (matte) Color(0xFFE5E5E2) else DISCORD_BLURPLE)
             .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, com.sonora.ui.components.Support.DISCORD.toUri())) } }
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(discordLogo, null, Modifier.size(26.dp), tint = Color.White)
+        Icon(discordLogo, null, Modifier.size(26.dp), tint = ink)
         Box(Modifier.width(26.dp))
         Column(Modifier.weight(1f)) {
-            Text("Join the Discord", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Color.White)
+            Text("Join the Discord", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = ink)
             Text(
                 "Talk to other listeners and help shape what's next",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.8f),
+                color = ink.copy(alpha = 0.8f),
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
-        Icon(ImageVector.vectorResource(AppIcons.KeyboardArrowRight), null, tint = Color.White, modifier = Modifier.padding(start = 12.dp))
+        Icon(ImageVector.vectorResource(AppIcons.KeyboardArrowRight), null, tint = ink, modifier = Modifier.padding(start = 12.dp))
     }
 }
 

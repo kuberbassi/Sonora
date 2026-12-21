@@ -639,6 +639,118 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
             let event: crate::connect::NostrEvent = serde_json::from_str(payload_str).map_err(|_| "Invalid Connect event".to_string())?;
             Ok(json!(event.verify().is_ok()))
         }
+        "connect_guard_reset" => {
+            handle
+                .core
+                .connect_guard
+                .lock()
+                .map_err(|_| "connect guard lock poisoned".to_string())?
+                .reset();
+            Ok(json!({ "reset": true }))
+        }
+        "connect_guard_accept" => {
+            #[derive(Deserialize)]
+            struct Args { my_id: String, msg_json: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|_| "Invalid Connect guard payload".to_string())?;
+            let msg = crate::connect_session::ConnectMsg::decode(&args.msg_json)
+                .ok_or_else(|| "Invalid Connect message".to_string())?;
+            let decision = handle
+                .core
+                .connect_guard
+                .lock()
+                .map_err(|_| "connect guard lock poisoned".to_string())?
+                .accept(&args.my_id, &msg);
+            Ok(json!({ "decision": decision, "kind": msg.kind_name() }))
+        }
+        "connect_active_device" => {
+            #[derive(Deserialize)]
+            struct Args {
+                my_id: String,
+                #[serde(default)]
+                mine: Option<crate::connect_session::LocalSnapshot>,
+                #[serde(default)]
+                mine_at: i64,
+                #[serde(default)]
+                others: Vec<crate::connect_session::RemoteDevice>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|_| "Invalid Connect active payload".to_string())?;
+            let active_id = crate::connect_session::select_active_device(
+                &args.my_id,
+                args.mine.as_ref(),
+                args.mine_at,
+                &args.others,
+            );
+            Ok(json!({ "active_id": active_id }))
+        }
+        "connect_fit_msg" => {
+            #[derive(Deserialize)]
+            struct Args {
+                secret: String,
+                msg_json: String,
+                #[serde(default = "default_connect_limit")]
+                limit: usize,
+            }
+            fn default_connect_limit() -> usize { crate::connect_session::MAX_SEALED }
+            let args: Args = serde_json::from_str(payload_str).map_err(|_| "Invalid Connect fit payload".to_string())?;
+            let cipher = crate::connect::GroupCipher::from_encoded_secret(&args.secret).map_err(|e| e.to_string())?;
+            let msg = crate::connect_session::ConnectMsg::decode(&args.msg_json)
+                .ok_or_else(|| "Invalid Connect message".to_string())?;
+            let sealed = crate::connect_session::fit_sealed(&msg, &cipher, args.limit).map_err(|e| e.to_string())?;
+            Ok(json!({ "sealed": sealed }))
+        }
+        "sync_status" => {
+            let status = handle.core.get_sync_status().map_err(|e| e.to_string())?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        }
+        "sync_seal_chunk" => {
+            #[derive(Deserialize)]
+            struct Args {
+                secret: String,
+                device_id: String,
+                chunk_index: u32,
+                doc_json: String,
+                created_at: u64,
+            }
+            let args: Args = serde_json::from_str(payload_str)
+                .map_err(|_| "Invalid sync seal payload".to_string())?;
+            let mail = crate::sync::SyncMail::from_encoded_secret(&args.secret)
+                .map_err(|e| e.to_string())?;
+            let doc: crate::sync::SyncDocument = serde_json::from_str(&args.doc_json)
+                .map_err(|_| "Invalid sync document".to_string())?;
+            let ev = mail
+                .seal_chunk(&args.device_id, args.chunk_index, &doc, args.created_at)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(ev).map_err(|e| e.to_string())
+        }
+        "sync_open_chunk" => {
+            #[derive(Deserialize)]
+            struct Args {
+                secret: String,
+                event: crate::connect::NostrEvent,
+            }
+            let args: Args = serde_json::from_str(payload_str)
+                .map_err(|_| "Invalid sync open payload".to_string())?;
+            let mail = crate::sync::SyncMail::from_encoded_secret(&args.secret)
+                .map_err(|e| e.to_string())?;
+            let doc = mail.open_chunk(&args.event).map_err(|e| e.to_string())?;
+            serde_json::to_value(doc).map_err(|e| e.to_string())
+        }
+        "sync_merge_documents" => {
+            #[derive(Deserialize)]
+            struct Args {
+                local_json: String,
+                remote_json: String,
+            }
+            let args: Args = serde_json::from_str(payload_str)
+                .map_err(|_| "Invalid sync merge payload".to_string())?;
+            let local: crate::sync::SyncDocument = serde_json::from_str(&args.local_json)
+                .map_err(|_| "Invalid local sync document".to_string())?;
+            let remote: crate::sync::SyncDocument = serde_json::from_str(&args.remote_json)
+                .map_err(|_| "Invalid remote sync document".to_string())?;
+            let merged =
+                crate::sync::merge_documents(&local, &remote).map_err(|e| e.to_string())?;
+            serde_json::to_value(merged).map_err(|e| e.to_string())
+        }
         "record_listen_outcome" => {
             let args: ListenOutcomeArg =
                 serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
@@ -658,6 +770,261 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
         "list_playlists" => {
             let list = handle.core.list_playlists().map_err(|e| e.to_string())?;
             serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        "list_playlist_folders" => {
+            let folders = handle.core.list_playlist_folders().map_err(|e| e.to_string())?;
+            serde_json::to_value(folders).map_err(|e| e.to_string())
+        }
+        "backup_validate" => {
+            let doc = crate::backup::parse_and_validate_backup(payload_str)?;
+            let summary = crate::backup::validate_backup_document(&doc)?;
+            serde_json::to_value(summary).map_err(|e| e.to_string())
+        }
+        "parse_music_link" => {
+            #[derive(Deserialize)]
+            struct Args { url: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            serde_json::to_value(sonora_ytm::links::parse_music_link(&args.url))
+                .map_err(|e| e.to_string())
+        }
+        "addon_validate_manifest" => {
+            let manifest = crate::addons::parse_manifest(payload_str)?;
+            serde_json::to_value(manifest).map_err(|e| e.to_string())
+        }
+        "tg_parse_id" => {
+            let args: IdArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(match crate::telegram::parse_telegram_track_id(&args.id) {
+                Some((chat_id, message_id)) => json!({ "valid": true, "chat_id": chat_id, "message_id": message_id }),
+                None => json!({ "valid": false }),
+            })
+        }
+        "tg_cache_filename" => {
+            #[derive(Deserialize)]
+            struct Args { file_unique_id: String, ext: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "filename": crate::telegram::telegram_cache_filename(&args.file_unique_id, &args.ext) }))
+        }
+        "together_valid_code" => {
+            #[derive(Deserialize)]
+            struct Args { code: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "valid": crate::together::is_valid_room_code(&args.code) }))
+        }
+        "together_pack_voice" => {
+            #[derive(Deserialize)]
+            struct Args { frames: Vec<Vec<u8>> }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let packed = crate::together::pack_voice_frames(&args.frames)?;
+            Ok(json!({ "packed": packed }))
+        }
+        "together_unpack_voice" => {
+            #[derive(Deserialize)]
+            struct Args { data: Vec<u8> }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let frames = crate::together::unpack_voice_frames(&args.data)
+                .ok_or_else(|| "invalid voice frame packet".to_string())?;
+            Ok(json!({ "frames": frames }))
+        }
+        "addon_parse_flac_info" => {
+            #[derive(Deserialize)]
+            struct Args { header_bytes: Vec<u8> }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let info = crate::addons::parse_flac_streaminfo(&args.header_bytes)?;
+            serde_json::to_value(info).map_err(|e| e.to_string())
+        }
+        "recognize_fingerprint" => {
+            #[derive(Deserialize)]
+            struct Args { samples: Vec<f32>, sample_rate_hz: u32 }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let fp = crate::recognize::extract_fingerprint(&args.samples, args.sample_rate_hz)?;
+            serde_json::to_value(fp).map_err(|e| e.to_string())
+        }
+        "android_negotiate_output" => {
+            #[derive(Deserialize)]
+            struct Args {
+                source_rate_hz: u32,
+                source_bits: u8,
+                prefer_exclusive: bool,
+                prefer_usb_direct: bool,
+                caps: crate::android_audio::AndroidAudioCaps,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let plan = crate::android_audio::negotiate_android_output(
+                args.source_rate_hz,
+                args.source_bits,
+                args.prefer_exclusive,
+                args.prefer_usb_direct,
+                &args.caps,
+            );
+            serde_json::to_value(plan).map_err(|e| e.to_string())
+        }
+        "create_playlist_folder" => {
+            #[derive(Deserialize)]
+            struct Args {
+                name: String,
+                #[serde(default)]
+                parent_id: Option<String>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let folders = handle
+                .core
+                .create_playlist_folder(&args.name, args.parent_id.as_deref())
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(folders).map_err(|e| e.to_string())
+        }
+        "rename_playlist_folder" => {
+            #[derive(Deserialize)]
+            struct Args {
+                id: String,
+                name: String,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let folders = handle
+                .core
+                .rename_playlist_folder(&args.id, &args.name)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(folders).map_err(|e| e.to_string())
+        }
+        "delete_playlist_folder" => {
+            let args: IdArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let (folders, playlists) = handle
+                .core
+                .delete_playlist_folder(&args.id)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "folders": folders, "playlists": playlists }))
+        }
+        "reorder_playlist_folders" => {
+            #[derive(Deserialize)]
+            struct Args {
+                folder_ids: Vec<String>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let folders = handle
+                .core
+                .reorder_playlist_folders(&args.folder_ids)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(folders).map_err(|e| e.to_string())
+        }
+        "move_playlist_to_folder" => {
+            #[derive(Deserialize)]
+            struct Args {
+                playlist_id: String,
+                #[serde(default)]
+                folder_id: Option<String>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let playlists = handle
+                .core
+                .move_playlist_to_folder(&args.playlist_id, args.folder_id.as_deref())
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(playlists).map_err(|e| e.to_string())
+        }
+        "set_playlist_pinned" => {
+            #[derive(Deserialize)]
+            struct Args {
+                playlist_id: String,
+                pinned: bool,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let playlists = handle
+                .core
+                .set_playlist_pinned(&args.playlist_id, args.pinned)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(playlists).map_err(|e| e.to_string())
+        }
+        "reorder_playlists" => {
+            #[derive(Deserialize)]
+            struct Args {
+                playlist_ids: Vec<String>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let playlists = handle
+                .core
+                .reorder_playlists(&args.playlist_ids)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(playlists).map_err(|e| e.to_string())
+        }
+        "update_playlist_details" => {
+            #[derive(Deserialize)]
+            struct Args {
+                playlist_id: String,
+                #[serde(default)]
+                name: Option<String>,
+                #[serde(default)]
+                description: Option<String>,
+                #[serde(default)]
+                cover_url: Option<String>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let playlists = handle
+                .core
+                .update_playlist_details(
+                    &args.playlist_id,
+                    args.name.as_deref(),
+                    args.description.as_deref(),
+                    args.cover_url.as_deref(),
+                )
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(playlists).map_err(|e| e.to_string())
+        }
+        "reorder_playlist_tracks" => {
+            #[derive(Deserialize)]
+            struct Args {
+                playlist_id: String,
+                from_index: usize,
+                to_index: usize,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let tracks = handle
+                .core
+                .reorder_playlist_tracks(&args.playlist_id, args.from_index, args.to_index)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(tracks).map_err(|e| e.to_string())
+        }
+        "add_tracks_to_playlist" => {
+            #[derive(Deserialize)]
+            struct Args {
+                playlist_id: String,
+                tracks: Vec<sonora_model::Track>,
+                #[serde(default = "default_true")]
+                skip_duplicates: bool,
+            }
+            fn default_true() -> bool {
+                true
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let (added, playlists) = handle
+                .core
+                .add_tracks_to_playlist(&args.playlist_id, &args.tracks, args.skip_duplicates)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "added": added, "playlists": playlists }))
+        }
+        "remove_tracks_from_playlist" => {
+            #[derive(Deserialize)]
+            struct Args {
+                playlist_id: String,
+                positions: Vec<usize>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let (removed, tracks) = handle
+                .core
+                .remove_tracks_from_playlist(&args.playlist_id, &args.positions)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "removed": removed, "tracks": tracks }))
+        }
+        "duplicate_playlist" => {
+            #[derive(Deserialize)]
+            struct Args {
+                playlist_id: String,
+                #[serde(default)]
+                new_name: Option<String>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let playlists = handle
+                .core
+                .duplicate_local_playlist(&args.playlist_id, args.new_name.as_deref())
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(playlists).map_err(|e| e.to_string())
         }
         "project_android_library" => {
             let projection: sonora_db::AndroidLibraryProjection = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
@@ -1258,6 +1625,58 @@ mod tests {
         let projection = json!({"likes": [{"track": {"id":"liked-test","title":"Liked","artist":"Artist","is_explicit":false},"liked_at_ms":20}], "playlists": [{"id":"android-list","name":"Android list","tracks":[{"id":"track-test","title":"Track","artist":"Artist","is_explicit":false}]}]});
         assert_eq!(call("project_android_library", &projection.to_string())["data"]["projected"], true);
         assert_eq!(call("list_playlists", "{}")["data"][0]["id"], "android-list");
+        assert_eq!(
+            call("parse_music_link", r#"{"url":"https://www.deezer.com/track/3135556"}"#)["data"]["kind"],
+            "deezer_track"
+        );
+        assert_eq!(
+            call("addon_validate_manifest", r#"{"id":"monochrome","name":"Monochrome","version":"1.0"}"#)["data"]["id"],
+            "monochrome"
+        );
+        assert_eq!(call("tg_parse_id", r#"{"id":"tg:-100123:99"}"#)["data"]["valid"], true);
+        let cache_name = call("tg_cache_filename", r#"{"file_unique_id":"../abc","ext":"flac"}"#);
+        assert!(cache_name["data"]["filename"].as_str().unwrap().ends_with(".flac"));
+        assert!(!cache_name["data"]["filename"].as_str().unwrap().contains(".."));
+        assert_eq!(call("together_valid_code", r#"{"code":"AB12CD"}"#)["data"]["valid"], true);
+        let packed = call("together_pack_voice", r#"{"frames":[[1,2,3],[4,5]]}"#);
+        let unpacked = call("together_unpack_voice", &json!({"data": packed["data"]["packed"]}).to_string());
+        assert_eq!(unpacked["data"]["frames"], json!([[1,2,3],[4,5]]));
+        let plan = call(
+            "android_negotiate_output",
+            r#"{"source_rate_hz":96000,"source_bits":24,"prefer_exclusive":true,"prefer_usb_direct":true,"caps":{"shared_sample_rate_hz":48000,"exclusive_supported":true,"usb_dac_attached":true,"supported_rates_hz":[44100,48000,96000],"supported_bit_depths":[16,24]}}"#,
+        );
+        assert_eq!(plan["data"]["mode"], "UsbDirectUac");
+        let created_folders = call("create_playlist_folder", r#"{"name":"Favorites"}"#);
+        assert_eq!(created_folders["ok"], true);
+        let folder_id = created_folders["data"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(call("list_playlist_folders", "{}")["data"][0]["name"], "Favorites");
+        assert_eq!(
+            call("rename_playlist_folder", &json!({"id": folder_id, "name": "Top Picks"}).to_string())["data"][0]["name"],
+            "Top Picks"
+        );
+        let moved = call("move_playlist_to_folder", &json!({"playlist_id": "android-list", "folder_id": folder_id}).to_string());
+        assert_eq!(moved["data"][0]["folder_id"], folder_id);
+        let pinned = call("set_playlist_pinned", r#"{"playlist_id":"android-list","pinned":true}"#);
+        assert_eq!(pinned["data"][0]["pinned"], true);
+        let updated = call(
+            "update_playlist_details",
+            r#"{"playlist_id":"android-list","description":"Updated desc"}"#,
+        );
+        assert_eq!(updated["data"][0]["description"], "Updated desc");
+        let dup = call("duplicate_playlist", r#"{"playlist_id":"android-list","new_name":"Android list Copy"}"#);
+        assert_eq!(dup["data"].as_array().unwrap().len(), 2);
+        let bulk_add = call(
+            "add_tracks_to_playlist",
+            r#"{"playlist_id":"android-list","tracks":[{"id":"track-test","title":"Track","artist":"Artist","is_explicit":false},{"id":"track-2","title":"Track 2","artist":"Artist","is_explicit":false}],"skip_duplicates":true}"#,
+        );
+        assert_eq!(bulk_add["data"]["added"], 1);
+        let reordered_t = call("reorder_playlist_tracks", r#"{"playlist_id":"android-list","from_index":1,"to_index":0}"#);
+        assert_eq!(reordered_t["data"][0]["id"], "track-2");
+        let removed_t = call("remove_tracks_from_playlist", r#"{"playlist_id":"android-list","positions":[1]}"#);
+        assert_eq!(removed_t["data"]["removed"], 1);
+        let deleted_folder = call("delete_playlist_folder", &json!({"id": folder_id}).to_string());
+        assert_eq!(deleted_folder["data"]["folders"].as_array().unwrap().len(), 0);
+        assert_eq!(deleted_folder["data"]["playlists"][0]["folder_id"].is_null(), true);
         assert_eq!(call("playlist_unique_append", r#"{"existing":["a"],"incoming":["a","b","b","c"]}"#)["data"], json!([1,3]));
         let history = json!({"existing": [], "sections": [{"title":"Today","tracks":[{"id":"history-track","title":"Track","artist":"Artist","is_explicit":false,"duration_ms":120000}]}], "now": 1800043200000i64, "today":1800000000000i64});
         let planned = call("plan_account_listens", &history.to_string());
@@ -1271,6 +1690,23 @@ mod tests {
         let signed_control = call("connect_event_sign", &json!({"key": control["secret"], "kind": 21421, "tags": [["t", control["tag"]]], "content": control["sealed"], "created_at": 1800000000}).to_string());
         assert_eq!(signed_control["ok"], true);
         assert_eq!(call("connect_event_verify", &signed_control["data"].to_string())["data"], true);
+        assert_eq!(call("connect_guard_reset", "{}")["data"]["reset"], true);
+        let p_msg = r#"{"type":"presence","from":"phone1","seq":10,"at":10,"name":"Phone","form":"phone","active":false}"#;
+        assert_eq!(
+            call("connect_guard_accept", &json!({"my_id": "desk1", "msg_json": p_msg}).to_string())["data"]["decision"],
+            "accept"
+        );
+        assert_eq!(
+            call("connect_guard_accept", &json!({"my_id": "desk1", "msg_json": p_msg}).to_string())["data"]["decision"],
+            "drop"
+        );
+        let fit_res = call("connect_fit_msg", &json!({"secret": control["secret"], "msg_json": p_msg}).to_string());
+        assert_eq!(fit_res["ok"], true);
+        let active_res = call(
+            "connect_active_device",
+            &json!({"my_id": "desk1", "mine": null, "mine_at": 0, "others": []}).to_string(),
+        );
+        assert!(active_res["data"]["active_id"].is_null());
         let vector: Value = serde_json::from_str(include_str!("../../../web/app/src/connect/playsVectors.json")).unwrap();
         let args = json!({"secret": vector["secret"], "event": vector["event"]});
         let opened = call("connect_play_mail_open", &args.to_string());

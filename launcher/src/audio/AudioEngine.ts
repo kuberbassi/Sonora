@@ -48,7 +48,18 @@ export class SonoraAudioEngine {
 
   private gainFromLinear(vol01: number): number {
     const v = Math.max(0, Math.min(1, vol01));
-    return v <= 0.001 ? 0 : Math.pow(v, 2.0);
+    if (v <= 0.0005) return 0;
+    if (Math.abs(v - 1.0) <= 0.0005) return 1.0;
+    const knee = 0.04;
+    const dbRange = 44.0;
+    if (v < knee) {
+      const kneeDb = (Math.pow(knee, 0.75) - 1.0) * dbRange;
+      const kneeGain = Math.pow(10, kneeDb / 20.0);
+      return (v / knee) * kneeGain;
+    }
+    const shaped = Math.pow(v, 0.75);
+    const db = (shaped - 1.0) * dbRange;
+    return Math.pow(10, db / 20.0);
   }
 
   private retryingDirect = false;
@@ -460,7 +471,9 @@ export class SonoraAudioEngine {
     this.volumeValue = Math.max(0, Math.min(1, vol01));
     const g = this.gainFromLinear(this.volumeValue);
     if (this.gainNode && this.ctx && !this.usingDirect) {
-      this.gainNode.gain.setTargetAtTime(g, this.ctx.currentTime, 0.02);
+      const now = this.ctx.currentTime;
+      this.gainNode.gain.cancelScheduledValues(now);
+      this.gainNode.gain.setTargetAtTime(g, now, 0.014);
       this.primaryAudio.volume = 1;
     } else {
       this.activeAudio.volume = g;

@@ -62,15 +62,25 @@ fun AmbientLights(
     val bright = remember { mutableFloatStateOf(if (playing) 1f else 0.6f) }
     LaunchedEffect(moving, playing, smooth) {
         if (!moving) return@LaunchedEffect
+        val targetBright = if (playing) 1f else 0.6f
         var last = 0L
         while (true) {
-            if (!smooth) kotlinx.coroutines.delay(MESH_STEP_MS)
+            // While paused, ease brightness down cleanly and then park the GPU blur layer
+            // instead of redrawing a full-screen 40dp blur every frame forever.
+            if (!playing && kotlin.math.abs(bright.floatValue - targetBright) < 0.005f) {
+                bright.floatValue = targetBright
+                break
+            }
+            kotlinx.coroutines.delay(if (smooth) 32L else MESH_STEP_MS)
             withFrameNanos { now ->
-                val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
+                val dt = if (last == 0L) 0.032f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
                 last = now
-                // Slower while paused, as if the room went quiet.
-                time.floatValue += dt * if (playing) 1f else 0.4f
-                bright.floatValue += ((if (playing) 1f else 0.6f) - bright.floatValue) * (dt * 1.5f).coerceAtMost(1f)
+                if (playing) {
+                    time.floatValue += dt
+                } else {
+                    time.floatValue += dt * 0.25f
+                }
+                bright.floatValue += (targetBright - bright.floatValue) * (dt * 2.0f).coerceAtMost(1f)
             }
         }
     }

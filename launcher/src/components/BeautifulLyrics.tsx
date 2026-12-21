@@ -51,6 +51,7 @@ export const BeautifulLyrics: React.FC<{
   lyrics: LyricsBundle | null;
   loading: boolean;
   engine: SonoraAudioEngine | null;
+  nativeActive?: boolean;
   playing: boolean;
   fallbackMs: number;
   compact?: boolean;
@@ -61,6 +62,7 @@ export const BeautifulLyrics: React.FC<{
   lyrics,
   loading,
   engine,
+  nativeActive = false,
   playing,
   fallbackMs,
   compact = false,
@@ -69,6 +71,8 @@ export const BeautifulLyrics: React.FC<{
   onSeekMs,
 }) => {
   const [clockMs, setClockMs] = useState(fallbackMs);
+  const anchorMsRef = useRef(fallbackMs);
+  const anchorWallRef = useRef(performance.now());
   const [localOffsetMs, setLocalOffsetMs] = useState(0);
   const activeOffsetMs = onSyncOffsetChange ? syncOffsetMs : localOffsetMs;
   const setOffset = (next: number) => {
@@ -81,19 +85,30 @@ export const BeautifulLyrics: React.FC<{
   const manualScrollUntilRef = useRef<number>(0);
 
   useEffect(() => {
+    anchorMsRef.current = fallbackMs;
+    anchorWallRef.current = performance.now();
     setClockMs(fallbackMs);
   }, [fallbackMs]);
 
   useEffect(() => {
-    if (!playing || !engine) return;
+    if (!playing) return;
     let raf = 0;
     const tick = () => {
-      setClockMs(engine.getPreciseTimeMs());
+      if (nativeActive) {
+        // Interpolate smoothly from the latest WASAPI position poll instead of reading the idle WebAudio element (0ms).
+        const elapsed = performance.now() - anchorWallRef.current;
+        setClockMs(anchorMsRef.current + Math.max(0, elapsed));
+      } else if (engine) {
+        setClockMs(engine.getPreciseTimeMs());
+      } else {
+        const elapsed = performance.now() - anchorWallRef.current;
+        setClockMs(anchorMsRef.current + Math.max(0, elapsed));
+      }
       raf = window.requestAnimationFrame(tick);
     };
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [playing, engine]);
+  }, [playing, engine, nativeActive]);
 
   const synced = lyrics?.synced_lines ?? [];
 

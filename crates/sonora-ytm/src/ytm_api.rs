@@ -272,8 +272,109 @@ impl YtmClient {
 
         if browse_id == "FEmusic_home" {
             crate::filter_discovery(&mut page);
+        } else if browse_id.starts_with("UC") && params.is_none() {
+            self.expand_artist_discography_sections(&mut page, cookie).await;
         }
         Ok(page)
+    }
+
+    /// Expands an artist channel's horizontal `Albums` and `Singles & EPs` preview shelves into
+    /// their full discographies concurrently so zero releases, EPs, or singles are missing.
+    async fn expand_artist_discography_sections(&self, page: &mut BrowsePage, cookie: Option<&str>) {
+        let mut targets: Vec<(usize, String, Option<String>)> = Vec::new();
+        for (idx, sec) in page.sections.iter().enumerate() {
+            let low = sec.title.trim().to_lowercase();
+            let is_discography = low == "albums"
+                || low == "singles & eps"
+                || low == "singles and eps"
+                || low == "singles"
+                || low == "eps";
+            if is_discography {
+                if let Some(ref bid) = sec.more_browse_id {
+                    if !bid.is_empty() && !bid.starts_with("UC") {
+                        targets.push((idx, bid.clone(), sec.more_params.clone()));
+                    } else if !bid.is_empty() && sec.more_params.is_some() {
+                        targets.push((idx, bid.clone(), sec.more_params.clone()));
+                    }
+                }
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+
+        let fetches = targets.into_iter().map(|(idx, bid, prm)| async move {
+            let mut payload = json!({
+                "context": self.scoped_context_opt(cookie).await,
+                "browseId": bid,
+            });
+            if let Some(p) = prm.as_deref().filter(|s| !s.trim().is_empty()) {
+                payload["params"] = Value::String(p.to_string());
+            }
+            let Ok(Ok(raw)) = tokio::time::timeout(
+                Duration::from_millis(4500),
+                self.post_ytm(YTM_BROWSE_URL, payload, cookie),
+            )
+            .await
+            else {
+                return (idx, Vec::new());
+            };
+            let mut sub = parse_browse_page(&raw, 720);
+            let mut items: Vec<ShelfItem> = sub
+                .sections
+                .into_iter()
+                .flat_map(|s| s.items)
+                .collect();
+            let mut hops = 0usize;
+            while let Some(tok) = sub.continuation.take() {
+                if hops >= 3 {
+                    break;
+                }
+                hops += 1;
+                let Ok(Ok(next_sub)) = tokio::time::timeout(
+                    Duration::from_millis(3000),
+                    self.browse_continuation(&tok, cookie),
+                )
+                .await
+                else {
+                    break;
+                };
+                let added: Vec<ShelfItem> = next_sub
+                    .sections
+                    .into_iter()
+                    .flat_map(|s| s.items)
+                    .collect();
+                if added.is_empty() {
+                    break;
+                }
+                items.extend(added);
+                sub.continuation = next_sub.continuation;
+            }
+            (idx, items)
+        });
+
+        let results = futures_join_all_bounded(fetches).await;
+        for (idx, full_items) in results {
+            if let Some(sec) = page.sections.get_mut(idx) {
+                if full_items.len() > sec.items.len() {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut merged = Vec::with_capacity(full_items.len());
+                    for item in full_items.into_iter().chain(sec.items.drain(..)) {
+                        let key = item
+                            .browse_id
+                            .clone()
+                            .or_else(|| item.playlist_id.clone())
+                            .unwrap_or_else(|| item.title.to_lowercase());
+                        if seen.insert(key) {
+                            merged.push(item);
+                        }
+                    }
+                    sec.items = merged;
+                    sec.more_browse_id = None;
+                    sec.more_params = None;
+                }
+            }
+        }
     }
 
     pub async fn browse_continuation(
@@ -717,6 +818,42 @@ impl YtmClient {
             "request": { "useSsl": true },
         })
     }
+}
+
+async fn futures_join_all_bounded<F, T>(futs: impl IntoIterator<Item = F>) -> Vec<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    let mut vec_futs: Vec<_> = futs.into_iter().map(Box::pin).collect();
+    let mut out = Vec::with_capacity(vec_futs.len());
+    match vec_futs.len() {
+        0 => {}
+        1 => {
+            out.push(vec_futs.remove(0).await);
+        }
+        2 => {
+            let b = vec_futs.remove(1);
+            let a = vec_futs.remove(0);
+            let (ra, rb) = tokio::join!(a, b);
+            out.push(ra);
+            out.push(rb);
+        }
+        3 => {
+            let c = vec_futs.remove(2);
+            let b = vec_futs.remove(1);
+            let a = vec_futs.remove(0);
+            let (ra, rb, rc) = tokio::join!(a, b, c);
+            out.push(ra);
+            out.push(rb);
+            out.push(rc);
+        }
+        _ => {
+            for f in vec_futs {
+                out.push(f.await);
+            }
+        }
+    }
+    out
 }
 
 fn check_innertube_error(raw: &Value) -> YtmResult<()> {

@@ -21,7 +21,17 @@ use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 pub const PLAY_MAIL_KIND: u32 = 30078;
 pub const PLAY_MAIL_LIMIT: usize = 80;
-const MAX_EVENT_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_EVENT_BYTES: usize = 256 * 1024;
+pub const CONNECT_RELAYS: &[&str] = &[
+    "wss://relay.primal.net",
+    "wss://relay.snort.social",
+    "wss://relay.damus.io",
+    "wss://nos.lol",
+    "wss://nostr.mom",
+    "wss://relay.nostr.net",
+    "wss://nostr-pub.wellorder.net",
+    "wss://offchain.pub",
+];
 
 #[derive(Debug, Error)]
 pub enum ConnectError {
@@ -206,17 +216,7 @@ pub async fn exchange_play_mail(
     mail: &PlayMail,
     outgoing: &[NostrEvent],
 ) -> Result<RelayExchange, ConnectError> {
-    const RELAYS: &[&str] = &[
-        "wss://relay.primal.net",
-        "wss://relay.snort.social",
-        "wss://relay.damus.io",
-        "wss://nos.lol",
-        "wss://nostr.mom",
-        "wss://relay.nostr.net",
-        "wss://nostr-pub.wellorder.net",
-        "wss://offchain.pub",
-    ];
-    if !RELAYS.contains(&relay) || outgoing.len() > 128 {
+    if !CONNECT_RELAYS.contains(&relay) || outgoing.len() > 128 {
         return Err(ConnectError::InvalidData);
     }
     let config = WebSocketConfig::default()
@@ -366,7 +366,7 @@ impl hkdf::KeyType for KeyLength {
     }
 }
 
-fn derive<const N: usize>(secret: &[u8], info: &str) -> Result<[u8; N], ConnectError> {
+pub(crate) fn derive<const N: usize>(secret: &[u8], info: &str) -> Result<[u8; N], ConnectError> {
     let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]);
     let prk = salt.extract(secret);
     let infos = [info.as_bytes()];
@@ -378,7 +378,7 @@ fn derive<const N: usize>(secret: &[u8], info: &str) -> Result<[u8; N], ConnectE
     Ok(out)
 }
 
-fn group_secret(encoded: &str) -> Result<[u8; 32], ConnectError> {
+pub(crate) fn group_secret(encoded: &str) -> Result<[u8; 32], ConnectError> {
     if encoded.len() != 43 {
         return Err(ConnectError::InvalidData);
     }
@@ -389,7 +389,7 @@ fn group_secret(encoded: &str) -> Result<[u8; 32], ConnectError> {
         .map_err(|_| ConnectError::InvalidData)
 }
 
-fn seal_bytes(
+pub(crate) fn seal_bytes(
     key: &aead::LessSafeKey,
     tag: &str,
     mut plain: Vec<u8>,
@@ -412,7 +412,7 @@ fn seal_bytes(
     Ok(STANDARD.encode(data))
 }
 
-fn open_bytes(key: &aead::LessSafeKey, tag: &str, sealed: &str) -> Result<Vec<u8>, ConnectError> {
+pub(crate) fn open_bytes(key: &aead::LessSafeKey, tag: &str, sealed: &str) -> Result<Vec<u8>, ConnectError> {
     if sealed.len() > MAX_EVENT_BYTES {
         return Err(ConnectError::InvalidData);
     }
@@ -465,7 +465,7 @@ impl GroupCipher {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -530,7 +530,7 @@ impl NostrEvent {
         Ok(event)
     }
 
-    fn sign(&mut self, signing: &SigningKey) -> Result<(), ConnectError> {
+    pub(crate) fn sign(&mut self, signing: &SigningKey) -> Result<(), ConnectError> {
         let mut aux = [0; 32];
         SystemRandom::new()
             .fill(&mut aux)

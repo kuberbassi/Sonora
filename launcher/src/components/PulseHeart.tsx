@@ -109,7 +109,7 @@ export function PulseHeart({
       disabled={disabled}
       aria-pressed={liked}
       aria-label={label || (liked ? "Remove from liked songs" : "Add to liked songs")}
-      title={title ?? (liked ? "Remove from liked songs" : "Like")}
+      title={title}
     >
       <svg
         width={size}

@@ -32,7 +32,7 @@ foreach ($abi in $Abis) {
     Set-Item "env:$linkerEnv" $cc
     $env:RUSTFLAGS = "-C link-arg=-Wl,-z,max-page-size=16384"
 
-    cargo build -p sonora-core --release --target $triple --offline
+    cargo build -p sonora-core --release --target $triple --offline --locked
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed for $triple"
     }

@@ -131,6 +131,8 @@ object RemoteConfigProtocol {
 /** Configuration is data, never executable code. Device verification has its own fixed trust policy. */
 object RemoteConfig {
     const val ORIGIN = "https://sonora.kuberbassi.com"
+    /** Disabled while ORIGIN serves static GitHub Pages without a /v1/app-config API endpoint. */
+    private const val LIVE_ENDPOINT_ENABLED = false
 
     /**
      * The dashboard's signing keys this build trusts outright (SPKI, base64). A phone that pinned
@@ -179,6 +181,7 @@ object RemoteConfig {
     suspend fun refresh(force: Boolean = false): Boolean = mutex.withLock {
         val p = prefs ?: return@withLock false
         if (mutable.value.expiresAt <= System.currentTimeMillis()) mutable.value = AppConfig()
+        if (!LIVE_ENDPOINT_ENABLED) return@withLock current.revision > 0
         val now = android.os.SystemClock.elapsedRealtime()
         if (!force && lastAttempt != 0L && now - lastAttempt < MIN_GAP_MS) return@withLock current.revision > 0
         lastAttempt = now

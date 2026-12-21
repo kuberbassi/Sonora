@@ -21,6 +21,18 @@ pub enum DbError {
 pub type DbResult<T> = Result<T, DbError>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistFolder {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    pub position: i64,
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub playlist_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaylistSummary {
     pub id: String,
     pub name: String,
@@ -37,6 +49,32 @@ pub struct PlaylistSummary {
     pub owner_name: Option<String>,
     #[serde(default)]
     pub spotify_revision: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub pin_position: i64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default = "default_true")]
+    pub is_editable: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub fn is_editable_playlist_id(id: &str) -> bool {
+    let trimmed = id.trim().strip_prefix("VL").unwrap_or(id.trim());
+    !trimmed.is_empty()
+        && trimmed != "LM"
+        && trimmed != "SE"
+        && !trimmed.starts_with("RD")
+        && !trimmed.starts_with("OLAK")
+        && !trimmed.starts_with("MPRE")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +238,21 @@ impl SonoraDb {
                 salt TEXT NOT NULL,
                 server_type TEXT
             );
+            CREATE TABLE IF NOT EXISTS sync_state (
+                slot INTEGER PRIMARY KEY CHECK(slot = 1),
+                device_id TEXT NOT NULL,
+                counter INTEGER NOT NULL DEFAULT 0,
+                doc_json TEXT NOT NULL,
+                last_sync_ms INTEGER NOT NULL DEFAULT 0,
+                acked_fingerprints TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS playlist_folders (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                parent_id TEXT,
+                position INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL DEFAULT 0
+            );
             ",
         )?;
 
@@ -210,8 +263,14 @@ impl SonoraDb {
         Self::ensure_columns(
             &conn,
             "playlists",
-            &["cover_url", "source", "folder_name", "owner_name", "spotify_revision"],
+            &["cover_url", "source", "folder_name", "owner_name", "spotify_revision", "description", "folder_id"],
             "TEXT",
+        )?;
+        Self::ensure_columns(
+            &conn,
+            "playlists",
+            &["pinned", "pin_position", "updated_at_ms"],
+            "INTEGER DEFAULT 0",
         )?;
         Self::ensure_columns(
             &conn,
@@ -294,10 +353,39 @@ impl SonoraDb {
             "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
                     COALESCE(s.is_video, 0) AS is_video
              FROM liked l JOIN songs s ON l.id = s.id
-             ORDER BY l.at DESC",
+             ORDER BY l.at DESC, l.rowid DESC",
         )?;
         let rows = stmt.query_map([], row_to_track)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_liked_with_timestamps(&self) -> DbResult<Vec<(Track, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
+                    COALESCE(s.is_video, 0) AS is_video, l.at
+             FROM liked l JOIN songs s ON l.id = s.id
+             ORDER BY l.at DESC, l.rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let track = row_to_track(row)?;
+            let at: i64 = row.get(9)?;
+            Ok((track, at))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Inserts or preserves a liked song without clobbering an existing `liked.at` timestamp
+    /// when `preserve_existing_timestamp` is true (used by remote/CRDT sync).
+    pub fn ensure_liked(&mut self, track: &Track, fallback_at_ms: i64) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        Self::upsert_song_on(&tx, track)?;
+        tx.execute(
+            "INSERT INTO liked(id, at) VALUES (?1, ?2)
+             ON CONFLICT(id) DO NOTHING",
+            params![track.id, fallback_at_ms],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Persists resolved track duration only if none is currently saved.
@@ -330,23 +418,41 @@ impl SonoraDb {
         Ok(out)
     }
 
-    /// Merges remote YouTube Music liked tracks into local likes while preserving existing likes.
+    /// Merges remote YouTube Music liked tracks (ordered newest-liked first by YT Music `VLLM`)
+    /// so newly synced likes preserve YT Music's newest-first ordering without clobbering local likes
+    /// added more recently on this device.
     pub fn merge_remote_likes(&mut self, tracks: &[Track], at_ms: i64) -> DbResult<usize> {
         let tx = self.conn.transaction()?;
         let mut inserted = 0usize;
+        let total = tracks.len() as i64;
         for (idx, track) in tracks.iter().enumerate() {
             Self::upsert_song_on(&tx, track)?;
-            let exists: Option<i64> = tx
-                .query_row("SELECT 1 FROM liked WHERE id = ?1 LIMIT 1", params![track.id], |r| {
+            let remote_order_ts = at_ms - (idx as i64) * 1000;
+            let existing_at: Option<i64> = tx
+                .query_row("SELECT at FROM liked WHERE id = ?1 LIMIT 1", params![track.id], |r| {
                     r.get(0)
                 })
                 .optional()?;
-            if exists.is_none() {
-                tx.execute(
-                    "INSERT INTO liked(id, at) VALUES (?1, ?2)",
-                    params![track.id, at_ms - (idx as i64) * 1000],
-                )?;
-                inserted += 1;
+            match existing_at {
+                None => {
+                    tx.execute(
+                        "INSERT INTO liked(id, at) VALUES (?1, ?2)",
+                        params![track.id, remote_order_ts],
+                    )?;
+                    inserted += 1;
+                }
+                Some(cur_at) => {
+                    // Repair flat/shuffled timestamps created by earlier sync passes (where multiple rows
+                    // received identical `now_ms()` timestamps within the same second) while keeping
+                    // genuine newer local likes (`cur_at > at_ms`) untouched at the top.
+                    let looks_clobbered = cur_at <= at_ms && total > 1;
+                    if looks_clobbered {
+                        tx.execute(
+                            "UPDATE liked SET at = ?2 WHERE id = ?1 AND at <= ?3",
+                            params![track.id, remote_order_ts, at_ms],
+                        )?;
+                    }
+                }
             }
         }
         tx.commit()?;
@@ -419,10 +525,10 @@ impl SonoraDb {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
                     p.at AS latest_at, p.heard AS latest_heard,
-                    COALESCE(s.is_video, 0) AS is_video
+                    COALESCE(s.is_video, 0) AS is_video, p.rowid AS latest_rowid
              FROM plays p JOIN songs s ON p.id = s.id
              WHERE p.rowid = (SELECT q.rowid FROM plays q WHERE q.id = p.id ORDER BY q.at DESC, q.rowid DESC LIMIT 1)
-             ORDER BY latest_at DESC
+             ORDER BY latest_at DESC, latest_rowid DESC
              LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |row| {
@@ -439,9 +545,9 @@ impl SonoraDb {
     pub fn list_play_history(&self, limit: usize) -> DbResult<Vec<PlayEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
-                    p.at, p.heard, COALESCE(s.is_video, 0) AS is_video
+                    p.at, p.heard, COALESCE(s.is_video, 0) AS is_video, p.rowid
              FROM plays p JOIN songs s ON p.id = s.id
-             ORDER BY p.at DESC
+             ORDER BY p.at DESC, p.rowid DESC
              LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |row| {
@@ -625,16 +731,26 @@ impl SonoraDb {
                          WHERE ps.playlist = p.id ORDER BY ps.position ASC LIMIT 1)
                     ) AS cover_url,
                     p.source,
-                    p.folder_name,
+                    COALESCE(
+                        (SELECT f.name FROM playlist_folders f WHERE f.id = p.folder_id),
+                        p.folder_name
+                    ) AS folder_name,
                     p.owner_name,
-                    p.spotify_revision
+                    p.spotify_revision,
+                    p.description,
+                    p.folder_id,
+                    COALESCE(p.pinned, 0) AS pinned,
+                    COALESCE(p.pin_position, 0) AS pin_position,
+                    COALESCE(p.updated_at_ms, 0) AS updated_at_ms
              FROM playlists p
-             ORDER BY p.position ASC",
+             ORDER BY COALESCE(p.pinned, 0) DESC, COALESCE(p.pin_position, 0) ASC, p.position ASC",
         )?;
         let mut summaries: Vec<PlaylistSummary> = stmt
             .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let is_editable = is_editable_playlist_id(&id);
                 Ok(PlaylistSummary {
-                    id: row.get(0)?,
+                    id,
                     name: row.get(1)?,
                     position: row.get(2)?,
                     track_count: row.get::<_, i64>(3)?.max(0) as usize,
@@ -644,6 +760,12 @@ impl SonoraDb {
                     folder_name: row.get(6)?,
                     owner_name: row.get(7)?,
                     spotify_revision: row.get(8)?,
+                    description: row.get(9)?,
+                    folder_id: row.get(10)?,
+                    pinned: row.get::<_, i64>(11)? != 0,
+                    pin_position: row.get(12)?,
+                    updated_at_ms: row.get(13)?,
+                    is_editable,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -842,6 +964,344 @@ impl SonoraDb {
             tracks.remove(position);
             self.replace_playlist_tracks(playlist_id, &tracks)?;
         }
+        Ok(())
+    }
+
+    // ---- Spotify-style playlist folders, pinning, reordering & metadata ----
+
+    pub fn create_playlist_folder(
+        &self,
+        id: &str,
+        name: &str,
+        parent_id: Option<&str>,
+        now_ms: i64,
+    ) -> DbResult<()> {
+        let next_pos: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_folders",
+            [],
+            |row| row.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO playlist_folders(id, name, parent_id, position, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, name, parent_id, next_pos, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_playlist_folder(&self, id: &str, name: &str) -> DbResult<()> {
+        let tx_name = name.trim();
+        if tx_name.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "UPDATE playlist_folders SET name = ?2 WHERE id = ?1",
+            params![id, tx_name],
+        )?;
+        self.conn.execute(
+            "UPDATE playlists SET folder_name = ?2 WHERE folder_id = ?1",
+            params![id, tx_name],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a folder while promoting its child folders and playlists up to its
+    /// parent so no playlists are ever lost.
+    pub fn delete_playlist_folder(&mut self, id: &str) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        let parent_id: Option<String> = tx
+            .query_row(
+                "SELECT parent_id FROM playlist_folders WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let parent_name: Option<String> = match parent_id.as_deref() {
+            Some(pid) => tx
+                .query_row(
+                    "SELECT name FROM playlist_folders WHERE id = ?1",
+                    params![pid],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            None => None,
+        };
+        tx.execute(
+            "UPDATE playlist_folders SET parent_id = ?2 WHERE parent_id = ?1",
+            params![id, parent_id],
+        )?;
+        tx.execute(
+            "UPDATE playlists SET folder_id = ?2, folder_name = ?3 WHERE folder_id = ?1",
+            params![id, parent_id, parent_name],
+        )?;
+        tx.execute("DELETE FROM playlist_folders WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_playlist_folders(&self) -> DbResult<Vec<PlaylistFolder>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.name, f.parent_id, f.position, f.created_at_ms,
+                    (SELECT COUNT(*) FROM playlists p WHERE p.folder_id = f.id) AS cnt
+             FROM playlist_folders f
+             ORDER BY f.position ASC, f.name COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PlaylistFolder {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                parent_id: row.get(2)?,
+                position: row.get(3)?,
+                created_at_ms: row.get(4)?,
+                playlist_count: row.get::<_, i64>(5)?.max(0) as usize,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    pub fn reorder_playlist_folders(&mut self, folder_ids: &[String]) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        for (pos, fid) in folder_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE playlist_folders SET position = ?2 WHERE id = ?1",
+                params![fid, pos as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn move_playlist_to_folder(
+        &self,
+        playlist_id: &str,
+        folder_id: Option<&str>,
+        now_ms: i64,
+    ) -> DbResult<()> {
+        let folder_name: Option<String> = match folder_id {
+            Some(fid) if !fid.trim().is_empty() => Some(self.conn.query_row(
+                "SELECT name FROM playlist_folders WHERE id = ?1",
+                params![fid.trim()],
+                |r| r.get(0),
+            )?),
+            _ => None,
+        };
+        let fid_clean = folder_id.map(str::trim).filter(|s| !s.is_empty());
+        self.conn.execute(
+            "UPDATE playlists SET folder_id = ?2, folder_name = ?3, updated_at_ms = ?4 WHERE id = ?1",
+            params![playlist_id, fid_clean, folder_name, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_playlist_pinned(
+        &self,
+        playlist_id: &str,
+        pinned: bool,
+        now_ms: i64,
+    ) -> DbResult<()> {
+        if pinned {
+            let next_pin: i64 = self.conn.query_row(
+                "SELECT COALESCE(MAX(pin_position) + 1, 0) FROM playlists WHERE COALESCE(pinned, 0) = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            self.conn.execute(
+                "UPDATE playlists SET pinned = 1, pin_position = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                params![playlist_id, next_pin, now_ms],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE playlists SET pinned = 0, pin_position = 0, updated_at_ms = ?2 WHERE id = ?1",
+                params![playlist_id, now_ms],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn reorder_playlists(&mut self, playlist_ids: &[String], now_ms: i64) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        for (pos, pid) in playlist_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE playlists SET position = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                params![pid, pos as i64, now_ms],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_playlist_details(
+        &self,
+        playlist_id: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        cover_url: Option<&str>,
+        now_ms: i64,
+    ) -> DbResult<()> {
+        let clean_name = name.map(str::trim).filter(|s| !s.is_empty());
+        self.conn.execute(
+            "UPDATE playlists SET
+               name = COALESCE(?2, name),
+               description = COALESCE(?3, description),
+               cover_url = COALESCE(?4, cover_url),
+               updated_at_ms = ?5
+             WHERE id = ?1",
+            params![playlist_id, clean_name, description, cover_url, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn reorder_playlist_tracks(
+        &mut self,
+        playlist_id: &str,
+        from_index: usize,
+        to_index: usize,
+        now_ms: i64,
+    ) -> DbResult<()> {
+        let mut tracks = self.list_playlist_tracks(playlist_id)?;
+        if from_index >= tracks.len() || to_index >= tracks.len() || from_index == to_index {
+            return Ok(());
+        }
+        let item = tracks.remove(from_index);
+        tracks.insert(to_index, item);
+        self.replace_playlist_tracks(playlist_id, &tracks)?;
+        self.conn.execute(
+            "UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1",
+            params![playlist_id, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_tracks_to_playlist(
+        &mut self,
+        playlist_id: &str,
+        tracks: &[Track],
+        skip_duplicates: bool,
+        now_ms: i64,
+    ) -> DbResult<usize> {
+        if tracks.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let exists = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM playlists WHERE id = ?1)",
+            [playlist_id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !exists {
+            return Ok(0);
+        }
+        let existing_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM playlist_songs WHERE playlist = ?1")?;
+            stmt.query_map([playlist_id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        let mut next_pos: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_songs WHERE playlist = ?1",
+            params![playlist_id],
+            |r| r.get(0),
+        )?;
+        let indices: Vec<usize> = if skip_duplicates {
+            let incoming_ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+            unique_append_indices(&existing_ids, &incoming_ids)
+        } else {
+            (0..tracks.len()).collect()
+        };
+        let mut added = 0usize;
+        for idx in indices {
+            let track = &tracks[idx];
+            Self::upsert_song_on(&tx, track)?;
+            tx.execute(
+                "INSERT INTO playlist_songs(playlist, position, id) VALUES (?1, ?2, ?3)",
+                params![playlist_id, next_pos, track.id],
+            )?;
+            next_pos += 1;
+            added += 1;
+        }
+        if added > 0 {
+            tx.execute(
+                "UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1",
+                params![playlist_id, now_ms],
+            )?;
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
+    pub fn remove_tracks_from_playlist(
+        &mut self,
+        playlist_id: &str,
+        positions: &[usize],
+        now_ms: i64,
+    ) -> DbResult<usize> {
+        if positions.is_empty() {
+            return Ok(0);
+        }
+        let mut tracks = self.list_playlist_tracks(playlist_id)?;
+        let mut unique_desc: Vec<usize> = positions
+            .iter()
+            .copied()
+            .filter(|&p| p < tracks.len())
+            .collect();
+        unique_desc.sort_unstable_by(|a, b| b.cmp(a));
+        unique_desc.dedup();
+        if unique_desc.is_empty() {
+            return Ok(0);
+        }
+        for pos in &unique_desc {
+            tracks.remove(*pos);
+        }
+        self.replace_playlist_tracks(playlist_id, &tracks)?;
+        self.conn.execute(
+            "UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1",
+            params![playlist_id, now_ms],
+        )?;
+        Ok(unique_desc.len())
+    }
+
+    pub fn duplicate_playlist(
+        &mut self,
+        source_id: &str,
+        new_id: &str,
+        new_name: &str,
+        now_ms: i64,
+    ) -> DbResult<()> {
+        let tx = self.conn.transaction()?;
+        let src: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT description, cover_url, folder_id, folder_name FROM playlists WHERE id = ?1",
+                params![source_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((desc, cover, fid, fname)) = src else {
+            return Ok(());
+        };
+        let next_pos: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlists",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO playlists(id, name, position, description, cover_url, folder_id, folder_name, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![new_id, new_name.trim(), next_pos, desc, cover, fid, fname, now_ms],
+        )?;
+        let ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM playlist_songs WHERE playlist = ?1 ORDER BY position ASC",
+            )?;
+            stmt.query_map(params![source_id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for (pos, tid) in ids.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO playlist_songs(playlist, position, id) VALUES (?1, ?2, ?3)",
+                params![new_id, pos as i64, tid],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1351,6 +1811,62 @@ impl SonoraDb {
             .execute("DELETE FROM subsonic_servers WHERE slot = 1", [])?;
         Ok(())
     }
+
+    pub fn load_sync_state(&self) -> DbResult<Option<SyncStateRow>> {
+        self.conn
+            .query_row(
+                "SELECT device_id, counter, doc_json, last_sync_ms, acked_fingerprints FROM sync_state WHERE slot = 1",
+                [],
+                |row| {
+                    Ok(SyncStateRow {
+                        device_id: row.get(0)?,
+                        counter: row.get::<_, i64>(1)?.max(0) as u64,
+                        doc_json: row.get(2)?,
+                        last_sync_ms: row.get(3)?,
+                        acked_fingerprints: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    pub fn save_sync_state(&self, state: &SyncStateRow) -> DbResult<()> {
+        self.conn.execute(
+            "
+            INSERT INTO sync_state (slot, device_id, counter, doc_json, last_sync_ms, acked_fingerprints)
+            VALUES (1, ?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(slot) DO UPDATE SET
+                device_id = excluded.device_id,
+                counter = excluded.counter,
+                doc_json = excluded.doc_json,
+                last_sync_ms = excluded.last_sync_ms,
+                acked_fingerprints = excluded.acked_fingerprints
+            ",
+            params![
+                state.device_id,
+                state.counter.min(i64::MAX as u64) as i64,
+                state.doc_json,
+                state.last_sync_ms,
+                state.acked_fingerprints
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_sync_state(&self) -> DbResult<()> {
+        self.conn.execute("DELETE FROM sync_state WHERE slot = 1", [])?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncStateRow {
+    pub device_id: String,
+    pub counter: u64,
+    pub doc_json: String,
+    pub last_sync_ms: i64,
+    pub acked_fingerprints: String,
 }
 
 fn encode_release_ids(ids: &[String]) -> String {
@@ -1684,5 +2200,96 @@ mod tests {
         assert_eq!(db.get_subsonic_server().unwrap(), Some(cfg));
         db.clear_subsonic_server().unwrap();
         assert!(db.get_subsonic_server().unwrap().is_none());
+    }
+
+    #[test]
+    fn spotify_playlist_folders_pins_reorder_and_metadata_roundtrip() {
+        let mut db = SonoraDb::open_in_memory().unwrap();
+        let t1 = sample_track("t1", "Alpha");
+        let t2 = sample_track("t2", "Beta");
+        let t3 = sample_track("t3", "Gamma");
+
+        db.create_playlist_folder("f_root", "Root Folder", None, 100)
+            .unwrap();
+        db.create_playlist_folder("f_sub", "Anime OSTs", Some("f_root"), 110)
+            .unwrap();
+        db.create_playlist("p1", "List One").unwrap();
+        db.create_playlist("p2", "List Two").unwrap();
+        db.create_playlist("OLAK5uy_ost", "Album Not Editable").unwrap();
+
+        db.move_playlist_to_folder("p1", Some("f_sub"), 200).unwrap();
+        db.update_playlist_details(
+            "p1",
+            Some("List One Renamed"),
+            Some("My curated OST rotation"),
+            Some("https://img.example/cover.jpg"),
+            210,
+        )
+        .unwrap();
+        assert_eq!(
+            db.add_tracks_to_playlist("p1", &[t1.clone(), t2.clone(), t1.clone()], true, 220)
+                .unwrap(),
+            2
+        );
+        db.add_tracks_to_playlist("p1", &[t3.clone()], true, 230)
+            .unwrap();
+        db.reorder_playlist_tracks("p1", 2, 0, 240).unwrap();
+        assert_eq!(
+            db.list_playlist_tracks("p1")
+                .unwrap()
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["t3", "t1", "t2"]
+        );
+
+        db.duplicate_playlist("p1", "p1_copy", "List One Copy", 250)
+            .unwrap();
+        assert_eq!(db.list_playlist_tracks("p1_copy").unwrap().len(), 3);
+        assert_eq!(
+            db.remove_tracks_from_playlist("p1_copy", &[0, 2], 260)
+                .unwrap(),
+            2
+        );
+        assert_eq!(db.list_playlist_tracks("p1_copy").unwrap()[0].id, "t1");
+
+        db.set_playlist_pinned("p2", true, 270).unwrap();
+        db.reorder_playlists(&["p1_copy".into(), "p1".into(), "p2".into()], 280)
+            .unwrap();
+        let lists = db.list_playlists().unwrap();
+        // Pinned playlist always comes first regardless of base position.
+        assert_eq!(lists[0].id, "p2");
+        assert!(lists[0].pinned);
+        let p1 = lists.iter().find(|p| p.id == "p1").unwrap();
+        assert_eq!(p1.name, "List One Renamed");
+        assert_eq!(p1.description.as_deref(), Some("My curated OST rotation"));
+        assert_eq!(p1.folder_name.as_deref(), Some("Anime OSTs"));
+        assert!(p1.is_editable);
+        let olak = lists.iter().find(|p| p.id == "OLAK5uy_ost").unwrap();
+        assert!(!olak.is_editable);
+
+        db.rename_playlist_folder("f_sub", "Film & Anime OSTs")
+            .unwrap();
+        assert_eq!(
+            db.list_playlists()
+                .unwrap()
+                .iter()
+                .find(|p| p.id == "p1")
+                .unwrap()
+                .folder_name
+                .as_deref(),
+            Some("Film & Anime OSTs")
+        );
+        // Deleting child folder promotes playlists up to parent folder without deleting them.
+        db.delete_playlist_folder("f_sub").unwrap();
+        let p1_after = db
+            .list_playlists()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == "p1")
+            .unwrap();
+        assert_eq!(p1_after.folder_id.as_deref(), Some("f_root"));
+        assert_eq!(p1_after.folder_name.as_deref(), Some("Root Folder"));
+        assert_eq!(db.list_playlist_folders().unwrap().len(), 1);
     }
 }

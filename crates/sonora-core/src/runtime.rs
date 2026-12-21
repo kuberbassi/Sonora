@@ -15,7 +15,7 @@ use crate::queue::{
 };
 use serde::{Deserialize, Serialize};
 use sonora_config::{AppConfig, ConfigError};
-use sonora_db::{DbError, PlayEntry, PlaylistSummary, SonoraDb, SpotifySyncLink};
+use sonora_db::{DbError, PlayEntry, PlaylistFolder, PlaylistSummary, SonoraDb, SpotifySyncLink};
 use sonora_dsp::{
     autoeq_profile_url, parse_autoeq_index, parse_autoeq_parametric, search_autoeq_index,
     AutoEqEntry, AutoEqProfile, AUTOEQ_INDEX_MAX_AGE_MS, AUTOEQ_RAW_BASE,
@@ -97,6 +97,7 @@ pub struct SonoraCore {
     pub config_path: PathBuf,
     pub db: Mutex<SonoraDb>,
     session_cookie: Mutex<Option<Option<String>>>,
+    session_spotify: Mutex<Option<Option<String>>>,
     session_subsonic: Mutex<Option<Option<SubsonicServerConfig>>>,
     pub config: RwLock<AppConfig>,
     pub ytm: Arc<YtmClient>,
@@ -108,6 +109,7 @@ pub struct SonoraCore {
     pub origin_stats: Mutex<OriginStats>,
     pub preload_budget: Mutex<AudioBudget>,
     pub readied_songs: Mutex<ReadiedSongs>,
+    pub connect_guard: Mutex<crate::connect_session::ConnectReplayGuard>,
 }
 
 impl SonoraCore {
@@ -127,6 +129,7 @@ impl SonoraCore {
             config_path,
             db: Mutex::new(db),
             session_cookie: Mutex::new(if cfg!(target_os = "android") { Some(None) } else { None }),
+            session_spotify: Mutex::new(if cfg!(target_os = "android") { Some(None) } else { None }),
             session_subsonic: Mutex::new(if cfg!(target_os = "android") { Some(None) } else { None }),
             config: RwLock::new(cfg),
             ytm: Arc::new(ytm),
@@ -138,6 +141,7 @@ impl SonoraCore {
             origin_stats: Mutex::new(OriginStats::default()),
             preload_budget: Mutex::new(AudioBudget::default()),
             readied_songs: Mutex::new(ReadiedSongs::default()),
+            connect_guard: Mutex::new(crate::connect_session::ConnectReplayGuard::default()),
         })
     }
 
@@ -177,8 +181,7 @@ impl SonoraCore {
             .map_err(|_| CoreError::LockPoisoned)?
             .clone();
         let ytm_signed_in = self.ytm_cookie()?.is_some_and(|s| !s.trim().is_empty());
-        let spotify_connected = self.db.lock().map_err(|_| CoreError::LockPoisoned)?
-            .get_setting("spotify_sp_dc")?.is_some_and(|s| !s.trim().is_empty());
+        let spotify_connected = self.spotify_sp_dc()?.is_some_and(|s| !s.trim().is_empty());
         Ok(CoreSnapshot {
             player,
             queue,
@@ -612,13 +615,10 @@ impl SonoraCore {
         queue_context: &[Track],
     ) -> CoreResult<Vec<Track>> {
         let cookie = self.ytm_cookie()?;
-        let (sp_dc, history_entries, liked_tracks, liked_ids) = {
+        let sp_dc = self.spotify_sp_dc()?;
+        let (history_entries, liked_tracks, liked_ids) = {
             let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
             (
-                db.get_setting("spotify_sp_dc")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty()),
                 db.list_play_history(600).unwrap_or_default(),
                 db.list_liked().unwrap_or_default(),
                 db.liked_ids().unwrap_or_default(),
@@ -1052,15 +1052,155 @@ impl SonoraCore {
         Ok(self.db.lock().map_err(|_| CoreError::LockPoisoned)?.list_playlist_tracks(id)?)
     }
 
-    pub fn create_local_playlist(&self, name: &str) -> CoreResult<Vec<PlaylistSummary>> {
-        use ring::rand::{SecureRandom, SystemRandom};
+    fn random_local_id(prefix: &str) -> CoreResult<String> {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use ring::rand::{SecureRandom, SystemRandom};
         let mut random = [0u8; 16];
-        SystemRandom::new().fill(&mut random).map_err(|_| CoreError::InvalidInput("Playlist ID generation failed".into()))?;
-        let id = format!("pl-{}", URL_SAFE_NO_PAD.encode(random));
+        SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| CoreError::InvalidInput("ID generation failed".into()))?;
+        Ok(format!("{prefix}-{}", URL_SAFE_NO_PAD.encode(random)))
+    }
+
+    pub fn create_local_playlist(&self, name: &str) -> CoreResult<Vec<PlaylistSummary>> {
+        let id = Self::random_local_id("pl")?;
         let name = name.trim();
         let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
         db.create_playlist(&id, if name.is_empty() { "New playlist" } else { name })?;
+        Ok(db.list_playlists()?)
+    }
+
+    pub fn list_playlist_folders(&self) -> CoreResult<Vec<PlaylistFolder>> {
+        Ok(self
+            .db
+            .lock()
+            .map_err(|_| CoreError::LockPoisoned)?
+            .list_playlist_folders()?)
+    }
+
+    pub fn create_playlist_folder(
+        &self,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> CoreResult<Vec<PlaylistFolder>> {
+        let id = Self::random_local_id("fld")?;
+        let clean = name.trim();
+        let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.create_playlist_folder(
+            &id,
+            if clean.is_empty() { "New folder" } else { clean },
+            parent_id.map(str::trim).filter(|s| !s.is_empty()),
+            now_ms(),
+        )?;
+        Ok(db.list_playlist_folders()?)
+    }
+
+    pub fn rename_playlist_folder(&self, id: &str, name: &str) -> CoreResult<Vec<PlaylistFolder>> {
+        let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.rename_playlist_folder(id.trim(), name)?;
+        Ok(db.list_playlist_folders()?)
+    }
+
+    pub fn delete_playlist_folder(&self, id: &str) -> CoreResult<(Vec<PlaylistFolder>, Vec<PlaylistSummary>)> {
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.delete_playlist_folder(id.trim())?;
+        Ok((db.list_playlist_folders()?, db.list_playlists()?))
+    }
+
+    pub fn reorder_playlist_folders(&self, folder_ids: &[String]) -> CoreResult<Vec<PlaylistFolder>> {
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.reorder_playlist_folders(folder_ids)?;
+        Ok(db.list_playlist_folders()?)
+    }
+
+    pub fn move_playlist_to_folder(
+        &self,
+        playlist_id: &str,
+        folder_id: Option<&str>,
+    ) -> CoreResult<Vec<PlaylistSummary>> {
+        let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.move_playlist_to_folder(playlist_id.trim(), folder_id, now_ms())?;
+        Ok(db.list_playlists()?)
+    }
+
+    pub fn set_playlist_pinned(
+        &self,
+        playlist_id: &str,
+        pinned: bool,
+    ) -> CoreResult<Vec<PlaylistSummary>> {
+        let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.set_playlist_pinned(playlist_id.trim(), pinned, now_ms())?;
+        Ok(db.list_playlists()?)
+    }
+
+    pub fn reorder_playlists(&self, playlist_ids: &[String]) -> CoreResult<Vec<PlaylistSummary>> {
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.reorder_playlists(playlist_ids, now_ms())?;
+        Ok(db.list_playlists()?)
+    }
+
+    pub fn update_playlist_details(
+        &self,
+        playlist_id: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        cover_url: Option<&str>,
+    ) -> CoreResult<Vec<PlaylistSummary>> {
+        let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.update_playlist_details(playlist_id.trim(), name, description, cover_url, now_ms())?;
+        Ok(db.list_playlists()?)
+    }
+
+    pub fn reorder_playlist_tracks(
+        &self,
+        playlist_id: &str,
+        from_index: usize,
+        to_index: usize,
+    ) -> CoreResult<Vec<Track>> {
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        db.reorder_playlist_tracks(playlist_id.trim(), from_index, to_index, now_ms())?;
+        Ok(db.list_playlist_tracks(playlist_id.trim())?)
+    }
+
+    pub fn add_tracks_to_playlist(
+        &self,
+        playlist_id: &str,
+        tracks: &[Track],
+        skip_duplicates: bool,
+    ) -> CoreResult<(usize, Vec<PlaylistSummary>)> {
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let added = db.add_tracks_to_playlist(playlist_id.trim(), tracks, skip_duplicates, now_ms())?;
+        Ok((added, db.list_playlists()?))
+    }
+
+    pub fn remove_tracks_from_playlist(
+        &self,
+        playlist_id: &str,
+        positions: &[usize],
+    ) -> CoreResult<(usize, Vec<Track>)> {
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let removed = db.remove_tracks_from_playlist(playlist_id.trim(), positions, now_ms())?;
+        Ok((removed, db.list_playlist_tracks(playlist_id.trim())?))
+    }
+
+    pub fn duplicate_local_playlist(
+        &self,
+        source_id: &str,
+        new_name: Option<&str>,
+    ) -> CoreResult<Vec<PlaylistSummary>> {
+        let new_id = Self::random_local_id("pl")?;
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let fallback_name = db
+            .list_playlists()?
+            .into_iter()
+            .find(|p| p.id == source_id.trim())
+            .map(|p| format!("{} (Copy)", p.name))
+            .unwrap_or_else(|| "Playlist Copy".to_string());
+        let label = new_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&fallback_name);
+        db.duplicate_playlist(source_id.trim(), &new_id, label, now_ms())?;
         Ok(db.list_playlists()?)
     }
 
@@ -1108,10 +1248,10 @@ impl SonoraCore {
         if today > now || now.saturating_sub(today) > 90_000_000 {
             return Err(CoreError::InvalidInput("Invalid local history day".into()));
         }
-        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
-        if db.get_setting("ytm_cookie")?.as_deref() != Some(expected_cookie) {
+        if self.ytm_cookie()?.as_deref() != Some(expected_cookie) {
             return Err(CoreError::InvalidInput("The account changed during history sync. Try again.".into()));
         }
+        let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
         let existing = db.play_identities_since(today.saturating_sub(7 * 86_400_000))?.into_iter()
             .map(|(video_id, played_at_ms)| crate::account_history::HistoryIdentity { video_id, played_at_ms }).collect::<Vec<_>>();
         let additions = crate::account_history::plan_account_listens(&existing, sections, now, today);
@@ -1437,6 +1577,25 @@ impl SonoraCore {
         Ok(())
     }
 
+    fn spotify_sp_dc(&self) -> CoreResult<Option<String>> {
+        if let Some(sp) = self.session_spotify.lock().map_err(|_| CoreError::LockPoisoned)?.as_ref() {
+            return Ok(sp.clone());
+        }
+        Ok(self
+            .db
+            .lock()
+            .map_err(|_| CoreError::LockPoisoned)?
+            .get_setting("spotify_sp_dc")?
+            .filter(|s| !s.trim().is_empty()))
+    }
+
+    /// Set a process-only Spotify cookie override so sealed DB blobs are never read directly.
+    pub fn set_spotify_session_cookie(&self, sp_dc: Option<&str>) -> CoreResult<()> {
+        let session = sp_dc.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        *self.session_spotify.lock().map_err(|_| CoreError::LockPoisoned)? = Some(session);
+        Ok(())
+    }
+
     pub fn set_ytm_cookie(&self, cookie: Option<&str>) -> CoreResult<()> {
         let cleaned = cookie.map(str::trim).unwrap_or("");
         self.db
@@ -1735,6 +1894,437 @@ impl SonoraCore {
 
     pub fn audiobook_chapter_url(&self, chapter_id: &str) -> Option<String> {
         chapter_stream_url(chapter_id.trim())
+    }
+
+    // ---- Account-Scoped Library & Settings Sync -------------------------------------------
+
+    pub fn get_sync_status(&self) -> CoreResult<crate::sync::SyncStatus> {
+        let row = self
+            .db
+            .lock()
+            .map_err(|_| CoreError::LockPoisoned)?
+            .load_sync_state()?;
+        let Some(row) = row else {
+            return Ok(crate::sync::SyncStatus::default());
+        };
+        let doc: crate::sync::SyncDocument =
+            serde_json::from_str(&row.doc_json).unwrap_or_default();
+        let conflict_count = doc.records.iter().filter(|r| r.versions.len() > 1).count();
+        Ok(crate::sync::SyncStatus {
+            linked: true,
+            device_id: Some(row.device_id),
+            counter: row.counter,
+            last_sync_ms: row.last_sync_ms,
+            record_count: doc.records.len(),
+            conflict_count,
+        })
+    }
+
+    fn record_if_changed(
+        doc: &mut crate::sync::SyncDocument,
+        device_id: &str,
+        counter: &mut u64,
+        collection: &str,
+        key: &str,
+        new_value: crate::sync::SyncValue,
+    ) {
+        let unchanged = doc
+            .records
+            .iter()
+            .find(|r| r.collection == collection && r.key == key)
+            .and_then(crate::sync::resolve_winning_value)
+            .is_some_and(|existing| existing == &new_value);
+        if !unchanged {
+            crate::sync::record_local_change(doc, device_id, counter, collection, key, new_value);
+        }
+    }
+
+    pub async fn sync_library_and_settings(
+        &self,
+        secret: &str,
+        device_id: &str,
+    ) -> CoreResult<crate::sync::SyncReport> {
+        let mail = crate::sync::SyncMail::from_encoded_secret(secret)
+            .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        let cfg = self.config.read().await.clone();
+
+        let (mut doc, counter, was_empty) = {
+            let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+            let row = db.load_sync_state()?;
+            let (mut doc, mut counter) = match row {
+                Some(r) => (
+                    serde_json::from_str::<crate::sync::SyncDocument>(&r.doc_json)
+                        .unwrap_or_default(),
+                    r.counter,
+                ),
+                None => (crate::sync::SyncDocument::default(), 0u64),
+            };
+            let was_empty = doc.records.is_empty();
+
+            // 1. Export liked tracks with their real liked_at_ms timestamps
+            let liked = db.list_liked_with_timestamps().unwrap_or_default();
+            let liked_keys: HashSet<String> = liked.iter().map(|(t, _)| t.id.clone()).collect();
+            for (t, liked_at_ms) in &liked {
+                if let Ok(mut val) = serde_json::to_value(t) {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("liked_at_ms".to_string(), serde_json::json!(*liked_at_ms));
+                    }
+                    Self::record_if_changed(
+                        &mut doc,
+                        device_id,
+                        &mut counter,
+                        "likes",
+                        &t.id,
+                        crate::sync::SyncValue::Present(val),
+                    );
+                }
+            }
+            if !was_empty {
+                let removed: Vec<String> = doc
+                    .records
+                    .iter()
+                    .filter(|r| {
+                        r.collection == "likes"
+                            && !liked_keys.contains(&r.key)
+                            && matches!(
+                                crate::sync::resolve_winning_value(r),
+                                Some(crate::sync::SyncValue::Present(_))
+                            )
+                    })
+                    .map(|r| r.key.clone())
+                    .collect();
+                for k in removed {
+                    crate::sync::record_local_change(
+                        &mut doc,
+                        device_id,
+                        &mut counter,
+                        "likes",
+                        &k,
+                        crate::sync::SyncValue::Deleted,
+                    );
+                }
+            }
+
+            // 2a. Export playlist folders (with tombstones on local deletion after first sync)
+            let folders = db.list_playlist_folders().unwrap_or_default();
+            let folder_keys: HashSet<String> = folders.iter().map(|f| f.id.clone()).collect();
+            for fld in &folders {
+                if let Ok(val) = serde_json::to_value(fld) {
+                    Self::record_if_changed(
+                        &mut doc,
+                        device_id,
+                        &mut counter,
+                        "playlist_folders",
+                        &fld.id,
+                        crate::sync::SyncValue::Present(val),
+                    );
+                }
+            }
+            if !was_empty {
+                let removed: Vec<String> = doc
+                    .records
+                    .iter()
+                    .filter(|r| {
+                        r.collection == "playlist_folders"
+                            && !folder_keys.contains(&r.key)
+                            && matches!(
+                                crate::sync::resolve_winning_value(r),
+                                Some(crate::sync::SyncValue::Present(_))
+                            )
+                    })
+                    .map(|r| r.key.clone())
+                    .collect();
+                for k in removed {
+                    crate::sync::record_local_change(
+                        &mut doc,
+                        device_id,
+                        &mut counter,
+                        "playlist_folders",
+                        &k,
+                        crate::sync::SyncValue::Deleted,
+                    );
+                }
+            }
+
+            // 2b. Export local playlists with full Spotify-style metadata (skip Spotify-linked mirrors)
+            let playlists = db.list_playlists().unwrap_or_default();
+            let playlist_keys: HashSet<String> = playlists
+                .iter()
+                .filter(|p| p.source.is_none())
+                .map(|p| p.id.clone())
+                .collect();
+            for pl in playlists.iter().filter(|p| p.source.is_none()) {
+                let tracks = db.list_playlist_tracks(&pl.id).unwrap_or_default();
+                let val = serde_json::json!({
+                    "id": pl.id,
+                    "name": pl.name,
+                    "position": pl.position,
+                    "description": pl.description,
+                    "cover_url": pl.cover_url,
+                    "folder_id": pl.folder_id,
+                    "pinned": pl.pinned,
+                    "pin_position": pl.pin_position,
+                    "tracks": tracks,
+                });
+                Self::record_if_changed(
+                    &mut doc,
+                    device_id,
+                    &mut counter,
+                    "playlists",
+                    &pl.id,
+                    crate::sync::SyncValue::Present(val),
+                );
+            }
+            if !was_empty {
+                let removed: Vec<String> = doc
+                    .records
+                    .iter()
+                    .filter(|r| {
+                        r.collection == "playlists"
+                            && !playlist_keys.contains(&r.key)
+                            && matches!(
+                                crate::sync::resolve_winning_value(r),
+                                Some(crate::sync::SyncValue::Present(_))
+                            )
+                    })
+                    .map(|r| r.key.clone())
+                    .collect();
+                for k in removed {
+                    crate::sync::record_local_change(
+                        &mut doc,
+                        device_id,
+                        &mut counter,
+                        "playlists",
+                        &k,
+                        crate::sync::SyncValue::Deleted,
+                    );
+                }
+            }
+
+            // 3. Export followed artists (with tombstones on unfollow after first sync)
+            let followed = db.list_followed_artists().unwrap_or_default();
+            let followed_keys: HashSet<String> =
+                followed.iter().map(|a| a.browse_id.clone()).collect();
+            for artist in &followed {
+                if let Ok(val) = serde_json::to_value(artist) {
+                    Self::record_if_changed(
+                        &mut doc,
+                        device_id,
+                        &mut counter,
+                        "followed",
+                        &artist.browse_id,
+                        crate::sync::SyncValue::Present(val),
+                    );
+                }
+            }
+            if !was_empty {
+                let removed: Vec<String> = doc
+                    .records
+                    .iter()
+                    .filter(|r| {
+                        r.collection == "followed"
+                            && !followed_keys.contains(&r.key)
+                            && matches!(
+                                crate::sync::resolve_winning_value(r),
+                                Some(crate::sync::SyncValue::Present(_))
+                            )
+                    })
+                    .map(|r| r.key.clone())
+                    .collect();
+                for k in removed {
+                    crate::sync::record_local_change(
+                        &mut doc,
+                        device_id,
+                        &mut counter,
+                        "followed",
+                        &k,
+                        crate::sync::SyncValue::Deleted,
+                    );
+                }
+            }
+
+            // 4. Export allowlisted non-device-specific settings only
+            if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(&cfg) {
+                for (k, v) in map {
+                    if crate::sync::is_syncable_setting(&k) {
+                        Self::record_if_changed(
+                            &mut doc,
+                            device_id,
+                            &mut counter,
+                            "settings",
+                            &k,
+                            crate::sync::SyncValue::Present(v),
+                        );
+                    }
+                }
+            }
+
+            (doc, counter, was_empty)
+        };
+
+        let _ = was_empty;
+        let chunks = crate::sync::chunk_document(&doc, crate::sync::SYNC_MAX_CHUNK_BYTES);
+        let created_at = (now_ms() / 1000).max(0) as u64;
+        let mut outgoing = Vec::with_capacity(chunks.len());
+        for (idx, chunk) in chunks.iter().enumerate() {
+            if let Ok(ev) = mail.seal_chunk(device_id, idx as u32, chunk, created_at) {
+                outgoing.push(ev);
+            }
+        }
+
+        let mut received_chunks = 0usize;
+        let mut pushed_events = 0usize;
+        for &relay in crate::connect_session::DEFAULT_CONTROL_RELAYS {
+            if let Ok((remote_docs, accepted)) =
+                crate::sync::exchange_sync_chunks(relay, &mail, &outgoing).await
+            {
+                pushed_events = pushed_events.max(accepted.len());
+                received_chunks += remote_docs.len();
+                for remote in remote_docs {
+                    if let Ok(merged) = crate::sync::merge_documents(&doc, &remote) {
+                        doc = merged;
+                    }
+                }
+            }
+        }
+
+        // Apply winning remote records conservatively into SQLite/config.
+        let mut config_changed = false;
+        let mut next_cfg = cfg.clone();
+        {
+            let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+            // First pass: ensure playlist_folders exist before assigning playlists to folders
+            for rec in &doc.records {
+                if rec.collection != "playlist_folders" {
+                    continue;
+                }
+                if let Some(crate::sync::SyncValue::Present(v)) =
+                    crate::sync::resolve_winning_value(rec)
+                {
+                    if let Ok(fld) = serde_json::from_value::<PlaylistFolder>(v.clone()) {
+                        let _ = db.create_playlist_folder(
+                            &fld.id,
+                            &fld.name,
+                            fld.parent_id.as_deref(),
+                            fld.created_at_ms,
+                        );
+                        let _ = db.rename_playlist_folder(&fld.id, &fld.name);
+                    }
+                }
+            }
+            for rec in &doc.records {
+                let Some(val) = crate::sync::resolve_winning_value(rec) else {
+                    continue;
+                };
+                match (rec.collection.as_str(), val) {
+                    ("likes", crate::sync::SyncValue::Present(v)) => {
+                        if let Ok(track) = serde_json::from_value::<Track>(v.clone()) {
+                            let remote_at = v
+                                .get("liked_at_ms")
+                                .and_then(serde_json::Value::as_i64)
+                                .filter(|&ts| ts > 0);
+                            if let Some(ts) = remote_at {
+                                // Only insert if missing so local newest-liked chronological order is NEVER scrambled!
+                                let _ = db.ensure_liked(&track, ts);
+                            } else {
+                                let _ = db.ensure_liked(&track, now_ms());
+                            }
+                        }
+                    }
+                    ("likes", crate::sync::SyncValue::Deleted) => {
+                        if let Ok(Some(t)) = db.list_liked().map(|ls| {
+                            ls.into_iter().find(|item| item.id == rec.key)
+                        }) {
+                            let _ = db.set_liked(&t, false, now_ms());
+                        }
+                    }
+                    ("playlists", crate::sync::SyncValue::Present(v)) => {
+                        if let (Some(id), Some(name)) = (
+                            v.get("id").and_then(serde_json::Value::as_str),
+                            v.get("name").and_then(serde_json::Value::as_str),
+                        ) {
+                            let _ = db.create_playlist(id, name);
+                            let desc = v.get("description").and_then(serde_json::Value::as_str);
+                            let cover = v.get("cover_url").and_then(serde_json::Value::as_str);
+                            let _ = db.update_playlist_details(id, Some(name), desc, cover, now_ms());
+                            if let Some(folder_val) = v.get("folder_id") {
+                                let _ = db.move_playlist_to_folder(
+                                    id,
+                                    folder_val.as_str(),
+                                    now_ms(),
+                                );
+                            }
+                            if let Some(pinned) = v.get("pinned").and_then(serde_json::Value::as_bool) {
+                                let _ = db.set_playlist_pinned(id, pinned, now_ms());
+                            }
+                            if let Some(tracks_val) = v.get("tracks") {
+                                if let Ok(tracks) =
+                                    serde_json::from_value::<Vec<Track>>(tracks_val.clone())
+                                {
+                                    if !tracks.is_empty() {
+                                        let _ = db.replace_playlist_tracks(id, &tracks);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ("playlists", crate::sync::SyncValue::Deleted) => {
+                        let _ = db.delete_playlist(&rec.key);
+                    }
+                    ("playlist_folders", crate::sync::SyncValue::Deleted) => {
+                        let _ = db.delete_playlist_folder(&rec.key);
+                    }
+                    ("followed", crate::sync::SyncValue::Present(v)) => {
+                        if let Ok(artist) = serde_json::from_value::<FollowedArtist>(v.clone()) {
+                            let _ = db.upsert_followed_artist(&artist);
+                        }
+                    }
+                    ("followed", crate::sync::SyncValue::Deleted) => {
+                        let _ = db.remove_followed_artist(&rec.key);
+                    }
+                    ("settings", crate::sync::SyncValue::Present(v)) => {
+                        if crate::sync::is_syncable_setting(&rec.key) {
+                            if let Ok(serde_json::Value::Object(mut obj)) =
+                                serde_json::to_value(&next_cfg)
+                            {
+                                if obj.get(&rec.key) != Some(v) {
+                                    obj.insert(rec.key.clone(), v.clone());
+                                    if let Ok(updated) = serde_json::from_value::<AppConfig>(
+                                        serde_json::Value::Object(obj),
+                                    ) {
+                                        next_cfg = updated;
+                                        config_changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let last_sync_ms = now_ms();
+            let doc_json = serde_json::to_string(&doc).unwrap_or_default();
+            let _ = db.save_sync_state(&sonora_db::SyncStateRow {
+                device_id: device_id.to_string(),
+                counter,
+                doc_json,
+                last_sync_ms,
+                acked_fingerprints: String::new(),
+            });
+        }
+
+        if config_changed {
+            let _ = self.save_config(next_cfg).await;
+        }
+
+        let conflicts = doc.records.iter().filter(|r| r.versions.len() > 1).count();
+        Ok(crate::sync::SyncReport {
+            pushed_events,
+            received_chunks,
+            merged_records: doc.records.len(),
+            conflicts,
+            last_sync_ms: now_ms(),
+        })
     }
 }
 

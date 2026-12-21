@@ -4,9 +4,102 @@ use crate::state::{AppState, err_str, now_ms};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use sonora_core::connect_session::{
+    CTrack, ConnectMsg, ConnectSessionCore, ConnectSessionView, ControlEventSink, LocalSnapshot,
+    run_control_relay_loop,
+};
+use sonora_core::sync::{SyncReport, SyncStatus};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
 pub const ENROLLMENT_KEY: &str = "connect_enrollment";
+
+#[derive(Clone)]
+pub struct ConnectControlHandle {
+    pub secret: String,
+    pub session: Arc<AsyncMutex<ConnectSessionCore>>,
+    pub outbox: mpsc::Sender<ConnectMsg>,
+    pub stop: watch::Sender<bool>,
+}
+
+struct TauriControlSink {
+    app: AppHandle,
+}
+
+impl ControlEventSink for TauriControlSink {
+    fn on_view(&self, view: ConnectSessionView) {
+        let _ = self.app.emit("sonora://connect-view", view);
+    }
+
+    fn on_command(&self, cmd: ConnectMsg) {
+        let _ = self.app.emit("sonora://connect-command", cmd);
+    }
+
+    fn on_transfer(&self, transfer: ConnectMsg, adjusted_pos_ms: i64) {
+        let _ = self.app.emit(
+            "sonora://connect-transfer",
+            serde_json::json!({ "transfer": transfer, "adjusted_pos_ms": adjusted_pos_ms }),
+        );
+    }
+
+    fn on_yield(&self) {
+        let _ = self.app.emit("sonora://connect-yield", serde_json::json!({}));
+    }
+
+    fn on_leave_next(&self, _next_secret: String) {
+        // Explicit re-pairing is required to switch Connect groups on desktop.
+    }
+}
+
+fn desktop_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Windows PC".to_string())
+}
+
+fn sync_control_handle(app: &AppHandle, state: &AppState, enrollment: Option<&Enrollment>) {
+    let mut slot = match state.connect_control.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    let same = match (slot.as_ref(), enrollment) {
+        (Some(active), Some(e)) => active.secret == e.secret,
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return;
+    }
+    if let Some(old) = slot.take() {
+        let _ = old.stop.send(true);
+    }
+    let Some(e) = enrollment else {
+        let _ = app.emit("sonora://connect-view", Option::<ConnectSessionView>::None);
+        return;
+    };
+    let session = Arc::new(AsyncMutex::new(ConnectSessionCore::new(
+        e.device.clone(),
+        desktop_device_name(),
+        "desktop".to_string(),
+        now_ms(),
+    )));
+    let (outbox_tx, outbox_rx) = mpsc::channel(64);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let handle = ConnectControlHandle {
+        secret: e.secret.clone(),
+        session: session.clone(),
+        outbox: outbox_tx,
+        stop: stop_tx,
+    };
+    *slot = Some(handle);
+    let sink = Arc::new(TauriControlSink { app: app.clone() });
+    let secret = e.secret.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = run_control_relay_loop(secret, session, outbox_rx, stop_rx, sink).await;
+    });
+}
 
 #[derive(Serialize, Deserialize)]
 struct Enrollment {
@@ -15,72 +108,11 @@ struct Enrollment {
     since_ms: i64,
 }
 
-#[cfg(windows)]
-fn protect(bytes: &[u8], decrypt: bool) -> Result<Vec<u8>, String> {
-    use windows::{
-        Win32::{
-            Foundation::{HLOCAL, LocalFree},
-            Security::Cryptography::{
-                CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-            },
-        },
-        core::PCWSTR,
-    };
-    let mut input = bytes.to_vec();
-    let source = CRYPT_INTEGER_BLOB {
-        cbData: u32::try_from(input.len()).map_err(err_str)?,
-        pbData: input.as_mut_ptr(),
-    };
-    let mut output = CRYPT_INTEGER_BLOB::default();
-    // DPAPI allocates the successful output with LocalAlloc. Copy it before freeing.
-    unsafe {
-        if decrypt {
-            CryptUnprotectData(
-                &source,
-                None,
-                None,
-                None,
-                None,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } else {
-            CryptProtectData(
-                &source,
-                PCWSTR::null(),
-                None,
-                None,
-                None,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        }
-        .map_err(|_| "Windows credential protection failed".to_string())?;
-        let value = if output.pbData.is_null() {
-            Vec::new()
-        } else {
-            let value = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
-            if decrypt {
-                std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);
-            }
-            let _ = LocalFree(HLOCAL(output.pbData.cast()));
-            value
-        };
-        input.fill(0);
-        Ok(value)
-    }
-}
-
-#[cfg(not(windows))]
-fn protect(_: &[u8], _: bool) -> Result<Vec<u8>, String> {
-    Err("Secure Connect storage is unavailable on this platform".into())
-}
-
 fn open(value: &str) -> Result<Enrollment, String> {
     let encrypted = STANDARD
         .decode(value)
         .map_err(|_| "Invalid Connect enrollment".to_string())?;
-    let mut bytes = protect(&encrypted, true)?;
+    let mut bytes = crate::secrets::protect_bytes(&encrypted, true)?;
     let decoded =
         serde_json::from_slice(&bytes).map_err(|_| "Invalid Connect enrollment".to_string());
     bytes.fill(0);
@@ -107,7 +139,7 @@ pub fn seal_enrollment(secret: &str, previous: Option<&str>) -> Result<String, S
         }
     };
     let mut bytes = serde_json::to_vec(&enrollment).map_err(err_str)?;
-    let encrypted = protect(&bytes, false);
+    let encrypted = crate::secrets::protect_bytes(&bytes, false);
     bytes.fill(0);
     Ok(STANDARD.encode(encrypted?))
 }
@@ -127,6 +159,7 @@ pub fn start(app: AppHandle) {
             if let Some(sealed) = sealed.filter(|s| !s.is_empty()) {
                 interval = 300;
                 if let Ok(enrollment) = open(&sealed) {
+                    sync_control_handle(&app, &state, Some(&enrollment));
                     let result = tokio::select! {
                         biased;
                         _ = state.connect_changed.notified() => continue,
@@ -151,7 +184,18 @@ pub fn start(app: AppHandle) {
                             let _ = app.emit("sonora://connect-history-updated", recent);
                         }
                     }
+                    if let Ok(sync_report) = state
+                        .core
+                        .sync_library_and_settings(&enrollment.secret, &enrollment.device)
+                        .await
+                    {
+                        let _ = app.emit("sonora://sync-updated", sync_report);
+                    }
+                } else {
+                    sync_control_handle(&app, &state, None);
                 }
+            } else {
+                sync_control_handle(&app, &state, None);
             }
             tokio::select! {
                 _ = state.connect_changed.notified() => {},
@@ -159,6 +203,150 @@ pub fn start(app: AppHandle) {
             }
         }
     });
+}
+
+fn active_control(state: &AppState) -> Option<ConnectControlHandle> {
+    state.connect_control.lock().ok().and_then(|g| g.clone())
+}
+
+#[tauri::command]
+pub async fn connect_get_view(state: State<'_, AppState>) -> Result<Option<ConnectSessionView>, String> {
+    let Some(ctrl) = active_control(&state) else {
+        return Ok(None);
+    };
+    Ok(Some(ctrl.session.lock().await.view()))
+}
+
+#[tauri::command]
+pub async fn connect_report_local_state(
+    state: State<'_, AppState>,
+    snapshot: Option<LocalSnapshot>,
+) -> Result<(), String> {
+    let Some(ctrl) = active_control(&state) else {
+        return Ok(());
+    };
+    let msgs = ctrl
+        .session
+        .lock()
+        .await
+        .set_local_snapshot(snapshot, now_ms());
+    for msg in msgs {
+        let _ = ctrl.outbox.try_send(msg);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn connect_ack_command(
+    state: State<'_, AppState>,
+    to: String,
+    id: String,
+    ok: bool,
+    reason: Option<String>,
+) -> Result<(), String> {
+    let Some(ctrl) = active_control(&state) else {
+        return Err("Connect is not linked".into());
+    };
+    let ack = ctrl
+        .session
+        .lock()
+        .await
+        .make_ack(&to, &id, ok, reason, now_ms());
+    ctrl.outbox
+        .try_send(ack)
+        .map_err(|_| "Connect relay outbox full".to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn connect_send_command(
+    state: State<'_, AppState>,
+    to: String,
+    action: String,
+    pos: Option<i64>,
+    value: Option<f32>,
+    track: Option<CTrack>,
+    tracks: Option<Vec<CTrack>>,
+    mode: Option<String>,
+    index: Option<i32>,
+) -> Result<String, String> {
+    let Some(ctrl) = active_control(&state) else {
+        return Err("Connect is not linked".into());
+    };
+    let msg = ctrl.session.lock().await.make_command(
+        &to,
+        &action,
+        pos.unwrap_or(0),
+        value.unwrap_or(0.0),
+        track,
+        tracks.unwrap_or_default(),
+        mode,
+        index,
+        now_ms(),
+    );
+    let id = match &msg {
+        ConnectMsg::Command { id, .. } => id.clone(),
+        _ => String::new(),
+    };
+    ctrl.outbox
+        .try_send(msg)
+        .map_err(|_| "Connect relay outbox full".to_string())?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn connect_transfer_to(
+    state: State<'_, AppState>,
+    to: String,
+    queue: Vec<CTrack>,
+    index: usize,
+    pos: i64,
+    playing: bool,
+) -> Result<String, String> {
+    let Some(ctrl) = active_control(&state) else {
+        return Err("Connect is not linked".into());
+    };
+    let msg = ctrl
+        .session
+        .lock()
+        .await
+        .make_transfer(&to, queue, index, pos, playing, now_ms());
+    let id = match &msg {
+        ConnectMsg::Transfer { id, .. } => id.clone(),
+        _ => String::new(),
+    };
+    ctrl.outbox
+        .try_send(msg)
+        .map_err(|_| "Connect relay outbox full".to_string())?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn get_sync_status(state: State<'_, AppState>) -> Result<SyncStatus, String> {
+    state.core.get_sync_status().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn trigger_device_sync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SyncReport, String> {
+    let sealed = state
+        .db
+        .lock()
+        .map_err(|_| "db lock poisoned".to_string())?
+        .get_setting(ENROLLMENT_KEY)
+        .map_err(err_str)?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Pair your phone first to enable device sync".to_string())?;
+    let enrollment = open(&sealed)?;
+    let report = state
+        .core
+        .sync_library_and_settings(&enrollment.secret, &enrollment.device)
+        .await
+        .map_err(err_str)?;
+    let _ = app.emit("sonora://sync-updated", &report);
+    Ok(report)
 }
 
 #[cfg(all(test, windows))]

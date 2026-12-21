@@ -47,32 +47,33 @@ class SettingsDefaultsTest {
             assertEquals(LyricsSource.entries.toList(), settings.lyrics.ordered.map { it.source })
             assertTrue(settings.lyrics.ordered.all { it.enabled })
         }
-        // The iOS 26 look: Liquid Glass and the dock that minimizes.
+        // Matt Brushed Metal and the dock that minimizes.
         val ui = json.decodeFromString<SettingsState>("{}").ui
-        assertEquals(GlassStyle.WEB, ui.glassStyle)
+        assertEquals(GlassStyle.MATTE, ui.glassStyle)
         assertEquals(GLASS_STYLE_VERSION, ui.glassStyleVersion)
         assertEquals(com.sonora.data.settings.DockMotion.MINIMIZE, ui.dockMotion)
     }
 
-    @Test fun liquidGlassIsTheNewDefaultBesideFrosted() {
-        assertEquals(GlassStyle.WEB, com.sonora.data.settings.InterfaceSettings().glassStyle)
-        assertEquals(listOf(GlassStyle.WEB, GlassStyle.LIQUID), GlassStyle.entries.toList())
+    @Test fun mattBrushedMetalIsTheNewDefault() {
+        assertEquals(GlassStyle.MATTE, com.sonora.data.settings.InterfaceSettings().glassStyle)
+        assertEquals(listOf(GlassStyle.WEB, GlassStyle.LIQUID, GlassStyle.MATTE), GlassStyle.entries.toList())
         assertEquals("Liquid Glass", GlassStyle.WEB.label)
         assertEquals("Frosted", GlassStyle.LIQUID.label)
         // Saved by name: Frosted keeps the name older settings were written with.
         assertEquals(GlassStyle.LIQUID, json.decodeFromString<SettingsState>("""{"ui":{"glassStyle":"LIQUID","glassStyleVersion":2}}""").ui.glassStyle)
         assertEquals(GlassStyle.WEB, json.decodeFromString<SettingsState>("""{"ui":{"glassStyle":"WEB","glassStyleVersion":2}}""").ui.glassStyle)
+        assertEquals(GlassStyle.MATTE, loaded("""{"ui":{"glassStyle":"WEB","glassStyleVersion":2}}""").ui.glassStyle)
     }
 
     private fun loaded(saved: String): SettingsState =
         json.decodeFromJsonElement(SettingsState.serializer(), migrateGlassStyle(json.parseToJsonElement(saved)))
 
-    @Test fun settingsSavedWithTheOldDefaultGlassMoveToLiquidGlassOnce() {
+    @Test fun settingsSavedWithTheOldDefaultGlassMoveToMatteOnce() {
         // Saved before the version was written, with the old default (every default is written out),
         // and with the Liquid Glass switch and the playlist grid since dropped.
         val old = """{"ui":{"glassStyle":"LIQUID","liquidGlass":true,"playlistGrid":false,"dockLens":"JELLY"}}"""
         val moved = loaded(old)
-        assertEquals(GlassStyle.WEB, moved.ui.glassStyle)
+        assertEquals(GlassStyle.MATTE, moved.ui.glassStyle)
         assertEquals(GLASS_STYLE_VERSION, moved.ui.glassStyleVersion)
         // The rest of the file reads as it was.
         assertEquals(com.sonora.data.settings.DockLens.JELLY, moved.ui.dockLens)
@@ -85,29 +86,29 @@ class SettingsDefaultsTest {
         assertEquals(GlassStyle.LIQUID, loaded(json.encodeToString(loaded(chosen))).ui.glassStyle)
     }
 
-    @Test fun aDroppedGlassStyleReadsBackAsLiquidGlassAndKeepsTheRest() {
+    @Test fun aDroppedGlassStyleReadsBackAsMatteAndKeepsTheRest() {
         for (style in listOf("FROSTED", "CLEAR", "HEAVY", "TINTED", "SMOKE")) {
             val body = """{"theme":{"pureBlack":false},"ui":{"glassStyle":"$style","dockLens":"GLIDE","reduceBlur":true}}"""
             // Through the migration, as the app loads it...
             val s = loaded(body)
-            assertEquals(GlassStyle.WEB, s.ui.glassStyle)
+            assertEquals(GlassStyle.MATTE, s.ui.glassStyle)
             assertEquals(GLASS_STYLE_VERSION, s.ui.glassStyleVersion)
             assertEquals(com.sonora.data.settings.DockLens.GLIDE, s.ui.dockLens)
             assertTrue(s.ui.reduceBlur)
             assertFalse(s.theme.pureBlack)
             // ...and decoded as it is (already versioned), where the unknown name falls back on its own.
             val plain = json.decodeFromString<SettingsState>(body.replace("\"dockLens\"", "\"glassStyleVersion\":2,\"dockLens\""))
-            assertEquals(GlassStyle.WEB, plain.ui.glassStyle)
+            assertEquals(GlassStyle.MATTE, plain.ui.glassStyle)
             assertEquals(com.sonora.data.settings.DockLens.GLIDE, plain.ui.dockLens)
             assertFalse(plain.theme.pureBlack)
         }
         // Nothing saved for the style, or no interface settings at all: the new default.
-        assertEquals(GlassStyle.WEB, loaded("""{"ui":{"dockLens":"GLIDE"}}""").ui.glassStyle)
-        assertEquals(GlassStyle.WEB, loaded("{}").ui.glassStyle)
+        assertEquals(GlassStyle.MATTE, loaded("""{"ui":{"dockLens":"GLIDE"}}""").ui.glassStyle)
+        assertEquals(GlassStyle.MATTE, loaded("{}").ui.glassStyle)
     }
 
     @Test fun theGlassMigrationLeavesWhatItDoesNotMoveAsItIs() {
-        val current = json.parseToJsonElement("""{"ui":{"glassStyle":"LIQUID","glassStyleVersion":2}}""")
+        val current = json.parseToJsonElement("""{"ui":{"glassStyle":"LIQUID","glassStyleVersion":3}}""")
         assertSame(current, migrateGlassStyle(current))
         val empty = json.parseToJsonElement("{}")
         assertSame(empty, migrateGlassStyle(empty))

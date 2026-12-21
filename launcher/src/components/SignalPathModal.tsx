@@ -49,7 +49,7 @@ export const SignalPathModal: React.FC<{
       });
       setSnapshot(snap);
     } catch {
-      // Ignore if running outside Tauri webview
+      // Ignore outside Tauri runtime
     } finally {
       setLoading(false);
     }
@@ -67,91 +67,73 @@ export const SignalPathModal: React.FC<{
 
   const bitPerfectOk = snapshot?.bit_perfect === "VerifiedBitExact";
   const bitPerfectText = bitPerfectOk
-    ? "Verified Bit-Exact Hardware Output (no DSP, no resampling, no mixer)"
+    ? "Bit-Exact Hardware Output (Exclusive mode, zero DSP)"
     : snapshot && typeof snapshot.bit_perfect === "object" && "NotBitPerfect" in snapshot.bit_perfect
       ? snapshot.bit_perfect.NotBitPerfect.reason
-      : "Probing pipeline...";
+      : "Verifying audio pipeline...";
 
   const resampleText =
     snapshot?.dsp.resampling === "None"
-      ? "None (native rate preserved)"
+      ? "Native rate preserved"
       : snapshot?.dsp.resampling &&
           typeof snapshot.dsp.resampling === "object" &&
           "Active" in snapshot.dsp.resampling
-        ? `${snapshot.dsp.resampling.Active.resampler}: ${formatKhz(snapshot.dsp.resampling.Active.from_hz)} -> ${formatKhz(snapshot.dsp.resampling.Active.to_hz)}`
-        : "None";
+        ? `${snapshot.dsp.resampling.Active.resampler} (${formatKhz(snapshot.dsp.resampling.Active.from_hz)} to ${formatKhz(snapshot.dsp.resampling.Active.to_hz)})`
+        : "Native rate preserved";
 
   return (
-    <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 1200,
-        background: "rgba(0,0,0,0.62)",
-        backdropFilter: "blur(18px)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 24,
-      }}
-      onClick={onClose}
-    >
+    <div className="signal-modal-backdrop" onClick={onClose}>
       <div
-        className="glass-surface"
-        style={{
-          width: "min(560px, 100%)",
-          maxHeight: "88vh",
-          overflowY: "auto",
-          borderRadius: 20,
-          border: "1px solid rgba(255,255,255,0.14)",
-          background: "rgba(18, 18, 22, 0.9)",
-          padding: 22,
-          color: "var(--text-primary, #f5f5f7)",
-          boxShadow: "0 24px 72px rgba(0,0,0,0.55)",
-        }}
+        className="signal-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Audio Signal Path"
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <Activity size={18} />
+        <div className="signal-modal-head">
+          <div className="signal-modal-title-group">
+            <span className="signal-modal-badge-icon">
+              <Activity size={16} />
+            </span>
             <div>
-              <div style={{ fontSize: 16, fontWeight: 700 }}>Signal Path</div>
-              <div style={{ fontSize: 12, opacity: 0.7 }}>
-                End-to-end runtime verification ({snapshot?.immersion || "Probing"})
+              <div className="signal-modal-title">Audio signal path</div>
+              <div className="signal-modal-sub">
+                Live pipeline verification
+                {snapshot?.immersion ? ` · ${snapshot.immersion.replace(/([a-z])([A-Z])/g, "$1 $2")}` : ""}
               </div>
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="icon-btn" onClick={refresh} aria-label="Refresh signal path">
-              <RefreshCw size={15} className={loading ? "spin" : ""} />
+          <div className="signal-modal-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={refresh}
+              aria-label="Refresh signal path"
+            >
+              <RefreshCw size={14} className={loading ? "spin" : ""} />
             </button>
-            <button type="button" className="icon-btn" onClick={onClose} aria-label="Close signal path">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onClose}
+              aria-label="Close signal path"
+            >
               <X size={16} />
             </button>
           </div>
         </div>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: "10px 14px",
-            borderRadius: 12,
-            marginBottom: 16,
-            background: bitPerfectOk ? "rgba(52, 199, 89, 0.14)" : "rgba(255, 255, 255, 0.06)",
-            border: bitPerfectOk ? "1px solid rgba(52, 199, 89, 0.45)" : "1px solid rgba(255,255,255,0.1)",
-          }}
-        >
-          {bitPerfectOk ? <CheckCircle2 size={16} color="#4ade80" /> : <Info size={16} />}
-          <span style={{ fontSize: 13, fontWeight: 500 }}>{bitPerfectText}</span>
+        <div className={`signal-verdict-banner${bitPerfectOk ? " is-exact" : ""}`}>
+          {bitPerfectOk ? <CheckCircle2 size={15} /> : <Info size={15} />}
+          <span>{bitPerfectText}</span>
         </div>
 
         {snapshot && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="signal-stage-list">
             <StageRow
               icon={<Radio size={15} />}
-              stage="1. Source"
+              step="01"
+              stage="Source"
               headline={
                 snapshot.source
                   ? [
@@ -168,32 +150,36 @@ export const SignalPathModal: React.FC<{
                       .join(" · ")
                   : "Awaiting stream"
               }
-              subline={`Provider: ${snapshot.source_provider} · Container: ${snapshot.source?.container || "--"}${snapshot.source?.lossless ? " · Lossless" : ""}`}
+              subline={`${snapshot.source_provider} · ${snapshot.source?.container || "Stream"}${snapshot.source?.lossless ? " · Lossless" : ""}`}
             />
 
             <StageRow
               icon={<Cpu size={15} />}
-              stage="2. Decoder & Internal PCM"
+              step="02"
+              stage="Decoder"
               headline={snapshot.decoder_name}
               subline={
                 snapshot.decoded_pcm
-                  ? `Float32 · ${formatKhz(snapshot.decoded_pcm.sample_rate_hz)} · ${snapshot.decoded_pcm.channel_layout}`
-                  : "Pending buffer"
+                  ? `32-bit Float PCM · ${formatKhz(snapshot.decoded_pcm.sample_rate_hz)} · ${snapshot.decoded_pcm.channel_layout}`
+                  : "Ready"
               }
             />
 
             <StageRow
               icon={<Layers size={15} />}
-              stage="3. DSP, Resampler & Policy"
+              step="03"
+              stage="Processing"
               headline={
                 snapshot.dsp.reference_bypass
-                  ? "Reference Bypass (zero optional DSP)"
-                  : `Sonora Studio (${snapshot.dsp.active_effects.join(", ") || "Neutral"})`
+                  ? "Direct Reference Bypass"
+                  : snapshot.dsp.active_effects.length > 0
+                    ? snapshot.dsp.active_effects.join(", ")
+                    : "Neutral Studio Output"
               }
               subline={[
-                `Resampling: ${resampleText}`,
-                `Software Volume: ${snapshot.dsp.software_volume_db.toFixed(1)} dB`,
-                snapshot.dsp.downmix ? `Layout: ${snapshot.dsp.downmix}` : null,
+                resampleText,
+                `Gain ${snapshot.dsp.software_volume_db.toFixed(1)} dB`,
+                snapshot.dsp.downmix ? snapshot.dsp.downmix : null,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -201,15 +187,16 @@ export const SignalPathModal: React.FC<{
 
             <StageRow
               icon={<Speaker size={15} />}
-              stage="4. Output Hardware"
+              step="04"
+              stage="Output"
               headline={
                 snapshot.output
                   ? `${snapshot.output.device_name} · ${snapshot.output.share_mode}`
-                  : "No hardware output active"
+                  : "System audio output"
               }
               subline={
                 snapshot.output
-                  ? `${snapshot.output.is_float ? "Float32" : `${snapshot.output.bit_depth}-bit PCM`} · ${formatKhz(snapshot.output.sample_rate_hz)} · ${snapshot.output.channel_layout} · Underruns: ${snapshot.health.underruns}${snapshot.output.platform_spatial_active ? " · Windows Spatial Active" : ""}`
+                  ? `${snapshot.output.is_float ? "32-bit Float" : `${snapshot.output.bit_depth}-bit PCM`} · ${formatKhz(snapshot.output.sample_rate_hz)} · ${snapshot.output.channel_layout}${snapshot.output.platform_spatial_active ? " · Spatial Audio" : ""}`
                   : undefined
               }
             />
@@ -222,28 +209,20 @@ export const SignalPathModal: React.FC<{
 
 const StageRow: React.FC<{
   icon: React.ReactNode;
+  step: string;
   stage: string;
   headline: string;
   subline?: string;
-}> = ({ icon, stage, headline, subline }) => (
-  <div
-    style={{
-      padding: "11px 14px",
-      borderRadius: 12,
-      background: "rgba(255,255,255,0.04)",
-      border: "1px solid rgba(255,255,255,0.08)",
-      display: "flex",
-      alignItems: "flex-start",
-      gap: 12,
-    }}
-  >
-    <div style={{ marginTop: 2, opacity: 0.8 }}>{icon}</div>
-    <div style={{ flex: 1, minWidth: 0 }}>
-      <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 0.6, opacity: 0.6, marginBottom: 2 }}>
-        {stage}
+}> = ({ icon, step, stage, headline, subline }) => (
+  <div className="signal-stage-card">
+    <div className="signal-stage-icon">{icon}</div>
+    <div className="signal-stage-body">
+      <div className="signal-stage-kicker">
+        <span>{step}</span>
+        <span>{stage}</span>
       </div>
-      <div style={{ fontSize: 14, fontWeight: 600 }}>{headline}</div>
-      {subline && <div style={{ fontSize: 12, opacity: 0.72, marginTop: 2 }}>{subline}</div>}
+      <div className="signal-stage-headline">{headline}</div>
+      {subline && <div className="signal-stage-subline">{subline}</div>}
     </div>
   </div>
 );

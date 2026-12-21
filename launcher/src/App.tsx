@@ -2,28 +2,32 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
-  BarChart2,
   Bookmark,
   Check,
+  CheckSquare,
   ChevronLeft,
   Compass,
+  Copy,
   Download,
+  Flame,
   Heart,
   History,
   Home,
   Library,
   ListMusic,
   ListPlus,
+  Lock,
   Maximize2,
   Mic2,
   Minus,
   Moon,
+  MoreHorizontal,
   Music,
   PanelLeftClose,
   PanelLeftOpen,
-  Pause,
   Pencil,
-  Play,
+  Pin,
+  PinOff,
   Plus,
   QrCode,
   Radio,
@@ -33,9 +37,8 @@ import {
   Search,
   Settings,
   Shuffle,
-  SkipBack,
-  SkipForward,
   SlidersHorizontal,
+  Smartphone,
   Square,
   Trash2,
   User,
@@ -50,20 +53,25 @@ import { SonoraMark } from "./SonoraMark";
 import {
   EQ_PRESETS,
   SonoraAudioEngine,
-  extractArtworkAccent,
-  extractArtworkPalette,
   formatDuration,
 } from "./audio/AudioEngine";
-import { Aurora } from "./components/Aurora";
 import { CoverArt, upgradeThumbUrl } from "./components/CoverArt";
-import { ContextMenu, type TrackContextState } from "./components/ContextMenu";
+import { ConnectDevicesCard } from "./components/ConnectDevicesCard";
+import { CollectionContextMenu, ContextMenu, type CollectionContextState, type TrackContextState } from "./components/ContextMenu";
 import { EqualizerPanel } from "./components/EqualizerPanel";
 import { FullscreenPlayer } from "./components/FullscreenPlayer";
 import { GlideSelect } from "./components/GlideSelect";
 import { HoldButton } from "./components/HoldButton";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
 import { OnboardingView } from "./components/OnboardingView";
+import {
+  AudiobooksView,
+  PodcastsView,
+  ReleasesView,
+  SubsonicView,
+} from "./components/PhaseDViews";
 import { PhoneQrCard } from "./components/PhoneQrCard";
+import { PlaylistFoldersPanel } from "./components/PlaylistFoldersPanel";
 import { PulseHeart } from "./components/PulseHeart";
 import { RubberSegment } from "./components/RubberSegment";
 import { SettingsView } from "./components/SettingsView";
@@ -72,7 +80,19 @@ import { ShelfSection } from "./components/ShelfSection";
 import { SignalPathModal } from "./components/SignalPathModal";
 import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
 import { SwipeToast, type SwipeToastVariant } from "./components/SwipeToast";
-import { TrackRow } from "./components/TrackRow";
+import {
+  TrackRow,
+  clearGlobalTrackSelection,
+  setTrackRowPlaybackMirror,
+} from "./components/TrackRow";
+import {
+  LosslessWaveMark,
+  TransportNextGlyph,
+  TransportPauseGlyph,
+  TransportPlayGlyph,
+  TransportPrevGlyph,
+  WaveformBars,
+} from "./components/TransportGlyphs";
 import { ElasticSlider } from "./components/ElasticSlider";
 import { WarmTooltip } from "./components/WarmTooltip";
 
@@ -115,6 +135,9 @@ import type {
   AccountProfile,
   AppConfig,
   BrowsePage,
+  ConnectCTrack,
+  ConnectRemoteDevice,
+  ConnectSessionView,
   DeviceEqProfile,
   DownloadedTrack,
   GeneratedMix,
@@ -122,6 +145,7 @@ import type {
   LocalLibraryBundle,
   LyricsBundle,
   PlayEntry,
+  PlaylistFolder,
   PlaylistSummary,
   RadioStation,
   ReplayStats,
@@ -132,6 +156,7 @@ import type {
   SpotifyMix,
   SpotifySyncLink,
   StreamPlaybackInfo,
+  SyncStatus,
   Track,
   YtmLibraryBundle,
 } from "./types";
@@ -140,6 +165,10 @@ type TabKey =
   | "home"
   | "explore"
   | "radio"
+  | "podcasts"
+  | "audiobooks"
+  | "releases"
+  | "subsonic"
   | "library"
   | "liked"
   | "history"
@@ -192,28 +221,13 @@ function fisherYates<T>(items: T[]): T[] {
 function computeNextQueueTarget(params: {
   queueLen: number;
   queueIndex: number;
-  shuffled: boolean;
-  shuffleOrder: number[];
-  shufflePos: number;
   repeatMode: "off" | "all" | "one";
-}): { nextIdx: number; nextShufflePos?: number } | null {
-  const { queueLen, queueIndex, shuffled, shuffleOrder, shufflePos, repeatMode } = params;
+}): { nextIdx: number } | null {
+  const { queueLen, queueIndex, repeatMode } = params;
   if (queueLen === 0 || repeatMode === "one") return null;
-  if (shuffled && queueLen > 1 && shuffleOrder.length === queueLen) {
-    let pos = shuffleOrder[shufflePos] === queueIndex ? shufflePos : shuffleOrder.indexOf(queueIndex);
-    if (pos < 0) pos = shufflePos;
-    const nextPos = pos + 1;
-    if (nextPos < shuffleOrder.length) {
-      return { nextIdx: shuffleOrder[nextPos], nextShufflePos: nextPos };
-    }
-    if (repeatMode === "all") {
-      return { nextIdx: shuffleOrder[0], nextShufflePos: 0 };
-    }
-    return null;
-  }
   const rawNext = queueIndex + 1;
   if (rawNext < queueLen) return { nextIdx: rawNext };
-  if (repeatMode === "all") return { nextIdx: 0 };
+  if (repeatMode === "all" && queueLen >= 1) return { nextIdx: 0 };
   return null;
 }
 
@@ -226,15 +240,104 @@ function parseDurationTextSec(text?: string | null): number | null {
   return null;
 }
 
+type PlaybackContextRef = {
+  id: string;
+  kind: "playlist" | "album" | "artist" | "radio" | "mix";
+  title: string;
+  subtitle: string;
+  cover: string | null;
+  playlistId?: string | null;
+  browseId?: string | null;
+  artistName?: string | null;
+  stationUrl?: string | null;
+  trackIds: string[];
+};
+
+const RECENT_CONTEXTS_STORAGE_KEY = "sonora_recent_contexts_v1";
+
+function loadStoredContexts(): PlaybackContextRef[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_CONTEXTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PlaybackContextRef[]).slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [proxyPort, setProxyPort] = useState<number>(0);
   const [integrations, setIntegrations] = useState<IntegrationsStatus | null>(null);
   const [profile, setProfile] = useState<AccountProfile | null>(null);
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
+  const [playlistFolders, setPlaylistFolders] = useState<PlaylistFolder[]>([]);
+  const [connectView, setConnectView] = useState<ConnectSessionView | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [playlistDescDraft, setPlaylistDescDraft] = useState<string>("");
+  const [playlistCoverDraft, setPlaylistCoverDraft] = useState<string>("");
+  const [playlistEditOpen, setPlaylistEditOpen] = useState(false);
+  const [playlistFolderDraft, setPlaylistFolderDraft] = useState("");
+  const playlistUploadRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!playlistEditOpen) return;
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape") setPlaylistEditOpen(false); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [playlistEditOpen]);
+  const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
+  const [playlistSelectMode, setPlaylistSelectMode] = useState(false);
+  const [playlistSelectedPos, setPlaylistSelectedPos] = useState<number[]>([]);
+  const [playlistSortBy, setPlaylistSortBy] = useState<"custom" | "title" | "artist" | "album" | "duration">("custom");
+  const [playlistSortDesc, setPlaylistSortDesc] = useState(false);
+  const [activeContext, setActiveContext] = useState<PlaybackContextRef | null>(null);
+  const [recentContexts, setRecentContexts] = useState<PlaybackContextRef[]>(() => loadStoredContexts());
+  const [remoteTargetId, setRemoteTargetId] = useState<string | null>(null);
+  const [remoteOptimistic, setRemoteOptimistic] = useState<{
+    devId: string;
+    playing?: boolean;
+    posSec?: number;
+    volumePct?: number;
+    shuffle?: boolean;
+    repeat?: "off" | "all" | "one";
+    at: number;
+  } | null>(null);
+  const remoteVolTimerRef = useRef<number | null>(null);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [likedTracks, setLikedTracks] = useState<Track[]>([]);
   const [recent, setRecent] = useState<PlayEntry[]>([]);
+  const [likedSort, setLikedSort] = useState<"latest" | "title" | "artist" | "album" | "duration">("latest");
+  const [likedReverse, setLikedReverse] = useState(false);
+  const [historyOldest, setHistoryOldest] = useState(false);
+  const sortedLiked = useMemo(() => {
+    const tracks = [...likedTracks];
+    if (likedSort === "title") tracks.sort((a, b) => a.title.localeCompare(b.title));
+    if (likedSort === "artist") tracks.sort((a, b) => a.artist.localeCompare(b.artist));
+    if (likedSort === "album") tracks.sort((a, b) => (a.album_name ?? "").localeCompare(b.album_name ?? ""));
+    if (likedSort === "duration") tracks.sort((a, b) => (a.duration_ms ?? 0) - (b.duration_ms ?? 0));
+    return likedReverse ? tracks.reverse() : tracks;
+  }, [likedTracks, likedSort, likedReverse]);
+  const sortedHistory = useMemo(() => historyOldest ? [...recent].reverse() : recent, [recent, historyOldest]);
+  const likedSortButton = (key: typeof likedSort, label: string) => (
+    <button type="button" className={`track-table-sort-btn${likedSort === key ? " is-active" : ""}`}
+      onClick={() => {
+        if (likedSort === key) setLikedReverse((v) => !v);
+        else { setLikedSort(key); setLikedReverse(false); }
+      }}>
+      {label}{likedSort === key ? (likedReverse ? " \u2191" : " \u2193") : ""}
+    </button>
+  );
+  const likedHeader = (
+    <div className="track-table-head is-sortable">
+      <span>{likedSortButton("latest", likedSort === "latest" && likedReverse ? "Oldest" : "Latest")}</span>
+      <span className="track-table-head-spacer" />
+      <span className="track-table-head-title">{likedSortButton("title", "Title")} / {likedSortButton("artist", "Artist")}</span>
+      <span className="track-table-head-album">{likedSortButton("album", "Album")}</span>
+      <span className="track-table-head-actions" />
+      <span className="track-table-head-dur">{likedSortButton("duration", "Time")}</span>
+    </div>
+  );
   const [downloads, setDownloads] = useState<DownloadedTrack[]>([]);
   const [localLibrary, setLocalLibrary] = useState<LocalLibraryBundle>({ folders: [], tracks: [] });
   const [spotifySyncs, setSpotifySyncs] = useState<SpotifySyncLink[]>([]);
@@ -301,16 +404,33 @@ export const App: React.FC = () => {
   const [shuffled, setShuffled] = useState(false);
   const shuffledRef = useRef<boolean>(false);
   shuffledRef.current = shuffled;
-  const shuffleOrderRef = useRef<number[]>([]);
-  const shufflePosRef = useRef<number>(0);
+  const sessionBackStackRef = useRef<Track[]>([]);
+  const unshuffledUpcomingRef = useRef<Track[] | null>(null);
   const [repeatMode, setRepeatMode] = useState<"off" | "all" | "one">("off");
   const [volume, setVolume] = useState(80);
   const preMuteVolumeRef = useRef<number>(80);
   const [seekEpoch, setSeekEpoch] = useState(0);
+  const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
+  const seekLockUntilRef = useRef<number>(0);
+  const isScrubbingRef = useRef<boolean>(false);
+  const pendingTransferRef = useRef<{
+    trackId: string;
+    seekSec: number;
+    shouldPlay: boolean;
+  } | null>(null);
+  const [connectPopoverOpen, setConnectPopoverOpen] = useState(false);
+  const [speedDialPage, setSpeedDialPage] = useState(0);
+  const speedDialPagerRef = useRef<HTMLDivElement>(null);
+  const speedDialDragRef = useRef<{ x: number; left: number; dragged: boolean } | null>(null);
+  const speedDialSuppressClick = useRef(false);
+  const [selectedDialKey, setSelectedDialKey] = useState<string | null>(null);
+  const [artworkLightbox, setArtworkLightbox] = useState<{
+    url: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
   const [streamInfo, setStreamInfo] = useState<StreamPlaybackInfo | null>(null);
-  const [ambientHex, setAmbientHex] = useState<string | null>(null);
-  const [auroraPalette, setAuroraPalette] = useState<string[] | null>(null);
-  const [activeArtistPhoto, setActiveArtistPhoto] = useState<string | null>(null);
+  const [, setActiveArtistPhoto] = useState<string | null>(null);
   const ytWorkerRef = useRef<HTMLIFrameElement | null>(null);
   const ytWorkerReadyRef = useRef(false);
   const ytWorkerQueueRef = useRef<unknown[]>([]);
@@ -318,7 +438,7 @@ export const App: React.FC = () => {
   const [lyrics, setLyrics] = useState<LyricsBundle | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsOffsetMs, setLyricsOffsetMs] = useState(0);
-  const [bio, setBio] = useState<SongBio | null>(null);
+  const [, setBio] = useState<SongBio | null>(null);
   const [skipSegments, setSkipSegments] = useState<SkipSegment[]>([]);
   const [tasteTracks, setTasteTracks] = useState<Track[]>([]);
 
@@ -344,6 +464,9 @@ export const App: React.FC = () => {
   const [playlistFilterDraft, setPlaylistFilterDraft] = useState("");
   const [newPlaylistDraft, setNewPlaylistDraft] = useState("");
   const [ctxMenu, setCtxMenu] = useState<TrackContextState | null>(null);
+  const [collectionMenu, setCollectionMenu] = useState<CollectionContextState | null>(null);
+  const [artistBioExpanded, setArtistBioExpanded] = useState(false);
+  useEffect(() => setArtistBioExpanded(false), [artistView?.browseId, artistView?.name]);
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
   const pendingRemoveRef = useRef<(() => void) | null>(null);
 
@@ -362,18 +485,291 @@ export const App: React.FC = () => {
   const streamRetryRef = useRef<string | null>(null);
   const [playSeq, setPlaySeq] = useState<number>(0);
 
-  const currentSong = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
-  const currentLiked = currentSong ? likedIds.has(currentSong.id) : false;
+  const localSong = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
   const downloadedIds = useMemo(() => new Set(downloads.map((d) => d.track.id)), [downloads]);
   const compactRows = config?.compact_rows ?? false;
-  const isLightTheme = useMemo(() => {
-    if (!config) return false;
-    const prefersDark =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const isDark = config.theme_mode === "Dark" || (config.theme_mode === "System" && prefersDark);
-    return !isDark;
-  }, [config]);
+
+  // Spotify-style unified Connect remote device target:
+  // when remoteTargetId points to an online device (or another paired device is playing while desktop is paused),
+  // the main player dock & fullscreen controls operate directly on that device!
+  const remoteTargetDevice = useMemo<ConnectRemoteDevice | null>(() => {
+    if (!connectView || connectView.devices.length === 0) return null;
+    if (remoteTargetId) {
+      const explicit = connectView.devices.find((d) => d.id === remoteTargetId);
+      if (explicit) return explicit;
+    }
+    if (!playing && !activeRadio && connectView.active_id && connectView.active_id !== connectView.my_id) {
+      const activeDev = connectView.devices.find((d) => d.id === connectView.active_id);
+      const st = (activeDev?.state ?? {}) as { playing?: boolean; track?: { id?: string } | null };
+      if (activeDev && st.playing && st.track?.id) return activeDev;
+    }
+    return null;
+  }, [connectView, remoteTargetId, playing, activeRadio]);
+
+  useEffect(() => {
+    if (remoteTargetId && connectView && !connectView.devices.some((d) => d.id === remoteTargetId)) {
+      setRemoteTargetId(null);
+    }
+  }, [remoteTargetId, connectView]);
+
+  const remoteStateParsed = useMemo(() => {
+    if (!remoteTargetDevice) return null;
+    const st = (remoteTargetDevice.state ?? {}) as {
+      track?: ConnectCTrack | null;
+      queue?: ConnectCTrack[];
+      playing?: boolean;
+      pos?: number;
+      volume?: number;
+      shuffle?: boolean;
+      repeat?: string;
+    };
+    const opt =
+      remoteOptimistic &&
+      remoteOptimistic.devId === remoteTargetDevice.id &&
+      Date.now() - remoteOptimistic.at < 4500
+        ? remoteOptimistic
+        : null;
+    const track: Track | null = st.track?.id
+      ? {
+          id: st.track.id,
+          title: st.track.title,
+          artist: st.track.artist || "",
+          album_name: st.track.album ?? null,
+          thumbnail_url: st.track.thumb ?? null,
+          duration_text: st.track.length ?? null,
+          duration_ms: st.track.length ? (parseDurationTextSec(st.track.length) ?? 0) * 1000 || null : null,
+          is_explicit: false,
+        }
+      : null;
+    const remPlaying = opt?.playing ?? Boolean(st.playing);
+    const basePosSec =
+      opt?.posSec !== undefined
+        ? opt.posSec
+        : typeof st.pos === "number"
+          ? Math.max(0, st.pos / 1000)
+          : 0;
+    const durSec = parseDurationTextSec(st.track?.length) ?? 0;
+    const volPct =
+      opt?.volumePct !== undefined
+        ? opt.volumePct
+        : typeof st.volume === "number"
+          ? Math.round(Math.max(0, Math.min(1, st.volume)) * 100)
+          : volume;
+    const remShuffle = opt?.shuffle ?? Boolean(st.shuffle);
+    const remRepeat: "off" | "all" | "one" =
+      opt?.repeat ?? (st.repeat === "one" ? "one" : st.repeat === "all" ? "all" : "off");
+    return {
+      dev: remoteTargetDevice,
+      track,
+      playing: remPlaying,
+      basePosSec,
+      durSec,
+      volPct,
+      shuffle: remShuffle,
+      repeat: remRepeat,
+      receivedAt: opt ? opt.at : remoteTargetDevice.received_at,
+    };
+  }, [remoteTargetDevice, remoteOptimistic, volume]);
+
+  const [remoteTickNow, setRemoteTickNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!remoteStateParsed || !remoteStateParsed.playing) return;
+    const id = window.setInterval(() => setRemoteTickNow(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [Boolean(remoteStateParsed), remoteStateParsed?.playing]);
+
+  const currentSong = remoteStateParsed ? remoteStateParsed.track ?? localSong : localSong;
+  const currentLiked = currentSong ? likedIds.has(currentSong.id) : false;
+  const effectivePlaying = remoteStateParsed ? remoteStateParsed.playing : playing;
+  const effectiveDurationSec = remoteStateParsed
+    ? remoteStateParsed.durSec || durationSec
+    : durationSec;
+  const effectiveCurrentSec = remoteStateParsed
+    ? Math.min(
+        effectiveDurationSec > 0 ? effectiveDurationSec : 99999,
+        remoteStateParsed.basePosSec +
+          (remoteStateParsed.playing && remoteStateParsed.receivedAt > 0
+            ? Math.max(0, (remoteTickNow - remoteStateParsed.receivedAt) / 1000)
+            : 0)
+      )
+    : currentSec;
+  const effectiveVolume = remoteStateParsed ? remoteStateParsed.volPct : volume;
+  const effectiveShuffled = remoteStateParsed ? remoteStateParsed.shuffle : shuffled;
+  const effectiveRepeatMode = remoteStateParsed ? remoteStateParsed.repeat : repeatMode;
+
+  const rememberPlaybackContext = useCallback((ctx: PlaybackContextRef | null) => {
+    setActiveContext(ctx);
+    if (!ctx) return;
+    setRecentContexts((prev) => {
+      const next = [ctx, ...prev.filter((x) => x.id !== ctx.id)].slice(0, 8);
+      try {
+        window.localStorage.setItem(RECENT_CONTEXTS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  // Keep active source indicator lit ONLY while the currently playing song belongs to that playlist/album/artist
+  const effectiveContextId = useMemo<string | null>(() => {
+    if (activeRadio) return `radio:${activeRadio.stream_url}`;
+    if (!activeContext || !currentSong) return null;
+    if (
+      activeContext.trackIds.length === 0 ||
+      activeContext.trackIds.includes(currentSong.id) ||
+      (activeContext.kind === "artist" &&
+        activeContext.artistName &&
+        currentSong.artist.toLowerCase().includes(activeContext.artistName.toLowerCase()))
+    ) {
+      return activeContext.id;
+    }
+    return null;
+  }, [activeContext, activeRadio, currentSong]);
+
+  // Compute real daily listening streak from play history
+  const listeningStreak = useMemo(() => {
+    const daySet = new Set<string>();
+    const fmtDay = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate()
+      ).padStart(2, "0")}`;
+    const todayStr = fmtDay(new Date());
+    let todayPlays = 0;
+    for (const entry of recent) {
+      if (!entry.played_at_ms) continue;
+      const ds = fmtDay(new Date(entry.played_at_ms));
+      daySet.add(ds);
+      if (ds === todayStr) todayPlays++;
+    }
+    if (daySet.size === 0) return { days: 0, playedToday: false, todayPlays: 0 };
+    const playedToday = daySet.has(todayStr);
+    const cursor = new Date();
+    if (!playedToday) {
+      cursor.setDate(cursor.getDate() - 1);
+      if (!daySet.has(fmtDay(cursor))) {
+        return { days: 0, playedToday: false, todayPlays: 0 };
+      }
+    }
+    let days = 0;
+    while (daySet.has(fmtDay(cursor))) {
+      days++;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    return { days, playedToday, todayPlays };
+  }, [recent]);
+
+  // Track IDs & albums already represented by an active or recent collection (playlist/album/mix/artist)
+  // so Recent & active and Speed Dial never repeat songs whose parent album or playlist is already shown.
+  const coveredCollectionLookup = useMemo(() => {
+    const ordered = [
+      ...(activeContext && effectiveContextId === activeContext.id ? [activeContext] : []),
+      ...recentContexts,
+    ];
+    const trackIds = new Set<string>();
+    const albumIds = new Set<string>();
+    const albumTitles = new Set<string>();
+    for (const ctx of ordered) {
+      for (const tid of ctx.trackIds) {
+        if (tid) trackIds.add(tid);
+      }
+      if (ctx.kind === "album") {
+        if (ctx.browseId) albumIds.add(ctx.browseId.toLowerCase());
+        if (ctx.title) albumTitles.add(ctx.title.trim().toLowerCase());
+      }
+    }
+    const isCovered = (t: Track): boolean => {
+      if (trackIds.has(t.id)) return true;
+      if (t.album_id && albumIds.has(t.album_id.toLowerCase())) return true;
+      if (t.album_name && albumTitles.has(t.album_name.trim().toLowerCase())) return true;
+      return false;
+    };
+    return { ordered, trackIds, isCovered };
+  }, [activeContext, effectiveContextId, recentContexts]);
+
+  // Build mobile-style Speed Dial items (artists in circular frame + active/recent collections + deduplicated songs)
+  const speedDialItems = useMemo(() => {
+    type DialItem =
+      | {
+          kind: "artist";
+          key: string;
+          title: string;
+          subtitle: string;
+          cover: string | null;
+          browseId: string;
+        }
+      | {
+          kind: "collection";
+          key: string;
+          ctx: PlaybackContextRef;
+        }
+      | {
+          kind: "track";
+          key: string;
+          track: Track;
+          list: Track[];
+          index: number;
+        };
+    const items: DialItem[] = [];
+    const seenTrackIds = new Set<string>();
+    const seenAlbumNames = new Set<string>();
+    const seenCollectionIds = new Set<string>();
+    const recentTracks = recent.map((r) => r.track);
+
+    // Lead with up to 2 subscribed/top artists (circular artist orbs)
+    for (const art of (ytmLibrary?.artists ?? []).slice(0, 2)) {
+      if (art.browse_id) {
+        items.push({
+          kind: "artist",
+          key: `dial-art-${art.browse_id}`,
+          title: art.title,
+          subtitle: "Artist",
+          cover: art.thumbnail_url ?? null,
+          browseId: art.browse_id,
+        });
+      }
+    }
+
+    // Surface active & recent playlists/albums/mixes as single compact collection tiles instead of flooding 20 songs from them
+    for (const ctx of coveredCollectionLookup.ordered) {
+      if (ctx.kind === "artist" || seenCollectionIds.has(ctx.id) || items.length >= 30) continue;
+      seenCollectionIds.add(ctx.id);
+      items.push({
+        kind: "collection",
+        key: `dial-ctx-${ctx.id}`,
+        ctx,
+      });
+    }
+
+    recentTracks.forEach((t, idx) => {
+      if (seenTrackIds.has(t.id) || coveredCollectionLookup.isCovered(t) || items.length >= 30) return;
+      const albKey = t.album_name?.trim().toLowerCase();
+      if (albKey && albKey.length > 1 && seenAlbumNames.has(albKey)) return;
+      if (albKey && albKey.length > 1) seenAlbumNames.add(albKey);
+      seenTrackIds.add(t.id);
+      items.push({
+        kind: "track",
+        key: `dial-rec-${t.id}`,
+        track: t,
+        list: recentTracks,
+        index: idx,
+      });
+    });
+
+    tasteTracks.forEach((t, idx) => {
+      if (seenTrackIds.has(t.id) || coveredCollectionLookup.isCovered(t) || items.length >= 30) return;
+      seenTrackIds.add(t.id);
+      items.push({
+        kind: "track",
+        key: `dial-taste-${t.id}`,
+        track: t,
+        list: tasteTracks,
+        index: idx,
+      });
+    });
+
+    return items;
+  }, [recent, ytmLibrary?.artists, tasteTracks, coveredCollectionLookup]);
 
   const clearToast = useCallback(() => setToast(null), []);
 
@@ -396,8 +792,23 @@ export const App: React.FC = () => {
   );
 
   const navigate = useCallback((next: TabKey) => {
+    clearGlobalTrackSelection();
+    setSelectedDialKey(null);
+    setPlaylistMenuOpen(false);
     setTab(next);
     setHistoryStack((s) => [...s.slice(-19), next]);
+  }, []);
+
+  // Global WebView2 browser contextmenu blocker so native Edge "Back | Refresh | Save as | Print" never appears
+  useEffect(() => {
+    const blockBrowserMenu = (e: MouseEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag !== "INPUT" && tag !== "TEXTAREA") {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("contextmenu", blockBrowserMenu);
+    return () => window.removeEventListener("contextmenu", blockBrowserMenu);
   }, []);
 
   const applyResolvedDurations = useCallback((map: Record<string, string>) => {
@@ -485,7 +896,7 @@ export const App: React.FC = () => {
         setRecent(boot.recent);
         setSpotifySyncs(boot.spotify_syncs);
         hydrateTrackListDurations(boot.recent.map((r) => r.track));
-        const [home, explore, dl, localRes, integ, homeRecs, mixedForYou] = await Promise.allSettled([
+        const [home, explore, dl, localRes, integ, homeRecs, mixedForYou, foldersRes, connRes, syncRes] = await Promise.allSettled([
           api.browseYtm("FEmusic_home"),
           api.browseYtm("FEmusic_explore"),
           api.listDownloads(),
@@ -493,12 +904,18 @@ export const App: React.FC = () => {
           api.getIntegrationsStatus(),
           api.fetchHomeRecommendations(),
           api.browseYtm("FEmusic_mixed_for_you"),
+          api.listPlaylistFolders(),
+          api.connectGetView(),
+          api.getSyncStatus(),
         ]);
         if (home.status === "fulfilled") setHomePage(home.value);
         if (explore.status === "fulfilled") setExplorePage(explore.value);
         if (dl.status === "fulfilled") setDownloads(dl.value);
         if (localRes.status === "fulfilled") setLocalLibrary(localRes.value);
         if (mixedForYou.status === "fulfilled") setYtmMixesPage(mixedForYou.value);
+        if (foldersRes.status === "fulfilled") setPlaylistFolders(foldersRes.value);
+        if (connRes.status === "fulfilled") setConnectView(connRes.value);
+        if (syncRes.status === "fulfilled") setSyncStatus(syncRes.value);
         if (homeRecs.status === "fulfilled") {
           setDailyMixes(homeRecs.value.daily_mixes);
           if (homeRecs.value.taste_picks.length > 0) {
@@ -589,6 +1006,17 @@ export const App: React.FC = () => {
       setRecent(event.payload);
       void refreshIntegrations();
     });
+    const unlistenConnectView = listen<ConnectSessionView | null>(
+      "sonora://connect-view",
+      (event) => {
+        setConnectView(event.payload ?? null);
+      }
+    );
+    const unlistenSyncUpdated = listen<unknown>("sonora://sync-updated", () => {
+      api.getSyncStatus().then(setSyncStatus).catch(() => {});
+      api.bootstrap().then((b) => setPlaylists(b.playlists)).catch(() => {});
+      api.listPlaylistFolders().then(setPlaylistFolders).catch(() => {});
+    });
     const unlistenSpProgress = listen<{ current: string; index: number; count: number }>(
       "sonora://spotify-sync-progress",
       (event) => {
@@ -614,51 +1042,30 @@ export const App: React.FC = () => {
       unlistenYtm.then((u) => u());
       unlistenPhone.then((u) => u());
       unlistenConnect.then((u) => u());
+      unlistenConnectView.then((u) => u());
+      unlistenSyncUpdated.then((u) => u());
       unlistenSpProgress.then((u) => u());
       unlistenSp.then((u) => u());
     };
   }, [refreshIntegrations, showToast]);
 
-  // Apply theme, glass, reduce-motion & dynamic artwork tint
+  // Lock Desktop shell onto the finalized Matt Brushed Metal aesthetic
+  // (graphite foundation, gunmetal surfaces, satin borders, single prism progress hairline).
   useEffect(() => {
-    if (!config) return;
     const root = document.documentElement;
-    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const isDark = config.theme_mode === "Dark" || (config.theme_mode === "System" && prefersDark);
-    const themeAttr = !isDark ? "light" : config.pure_black ? "dark" : "dark-grey";
-    root.setAttribute("data-theme", themeAttr);
-    root.setAttribute("data-amoled", isDark && config.pure_black ? "true" : "false");
-    root.setAttribute("data-glass", config.glass_style.toLowerCase());
-    root.setAttribute("data-reduce-motion", config.reduce_motion ? "true" : "false");
-    // Use extracted artwork tint strictly for ambient wash & glow; preserve high-contrast neutral --accent for crisp active icons!
-    if (config.color_from_artwork && ambientHex) {
-      root.style.setProperty("--ambient-tint", ambientHex);
-      root.style.setProperty("--accent-soft", `${ambientHex}2e`);
-    } else {
-      root.style.removeProperty("--ambient-tint");
-      root.style.removeProperty("--accent-soft");
-    }
-  }, [config, ambientHex]);
+    root.setAttribute("data-theme", "matt-brushed-metal");
+    root.setAttribute("data-amoled", "false");
+    root.setAttribute("data-glass", "matte");
+    root.setAttribute("data-reduce-motion", config?.reduce_motion ? "true" : "false");
+    root.style.setProperty("--glass-blur", "none");
+    root.style.removeProperty("--glass-bg");
+    root.style.removeProperty("--ambient-tint");
+    root.style.removeProperty("--artwork-ink");
+    root.style.removeProperty("--artwork-wash");
+    root.style.removeProperty("--accent-soft");
+  }, [config?.reduce_motion]);
 
-  // Extract artwork tint & Aurora stops + real Apple artist portrait on song change
-  useEffect(() => {
-    if (!config?.color_from_artwork || !currentSong?.thumbnail_url) {
-      setAmbientHex(null);
-      setAuroraPalette(null);
-    } else {
-      let cancelled = false;
-      extractArtworkAccent(currentSong.thumbnail_url).then((hex) => {
-        if (!cancelled) setAmbientHex(hex);
-      });
-      extractArtworkPalette(currentSong.thumbnail_url).then((pal) => {
-        if (!cancelled) setAuroraPalette(pal);
-      });
-      return () => {
-        cancelled = true;
-      };
-    }
-  }, [currentSong?.id, currentSong?.thumbnail_url, config?.color_from_artwork]);
-
+  // Fetch real artist portrait on song change (artwork stays true-color; chrome stays Matt Brushed Metal)
   useEffect(() => {
     if (!currentSong) {
       setActiveArtistPhoto(null);
@@ -791,6 +1198,8 @@ export const App: React.FC = () => {
   currentSongRef.current = currentSong;
   const playingRef = useRef<boolean>(false);
   playingRef.current = playing;
+  const currentSecRef = useRef<number>(0);
+  currentSecRef.current = currentSec;
   const durationSecRef = useRef<number>(0);
   durationSecRef.current = durationSec;
   const queueRef = useRef<Track[]>([]);
@@ -805,7 +1214,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     const engine = new SonoraAudioEngine({
       onTimeUpdate: (cur, dur) => {
-        setCurrentSec(cur);
+        if (!isScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
+          setCurrentSec(cur);
+        }
         if (dur > 0 && Number.isFinite(dur)) setDurationSec(dur);
 
         const nowWall = Date.now();
@@ -902,9 +1313,10 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [sleepEndAt, showToast]);
 
-  // Resolve and play when active song changes
-  const activeVideoKey = currentSong ? `${currentSong.id}:${queueIndex}:${playSeq}` : "";
+  // Resolve and play locally when active LOCAL song changes
+  const activeVideoKey = localSong ? `${localSong.id}:${queueIndex}:${playSeq}` : "";
   useEffect(() => {
+    const currentSong = localSong;
     if (!currentSong) return;
     let cancelled = false;
     const isLocalTrack = currentSong.id.startsWith("local_");
@@ -924,7 +1336,11 @@ export const App: React.FC = () => {
 
     if (!isGaplessHandoff) {
       setStreamInfo(null);
-      setCurrentSec(0);
+      const pendingInit =
+        pendingTransferRef.current?.trackId === currentSong.id
+          ? pendingTransferRef.current.seekSec
+          : 0;
+      setCurrentSec(pendingInit);
       setDurationSec(optimisticDur);
       lastGaplessCountRef.current = 0;
       engineRef.current?.stopImmediate();
@@ -1029,6 +1445,28 @@ export const App: React.FC = () => {
             setNativeAudioActive(false);
             await engineRef.current?.loadAndPlay(info.stream_url, config?.playback_speed || 1.0);
           }
+          if (pendingTransferRef.current?.trackId === currentSong.id) {
+            const xfer = pendingTransferRef.current;
+            pendingTransferRef.current = null;
+            if (xfer.seekSec > 0) {
+              seekLockUntilRef.current = Date.now() + 550;
+              if (usedNative) {
+                await api.audioControl("seek", xfer.seekSec * 1000).catch(() => {});
+              } else {
+                engineRef.current?.seek(xfer.seekSec);
+              }
+              setCurrentSec(xfer.seekSec);
+              setSeekEpoch((e) => e + 1);
+            }
+            if (!xfer.shouldPlay) {
+              if (usedNative) {
+                await api.audioControl("pause").catch(() => {});
+              } else {
+                engineRef.current?.pause();
+              }
+              setPlaying(false);
+            }
+          }
           api
             .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
             .catch(() => {});
@@ -1130,18 +1568,24 @@ export const App: React.FC = () => {
           const target = computeNextQueueTarget({
             queueLen: queueRef.current.length,
             queueIndex: queueIndexRef.current,
-            shuffled: shuffledRef.current,
-            shuffleOrder: shuffleOrderRef.current,
-            shufflePos: shufflePosRef.current,
             repeatMode: repeatModeRef.current,
           });
           const nextTrack = target ? queueRef.current[target.nextIdx] : null;
           if (target && nextTrack && (!st.current_track_id || st.current_track_id === nextTrack.id)) {
             lastGaplessCountRef.current = gwCount;
             reportCompletedListen(target.nextIdx);
-            if (target.nextShufflePos !== undefined) {
-              shufflePosRef.current = target.nextShufflePos;
+            const curSnap = queueRef.current;
+            const finished = curSnap[0];
+            if (finished) {
+              sessionBackStackRef.current = [...sessionBackStackRef.current.slice(-49), finished];
             }
+            const remaining =
+              target.nextIdx > 0
+                ? [
+                    ...curSnap.slice(target.nextIdx),
+                    ...(repeatModeRef.current === "all" ? curSnap.slice(0, target.nextIdx) : []),
+                  ]
+                : curSnap;
             gaplessHandoffIdRef.current = nextTrack.id;
             gaplessSkipStopRef.current = true;
             gaplessQueuedForRef.current = null;
@@ -1151,7 +1595,8 @@ export const App: React.FC = () => {
             playStartWallRef.current = Date.now();
             playHeardMsRef.current = 0;
             lastTickWallMsRef.current = Date.now();
-            setQueueIndex(target.nextIdx);
+            setQueue(remaining);
+            setQueueIndex(0);
             setPlaySeq((s) => s + 1);
             setCurrentSec(cur);
             if (st.duration_ms > 0) setDurationSec(dur);
@@ -1161,7 +1606,9 @@ export const App: React.FC = () => {
           }
         }
 
-        setCurrentSec(cur);
+        if (!isScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
+          setCurrentSec(cur);
+        }
         if (st.duration_ms > 0) setDurationSec(dur);
 
         const nowWall = Date.now();
@@ -1201,9 +1648,6 @@ export const App: React.FC = () => {
         const nextTarget = computeNextQueueTarget({
           queueLen: queueRef.current.length,
           queueIndex: queueIndexRef.current,
-          shuffled: shuffledRef.current,
-          shuffleOrder: shuffleOrderRef.current,
-          shufflePos: shufflePosRef.current,
           repeatMode: repeatModeRef.current,
         });
         const nextTrack = nextTarget ? queueRef.current[nextTarget.nextIdx] : null;
@@ -1266,9 +1710,15 @@ export const App: React.FC = () => {
         }
 
         if (st.ended) {
-          nativeAudioActiveRef.current = false;
-          setNativeAudioActive(false);
-          stepQueueRef.current(1, true);
+          const isRepeatOne = repeatModeRef.current === "one";
+          if (isRepeatOne) {
+            // Keep nativeAudioActiveRef true briefly so stepQueue knows to restart the native WASAPI track cleanly.
+            stepQueueRef.current(1, true);
+          } else {
+            nativeAudioActiveRef.current = false;
+            setNativeAudioActive(false);
+            stepQueueRef.current(1, true);
+          }
         }
       } catch {
         // ignore transient IPC error
@@ -1280,15 +1730,36 @@ export const App: React.FC = () => {
     };
   }, [nativeAudioActive]);
 
-  const seekSecSynced = useCallback((sec: number) => {
-    if (nativeAudioActiveRef.current) {
-      api.audioControl("seek", sec * 1000).catch(() => {});
-    } else {
-      engineRef.current?.seek(sec);
-    }
-    setCurrentSec(sec);
-    setSeekEpoch((e) => e + 1);
-  }, []);
+  const seekSecSynced = useCallback(
+    (sec: number) => {
+      const clamped = Math.max(0, sec);
+      if (remoteStateParsed) {
+        setRemoteOptimistic((prev) => ({
+          devId: remoteStateParsed.dev.id,
+          ...(prev && prev.devId === remoteStateParsed.dev.id ? prev : {}),
+          posSec: clamped,
+          at: Date.now(),
+        }));
+        api
+          .connectSendCommand({
+            to: remoteStateParsed.dev.id,
+            action: "seek",
+            pos: Math.round(clamped * 1000),
+          })
+          .catch(() => {});
+        return;
+      }
+      seekLockUntilRef.current = Date.now() + 450;
+      if (nativeAudioActiveRef.current) {
+        api.audioControl("seek", clamped * 1000).catch(() => {});
+      } else {
+        engineRef.current?.seek(clamped);
+      }
+      setCurrentSec(clamped);
+      setSeekEpoch((e) => e + 1);
+    },
+    [remoteStateParsed]
+  );
 
   // Sync Windows tray, Taskbar ThumbBar, SMTC MediaSession, and Discord IPC
   useEffect(() => {
@@ -1300,6 +1771,7 @@ export const App: React.FC = () => {
       .updatePlaybackMetadata({
         title,
         artist,
+        artwork_url: activeRadio?.favicon ?? currentSong?.thumbnail_url ?? null,
         playing,
         liked: currentLiked,
       })
@@ -1337,6 +1809,23 @@ export const App: React.FC = () => {
   ]);
 
   const togglePlay = useCallback(() => {
+    if (remoteStateParsed) {
+      const nextPlaying = !remoteStateParsed.playing;
+      setRemoteOptimistic((prev) => ({
+        devId: remoteStateParsed.dev.id,
+        ...(prev && prev.devId === remoteStateParsed.dev.id ? prev : {}),
+        playing: nextPlaying,
+        posSec: effectiveCurrentSec,
+        at: Date.now(),
+      }));
+      api
+        .connectSendCommand({
+          to: remoteStateParsed.dev.id,
+          action: nextPlaying ? "play" : "pause",
+        })
+        .catch(() => {});
+      return;
+    }
     if (nativeAudioActiveRef.current) {
       if (playing) {
         api.audioControl("pause").catch(() => {});
@@ -1354,7 +1843,11 @@ export const App: React.FC = () => {
     } else {
       eng.play().catch(() => {});
     }
-  }, [playing]);
+  }, [playing, remoteStateParsed, effectiveCurrentSec]);
+
+  useEffect(() => {
+    setTrackRowPlaybackMirror(currentSong?.id ?? null, effectivePlaying, togglePlay);
+  }, [currentSong?.id, effectivePlaying, togglePlay]);
 
   const handleToggleLike = useCallback(
     async (track: Track) => {
@@ -1411,74 +1904,188 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, []);
 
-  const rebuildShuffleOrder = useCallback((len: number, activeIdx: number) => {
-    if (len <= 0) {
-      shuffleOrderRef.current = [];
-      shufflePosRef.current = 0;
+  const toggleShuffle = useCallback(() => {
+    if (remoteStateParsed) {
+      const next = !remoteStateParsed.shuffle;
+      setRemoteOptimistic((prev) => ({
+        devId: remoteStateParsed.dev.id,
+        ...(prev && prev.devId === remoteStateParsed.dev.id ? prev : {}),
+        shuffle: next,
+        at: Date.now(),
+      }));
+      api
+        .connectSendCommand({
+          to: remoteStateParsed.dev.id,
+          action: "shuffle",
+          value: next ? 1 : 0,
+        })
+        .catch(() => {});
       return;
     }
-    const indices = Array.from({ length: len }, (_, i) => i);
-    const hasActive = activeIdx >= 0 && activeIdx < len;
-    const rest = fisherYates(hasActive ? indices.filter((i) => i !== activeIdx) : indices);
-    shuffleOrderRef.current = hasActive ? [activeIdx, ...rest] : rest;
-    shufflePosRef.current = 0;
-  }, []);
-
-  const toggleShuffle = useCallback(() => {
     const next = !shuffledRef.current;
     shuffledRef.current = next;
     setShuffled(next);
+    const curQ = queueRef.current;
+    const curIdx = queueIndexRef.current;
+    if (curQ.length <= 1 || curIdx < 0 || curIdx >= curQ.length) return;
+    const active = curQ[curIdx];
+    const tail = curQ.slice(curIdx + 1);
     if (next) {
-      rebuildShuffleOrder(queueRef.current.length, queueIndexRef.current);
+      unshuffledUpcomingRef.current = [...tail];
+      setQueue([active, ...fisherYates(tail)]);
+      setQueueIndex(0);
     } else {
-      shuffleOrderRef.current = [];
-      shufflePosRef.current = 0;
+      const saved = unshuffledUpcomingRef.current;
+      if (saved && saved.length > 0) {
+        const remainingIds = new Set(tail.map((t) => t.id));
+        const restored = saved.filter((t) => remainingIds.has(t.id) && t.id !== active.id);
+        const restoredIds = new Set(restored.map((t) => t.id));
+        const extras = tail.filter((t) => !restoredIds.has(t.id));
+        setQueue([active, ...restored, ...extras]);
+        setQueueIndex(0);
+      }
+      unshuffledUpcomingRef.current = null;
     }
-  }, [rebuildShuffleOrder]);
+  }, [remoteStateParsed]);
 
   const cycleRepeat = useCallback(() => {
-    setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"));
-  }, []);
-
-  const applyVolume01 = useCallback((v01: number) => {
-    if (nativeAudioActiveRef.current) {
-      api.audioControl("volume", v01).catch(() => {});
+    if (remoteStateParsed) {
+      const cur = remoteStateParsed.repeat;
+      const next: "off" | "all" | "one" = cur === "off" ? "all" : cur === "all" ? "one" : "off";
+      setRemoteOptimistic((prev) => ({
+        devId: remoteStateParsed.dev.id,
+        ...(prev && prev.devId === remoteStateParsed.dev.id ? prev : {}),
+        repeat: next,
+        at: Date.now(),
+      }));
+      api
+        .connectSendCommand({
+          to: remoteStateParsed.dev.id,
+          action: "repeat",
+          mode: next,
+        })
+        .catch(() => {});
+      return;
     }
-    engineRef.current?.setVolume(v01);
-  }, []);
+    setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"));
+  }, [remoteStateParsed]);
+
+  const applyVolume01 = useCallback(
+    (v01: number) => {
+      if (remoteStateParsed) {
+        const pct = Math.round(Math.max(0, Math.min(1, v01)) * 100);
+        setRemoteOptimistic((prev) => ({
+          devId: remoteStateParsed.dev.id,
+          ...(prev && prev.devId === remoteStateParsed.dev.id ? prev : {}),
+          volumePct: pct,
+          at: Date.now(),
+        }));
+        if (remoteVolTimerRef.current !== null) window.clearTimeout(remoteVolTimerRef.current);
+        remoteVolTimerRef.current = window.setTimeout(() => {
+          api
+            .connectSendCommand({
+              to: remoteStateParsed.dev.id,
+              action: "volume",
+              value: Math.max(0, Math.min(1, v01)),
+            })
+            .catch(() => {});
+        }, 70);
+        return;
+      }
+      if (nativeAudioActiveRef.current) {
+        api.audioControl("volume", v01).catch(() => {});
+      }
+      engineRef.current?.setVolume(v01);
+    },
+    [remoteStateParsed]
+  );
 
   const toggleMute = useCallback(() => {
-    if (volume > 0) {
-      preMuteVolumeRef.current = volume;
-      setVolume(0);
+    if (effectiveVolume > 0) {
+      preMuteVolumeRef.current = effectiveVolume;
+      if (!remoteStateParsed) setVolume(0);
       applyVolume01(0);
     } else {
       const restore = preMuteVolumeRef.current > 0 ? preMuteVolumeRef.current : 80;
-      setVolume(restore);
+      if (!remoteStateParsed) setVolume(restore);
       applyVolume01(restore / 100);
     }
-  }, [volume, applyVolume01]);
+  }, [effectiveVolume, remoteStateParsed, applyVolume01]);
 
   const playFromList = useCallback(
     async (
       list: Track[],
       index: number,
-      opts?: { preserveAutoplayIds?: boolean; preserveShuffleOrder?: boolean }
+      opts?: {
+        preserveAutoplayIds?: boolean;
+        preserveShuffleOrder?: boolean;
+        pushPrevToHistory?: boolean;
+        prependToBackStack?: Track[];
+        context?: PlaybackContextRef | null;
+      }
     ) => {
       const song = list[index];
       if (!song) return;
+      if (opts && "context" in opts) {
+        rememberPlaybackContext(opts.context ?? null);
+      }
+      if (remoteTargetId && remoteStateParsed) {
+        const cTracks: ConnectCTrack[] = list.slice(0, 60).map((t) => ({
+          id: t.id,
+          title: t.title,
+          artist: t.artist,
+          thumb: t.thumbnail_url ?? null,
+          length: t.duration_text ?? null,
+          album: t.album_name ?? null,
+        }));
+        const boundedIndex = Math.min(index, Math.max(0, cTracks.length - 1));
+        setRemoteOptimistic({
+          devId: remoteStateParsed.dev.id,
+          playing: true,
+          posSec: 0,
+          at: Date.now(),
+        });
+        api
+          .connectTransferTo(remoteStateParsed.dev.id, cTracks, boundedIndex, 0, true)
+          .catch((e) => showToast(String(e)));
+        return;
+      }
       if (!opts?.preserveAutoplayIds) {
         reportCompletedListen();
         autoplayIdsRef.current = new Set();
       }
-      if (!opts?.preserveShuffleOrder) {
-        if (shuffledRef.current) {
-          rebuildShuffleOrder(list.length, index);
-        } else {
-          shuffleOrderRef.current = [];
-          shufflePosRef.current = 0;
-        }
+
+      if (opts?.prependToBackStack && opts.prependToBackStack.length > 0) {
+        sessionBackStackRef.current = [
+          ...sessionBackStackRef.current,
+          ...opts.prependToBackStack,
+        ].slice(-50);
+      } else if (opts?.pushPrevToHistory && currentSongRef.current) {
+        sessionBackStackRef.current = [
+          ...sessionBackStackRef.current,
+          currentSongRef.current,
+        ].slice(-50);
+      } else if (!opts?.preserveShuffleOrder) {
+        // Starting fresh from a list at `index`: allow stepping backward into prior list tracks via sessionBackStackRef
+        sessionBackStackRef.current = list.slice(0, index).slice(-50);
       }
+
+      const rawTail =
+        repeatModeRef.current === "all" && index > 0
+          ? [...list.slice(index + 1), ...list.slice(0, index)]
+          : list.slice(index + 1);
+
+      let upcoming: Track[];
+      if (opts?.preserveShuffleOrder) {
+        upcoming = rawTail;
+      } else if (shuffledRef.current) {
+        unshuffledUpcomingRef.current = [...rawTail];
+        upcoming = fisherYates(rawTail);
+      } else {
+        unshuffledUpcomingRef.current = [...rawTail];
+        upcoming = rawTail;
+      }
+
       gaplessHandoffIdRef.current = null;
       gaplessSkipStopRef.current = false;
       gaplessQueuedForRef.current = null;
@@ -1492,8 +2099,8 @@ export const App: React.FC = () => {
       }
       recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
       const playedAt = recordedPlayAtRef.current;
-      setQueue(list);
-      setQueueIndex(index);
+      setQueue([song, ...upcoming]);
+      setQueueIndex(0);
       setPlaySeq((s) => s + 1);
       setCurrentSec(0);
       setPlaying(true);
@@ -1504,20 +2111,45 @@ export const App: React.FC = () => {
         // ignore local DB error
       }
     },
-    [reportCompletedListen, rebuildShuffleOrder]
+    [
+      reportCompletedListen,
+      rememberPlaybackContext,
+      remoteTargetId,
+      remoteStateParsed,
+      showToast,
+    ]
   );
 
   const playShuffled = useCallback(
-    async (list: Track[]) => {
+    async (list: Track[], context?: PlaybackContextRef | null) => {
       if (list.length === 0) return;
       const mixed = fisherYates(list);
+      unshuffledUpcomingRef.current = list.filter((t) => t.id !== mixed[0].id);
       shuffledRef.current = true;
       setShuffled(true);
-      shuffleOrderRef.current = Array.from({ length: mixed.length }, (_, i) => i);
-      shufflePosRef.current = 0;
-      await playFromList(mixed, 0, { preserveShuffleOrder: true });
+      sessionBackStackRef.current = [];
+      await playFromList(mixed, 0, { preserveShuffleOrder: true, context });
     },
     [playFromList]
+  );
+
+  const selectQueueIndex = useCallback(
+    async (idx: number) => {
+      if (idx < 0 || idx >= queue.length) return;
+      if (idx === queueIndex) {
+        if (!effectivePlaying) togglePlay();
+        return;
+      }
+      const skipped = queue.slice(0, idx);
+      const nextQueue =
+        repeatMode === "all" ? [...queue.slice(idx), ...skipped] : queue.slice(idx);
+      await playFromList(nextQueue, 0, {
+        preserveAutoplayIds: true,
+        preserveShuffleOrder: true,
+        prependToBackStack: skipped,
+      });
+    },
+    [queue, queueIndex, repeatMode, effectivePlaying, togglePlay, playFromList]
   );
 
   const insertPlayNext = useCallback(
@@ -1564,7 +2196,26 @@ export const App: React.FC = () => {
 
   const stepQueue = useCallback(
     async (delta: number, autoEnded = false) => {
-      if (autoEnded && repeatMode === "one" && engineRef.current) {
+      if (!autoEnded && remoteStateParsed) {
+        if (delta < 0 && effectiveCurrentSec > 3.0) {
+          seekSecSynced(0);
+          return;
+        }
+        setRemoteOptimistic((prev) => ({
+          devId: remoteStateParsed.dev.id,
+          ...(prev && prev.devId === remoteStateParsed.dev.id ? prev : {}),
+          posSec: 0,
+          at: Date.now(),
+        }));
+        api
+          .connectSendCommand({
+            to: remoteStateParsed.dev.id,
+            action: delta >= 0 ? "next" : "previous",
+          })
+          .catch(() => {});
+        return;
+      }
+      if (autoEnded && repeatMode === "one") {
         reportCompletedListen();
         scrobbledCurrentRef.current = null;
         ytmReportedRef.current = null;
@@ -1574,162 +2225,128 @@ export const App: React.FC = () => {
         playHeardMsRef.current = 0;
         lastTickWallMsRef.current = Date.now();
         setCurrentSec(0);
+        setSeekEpoch((e) => e + 1);
         if (nativeAudioActiveRef.current) {
-          api.audioControl("seek", 0).catch(() => {});
+          nativeAudioActiveRef.current = false;
+          setNativeAudioActive(false);
+          if (currentSong) {
+            playFromList(queue, queueIndex, {
+              preserveAutoplayIds: true,
+              preserveShuffleOrder: true,
+            });
+          }
           return;
         }
-        engineRef.current
-          .restartCurrent()
-          .catch(() => {
-            if (currentSong) {
-              playFromList(queue, queueIndex, {
-                preserveAutoplayIds: true,
-                preserveShuffleOrder: true,
-              });
-            }
+        if (engineRef.current) {
+          engineRef.current
+            .restartCurrent()
+            .catch(() => {
+              if (currentSong) {
+                playFromList(queue, queueIndex, {
+                  preserveAutoplayIds: true,
+                  preserveShuffleOrder: true,
+                });
+              }
+            });
+        } else if (currentSong) {
+          playFromList(queue, queueIndex, {
+            preserveAutoplayIds: true,
+            preserveShuffleOrder: true,
           });
+        }
         return;
       }
       if (queue.length === 0) return;
 
-      if (shuffled && queue.length > 1) {
-        if (shuffleOrderRef.current.length !== queue.length) {
-          rebuildShuffleOrder(queue.length, queueIndex);
-        }
-        let order = shuffleOrderRef.current;
-        let pos = shufflePosRef.current;
-        if (order[pos] !== queueIndex) {
-          const found = order.indexOf(queueIndex);
-          if (found >= 0) {
-            pos = found;
-            shufflePosRef.current = found;
-          } else {
-            rebuildShuffleOrder(queue.length, queueIndex);
-            order = shuffleOrderRef.current;
-            pos = 0;
-          }
-        }
-        const nextPos = pos + delta;
-        if (nextPos < 0) {
-          if (repeatMode === "all") {
-            const wrappedPos = order.length - 1;
-            const targetIdx = order[wrappedPos];
-            shufflePosRef.current = wrappedPos;
-            reportCompletedListen(targetIdx);
-            playFromList(queue, targetIdx, {
-              preserveAutoplayIds: true,
-              preserveShuffleOrder: true,
-            });
-          } else {
-            engineRef.current?.seek(0);
-            setCurrentSec(0);
-            setSeekEpoch((e) => e + 1);
-          }
+      // Standard 3-second Previous (|<) rule:
+      // past 3s -> restart current track from 0:00; within 3s -> step back onto sessionBackStackRef.
+      if (!autoEnded && delta < 0) {
+        if (currentSong && currentSecRef.current > 3.0) {
+          seekSecSynced(0);
           return;
         }
-        if (nextPos >= order.length) {
-          if (repeatMode === "all") {
-            let fresh = fisherYates(Array.from({ length: queue.length }, (_, i) => i));
-            if (fresh.length > 1 && fresh[0] === queueIndex) {
-              [fresh[0], fresh[1]] = [fresh[1], fresh[0]];
-            }
-            shuffleOrderRef.current = fresh;
-            shufflePosRef.current = 0;
-            const targetIdx = fresh[0];
-            reportCompletedListen(targetIdx);
-            playFromList(queue, targetIdx, {
-              preserveAutoplayIds: true,
-              preserveShuffleOrder: true,
-            });
-          } else if (config?.auto_play_radio && currentSong) {
-            reportCompletedListen();
-            try {
-              const existing = new Set(queue.map((t) => t.id));
-              const more = (await api.fetchRecommendedUpNext(currentSong, queue)).filter(
-                (t) => !existing.has(t.id)
-              );
-              if (more.length > 0) {
-                for (const m of more) autoplayIdsRef.current.add(m.id);
-                const baseLen = queue.length;
-                const extended = [...queue, ...more];
-                const extraOrder = fisherYates(
-                  Array.from({ length: more.length }, (_, i) => baseLen + i)
-                );
-                shuffleOrderRef.current = [...order, ...extraOrder];
-                shufflePosRef.current = order.length;
-                setQueue(extended);
-                playFromList(extended, extraOrder[0], {
-                  preserveAutoplayIds: true,
-                  preserveShuffleOrder: true,
-                });
-              } else {
-                setPlaying(false);
-              }
-            } catch {
-              setPlaying(false);
-            }
-          } else {
-            reportCompletedListen();
-            setPlaying(false);
-          }
+        const backStack = sessionBackStackRef.current;
+        if (backStack.length > 0) {
+          const prevTrack = backStack[backStack.length - 1];
+          sessionBackStackRef.current = backStack.slice(0, -1);
+          reportCompletedListen();
+          const activeIdx = Math.max(0, queueIndex);
+          const restoredQueue = [prevTrack, ...queue.slice(activeIdx)];
+          await playFromList(restoredQueue, 0, {
+            preserveAutoplayIds: true,
+            preserveShuffleOrder: true,
+          });
           return;
         }
+        if (repeatMode === "all" && queue.length > 1) {
+          const lastTrack = queue[queue.length - 1];
+          const wrappedQueue = [lastTrack, ...queue.slice(0, queue.length - 1)];
+          reportCompletedListen();
+          await playFromList(wrappedQueue, 0, {
+            preserveAutoplayIds: true,
+            preserveShuffleOrder: true,
+          });
+          return;
+        }
+        seekSecSynced(0);
+        return;
+      }
 
-        const targetIdx = order[nextPos];
-        shufflePosRef.current = nextPos;
-        reportCompletedListen(targetIdx);
-        playFromList(queue, targetIdx, {
+      // Forward step (delta >= 0): consume finished track from top of queue so Next Up moves upward automatically!
+      const activeIdx = Math.max(0, queueIndex);
+      const finished = queue[activeIdx];
+      const tail = queue.slice(activeIdx + 1);
+
+      if (tail.length > 0) {
+        reportCompletedListen(activeIdx + 1);
+        const nextQueue =
+          repeatMode === "all" && finished ? [...tail, finished] : tail;
+        await playFromList(nextQueue, 0, {
+          preserveAutoplayIds: true,
+          preserveShuffleOrder: true,
+          prependToBackStack: finished ? [finished] : undefined,
+        });
+        return;
+      }
+
+      if (repeatMode === "all" && finished) {
+        // Single-song queue with Repeat All
+        reportCompletedListen(0);
+        await playFromList([finished], 0, {
           preserveAutoplayIds: true,
           preserveShuffleOrder: true,
         });
         return;
       }
 
-      const rawNext = queueIndex + delta;
-      if (rawNext < 0) {
-        if (repeatMode === "all") {
-          const lastIdx = queue.length - 1;
-          reportCompletedListen(lastIdx);
-          playFromList(queue, lastIdx, { preserveAutoplayIds: true });
-        } else {
-          engineRef.current?.seek(0);
-          setCurrentSec(0);
-          setSeekEpoch((e) => e + 1);
-        }
-        return;
-      }
-      if (rawNext >= queue.length) {
-        if (repeatMode === "all") {
-          reportCompletedListen(0);
-          playFromList(queue, 0, { preserveAutoplayIds: true });
-        } else if (config?.auto_play_radio && currentSong) {
-          reportCompletedListen();
-          try {
-            const existing = new Set(queue.map((t) => t.id));
-            const more = (await api.fetchRecommendedUpNext(currentSong, queue)).filter(
-              (t) => !existing.has(t.id)
-            );
-            if (more.length > 0) {
-              for (const m of more) autoplayIdsRef.current.add(m.id);
-              const extended = [...queue, ...more];
-              setQueue(extended);
-              playFromList(extended, queue.length, { preserveAutoplayIds: true });
-            } else {
-              setPlaying(false);
-            }
-          } catch {
+      if (config?.auto_play_radio && currentSong) {
+        reportCompletedListen();
+        try {
+          const seenIds = new Set([
+            ...queue.map((t) => t.id),
+            ...sessionBackStackRef.current.slice(-20).map((t) => t.id),
+          ]);
+          const more = (await api.fetchRecommendedUpNext(currentSong, queue)).filter(
+            (t) => !seenIds.has(t.id)
+          );
+          if (more.length > 0) {
+            for (const m of more) autoplayIdsRef.current.add(m.id);
+            const orderedMore = shuffled ? fisherYates(more) : more;
+            await playFromList(orderedMore, 0, {
+              preserveAutoplayIds: true,
+              preserveShuffleOrder: true,
+              prependToBackStack: finished ? [finished] : undefined,
+            });
+          } else {
             setPlaying(false);
           }
-        } else {
-          reportCompletedListen();
+        } catch {
           setPlaying(false);
         }
-        return;
+      } else {
+        reportCompletedListen();
+        setPlaying(false);
       }
-
-      const bounded = (rawNext + queue.length) % queue.length;
-      reportCompletedListen(bounded);
-      playFromList(queue, bounded, { preserveAutoplayIds: true });
     },
     [
       queue,
@@ -1740,7 +2357,9 @@ export const App: React.FC = () => {
       currentSong,
       playFromList,
       reportCompletedListen,
-      rebuildShuffleOrder,
+      seekSecSynced,
+      remoteStateParsed,
+      effectiveCurrentSec,
     ]
   );
   stepQueueRef.current = stepQueue;
@@ -1751,9 +2370,6 @@ export const App: React.FC = () => {
     const target = computeNextQueueTarget({
       queueLen: queue.length,
       queueIndex,
-      shuffled,
-      shuffleOrder: shuffleOrderRef.current,
-      shufflePos: shufflePosRef.current,
       repeatMode,
     });
     const expectedNextId = target ? queue[target.nextIdx]?.id : undefined;
@@ -1784,6 +2400,106 @@ export const App: React.FC = () => {
       }
     });
 
+    const unlistenConnectCmd = listen<{
+      from?: string;
+      id?: string;
+      action?: string;
+      pos?: number;
+      value?: number;
+      index?: number | null;
+      mode?: string | null;
+    }>("sonora://connect-command", (event) => {
+      const cmd = event.payload;
+      if (!cmd?.action) return;
+      let ok = true;
+      let reason: string | null = null;
+      try {
+        switch (cmd.action) {
+          case "play":
+            if (!playing) togglePlay();
+            break;
+          case "pause":
+            if (playing) togglePlay();
+            break;
+          case "toggle":
+            togglePlay();
+            break;
+          case "next":
+            stepQueue(1);
+            break;
+          case "previous":
+          case "prev":
+            stepQueue(-1);
+            break;
+          case "seek":
+            if (typeof cmd.pos === "number") {
+              seekSecSynced(Math.max(0, cmd.pos / 1000));
+            }
+            break;
+          case "volume":
+            if (typeof cmd.value === "number") {
+              const pct = Math.max(0, Math.min(100, Math.round(cmd.value * 100)));
+              setVolume(pct);
+              applyVolume01(pct / 100);
+            }
+            break;
+          case "shuffle":
+            toggleShuffle();
+            break;
+          default:
+            ok = false;
+            reason = `Unsupported action: ${cmd.action}`;
+        }
+      } catch (err) {
+        ok = false;
+        reason = String(err);
+      }
+      if (cmd.from && cmd.id) {
+        api.connectAckCommand(cmd.from, cmd.id, ok, reason).catch(() => {});
+      }
+    });
+
+    const unlistenConnectTransfer = listen<{
+      transfer?: { queue?: ConnectCTrack[]; index?: number | null; playing?: boolean };
+      adjusted_pos_ms?: number;
+    }>("sonora://connect-transfer", async (event) => {
+      const tr = event.payload?.transfer;
+      if (!tr?.queue || tr.queue.length === 0) return;
+      const mapped: Track[] = tr.queue.map((ct) => ({
+        id: ct.id,
+        title: ct.title,
+        artist: ct.artist || "",
+        album_name: ct.album ?? null,
+        thumbnail_url: ct.thumb ?? null,
+        duration_text: ct.length ?? null,
+        is_explicit: false,
+      }));
+      const idx = Math.max(0, Math.min(mapped.length - 1, tr.index ?? 0));
+      const targetSec =
+        typeof event.payload?.adjusted_pos_ms === "number" && event.payload.adjusted_pos_ms > 0
+          ? event.payload.adjusted_pos_ms / 1000
+          : 0;
+      pendingTransferRef.current = {
+        trackId: mapped[idx].id,
+        seekSec: targetSec,
+        shouldPlay: tr.playing !== false,
+      };
+      await playFromList(mapped, idx);
+      showToast(`Switched "${mapped[idx].title}" to desktop`);
+    });
+
+    const unlistenConnectYield = listen<unknown>("sonora://connect-yield", () => {
+      if (playingRef.current) {
+        if (nativeAudioActiveRef.current) {
+          api.audioControl("pause").catch(() => {});
+        } else {
+          engineRef.current?.pause();
+        }
+        setPlaying(false);
+        showToast("Playback moved to another device");
+      }
+    });
+
     if ("mediaSession" in navigator) {
       navigator.mediaSession.setActionHandler("play", () => togglePlay());
       navigator.mediaSession.setActionHandler("pause", () => togglePlay());
@@ -1797,6 +2513,10 @@ export const App: React.FC = () => {
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
 
+      if (e.key === "Escape") {
+        setArtworkLightbox(null);
+        setConnectPopoverOpen(false);
+      }
       if (mod && k === "k") {
         e.preventDefault();
         navigate("search");
@@ -1862,6 +2582,9 @@ export const App: React.FC = () => {
 
     return () => {
       unlistenPromise.then((u) => u());
+      unlistenConnectCmd.then((u) => u());
+      unlistenConnectTransfer.then((u) => u());
+      unlistenConnectYield.then((u) => u());
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [
@@ -1877,7 +2600,159 @@ export const App: React.FC = () => {
     durationSec,
     volume,
     inspectorTab,
+    playing,
+    playFromList,
+    applyVolume01,
+    showToast,
   ]);
+
+  // Report local playback state to Your devices (Connect) when enrolled
+  useEffect(() => {
+    if (!connectView) return;
+    const timer = window.setTimeout(() => {
+      const snapshot = {
+        track: localSong
+          ? {
+              id: localSong.id,
+              title: localSong.title,
+              artist: localSong.artist,
+              thumb: localSong.thumbnail_url ?? null,
+              length: localSong.duration_text ?? null,
+              album: localSong.album_name ?? null,
+            }
+          : null,
+        playing,
+        pos: Math.max(0, Math.round(currentSec * 1000)),
+        queue: queue.slice(0, 40).map((t) => ({
+          id: t.id,
+          title: t.title,
+          artist: t.artist,
+          thumb: t.thumbnail_url ?? null,
+          length: t.duration_text ?? null,
+          album: t.album_name ?? null,
+        })),
+        volume: Math.max(0, Math.min(1, volume / 100)),
+        shuffle: shuffled,
+        repeat: repeatMode,
+      };
+      api.connectReportLocalState(snapshot).catch(() => {});
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [Boolean(connectView), localSong?.id, playing, Math.floor(currentSec / 3), seekEpoch, queue.length, volume, shuffled, repeatMode]);
+
+  const pullPlaybackFromDevice = useCallback(
+    async (dev: ConnectRemoteDevice) => {
+      setRemoteTargetId(null);
+      setRemoteOptimistic(null);
+      const st = (dev.state ?? {}) as {
+        track?: ConnectCTrack | null;
+        queue?: ConnectCTrack[];
+        pos?: number;
+        playing?: boolean;
+        volume?: number;
+      };
+      if (!st.track?.id) {
+        setConnectPopoverOpen(false);
+        showToast("Switched output to this computer");
+        return;
+      }
+      const rawQueue = Array.isArray(st.queue) && st.queue.length > 0 ? st.queue : [st.track];
+      const mapped: Track[] = rawQueue.map((ct) => ({
+        id: ct.id,
+        title: ct.title,
+        artist: ct.artist || "",
+        album_name: ct.album ?? null,
+        thumbnail_url: ct.thumb ?? null,
+        duration_text: ct.length ?? null,
+        is_explicit: false,
+      }));
+      const foundIdx = mapped.findIndex((t) => t.id === st.track!.id);
+      const idx = foundIdx >= 0 ? foundIdx : 0;
+      const basePosMs = typeof st.pos === "number" ? Math.max(0, st.pos) : 0;
+      const elapsedMs =
+        st.playing && dev.received_at > 0 ? Math.max(0, Date.now() - dev.received_at) : 0;
+      const projectedSec = (basePosMs + Math.min(elapsedMs, 15_000)) / 1000;
+
+      if (st.playing) {
+        api.connectSendCommand({ to: dev.id, action: "pause" }).catch(() => {});
+      }
+      pendingTransferRef.current = {
+        trackId: mapped[idx].id,
+        seekSec: projectedSec,
+        shouldPlay: true,
+      };
+      await playFromList(mapped, idx);
+      setConnectPopoverOpen(false);
+      showToast(`Listening on this computer`);
+    },
+    [playFromList, showToast]
+  );
+
+  const handleSelectRemoteTarget = useCallback(
+    (dev: ConnectRemoteDevice) => {
+      const st = (dev.state ?? {}) as { playing?: boolean; track?: { id?: string } | null };
+      const devAlreadyPlaying = Boolean(st.playing && st.track?.id);
+      if (!devAlreadyPlaying && queue.length > 0) {
+        const cQueue: ConnectCTrack[] = queue.slice(0, 60).map((t) => ({
+          id: t.id,
+          title: t.title,
+          artist: t.artist,
+          thumb: t.thumbnail_url ?? null,
+          length: t.duration_text ?? null,
+          album: t.album_name ?? null,
+        }));
+        const idx = Math.max(0, Math.min(cQueue.length - 1, queueIndex));
+        if (playingRef.current) {
+          if (nativeAudioActiveRef.current) {
+            api.audioControl("pause").catch(() => {});
+          } else {
+            engineRef.current?.pause();
+          }
+          setPlaying(false);
+        }
+        api
+          .connectTransferTo(dev.id, cQueue, idx, Math.max(0, Math.round(currentSec * 1000)), playing)
+          .catch((e) => showToast(String(e)));
+      } else if (playingRef.current) {
+        if (nativeAudioActiveRef.current) {
+          api.audioControl("pause").catch(() => {});
+        } else {
+          engineRef.current?.pause();
+        }
+        setPlaying(false);
+      }
+      setRemoteTargetId(dev.id);
+      setConnectPopoverOpen(false);
+      showToast(`Listening on ${dev.name}`);
+    },
+    [queue, queueIndex, currentSec, playing, showToast]
+  );
+
+  const handleSelectLocalTarget = useCallback(
+    (pullFrom?: ConnectRemoteDevice | null) => {
+      if (pullFrom) {
+        void pullPlaybackFromDevice(pullFrom);
+        return;
+      }
+      setRemoteTargetId(null);
+      setRemoteOptimistic(null);
+      setConnectPopoverOpen(false);
+      showToast("Listening on this computer");
+    },
+    [pullPlaybackFromDevice, showToast]
+  );
+
+  const handleTransferredAway = useCallback(() => {
+    if (playingRef.current) {
+      if (nativeAudioActiveRef.current) {
+        api.audioControl("pause").catch(() => {});
+      } else {
+        engineRef.current?.pause();
+      }
+      setPlaying(false);
+    }
+    setConnectPopoverOpen(false);
+  }, []);
 
   const openArtist = async (name: string, browseId?: string | null) => {
     navigate("artist");
@@ -1930,6 +2805,8 @@ export const App: React.FC = () => {
       const matchedSummary = (freshPlaylists ?? playlists).find((p) => p.id === localId);
       const spMeta = spotifySyncByLocalId.get(localId);
       const summary: PlaylistSummary = {
+        ...fallbackMeta,
+        ...matchedSummary,
         id: localId,
         name: matchedSummary?.name ?? fallbackMeta?.name ?? spMeta?.title ?? "Playlist",
         position: matchedSummary?.position ?? 0,
@@ -1950,6 +2827,10 @@ export const App: React.FC = () => {
       };
       setActivePlaylist({ summary, tracks });
       setPlaylistRenameDraft(null);
+      setPlaylistEditOpen(false);
+      setPlaylistMenuOpen(false);
+      setPlaylistSelectMode(false);
+      setPlaylistSelectedPos([]);
       setFullscreenOpen(false);
       navigate("playlist");
       hydrateTrackListDurations(tracks);
@@ -2183,11 +3064,21 @@ export const App: React.FC = () => {
   ]);
 
   const playRadioStation = async (station: RadioStation) => {
+    setRemoteTargetId(null);
     if (nativeAudioActiveRef.current) {
       nativeAudioActiveRef.current = false;
       setNativeAudioActive(false);
       api.audioControl("stop").catch(() => {});
     }
+    rememberPlaybackContext({
+      id: `radio:${station.stream_url}`,
+      kind: "radio",
+      title: station.name,
+      subtitle: station.country || "Live radio",
+      cover: station.favicon ?? null,
+      stationUrl: station.stream_url,
+      trackIds: [],
+    });
     setActiveRadio(station);
     setPlaying(true);
     const streamTarget =
@@ -2277,31 +3168,35 @@ export const App: React.FC = () => {
   const appWindow = getCurrentWindow();
   const collapsed = config?.sidebar_collapsed ?? false;
 
-  const navGroups: { heading: string; items: { key: TabKey; label: string; icon: React.ReactNode }[] }[] = [
+  const primaryNavItems: { key: TabKey; label: string; active: boolean; icon: React.ReactNode }[] = [
+    { key: "home", label: "Home", active: tab === "home", icon: <Home size={15} strokeWidth={1.7} /> },
     {
-      heading: "Discover",
-      items: [
-        { key: "home", label: "Home", icon: <Home size={16} strokeWidth={1.6} /> },
-        { key: "explore", label: "Explore", icon: <Compass size={16} strokeWidth={1.6} /> },
-        { key: "radio", label: "Live radio", icon: <Radio size={16} strokeWidth={1.6} /> },
-      ],
+      key: "explore",
+      label: "Explore",
+      active: tab === "explore" || tab === "releases",
+      icon: <Compass size={15} strokeWidth={1.7} />,
     },
     {
-      heading: "Library",
-      items: [
-        { key: "library", label: "Playlists", icon: <Library size={16} strokeWidth={1.6} /> },
-        { key: "liked", label: "Liked songs", icon: <Heart size={16} strokeWidth={1.6} /> },
-        { key: "history", label: "History", icon: <History size={16} strokeWidth={1.6} /> },
-        { key: "downloads", label: "Offline & local", icon: <Download size={16} strokeWidth={1.6} /> },
-      ],
+      key: "radio",
+      label: "Radio",
+      active: tab === "radio" || tab === "podcasts" || tab === "audiobooks",
+      icon: <Radio size={15} strokeWidth={1.7} />,
     },
+  ];
+  const libraryNavItems: { key: TabKey; label: string; active: boolean; icon: React.ReactNode }[] = [
     {
-      heading: "Insights & sync",
-      items: [
-        { key: "replay", label: "Wrapped", icon: <BarChart2 size={16} strokeWidth={1.6} /> },
-        { key: "spotify", label: "Spotify sync", icon: <RefreshCw size={16} strokeWidth={1.6} /> },
-        { key: "settings", label: "Settings", icon: <Settings size={16} strokeWidth={1.6} /> },
-      ],
+      key: "library",
+      label: "Playlists",
+      active: tab === "library" || tab === "playlist" || tab === "spotify",
+      icon: <Library size={15} strokeWidth={1.7} />,
+    },
+    { key: "liked", label: "Liked songs", active: tab === "liked", icon: <Heart size={15} strokeWidth={1.7} /> },
+    { key: "downloads", label: "Downloads", active: tab === "downloads", icon: <Download size={15} strokeWidth={1.7} /> },
+    {
+      key: "history",
+      label: "History",
+      active: tab === "history" || tab === "replay",
+      icon: <History size={15} strokeWidth={1.7} />,
     },
   ];
 
@@ -2373,52 +3268,82 @@ export const App: React.FC = () => {
     }
   };
 
-  const playShelfItem = async (item: ShelfItem, fallbackArtist?: string) => {
+  const playShelfItem = async (item: ShelfItem, fallbackArtist?: string, shuffle = false) => {
     const cleanedArtist = cleanShelfArtist(item.subtitle) || fallbackArtist || "";
+    const artist = isArtistCard(item);
+    const contextId = item.browse_id ?? item.playlist_id;
+    const play = (tracks: Track[]) => {
+      const context: PlaybackContextRef | null = contextId ? {
+        id: `${artist ? "artist" : "album"}:${contextId}`,
+        kind: artist ? "artist" : "album", title: item.title,
+        subtitle: cleanedArtist || (artist ? "Artist" : "Collection"), cover: item.thumbnail_url ?? null,
+        browseId: item.browse_id ?? (item.playlist_id ? `VL${item.playlist_id}` : null),
+        trackIds: tracks.map((t) => t.id),
+      } : null;
+      return shuffle ? playShuffled(tracks, context) : playFromList(tracks, 0, { context });
+    };
     try {
       if (item.playlist_id) {
-        const mixTracks = await api.fetchMixQueue(item.playlist_id).catch(() => []);
-        if (mixTracks.length > 0) {
-          playFromList(mixTracks, 0);
-          return;
-        }
+        const tracks = await api.fetchMixQueue(item.playlist_id).catch(() => []);
+        if (tracks.length) { await play(tracks); return; }
       }
-      if (item.browse_id && !item.browse_id.startsWith("UC")) {
-        const page = item.params
-          ? await api.browseYtmParams(item.browse_id, item.params)
-          : await api.browseYtm(item.browse_id);
-        if (page.tracks.length > 0) {
-          playFromList(page.tracks, 0);
-          return;
-        }
-        const pid = page.playlist_id || item.browse_id.replace(/^VL/, "");
+      if (contextId) {
+        const bid = item.browse_id ?? (contextId.startsWith("VL") || contextId.startsWith("RD") ? contextId : `VL${contextId}`);
+        const page = item.params ? await api.browseYtmParams(bid, item.params) : await api.browseYtm(bid);
+        if (page.tracks.length) { await play(page.tracks); return; }
+        const pid = page.playlist_id || bid.replace(/^VL/, "");
         if (pid.startsWith("RD") || pid.startsWith("PL")) {
-          const mixTracks = await api.fetchMixQueue(pid).catch(() => []);
-          if (mixTracks.length > 0) {
-            playFromList(mixTracks, 0);
-            return;
-          }
+          const tracks = await api.fetchMixQueue(pid).catch(() => []);
+          if (tracks.length) { await play(tracks); return; }
         }
       }
-      if (item.video_id) {
-        playFromList(
-          [
-            {
-              id: item.video_id,
-              title: item.title,
-              artist: cleanedArtist,
-              artist_id: item.browse_id?.startsWith("UC") ? item.browse_id : undefined,
-              thumbnail_url: item.thumbnail_url,
-              is_explicit: item.is_explicit,
-              is_video: Boolean(item.is_video),
-            },
-          ],
-          0
-        );
-      }
-    } catch (e) {
-      showToast(String(e));
-    }
+      if (item.video_id) await play([{ id: item.video_id, title: item.title, artist: cleanedArtist, thumbnail_url: item.thumbnail_url, is_explicit: item.is_explicit, is_video: Boolean(item.is_video) }]);
+    } catch (e) { showToast(String(e)); }
+  };
+
+  const openCollectionMenu = (e: React.MouseEvent, item: ShelfItem, fallbackArtist?: string) => {
+    if (!item.browse_id && !item.playlist_id) return;
+    e.preventDefault(); e.stopPropagation(); setCtxMenu(null);
+    const link = item.playlist_id
+      ? `https://music.youtube.com/playlist?list=${encodeURIComponent(item.playlist_id.replace(/^VL/, ""))}`
+      : `https://music.youtube.com/browse/${encodeURIComponent(item.browse_id!)}`;
+    setCollectionMenu({ x: e.clientX, y: e.clientY, title: item.title, subtitle: item.subtitle,
+      coverUrl: item.thumbnail_url, round: isArtistCard(item),
+      onOpen: () => openShelfItem(item, fallbackArtist),
+      onPlay: () => void playShelfItem(item, fallbackArtist),
+      onShuffle: () => void playShelfItem(item, fallbackArtist, true),
+      onCopyLink: () => navigator.clipboard.writeText(link).then(() => showToast("Copied link")).catch((e) => showToast(String(e))),
+    });
+  };
+
+  const openPlaylistContextMenu = (e: React.MouseEvent, p: PlaylistSummary) => {
+    e.preventDefault(); e.stopPropagation(); setCtxMenu(null);
+    const play = async (shuffle: boolean) => {
+      try {
+        const tracks = await api.getPlaylistTracks(p.id);
+        if (!tracks.length) return;
+        const context: PlaybackContextRef = { id: `playlist:${p.id}`, kind: "playlist", title: p.name,
+          subtitle: `${tracks.length} songs`, cover: p.cover_url ?? null, playlistId: p.id, trackIds: tracks.map((t) => t.id) };
+        if (shuffle) await playShuffled(tracks, context); else await playFromList(tracks, 0, { context });
+      } catch (error) { showToast(String(error)); }
+    };
+    const editable = p.is_editable !== false;
+    setCollectionMenu({ x: e.clientX, y: e.clientY, title: p.name, subtitle: `${p.track_count} songs`, coverUrl: p.cover_url,
+      onOpen: () => void openLocalPlaylistById(p.id, p), onPlay: () => void play(false), onShuffle: () => void play(true),
+      pinned: p.pinned,
+      onTogglePin: () => api.setPlaylistPinned(p.id, !p.pinned).then(setPlaylists).catch((error) => showToast(String(error))),
+      onEdit: editable ? async () => {
+        try {
+          await openLocalPlaylistById(p.id, p);
+          setPlaylistRenameDraft(p.name); setPlaylistDescDraft(p.description ?? "");
+          setPlaylistCoverDraft(p.cover_url ?? ""); setPlaylistFolderDraft(p.folder_id ?? ""); setPlaylistEditOpen(true);
+        } catch (error) { showToast(String(error)); }
+      } : undefined,
+      onDuplicate: () => api.duplicatePlaylist(p.id).then(setPlaylists).catch((error) => showToast(String(error))),
+      onDelete: editable ? () => api.deletePlaylist(p.id).then((updated) => {
+        setPlaylists(updated); if (activePlaylist?.summary.id === p.id) navigate("library"); showToast("Deleted playlist");
+      }).catch((error) => showToast(String(error))) : undefined,
+    });
   };
 
   const addTrackWithUndoToast = async (playlistId: string, playlistName: string, track: Track) => {
@@ -2464,27 +3389,7 @@ export const App: React.FC = () => {
           }}
         />
       )}
-      {(config?.color_from_artwork || !config?.pure_black) && !fullscreenOpen && (
-        <div className="app-aurora-ambient" aria-hidden="true">
-          <Aurora
-            colorStops={
-              auroraPalette ??
-              (isLightTheme
-                ? ["#dbeafe", "#e0e7ff", "#f3f4f6"]
-                : ["#1c2d42", "#133a44", "#272336"])
-            }
-            blend={0.76}
-            amplitude={1.24}
-            height={0.82}
-            layers={3}
-            glow={0.92}
-            brightness={isLightTheme ? 0.94 : 0.88}
-            speed={0.42}
-            lightMode={isLightTheme}
-          />
-        </div>
-      )}
-      {config?.color_from_artwork && <div className="ambient-wash" />}
+      <div className="metal-shell-arcs" aria-hidden="true" />
 
       {/* Top Desktop Header Strip */}
       <header className="top-strip" data-tauri-drag-region>
@@ -2510,9 +3415,7 @@ export const App: React.FC = () => {
           </button>
 
           <button type="button" className="brand-pill" onClick={() => navigate("home")}>
-            <span className="brand-icon-tile">
-              <SonoraMark size={14} />
-            </span>
+            <SonoraMark size={18} />
             <span className="brand-word">Sonora</span>
           </button>
 
@@ -2543,17 +3446,23 @@ export const App: React.FC = () => {
 
         <form
           className="top-search-form"
+          onClick={() => {
+            if (tab !== "search") navigate("search");
+          }}
           onSubmit={(e) => {
             e.preventDefault();
             runSearch(searchQuery);
           }}
         >
-          <Search size={14} color="var(--text-muted)" />
+          <Search size={14} />
           <input
             ref={searchInputRef}
             className="top-search-input"
             placeholder="Search songs, albums, artists"
             value={searchQuery}
+            onFocus={() => {
+              if (tab !== "search") navigate("search");
+            }}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
           <kbd className="keycap">Ctrl K</kbd>
@@ -2637,23 +3546,36 @@ export const App: React.FC = () => {
       <div className="workspace-body">
         <aside className={`sidebar-rail${collapsed ? " collapsed" : ""}`}>
           <div className="sidebar-static-groups">
-            {navGroups.map((group) => (
-              <div key={group.heading} className="nav-group">
-                {!collapsed && <div className="nav-group-title">{group.heading}</div>}
-                {group.items.map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    className={`nav-row${tab === item.key ? " active" : ""}`}
-                    title={item.label}
-                    onClick={() => onNavClick(item.key)}
-                  >
-                    <span className="nav-icon-box">{item.icon}</span>
-                    {!collapsed && <span className="nav-label">{item.label}</span>}
-                  </button>
-                ))}
-              </div>
-            ))}
+            <div className="nav-group">
+              {primaryNavItems.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`nav-row${item.active ? " active" : ""}`}
+                  title={item.label}
+                  onClick={() => onNavClick(item.key)}
+                >
+                  <span className="nav-icon-box">{item.icon}</span>
+                  {!collapsed && <span className="nav-label">{item.label}</span>}
+                </button>
+              ))}
+            </div>
+
+            <div className="nav-group">
+              {!collapsed && <div className="nav-group-title">Library</div>}
+              {libraryNavItems.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`nav-row${item.active ? " active" : ""}`}
+                  title={item.label}
+                  onClick={() => onNavClick(item.key)}
+                >
+                  <span className="nav-icon-box">{item.icon}</span>
+                  {!collapsed && <span className="nav-label">{item.label}</span>}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="sidebar-playlists-section">
@@ -2677,12 +3599,13 @@ export const App: React.FC = () => {
             <div className="sidebar-playlists-scroll">
               {playlists.map((p) => {
                 const isActive = tab === "playlist" && activePlaylist?.summary.id === p.id;
+                const isPlayingSource = effectiveContextId === `playlist:${p.id}`;
                 const spCover = spotifySyncByLocalId.get(p.id)?.cover_url;
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    className={`sidebar-pl-row${isActive ? " active" : ""}`}
+                    className={`sidebar-pl-row${isActive ? " active" : ""}${isPlayingSource ? " is-playing-source" : ""}`}
                     title={`${p.name} · ${p.track_count} songs`}
                     onClick={() => openLocalPlaylistById(p.id, p)}
                   >
@@ -2693,10 +3616,27 @@ export const App: React.FC = () => {
                       sizePx={120}
                     />
                     {!collapsed && <span className="sidebar-pl-name">{p.name}</span>}
+                    {!collapsed && isPlayingSource && (
+                      <WaveformBars playing={effectivePlaying} size="sm" />
+                    )}
                   </button>
                 );
               })}
             </div>
+          </div>
+
+          <div className="sidebar-footer">
+            <button
+              type="button"
+              className={`nav-row${tab === "settings" ? " active" : ""}`}
+              title="Settings"
+              onClick={() => onNavClick("settings")}
+            >
+              <span className="nav-icon-box">
+                <Settings size={15} strokeWidth={1.7} />
+              </span>
+              {!collapsed && <span className="nav-label">Settings</span>}
+            </button>
           </div>
         </aside>
 
@@ -2704,13 +3644,73 @@ export const App: React.FC = () => {
           <div className="main-container">
             {tab === "home" && (
               <div className="view-enter">
-                <div className="hero-header">
-                  <h1 className="hero-title">
-                    {profile ? `Listen now · ${profile.name.split(" ")[0]}` : "Listen now"}
+                <div className="home-metal-hero">
+                  <div className="home-metal-rule" />
+                  <div className="home-metal-eyebrow">
+                    {(() => {
+                      const h = new Date().getHours();
+                      return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+                    })()}
+                  </div>
+                  <h1 className="home-metal-title">
+                    {profile ? profile.name.split(" ")[0] : "Sonora"}
                   </h1>
+                  <div className="home-metal-actions">
+                    <button
+                      type="button"
+                      className="metal-cta-pill"
+                      onClick={() => {
+                        if (currentSong) {
+                          if (!effectivePlaying) togglePlay();
+                        } else if (recent.length > 0) {
+                          playFromList(recent.map((r) => r.track), 0);
+                        } else if (dailyMixes[0]?.tracks.length) {
+                          playFromList(dailyMixes[0].tracks, 0);
+                        } else if (likedTracks.length > 0) {
+                          playFromList(likedTracks, 0);
+                        }
+                      }}
+                    >
+                      <TransportPlayGlyph size={15} />
+                      <span>Continue listening</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="metal-circle-action"
+                      title="Shuffle library"
+                      aria-label="Shuffle library"
+                      onClick={() => {
+                        const pool =
+                          recent.length > 0
+                            ? recent.map((r) => r.track)
+                            : dailyMixes[0]?.tracks ?? likedTracks;
+                        if (pool.length > 0) playShuffled(pool);
+                      }}
+                    >
+                      <Shuffle size={15} />
+                    </button>
+                    {listeningStreak.days > 0 && (
+                      <button
+                        type="button"
+                        className={`metal-streak-pill${listeningStreak.playedToday ? " is-lit" : ""}`}
+                        title="Open listening stats & Wrapped"
+                        onClick={() => onNavClick("replay")}
+                      >
+                        <Flame size={14} className="metal-streak-icon" />
+                        <span>
+                          {listeningStreak.days} {listeningStreak.days === 1 ? "day" : "days"} streak
+                        </span>
+                        {listeningStreak.todayPlays > 0 && (
+                          <span className="metal-streak-meta">
+                            · {listeningStreak.todayPlays} today
+                          </span>
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="chip-row" style={{ alignItems: "center" }}>
+                <div className="home-filter-strip">
                   <RubberSegment<"all" | "recents" | "liked" | "playlists">
                     size="sm"
                     equalSlots={false}
@@ -2723,13 +3723,13 @@ export const App: React.FC = () => {
                       if (id === "liked") setLikedTracks(await api.listLiked());
                     }}
                     items={[
-                      { value: "all", label: "All" },
+                      { value: "all", label: "For you" },
                       { value: "recents", label: "Quick picks" },
-                      { value: "liked", label: "Liked songs" },
                       { value: "playlists", label: "Playlists" },
+                      { value: "liked", label: "Liked songs" },
                     ]}
                   />
-                  {homePage?.chips?.slice(0, 8).map((c) => (
+                  {homePage?.chips?.filter((c) => !/^(podcasts?|episodes?)$/i.test(c.label.trim())).slice(0, 7).map((c) => (
                     <button
                       key={c.label}
                       type="button"
@@ -2755,7 +3755,188 @@ export const App: React.FC = () => {
                   ))}
                 </div>
 
-                {homeChip === "all" && (spotifyMixes.length > 0 || dailyMixes.length > 0) && (() => {
+                {homeChip === "all" && (recentContexts.length > 0 || recent.length > 0) && (() => {
+                  type ContinueItem = {
+                    key: string;
+                    kindLabel: string;
+                    title: string;
+                    subtitle: string;
+                    cover: string | null;
+                    round?: boolean;
+                    isActive: boolean;
+                    onClick: () => void;
+                    onPlayToggle: () => void;
+                  };
+                  const cards: ContinueItem[] = [];
+                  const seenKeys = new Set<string>();
+
+                  const openOrPlayContext = (ctx: PlaybackContextRef, autoPlay = false) => {
+                    if (ctx.kind === "playlist" && ctx.playlistId) {
+                      if (autoPlay) {
+                        api.getPlaylistTracks(ctx.playlistId).then((ts) => {
+                          if (ts.length > 0) {
+                            playFromList(ts, 0, {
+                              context: { ...ctx, trackIds: ts.map((t) => t.id) },
+                            });
+                          }
+                        });
+                      } else {
+                        void openLocalPlaylistById(ctx.playlistId, {
+                          name: ctx.title,
+                          cover_url: ctx.cover,
+                        });
+                      }
+                    } else if (ctx.kind === "artist" && ctx.artistName) {
+                      void openArtist(ctx.artistName, ctx.browseId);
+                    } else if (ctx.kind === "album" && ctx.browseId) {
+                      void openBrowse(ctx.title, ctx.browseId, null, null, ctx.cover, ctx.subtitle);
+                    } else if (ctx.kind === "radio" && ctx.stationUrl) {
+                      const found = radioStations.find((s) => s.stream_url === ctx.stationUrl);
+                      if (found) {
+                        void playRadioStation(found);
+                      } else {
+                        void playRadioStation({
+                          id: ctx.id,
+                          name: ctx.title,
+                          country: ctx.subtitle,
+                          tags: "",
+                          stream_url: ctx.stationUrl,
+                          favicon: ctx.cover,
+                          bitrate: 128,
+                        });
+                      }
+                    } else if (ctx.kind === "mix") {
+                      const dm = dailyMixes.find((m) => `mix:${m.id}` === ctx.id);
+                      if (dm) {
+                        playFromList(dm.tracks, 0, {
+                          context: { ...ctx, trackIds: dm.tracks.map((t) => t.id) },
+                        });
+                      }
+                    }
+                  };
+
+                  const orderedContexts = [
+                    ...(activeContext && effectiveContextId === activeContext.id ? [activeContext] : []),
+                    ...recentContexts,
+                  ];
+                  for (const ctx of orderedContexts) {
+                    if (seenKeys.has(ctx.id) || cards.length >= 4) continue;
+                    seenKeys.add(ctx.id);
+                    const isCtxActive = effectiveContextId === ctx.id;
+                    const kindLabel =
+                      ctx.kind === "playlist"
+                        ? "Playlist"
+                        : ctx.kind === "radio"
+                          ? "Live Radio"
+                          : ctx.kind === "artist"
+                            ? "Artist"
+                            : ctx.kind === "mix"
+                              ? "Mix"
+                              : "Album";
+                    cards.push({
+                      key: ctx.id,
+                      kindLabel,
+                      title: ctx.title,
+                      subtitle: ctx.subtitle,
+                      cover: ctx.cover,
+                      round: ctx.kind === "artist",
+                      isActive: isCtxActive,
+                      onClick: () => openOrPlayContext(ctx, ctx.kind === "radio" || ctx.kind === "mix"),
+                      onPlayToggle: () => {
+                        if (isCtxActive) togglePlay();
+                        else openOrPlayContext(ctx, true);
+                      },
+                    });
+                  }
+
+                  recent.forEach((entry, idx) => {
+                    const k = `track:${entry.track.id}`;
+                    if (
+                      seenKeys.has(k) ||
+                      coveredCollectionLookup.isCovered(entry.track) ||
+                      cards.length >= 6
+                    ) {
+                      return;
+                    }
+                    seenKeys.add(k);
+                    const isTrackActive = currentSong?.id === entry.track.id;
+                    cards.push({
+                      key: k,
+                      kindLabel: "Song",
+                      title: entry.track.title,
+                      subtitle: entry.track.artist,
+                      cover: entry.track.thumbnail_url ?? null,
+                      isActive: isTrackActive,
+                      onClick: () => {
+                        if (isTrackActive) togglePlay();
+                        else playFromList(recent.map((r) => r.track), idx, { context: null });
+                      },
+                      onPlayToggle: () => {
+                        if (isTrackActive) togglePlay();
+                        else playFromList(recent.map((r) => r.track), idx, { context: null });
+                      },
+                    });
+                  });
+
+                  if (cards.length === 0) return null;
+
+                  return (
+                    <section className="section-block">
+                      <div className="metal-section-head">
+                        <h2 className="section-heading">Recent &amp; active</h2>
+                        <span className="metal-section-rule" />
+                      </div>
+                      <div className="continue-cards-row">
+                        {cards.slice(0, 6).map((card) => (
+                          <div
+                            key={card.key}
+                            role="button"
+                            tabIndex={0}
+                            className={`continue-metal-card${card.isActive ? " is-active-source" : ""}`}
+                            onClick={card.onClick}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                card.onClick();
+                              }
+                            }}
+                          >
+                            <CoverArt
+                              src={card.cover}
+                              title={card.title}
+                              className={`continue-metal-cover${card.round ? " is-round" : ""}`}
+                              round={card.round}
+                              artistFallback={card.round}
+                              sizePx={200}
+                            />
+                            <div className="continue-metal-meta">
+                              <div className="continue-metal-kicker">{card.kindLabel}</div>
+                              <div className="continue-metal-title">{card.title}</div>
+                              <div className="continue-metal-artist">{card.subtitle}</div>
+                            </div>
+                            <button
+                              type="button"
+                              className="continue-metal-play"
+                              aria-label={card.isActive && effectivePlaying ? `Pause ${card.title}` : `Play ${card.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                card.onPlayToggle();
+                              }}
+                            >
+                              {card.isActive ? (
+                                <WaveformBars playing={effectivePlaying} size="sm" />
+                              ) : (
+                                <TransportPlayGlyph size={14} />
+                              )}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })()}
+
+                {homeChip === "all" && recent.length === 0 && (spotifyMixes.length > 0 || dailyMixes.length > 0) && (() => {
                   const featured: Array<{
                     key: string;
                     kicker: string;
@@ -2857,7 +4038,7 @@ export const App: React.FC = () => {
                               card.onPlay();
                             }}
                           >
-                            <Play size={16} fill="currentColor" style={{ marginLeft: 1.5 }} />
+                            <TransportPlayGlyph size={16} />
                           </button>
                         </div>
                       ))}
@@ -2865,46 +4046,315 @@ export const App: React.FC = () => {
                   );
                 })()}
 
-                {(homeChip === "all" || homeChip === "recents") && recent.length > 0 && (
-                  <section className="section-block">
-                    <div className="section-head">
-                      <h2 className="section-heading">Quick picks</h2>
-                    </div>
-                    <div className="quick-grid">
-                      {recent.slice(0, 9).map((entry, idx) => (
-                        <TrackRow
-                          key={`${entry.track.id}-${idx}`}
-                          track={entry.track}
-                          active={currentSong?.id === entry.track.id}
-                          liked={likedIds.has(entry.track.id)}
-                          downloaded={downloadedIds.has(entry.track.id)}
-                          downloading={downloadingIds.has(entry.track.id)}
-                          compact={compactRows}
-                          onPlay={() => playFromList(recent.map((r) => r.track), idx)}
-                          onToggleLike={() => handleToggleLike(entry.track)}
-                          onOpenArtist={openArtist}
-                          onOpenAlbum={openBrowse}
-                          onDownload={() => handleDownload(entry.track)}
-                          onAddToPlaylist={() => setPlaylistPickerTrack(entry.track)}
-                          onContextMenu={openTrackMenu}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                )}
+                {(homeChip === "all" || homeChip === "recents") && speedDialItems.length > 0 && (() => {
+                  const perPage = 10;
+                  const pageCount = Math.max(1, Math.min(3, Math.ceil(speedDialItems.length / perPage)));
+                  const clampedPage = Math.min(speedDialPage, pageCount - 1);
+                  return (
+                    <section className="section-block">
+                      <div className="metal-section-head">
+                        <h2 className="section-heading">Speed dial</h2>
+                        <span className="metal-section-rule" />
+                        {pageCount > 1 && (
+                          <div className="speed-dial-dots" role="tablist" aria-label="Speed dial pages">
+                            {Array.from({ length: pageCount }, (_, pi) => (
+                              <button
+                                key={pi}
+                                type="button"
+                                role="tab"
+                                aria-selected={clampedPage === pi}
+                                aria-label={`Speed dial page ${pi + 1}`}
+                                className={`speed-dial-dot${clampedPage === pi ? " is-active" : ""}`}
+                                onClick={() => { const el = speedDialPagerRef.current; if (el) el.scrollTo({ left: pi * (el.clientWidth + 20), behavior: "smooth" }); }}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="speed-dial-pager" ref={speedDialPagerRef}
+                        onScroll={(e) => setSpeedDialPage(Math.round(e.currentTarget.scrollLeft / (e.currentTarget.clientWidth + 20)))}
+                        onWheel={(e) => { if (e.shiftKey && !e.deltaX) e.currentTarget.scrollLeft += e.deltaY; }}
+                        onPointerDown={(e) => {
+                          if (e.pointerType !== "mouse" || e.button !== 0) return;
+                          speedDialSuppressClick.current = false;
+                          speedDialDragRef.current = { x: e.clientX, left: e.currentTarget.scrollLeft, dragged: false };
+                        }}
+                        onPointerMove={(e) => {
+                          const drag = speedDialDragRef.current;
+                          if (!drag || !e.buttons) return;
+                          const delta = e.clientX - drag.x;
+                          if (Math.abs(delta) < 7 && !drag.dragged) return;
+                          drag.dragged = true;
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          e.currentTarget.classList.add("is-dragging");
+                          e.currentTarget.scrollLeft = drag.left - delta;
+                        }}
+                        onPointerUp={(e) => {
+                          const drag = speedDialDragRef.current;
+                          speedDialDragRef.current = null;
+                          const el = e.currentTarget;
+                          el.classList.remove("is-dragging");
+                          if (drag?.dragged) {
+                            speedDialSuppressClick.current = true;
+                            el.scrollTo({ left: Math.round(el.scrollLeft / (el.clientWidth + 20)) * (el.clientWidth + 20), behavior: "smooth" });
+                          }
+                        }}
+                        onPointerCancel={(e) => { speedDialDragRef.current = null; e.currentTarget.classList.remove("is-dragging"); }}
+                        onDragStart={(e) => e.preventDefault()}
+                        onClickCapture={(e) => { if (speedDialSuppressClick.current) { e.stopPropagation(); e.preventDefault(); speedDialSuppressClick.current = false; } }}>
+                        {Array.from({ length: pageCount }, (_, pi) => (
+                          <div className="speed-dial-page" key={pi}><div className="speed-dial-grid">
+                        {speedDialItems.slice(pi * perPage, (pi + 1) * perPage).map((item) => {
+                          if (item.kind === "artist") {
+                            const isSel = selectedDialKey === item.key;
+                            const isArtistPlaying =
+                              effectiveContextId === `artist:${item.browseId}` ||
+                              Boolean(
+                                currentSong &&
+                                  currentSong.artist
+                                    .toLowerCase()
+                                    .includes(item.title.toLowerCase())
+                              );
+                            return (
+                              <div
+                                key={item.key}
+                                role="button"
+                                tabIndex={0}
+                                className={`speed-dial-tile is-artist${isSel ? " is-selected" : ""}${isArtistPlaying ? " is-playing" : ""}`}
+                                onClick={() => {
+                                  setSelectedDialKey(item.key);
+                                  openArtist(item.title, item.browseId);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    openArtist(item.title, item.browseId);
+                                  }
+                                }}
+                              >
+                                <div className="speed-dial-artist-orb">
+                                  <CoverArt
+                                    src={item.cover}
+                                    title={item.title}
+                                    className="speed-dial-artist-img"
+                                    round
+                                    artistFallback
+                                    sizePx={420}
+                                  />
+                                  {isArtistPlaying && (
+                                    <span className="speed-dial-artist-wave">
+                                      <WaveformBars playing={effectivePlaying} size="sm" />
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="speed-dial-artist-name">{item.title}</div>
+                              </div>
+                            );
+                          }
+
+                          if (item.kind === "collection") {
+                            const ctx = item.ctx;
+                            const isCtxActive = effectiveContextId === ctx.id;
+                            const isCtxPlaying = isCtxActive && effectivePlaying;
+                            const isSel = !isCtxActive && selectedDialKey === item.key;
+                            const openCtx = (autoPlay: boolean) => {
+                              if (ctx.kind === "playlist" && ctx.playlistId) {
+                                if (autoPlay) {
+                                  api.getPlaylistTracks(ctx.playlistId).then((ts) => {
+                                    if (ts.length > 0) {
+                                      playFromList(ts, 0, {
+                                        context: { ...ctx, trackIds: ts.map((tr) => tr.id) },
+                                      });
+                                    }
+                                  });
+                                } else {
+                                  void openLocalPlaylistById(ctx.playlistId, {
+                                    name: ctx.title,
+                                    cover_url: ctx.cover,
+                                  });
+                                }
+                              } else if (ctx.kind === "album" && ctx.browseId) {
+                                void openBrowse(ctx.title, ctx.browseId, null, null, ctx.cover, ctx.subtitle);
+                              } else if (ctx.kind === "radio" && ctx.stationUrl) {
+                                void playRadioStation({
+                                  id: ctx.id,
+                                  name: ctx.title,
+                                  country: ctx.subtitle,
+                                  tags: "",
+                                  stream_url: ctx.stationUrl,
+                                  favicon: ctx.cover,
+                                  bitrate: 128,
+                                });
+                              } else if (ctx.kind === "mix") {
+                                const dm = dailyMixes.find((m) => `mix:${m.id}` === ctx.id);
+                                if (dm) {
+                                  playFromList(dm.tracks, 0, {
+                                    context: { ...ctx, trackIds: dm.tracks.map((tr) => tr.id) },
+                                  });
+                                }
+                              }
+                            };
+                            return (
+                              <div
+                                key={item.key}
+                                role="button"
+                                tabIndex={0}
+                                aria-selected={isSel || isCtxActive}
+                                className={`speed-dial-tile${isCtxActive ? " is-playing" : ""}${isSel ? " is-selected" : ""}`}
+                                onClick={() => {
+                                  setSelectedDialKey(item.key);
+                                  openCtx(ctx.kind === "radio" || ctx.kind === "mix");
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    openCtx(true);
+                                  }
+                                }}
+                              >
+                                <CoverArt
+                                  src={ctx.cover}
+                                  title={ctx.title}
+                                  className="speed-dial-cover"
+                                  sizePx={360}
+                                />
+                                <div className="speed-dial-scrim" />
+                                {isCtxActive && (
+                                  <span className="speed-dial-live-pill">
+                                    <WaveformBars playing={isCtxPlaying} size="sm" />
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className={`speed-dial-play${isCtxActive ? " is-visible" : ""}`}
+                                  aria-label={isCtxPlaying ? `Pause ${ctx.title}` : `Play ${ctx.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedDialKey(item.key);
+                                    if (isCtxActive) togglePlay();
+                                    else openCtx(true);
+                                  }}
+                                >
+                                  {isCtxPlaying ? (
+                                    <TransportPauseGlyph size={16} />
+                                  ) : (
+                                    <TransportPlayGlyph size={16} />
+                                  )}
+                                </button>
+                                <div className="speed-dial-caption">
+                                  <div className="speed-dial-title">{ctx.title}</div>
+                                  <div className="speed-dial-sub">{ctx.subtitle}</div>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          const t = item.track;
+                          const isCurrent = currentSong?.id === t.id;
+                          const isNowPlaying = isCurrent && effectivePlaying;
+                          const isSel = !isCurrent && selectedDialKey === item.key;
+                          return (
+                            <div
+                              key={item.key}
+                              role="button"
+                              tabIndex={0}
+                              aria-selected={isSel || isCurrent}
+                              className={`speed-dial-tile${isCurrent ? " is-playing" : ""}${isSel ? " is-selected" : ""}`}
+                              onClick={() => setSelectedDialKey(item.key)}
+                              onDoubleClick={() => playFromList(item.list, item.index, { context: null })}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setSelectedDialKey(item.key);
+                                openTrackMenu(e, t);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  if (isCurrent) togglePlay();
+                                  else playFromList(item.list, item.index, { context: null });
+                                }
+                              }}
+                            >
+                              <CoverArt
+                                src={t.thumbnail_url}
+                                videoId={t.id}
+                                fallbackArtist={t.artist}
+                                title={t.title}
+                                className="speed-dial-cover"
+                                sizePx={360}
+                              />
+                              <div className="speed-dial-scrim" />
+                              {isCurrent && (
+                                <span className="speed-dial-live-pill">
+                                  <WaveformBars playing={isNowPlaying} size="sm" />
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                className={`speed-dial-play${isCurrent ? " is-visible" : ""}`}
+                                aria-label={isNowPlaying ? `Pause ${t.title}` : `Play ${t.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedDialKey(item.key);
+                                  if (isCurrent) togglePlay();
+                                  else playFromList(item.list, item.index, { context: null });
+                                }}
+                              >
+                                {isNowPlaying ? (
+                                  <TransportPauseGlyph size={16} />
+                                ) : (
+                                  <TransportPlayGlyph size={16} />
+                                )}
+                              </button>
+                              <div className="speed-dial-caption">
+                                <div className="speed-dial-title">{t.title}</div>
+                                <div className="speed-dial-sub">{t.artist}</div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                          </div></div>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })()}
 
                 {homeChip === "all" && spotifyMixes.length > 0 && (
                   <ShelfSection title="Made for you on Spotify" layout="carousel">
-                    {spotifyMixes.slice(0, 14).map((mix) => (
-                      <ShelfCard
-                        key={mix.id}
-                        title={mix.title}
-                        subtitle={mix.description || "Spotify Mix"}
-                        coverUrl={mix.cover_url}
-                        sizePx={544}
-                        onOpen={() => openSpotifyMixOrPlaylist(mix)}
-                      />
-                    ))}
+                    {spotifyMixes.slice(0, 14).map((mix) => {
+                      const existing = spotifySyncs.find(
+                        (s) => s.id === mix.id || s.source_url.includes(mix.id)
+                      );
+                      const isMixActive =
+                        Boolean(existing) &&
+                        effectiveContextId === `playlist:${existing!.local_playlist_id}`;
+                      return (
+                        <ShelfCard
+                          key={mix.id}
+                          title={mix.title}
+                          subtitle={mix.description || "Spotify Mix"}
+                          coverUrl={mix.cover_url}
+                          active={isMixActive}
+                          playing={effectivePlaying}
+                          sizePx={544}
+                          onOpen={() => openSpotifyMixOrPlaylist(mix)}
+                          onContextMenu={(e) => {
+                            const link = spotifySyncs.find((s) => s.id === mix.id || s.source_url.includes(mix.id));
+                            const p = playlists.find((p) => p.id === link?.local_playlist_id);
+                            if (p) openPlaylistContextMenu(e, p);
+                            else {
+                              e.preventDefault(); e.stopPropagation();
+                              setCollectionMenu({ x: e.clientX, y: e.clientY, title: mix.title, coverUrl: mix.cover_url,
+                                onOpen: () => void openSpotifyMixOrPlaylist(mix),
+                                onCopyLink: () => void navigator.clipboard.writeText(`https://open.spotify.com/playlist/${mix.id}`).then(() => showToast("Copied link")),
+                              });
+                            }
+                          }}
+                          onTogglePlay={togglePlay}
+                        />
+                      );
+                    })}
                   </ShelfSection>
                 )}
 
@@ -2919,6 +4369,7 @@ export const App: React.FC = () => {
                           <ShelfCard
                             key={`ytm-mix-${item.playlist_id ?? item.browse_id ?? j}`}
                             title={item.title}
+                          onContextMenu={(e) => openCollectionMenu(e, item)}
                             subtitle={item.subtitle}
                             coverUrl={item.thumbnail_url}
                             videoId={item.video_id}
@@ -2945,8 +4396,17 @@ export const App: React.FC = () => {
                           <ShelfCard
                             key={mix.id}
                             title={mix.title}
+                            onContextMenu={(e) => {
+                              e.preventDefault(); e.stopPropagation();
+                              const context: PlaybackContextRef = { id: `mix:${mix.id}`, kind: "mix", title: mix.title, subtitle: mix.subtitle, cover, trackIds: mix.tracks.map((t) => t.id) };
+                              setCollectionMenu({ x: e.clientX, y: e.clientY, title: mix.title, subtitle: mix.subtitle, coverUrl: cover,
+                                onOpen: () => { setActivePlaylist({ summary: { id: mix.id, name: mix.title, position: 0, track_count: mix.tracks.length, cover_url: cover, source: "sonora-mix" }, tracks: mix.tracks }); navigate("playlist"); },
+                                onPlay: () => void playFromList(mix.tracks, 0, { context }), onShuffle: () => void playShuffled(mix.tracks, context) });
+                            }}
                             subtitle={mix.subtitle}
                             coverUrl={cover}
+                            active={effectiveContextId === `mix:${mix.id}`}
+                            playing={effectivePlaying}
                             editorialMix={{
                               badge: mix.id.includes("repeat") ? "Heavy Rotation" : "Sonora Mix",
                               paletteIndex: mIdx,
@@ -2969,7 +4429,19 @@ export const App: React.FC = () => {
                               setPlaylistRenameDraft(null);
                               navigate("playlist");
                             }}
-                            onPlay={() => playFromList(mix.tracks, 0)}
+                            onPlay={() =>
+                              playFromList(mix.tracks, 0, {
+                                context: {
+                                  id: `mix:${mix.id}`,
+                                  kind: "mix",
+                                  title: mix.title,
+                                  subtitle: mix.subtitle,
+                                  cover,
+                                  trackIds: mix.tracks.map((t) => t.id),
+                                },
+                              })
+                            }
+                            onTogglePlay={togglePlay}
                           />
                         );
                       })}
@@ -2980,10 +4452,12 @@ export const App: React.FC = () => {
                 {homeChip === "liked" && (
                   <section className="section-block">
                     <h2 className="section-heading">Liked songs</h2>
+                    {likedHeader}
                     <div className="track-list">
-                      {likedTracks.map((t, idx) => (
+                      {sortedLiked.map((t, idx) => (
                         <TrackRow
                           key={t.id}
+                          index={idx}
                           track={t}
                           active={currentSong?.id === t.id}
                           liked={likedIds.has(t.id)}
@@ -2991,7 +4465,7 @@ export const App: React.FC = () => {
                           downloading={downloadingIds.has(t.id)}
                           compact={compactRows}
                           showAlbum
-                          onPlay={() => playFromList(likedTracks, idx)}
+                          onPlay={() => playFromList(sortedLiked, idx)}
                           onToggleLike={() => handleToggleLike(t)}
                           onOpenArtist={openArtist}
                           onOpenAlbum={openBrowse}
@@ -3017,13 +4491,29 @@ export const App: React.FC = () => {
                             subtitle={[p.folder_name || spMeta?.folder_name, `${p.track_count} songs`].filter(Boolean).join(" · ")}
                             coverUrl={p.cover_url || spMeta?.cover_url}
                             collageUrls={p.collage_urls}
+                            active={effectiveContextId === `playlist:${p.id}`}
+                            playing={effectivePlaying}
                             sizePx={480}
                             onOpen={() => openLocalPlaylistById(p.id, p)}
+                            onContextMenu={(e) => openPlaylistContextMenu(e, p)}
                             onPlay={() =>
                               api.getPlaylistTracks(p.id).then((ts) => {
-                                if (ts.length > 0) playFromList(ts, 0);
+                                if (ts.length > 0) {
+                                  playFromList(ts, 0, {
+                                    context: {
+                                      id: `playlist:${p.id}`,
+                                      kind: "playlist",
+                                      title: p.name,
+                                      subtitle: `${ts.length} songs`,
+                                      cover: p.cover_url || spMeta?.cover_url || ts[0]?.thumbnail_url || null,
+                                      playlistId: p.id,
+                                      trackIds: ts.map((t) => t.id),
+                                    },
+                                  });
+                                }
                               })
                             }
+                            onTogglePlay={togglePlay}
                           />
                         );
                       })}
@@ -3033,8 +4523,9 @@ export const App: React.FC = () => {
 
                 {homeChip === "all" && tasteTracks.length > 0 && (
                   <section className="section-block">
-                    <div className="section-head">
+                    <div className="metal-section-head">
                       <h2 className="section-heading">Picked for your taste</h2>
+                      <span className="metal-section-rule" />
                     </div>
                     <div className="quick-grid">
                       {tasteTracks.slice(0, 9).map((t, idx) => (
@@ -3072,6 +4563,7 @@ export const App: React.FC = () => {
                           <ShelfCard
                             key={`${item.title}-${j}`}
                             title={item.title}
+                          onContextMenu={(e) => openCollectionMenu(e, item)}
                             subtitle={item.subtitle}
                             coverUrl={item.thumbnail_url}
                             videoId={item.video_id}
@@ -3092,7 +4584,20 @@ export const App: React.FC = () => {
             {tab === "explore" && (
               <div className="view-enter">
                 <div className="hero-header">
-                  <h1 className="hero-title">Explore</h1>
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                    <h1 className="hero-title">Explore</h1>
+                    <RubberSegment<"explore" | "releases">
+                      size="sm"
+                      equalSlots={false}
+                      aria-label="Explore view"
+                      value="explore"
+                      onChange={(v) => navigate(v)}
+                      items={[
+                        { value: "explore", label: "Discover" },
+                        { value: "releases", label: "Releases" },
+                      ]}
+                    />
+                  </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <button
                       type="button"
@@ -3176,6 +4681,7 @@ export const App: React.FC = () => {
                         <ShelfCard
                           key={`${item.title}-${j}`}
                           title={item.title}
+                          onContextMenu={(e) => openCollectionMenu(e, item)}
                           subtitle={item.subtitle}
                           coverUrl={item.thumbnail_url}
                           videoId={item.video_id}
@@ -3193,35 +4699,67 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {tab === "radio" && (
-              <RadioView
-                stations={radioStations}
-                loading={radioLoading}
-                activeStationUrl={activeRadio?.stream_url ?? null}
-                onSearch={(q) => {
-                  setRadioLoading(true);
-                  api.fetchRadioStations(q).then(setRadioStations).finally(() => setRadioLoading(false));
-                }}
-                onPlayStation={playRadioStation}
-              />
+            {(tab === "radio" || tab === "podcasts" || tab === "audiobooks") && (
+              <div className="view-enter">
+                <div style={{ marginBottom: 18 }}>
+                  <RubberSegment<"radio" | "podcasts" | "audiobooks">
+                    size="sm"
+                    equalSlots={false}
+                    aria-label="Broadcast and spoken audio"
+                    value={tab}
+                    onChange={(v) => onNavClick(v)}
+                    items={[
+                      { value: "radio", label: "Live radio" },
+                      { value: "podcasts", label: "Podcasts" },
+                      { value: "audiobooks", label: "Audiobooks" },
+                    ]}
+                  />
+                </div>
+                {tab === "radio" && (
+                  <RadioView
+                    stations={radioStations}
+                    loading={radioLoading}
+                    activeStationUrl={activeRadio?.stream_url ?? null}
+                    onSearch={(q) => {
+                      setRadioLoading(true);
+                      api.fetchRadioStations(q).then(setRadioStations).finally(() => setRadioLoading(false));
+                    }}
+                    onPlayStation={playRadioStation}
+                  />
+                )}
+                {tab === "podcasts" && (
+                  <PodcastsView onPlayList={playFromList} onNotify={showToast} />
+                )}
+                {tab === "audiobooks" && (
+                  <AudiobooksView onPlayList={playFromList} onNotify={showToast} />
+                )}
+              </div>
             )}
 
             {tab === "search" && (
               <SearchView
+                onCollectionContextMenu={openCollectionMenu}
                 query={searchQuery}
                 bundle={searchBundle}
                 searching={searching}
+                explorePage={explorePage}
+                tasteTracks={tasteTracks}
+                recentTracks={recent.map((r) => r.track)}
                 likedIds={likedIds}
                 downloadedIds={downloadedIds}
                 currentSongId={currentSong?.id ?? null}
+                playing={effectivePlaying}
                 compact={compactRows}
                 onQueryChange={setSearchQuery}
                 onSubmit={runSearch}
-                onPlayList={playFromList}
+                onPlayList={(ts, idx) => playFromList(ts, idx, { context: null })}
+                onTogglePlay={togglePlay}
                 onToggleLike={handleToggleLike}
                 onDownload={handleDownload}
                 onOpenArtist={openArtist}
-                onOpenBrowse={openBrowse}
+                onOpenBrowse={(title, bid, params) => openBrowse(title, bid, params)}
+                onOpenShelfItem={(it) => openShelfItem(it)}
+                onPlayShelfItem={(it) => playShelfItem(it)}
                 onContextMenu={openTrackMenu}
               />
             )}
@@ -3229,7 +4767,20 @@ export const App: React.FC = () => {
             {tab === "history" && (
               <div className="view-enter">
                 <div className="hero-header">
-                  <h1 className="hero-title">History</h1>
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                    <h1 className="hero-title">History</h1>
+                    <RubberSegment<"history" | "replay">
+                      size="sm"
+                      equalSlots={false}
+                      aria-label="History and Wrapped"
+                      value="history"
+                      onChange={(v) => onNavClick(v)}
+                      items={[
+                        { value: "history", label: "Recent" },
+                        { value: "replay", label: "Wrapped" },
+                      ]}
+                    />
+                  </div>
                   <button
                     type="button"
                     className="pill-btn"
@@ -3251,8 +4802,14 @@ export const App: React.FC = () => {
                     <span>Sync YT Music history</span>
                   </button>
                 </div>
+                <button className="pill-btn" type="button" onClick={() => setHistoryOldest((v) => !v)}>{historyOldest ? "Oldest \u2191" : "Latest \u2193"}</button>
+                <div className="track-table-head">
+                  <span className="track-table-head-num">#</span><span className="track-table-head-spacer" />
+                  <span className="track-table-head-title">Title</span><span className="track-table-head-album">Album</span>
+                  <span className="track-table-head-actions" /><span className="track-table-head-dur">Time</span>
+                </div>
                 <div className="track-list">
-                  {recent.map((entry, idx) => (
+                  {sortedHistory.map((entry, idx) => (
                     <TrackRow
                       key={`${entry.track.id}-${entry.played_at_ms}-${idx}`}
                       index={idx}
@@ -3263,7 +4820,7 @@ export const App: React.FC = () => {
                       downloading={downloadingIds.has(entry.track.id)}
                       compact={compactRows}
                       showAlbum
-                      onPlay={() => playFromList(recent.map((r) => r.track), idx)}
+                      onPlay={() => playFromList(sortedHistory.map((r) => r.track), idx)}
                       onToggleLike={() => handleToggleLike(entry.track)}
                       onOpenArtist={openArtist}
                       onOpenAlbum={openBrowse}
@@ -3313,16 +4870,17 @@ export const App: React.FC = () => {
                       <button
                         type="button"
                         className="pill-btn primary"
-                        onClick={() => playFromList(likedTracks, 0)}
+                        onClick={() => playFromList(sortedLiked, 0)}
                       >
-                        <Play size={14} fill="currentColor" />
+                        <TransportPlayGlyph size={13} />
                         <span>Play all</span>
                       </button>
                     )}
                   </div>
                 </div>
+                {likedHeader}
                 <div className="track-list">
-                  {likedTracks.map((t, idx) => (
+                  {sortedLiked.map((t, idx) => (
                     <TrackRow
                       key={t.id}
                       index={idx}
@@ -3333,7 +4891,7 @@ export const App: React.FC = () => {
                       downloading={downloadingIds.has(t.id)}
                       compact={compactRows}
                       showAlbum
-                      onPlay={() => playFromList(likedTracks, idx)}
+                      onPlay={() => playFromList(sortedLiked, idx)}
                       onToggleLike={() => handleToggleLike(t)}
                       onOpenArtist={openArtist}
                       onOpenAlbum={openBrowse}
@@ -3365,28 +4923,56 @@ export const App: React.FC = () => {
             )}
 
             {tab === "replay" && (
-              <ReplayView
-                stats={replayStats}
-                days={replayDays}
-                likedIds={likedIds}
-                currentSongId={currentSong?.id ?? null}
-                compact={compactRows}
-                onChangeDays={async (d) => {
-                  setReplayDays(d);
-                  setReplayStats(await api.getReplayStats(d));
-                }}
-                onPlayList={playFromList}
-                onToggleLike={handleToggleLike}
-                onOpenArtist={openArtist}
-                onOpenAlbum={openBrowse}
-                onContextMenu={openTrackMenu}
-              />
+              <div className="view-enter">
+                <div style={{ marginBottom: 16 }}>
+                  <RubberSegment<"history" | "replay">
+                    size="sm"
+                    equalSlots={false}
+                    aria-label="History and Wrapped"
+                    value="replay"
+                    onChange={(v) => onNavClick(v)}
+                    items={[
+                      { value: "history", label: "Recent" },
+                      { value: "replay", label: "Wrapped" },
+                    ]}
+                  />
+                </div>
+                <ReplayView
+                  stats={replayStats}
+                  days={replayDays}
+                  likedIds={likedIds}
+                  currentSongId={currentSong?.id ?? null}
+                  compact={compactRows}
+                  onChangeDays={async (d) => {
+                    setReplayDays(d);
+                    setReplayStats(await api.getReplayStats(d));
+                  }}
+                  onPlayList={playFromList}
+                  onToggleLike={handleToggleLike}
+                  onOpenArtist={openArtist}
+                  onOpenAlbum={openBrowse}
+                  onContextMenu={openTrackMenu}
+                />
+              </div>
             )}
 
             {tab === "library" && (
               <div className="view-enter">
                 <div className="hero-header">
-                  <h1 className="hero-title">Playlists</h1>
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                    <h1 className="hero-title">Playlists</h1>
+                    <RubberSegment<"library" | "spotify">
+                      size="sm"
+                      equalSlots={false}
+                      aria-label="Playlists and Spotify sync"
+                      value="library"
+                      onChange={(v) => navigate(v)}
+                      items={[
+                        { value: "library", label: "Library" },
+                        { value: "spotify", label: "Spotify sync" },
+                      ]}
+                    />
+                  </div>
                   <div style={{ display: "flex", gap: 8 }}>
                     {integrations?.ytm_signed_in && (
                       <button
@@ -3417,36 +5003,69 @@ export const App: React.FC = () => {
                     </button>
                   </div>
                 </div>
-                <div className="shelf-grid">
-                  {playlists.map((p) => {
-                    const spMeta = spotifySyncByLocalId.get(p.id);
-                    const owner = p.owner_name || spMeta?.owner_name;
-                    const folder = p.folder_name || spMeta?.folder_name;
-                    const isSpotify = p.source === "spotify" || Boolean(spMeta);
-                    return (
-                      <ShelfCard
-                        key={p.id}
-                        title={p.name}
-                        subtitle={[
-                          folder,
-                          isSpotify && owner ? `by ${owner}` : null,
-                          `${p.track_count} songs`,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                        coverUrl={p.cover_url || spMeta?.cover_url}
-                        collageUrls={p.collage_urls}
-                        sizePx={480}
-                        onOpen={() => openLocalPlaylistById(p.id, p)}
-                        onPlay={() =>
-                          api.getPlaylistTracks(p.id).then((ts) => {
-                            if (ts.length > 0) playFromList(ts, 0);
-                          })
-                        }
-                      />
-                    );
-                  })}
-                </div>
+                <PlaylistFoldersPanel
+                  onContextMenuPlaylist={openPlaylistContextMenu}
+                  playlists={playlists}
+                  folders={playlistFolders}
+                  activeSourceId={effectiveContextId}
+                  playing={effectivePlaying}
+                  spotifySyncByLocalId={spotifySyncByLocalId}
+                  onOpenPlaylist={(id, p) => openLocalPlaylistById(id, p)}
+                  onPlayPlaylist={(id) => {
+                    const pl = playlists.find((x) => x.id === id);
+                    const spCover = spotifySyncByLocalId.get(id)?.cover_url;
+                    api.getPlaylistTracks(id).then((ts) => {
+                      if (ts.length > 0) {
+                        playFromList(ts, 0, {
+                          context: {
+                            id: `playlist:${id}`,
+                            kind: "playlist",
+                            title: pl?.name ?? "Playlist",
+                            subtitle: `${ts.length} songs`,
+                            cover: pl?.cover_url || spCover || ts[0]?.thumbnail_url || null,
+                            playlistId: id,
+                            trackIds: ts.map((t) => t.id),
+                          },
+                        });
+                      }
+                    });
+                  }}
+                  onTogglePlay={togglePlay}
+                  onCreateFolder={async (name, parentId) => {
+                    setPlaylistFolders(await api.createPlaylistFolder(name, parentId));
+                    showToast(`Created folder "${name}"`);
+                  }}
+                  onRenameFolder={async (id, name) => {
+                    setPlaylistFolders(await api.renamePlaylistFolder(id, name));
+                  }}
+                  onDeleteFolder={async (id) => {
+                    const [nextFolders, nextPlaylists] = await api.deletePlaylistFolder(id);
+                    setPlaylistFolders(nextFolders);
+                    setPlaylists(nextPlaylists);
+                    showToast("Folder deleted; playlists kept");
+                  }}
+                  onMovePlaylistToFolder={async (playlistId, folderId) => {
+                    setPlaylists(await api.movePlaylistToFolder(playlistId, folderId));
+                    setPlaylistFolders(await api.listPlaylistFolders());
+                  }}
+                  onTogglePin={async (playlistId, nextPinned) => {
+                    setPlaylists(await api.setPlaylistPinned(playlistId, nextPinned));
+                    showToast(nextPinned ? "Pinned playlist" : "Unpinned playlist");
+                  }}
+                  onReorderPlaylists={async (ids) => {
+                    setPlaylists(await api.reorderPlaylists(ids));
+                  }}
+                  onDuplicatePlaylist={async (playlistId) => {
+                    setPlaylists(await api.duplicatePlaylist(playlistId));
+                    setPlaylistFolders(await api.listPlaylistFolders());
+                    showToast("Duplicated playlist");
+                  }}
+                  onDeletePlaylist={async (playlistId) => {
+                    setPlaylists(await api.deletePlaylist(playlistId));
+                    setPlaylistFolders(await api.listPlaylistFolders());
+                    showToast("Deleted playlist");
+                  }}
+                />
 
                 {ytmLibrary && ytmLibrary.playlists.length > 0 && (
                   <ShelfSection title="YouTube Music playlists" layout="carousel">
@@ -3454,6 +5073,7 @@ export const App: React.FC = () => {
                       <ShelfCard
                         key={`ytmpl-${item.browse_id ?? idx}`}
                         title={item.title}
+                          onContextMenu={(e) => openCollectionMenu(e, item)}
                         subtitle={item.subtitle || "YouTube Music"}
                         coverUrl={item.thumbnail_url}
                         sizePx={480}
@@ -3473,6 +5093,7 @@ export const App: React.FC = () => {
                       <ShelfCard
                         key={`ytmalb-${item.browse_id ?? idx}`}
                         title={item.title}
+                          onContextMenu={(e) => openCollectionMenu(e, item)}
                         subtitle={item.subtitle}
                         coverUrl={item.thumbnail_url}
                         sizePx={480}
@@ -3491,6 +5112,7 @@ export const App: React.FC = () => {
                       <ShelfCard
                         key={`ytmar-${item.browse_id ?? idx}`}
                         title={item.title}
+                          onContextMenu={(e) => openCollectionMenu(e, item)}
                         subtitle={item.subtitle || "Artist"}
                         coverUrl={item.thumbnail_url}
                         round
@@ -3507,6 +5129,7 @@ export const App: React.FC = () => {
             {tab === "playlist" && activePlaylist && (
               <div className="view-enter">
                 <div className="detail-banner">
+                  <div className="detail-banner-backdrop">
                   {upgradeThumbUrl(
                     activePlaylist.summary.cover_url ??
                       activePlaylist.tracks[0]?.thumbnail_url,
@@ -3526,17 +5149,36 @@ export const App: React.FC = () => {
                     />
                   )}
                   <div className="detail-banner-scrim" />
+                  </div>
                   <div className="detail-hero">
-                    <CoverArt
-                      src={
-                        activePlaylist.summary.cover_url ??
-                        activePlaylist.tracks[0]?.thumbnail_url
-                      }
-                      collageUrls={activePlaylist.summary.collage_urls}
-                      title={activePlaylist.summary.name}
-                      className="detail-cover"
-                      sizePx={640}
-                    />
+                    <button
+                      type="button"
+                      className="detail-cover-btn"
+                      title="View full artwork"
+                      onClick={() => {
+                        const raw =
+                          activePlaylist.summary.cover_url ??
+                          activePlaylist.tracks[0]?.thumbnail_url;
+                        if (raw) {
+                          setArtworkLightbox({
+                            url: upgradeThumbUrl(raw, 1200) || raw,
+                            title: activePlaylist.summary.name,
+                            subtitle: `${activePlaylist.tracks.length} songs`,
+                          });
+                        }
+                      }}
+                    >
+                      <CoverArt
+                        src={
+                          activePlaylist.summary.cover_url ??
+                          activePlaylist.tracks[0]?.thumbnail_url
+                        }
+                        collageUrls={activePlaylist.summary.collage_urls}
+                        title={activePlaylist.summary.name}
+                        className="detail-cover"
+                        sizePx={640}
+                      />
+                    </button>
                     <div className="detail-meta">
                       <span className="detail-kind">
                         {[
@@ -3546,40 +5188,7 @@ export const App: React.FC = () => {
                           .filter(Boolean)
                           .join(" · ")}
                       </span>
-                      {playlistRenameDraft !== null ? (
-                        <form
-                          style={{ display: "flex", gap: 8, marginTop: 6 }}
-                          onSubmit={async (e) => {
-                            e.preventDefault();
-                            if (!playlistRenameDraft.trim()) return;
-                            const updated = await api.renamePlaylist(
-                              activePlaylist.summary.id,
-                              playlistRenameDraft
-                            );
-                            setPlaylists(updated);
-                            setActivePlaylist({
-                              ...activePlaylist,
-                              summary: {
-                                ...activePlaylist.summary,
-                                name: playlistRenameDraft.trim(),
-                              },
-                            });
-                            setPlaylistRenameDraft(null);
-                          }}
-                        >
-                          <input
-                            className="field-input"
-                            value={playlistRenameDraft}
-                            onChange={(e) => setPlaylistRenameDraft(e.target.value)}
-                            autoFocus
-                          />
-                          <button type="submit" className="pill-btn primary">
-                            Save
-                          </button>
-                        </form>
-                      ) : (
-                        <h1 className="hero-title">{activePlaylist.summary.name}</h1>
-                      )}
+                      <h1 className="hero-title">{activePlaylist.summary.name}</h1>
                       <p className="settings-desc">
                         {[
                           activePlaylist.summary.owner_name ? `By ${activePlaylist.summary.owner_name}` : null,
@@ -3590,46 +5199,74 @@ export const App: React.FC = () => {
                           .join(" · ")}
                       </p>
                       <div className="detail-actions">
-                        {activePlaylist.tracks.length > 0 && (
-                          <>
-                            <button
-                              type="button"
-                              className="pill-btn primary"
-                              onClick={() => playFromList(activePlaylist.tracks, 0)}
-                            >
-                              <Play size={14} fill="currentColor" />
-                              <span>Play</span>
-                            </button>
-                            <button
-                              type="button"
-                              className={`pill-btn${shuffled ? " active" : ""}`}
-                              onClick={() => playShuffled(activePlaylist.tracks)}
-                            >
-                              <Shuffle size={14} />
-                              <span>Shuffle</span>
-                            </button>
-                            <WarmTooltip label="Download all offline">
+                        {activePlaylist.tracks.length > 0 && (() => {
+                          const plCtxId = `playlist:${activePlaylist.summary.id}`;
+                          const isPlActive = effectiveContextId === plCtxId;
+                          const isPlPlaying = isPlActive && effectivePlaying;
+                          const plCtx: PlaybackContextRef = {
+                            id: plCtxId,
+                            kind: "playlist",
+                            title: activePlaylist.summary.name,
+                            subtitle: `${activePlaylist.tracks.length} songs`,
+                            cover:
+                              activePlaylist.summary.cover_url ??
+                              activePlaylist.tracks[0]?.thumbnail_url ??
+                              null,
+                            playlistId: activePlaylist.summary.id,
+                            trackIds: activePlaylist.tracks.map((t) => t.id),
+                          };
+                          return (
+                            <>
                               <button
                                 type="button"
-                                className="detail-circle-btn"
-                                aria-label="Download all offline"
-                                onClick={async () => {
-                                  const pending = activePlaylist.tracks.filter((t) => !downloadedIds.has(t.id));
-                                  showToast(
-                                    pending.length === 0
-                                      ? "All songs already downloaded"
-                                      : `Downloading ${pending.length} songs offline`
-                                  );
-                                  for (const t of pending) {
-                                    await handleDownload(t);
-                                  }
+                                className="hero-play-orb"
+                                aria-label={isPlPlaying ? "Pause playlist" : "Play playlist"}
+                                onClick={() => {
+                                  if (isPlActive) togglePlay();
+                                  else playFromList(activePlaylist.tracks, 0, { context: plCtx });
                                 }}
                               >
-                                <Download size={15} />
+                                {isPlPlaying ? (
+                                  <TransportPauseGlyph size={21} />
+                                ) : (
+                                  <TransportPlayGlyph size={21} />
+                                )}
                               </button>
-                            </WarmTooltip>
-                          </>
-                        )}
+                              <WarmTooltip label="Shuffle play">
+                                <button
+                                  type="button"
+                                  className={`hero-action-orb${effectiveShuffled && isPlActive ? " is-active" : ""}`}
+                                  aria-label="Shuffle play"
+                                  onClick={() => playShuffled(activePlaylist.tracks, plCtx)}
+                                >
+                                  <Shuffle size={16} />
+                                </button>
+                              </WarmTooltip>
+                              <WarmTooltip label="Download all offline">
+                                <button
+                                  type="button"
+                                  className="hero-action-orb"
+                                  aria-label="Download all offline"
+                                  onClick={async () => {
+                                    const pending = activePlaylist.tracks.filter(
+                                      (t) => !downloadedIds.has(t.id)
+                                    );
+                                    showToast(
+                                      pending.length === 0
+                                        ? "All songs already downloaded"
+                                        : `Downloading ${pending.length} songs offline`
+                                    );
+                                    for (const t of pending) {
+                                      await handleDownload(t);
+                                    }
+                                  }}
+                                >
+                                  <Download size={16} />
+                                </button>
+                              </WarmTooltip>
+                            </>
+                          );
+                        })()}
                         {(() => {
                           const linkedSp = spotifySyncByLocalId.get(activePlaylist.summary.id);
                           if (!linkedSp) return null;
@@ -3637,7 +5274,7 @@ export const App: React.FC = () => {
                             <WarmTooltip label="Refresh from Spotify">
                               <button
                                 type="button"
-                                className="detail-circle-btn"
+                                className="hero-action-orb"
                                 aria-label="Refresh from Spotify"
                                 disabled={busy}
                                 onClick={async () => {
@@ -3664,79 +5301,338 @@ export const App: React.FC = () => {
                                   }
                                 }}
                               >
-                                <RefreshCw size={15} className={busy ? "spin" : undefined} />
+                                <RefreshCw size={16} className={busy ? "spin" : undefined} />
                               </button>
                             </WarmTooltip>
                           );
                         })()}
                         {activePlaylist.summary.source !== "sonora-mix" && (
-                          <>
-                            <WarmTooltip label="Rename playlist">
+                          <div className="playlist-more-anchor">
+                            <WarmTooltip label="More options">
                               <button
                                 type="button"
-                                className="detail-circle-btn"
-                                aria-label="Rename playlist"
-                                onClick={() => setPlaylistRenameDraft(activePlaylist.summary.name)}
+                                className={`hero-action-orb${playlistMenuOpen ? " is-active" : ""}`}
+                                aria-label="Playlist options"
+                                aria-expanded={playlistMenuOpen}
+                                onClick={() => setPlaylistMenuOpen((o) => !o)}
                               >
-                                <Pencil size={14} />
+                                <MoreHorizontal size={17} />
                               </button>
                             </WarmTooltip>
-                            <HoldButton
-                              size="sm"
-                              radius={999}
-                              holdTime={650}
-                              doneLabel="Deleted"
-                              icon={<Trash2 size={14} />}
-                              onHold={async () => {
-                                setPlaylists(await api.deletePlaylist(activePlaylist.summary.id));
-                                navigate("library");
-                              }}
-                            >
-                              Delete
-                            </HoldButton>
-                          </>
+                            {playlistMenuOpen && (
+                              <>
+                                <div
+                                  className="popover-backdrop"
+                                  onClick={() => setPlaylistMenuOpen(false)}
+                                />
+                                <div className="playlist-more-menu">
+                                  <button
+                                    type="button"
+                                    className="ctx-item"
+                                    onClick={async () => {
+                                      setPlaylistMenuOpen(false);
+                                      const nextPinned = !activePlaylist.summary.pinned;
+                                      const updated = await api.setPlaylistPinned(
+                                        activePlaylist.summary.id,
+                                        nextPinned
+                                      );
+                                      setPlaylists(updated);
+                                      setActivePlaylist({
+                                        ...activePlaylist,
+                                        summary: { ...activePlaylist.summary, pinned: nextPinned },
+                                      });
+                                      showToast(nextPinned ? "Pinned playlist" : "Unpinned playlist");
+                                    }}
+                                  >
+                                    {activePlaylist.summary.pinned ? (
+                                      <PinOff size={14} />
+                                    ) : (
+                                      <Pin size={14} />
+                                    )}
+                                    <span>
+                                      {activePlaylist.summary.pinned ? "Unpin playlist" : "Pin to top"}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="ctx-item"
+                                    onClick={() => {
+                                      setPlaylistMenuOpen(false);
+                                      setPlaylistRenameDraft(activePlaylist.summary.name);
+                                      setPlaylistDescDraft(activePlaylist.summary.description ?? "");
+                                      setPlaylistCoverDraft(activePlaylist.summary.cover_url ?? "");
+                                      setPlaylistFolderDraft(activePlaylist.summary.folder_id ?? "");
+                                      setPlaylistEditOpen(true);
+                                    }}
+                                  >
+                                    <Pencil size={14} />
+                                    <span>Edit details</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="ctx-item"
+                                    onClick={async () => {
+                                      setPlaylistMenuOpen(false);
+                                      const updated = await api.duplicatePlaylist(
+                                        activePlaylist.summary.id
+                                      );
+                                      setPlaylists(updated);
+                                      showToast("Duplicated playlist");
+                                    }}
+                                  >
+                                    <Copy size={14} />
+                                    <span>Duplicate playlist</span>
+                                  </button>
+                                  {activePlaylist.summary.is_editable !== false && (
+                                    <button
+                                      type="button"
+                                      className="ctx-item"
+                                      onClick={() => {
+                                        setPlaylistMenuOpen(false);
+                                        setPlaylistSelectMode((m) => {
+                                          if (m) setPlaylistSelectedPos([]);
+                                          return !m;
+                                        });
+                                      }}
+                                    >
+                                      <CheckSquare size={14} />
+                                      <span>
+                                        {playlistSelectMode
+                                          ? "Exit track selection"
+                                          : "Select multiple tracks"}
+                                      </span>
+                                    </button>
+                                  )}
+                                  {activePlaylist.summary.is_editable !== false ? (
+                                    <>
+                                      <div className="ctx-sep" />
+                                      <button
+                                        type="button"
+                                        className="ctx-item danger"
+                                        onClick={async () => {
+                                          setPlaylistMenuOpen(false);
+                                          setPlaylists(
+                                            await api.deletePlaylist(activePlaylist.summary.id)
+                                          );
+                                          navigate("library");
+                                          showToast("Deleted playlist");
+                                        }}
+                                      >
+                                        <Trash2 size={14} />
+                                        <span>Delete playlist</span>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <div className="ctx-item" style={{ opacity: 0.6 }}>
+                                      <Lock size={13} />
+                                      <span>Read-only playlist</span>
+                                    </div>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </div>
                         )}
                       </div>
+                      {activePlaylist.summary.description && !playlistEditOpen && (
+                        <p className="settings-desc" style={{ marginTop: 8, maxWidth: 640 }}>
+                          {activePlaylist.summary.description}
+                        </p>
+                      )}
+                      {playlistSelectMode && activePlaylist.summary.is_editable !== false && (
+                        <div className="playlist-select-bar">
+                          <span className="quality-pill">{playlistSelectedPos.length} selected</span>
+                          {playlistSelectedPos.length > 0 && (
+                            <button
+                              type="button"
+                              className="pill-btn"
+                              onClick={async () => {
+                                const [, nextTracks] = await api.removeTracksFromPlaylist(
+                                  activePlaylist.summary.id,
+                                  playlistSelectedPos
+                                );
+                                setActivePlaylist({ ...activePlaylist, tracks: nextTracks });
+                                setPlaylists(await api.bootstrap().then((b) => b.playlists));
+                                setPlaylistSelectedPos([]);
+                                setPlaylistSelectMode(false);
+                                showToast("Removed selected tracks");
+                              }}
+                            >
+                              Remove selected
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            onClick={() => {
+                              setPlaylistSelectedPos([]);
+                              setPlaylistSelectMode(false);
+                            }}
+                          >
+                            Done
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
 
                 {activePlaylist.tracks.length > 0 && (
-                  <div className="track-table-head">
-                    <span className="track-table-head-num">#</span>
+                  <div className="track-table-head is-sortable">
+                    <button
+                      type="button"
+                      className={`track-table-head-num track-table-sort-btn${playlistSortBy === "custom" ? " is-active" : ""}`}
+                      title="Playlist order (click to toggle ascending or descending)"
+                      onClick={() => {
+                        if (playlistSortBy === "custom") {
+                          setPlaylistSortDesc((d) => !d);
+                        } else {
+                          setPlaylistSortBy("custom");
+                          setPlaylistSortDesc(false);
+                        }
+                      }}
+                    >
+                      #{playlistSortBy === "custom" ? (playlistSortDesc ? " ↓" : " ↑") : ""}
+                    </button>
                     <span className="track-table-head-spacer" />
-                    <span className="track-table-head-title">Title</span>
-                    <span className="track-table-head-album">Album</span>
+                    <div className="track-table-head-title track-table-title-group">
+                      <button
+                        type="button"
+                        className={`track-table-sort-btn${playlistSortBy === "title" ? " is-active" : ""}`}
+                        onClick={() => {
+                          if (playlistSortBy === "title") setPlaylistSortDesc((d) => !d);
+                          else {
+                            setPlaylistSortBy("title");
+                            setPlaylistSortDesc(false);
+                          }
+                        }}
+                      >
+                        Title{playlistSortBy === "title" ? (playlistSortDesc ? " ↓" : " ↑") : ""}
+                      </button>
+                      <span className="track-table-sort-sep">/</span>
+                      <button
+                        type="button"
+                        className={`track-table-sort-btn${playlistSortBy === "artist" ? " is-active" : ""}`}
+                        onClick={() => {
+                          if (playlistSortBy === "artist") setPlaylistSortDesc((d) => !d);
+                          else {
+                            setPlaylistSortBy("artist");
+                            setPlaylistSortDesc(false);
+                          }
+                        }}
+                      >
+                        Artist{playlistSortBy === "artist" ? (playlistSortDesc ? " ↓" : " ↑") : ""}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className={`track-table-head-album track-table-sort-btn${playlistSortBy === "album" ? " is-active" : ""}`}
+                      onClick={() => {
+                        if (playlistSortBy === "album") setPlaylistSortDesc((d) => !d);
+                        else {
+                          setPlaylistSortBy("album");
+                          setPlaylistSortDesc(false);
+                        }
+                      }}
+                    >
+                      Album{playlistSortBy === "album" ? (playlistSortDesc ? " ↓" : " ↑") : ""}
+                    </button>
                     <span className="track-table-head-actions" />
-                    <span className="track-table-head-dur">Time</span>
+                    <button
+                      type="button"
+                      className={`track-table-head-dur track-table-sort-btn${playlistSortBy === "duration" ? " is-active" : ""}`}
+                      onClick={() => {
+                        if (playlistSortBy === "duration") setPlaylistSortDesc((d) => !d);
+                        else {
+                          setPlaylistSortBy("duration");
+                          setPlaylistSortDesc(false);
+                        }
+                      }}
+                    >
+                      Time{playlistSortBy === "duration" ? (playlistSortDesc ? " ↓" : " ↑") : ""}
+                    </button>
                   </div>
                 )}
 
                 <div className="track-list">
-                  {activePlaylist.tracks.map((t, idx) => (
-                    <TrackRow
-                      key={`${t.id}-${idx}`}
-                      index={idx}
-                      track={t}
-                      active={currentSong?.id === t.id}
-                      liked={likedIds.has(t.id)}
-                      downloaded={downloadedIds.has(t.id)}
-                      downloading={downloadingIds.has(t.id)}
-                      compact={compactRows}
-                      showAlbum
-                      onPlay={() => playFromList(activePlaylist.tracks, idx)}
-                      onToggleLike={() => handleToggleLike(t)}
-                      onOpenArtist={openArtist}
-                      onOpenAlbum={openBrowse}
-                      onDownload={() => handleDownload(t)}
-                      onContextMenu={openTrackMenu}
-                      onRemove={async () => {
-                        const nextTracks = await api.removePlaylistTrack(activePlaylist.summary.id, idx);
-                        setActivePlaylist({ ...activePlaylist, tracks: nextTracks });
-                        setPlaylists(await api.bootstrap().then((b) => b.playlists));
-                      }}
-                    />
-                  ))}
+                  {(() => {
+                    const indexed = activePlaylist.tracks.map((t, origIdx) => ({ t, origIdx }));
+                    if (playlistSortBy === "custom") {
+                      if (playlistSortDesc) indexed.reverse();
+                    } else {
+                      const dir = playlistSortDesc ? -1 : 1;
+                      indexed.sort((a, b) => {
+                        if (playlistSortBy === "title") return a.t.title.localeCompare(b.t.title) * dir;
+                        if (playlistSortBy === "artist") return a.t.artist.localeCompare(b.t.artist) * dir;
+                        if (playlistSortBy === "album") {
+                          return (a.t.album_name ?? "").localeCompare(b.t.album_name ?? "") * dir;
+                        }
+                        return ((a.t.duration_ms ?? 0) - (b.t.duration_ms ?? 0)) * dir;
+                      });
+                    }
+                    const plCtx: PlaybackContextRef = {
+                      id: `playlist:${activePlaylist.summary.id}`,
+                      kind: "playlist",
+                      title: activePlaylist.summary.name,
+                      subtitle: `${activePlaylist.tracks.length} songs`,
+                      cover:
+                        activePlaylist.summary.cover_url ??
+                        activePlaylist.tracks[0]?.thumbnail_url ??
+                        null,
+                      playlistId: activePlaylist.summary.id,
+                      trackIds: activePlaylist.tracks.map((tr) => tr.id),
+                    };
+                    return indexed.map(({ t, origIdx: idx }, displayIdx) => {
+                      const isSelected = playlistSelectMode && playlistSelectedPos.includes(idx);
+                      const editable = activePlaylist.summary.is_editable !== false;
+                      return (
+                        <TrackRow
+                          key={`${t.id}-${idx}`}
+                          index={displayIdx}
+                          track={t}
+                          active={currentSong?.id === t.id}
+                          selected={isSelected}
+                          liked={likedIds.has(t.id)}
+                          downloaded={downloadedIds.has(t.id)}
+                          downloading={downloadingIds.has(t.id)}
+                          compact={compactRows}
+                          showAlbum
+                          onSelect={
+                            editable && playlistSelectMode
+                              ? () =>
+                                  setPlaylistSelectedPos((prev) =>
+                                    prev.includes(idx)
+                                      ? prev.filter((x) => x !== idx)
+                                      : [...prev, idx].sort((a, b) => a - b)
+                                  )
+                              : undefined
+                          }
+                          onPlay={() =>
+                            playFromList(
+                              indexed.map((item) => item.t),
+                              displayIdx,
+                              { context: plCtx }
+                            )
+                          }
+                          onToggleLike={() => handleToggleLike(t)}
+                          onOpenArtist={openArtist}
+                          onOpenAlbum={openBrowse}
+                          onDownload={() => handleDownload(t)}
+                          onContextMenu={openTrackMenu}
+                          onRemove={
+                            editable
+                              ? async () => {
+                                  const nextTracks = await api.removePlaylistTrack(activePlaylist.summary.id, idx);
+                                  setActivePlaylist({ ...activePlaylist, tracks: nextTracks });
+                                  setPlaylists(await api.bootstrap().then((b) => b.playlists));
+                                  setPlaylistSelectedPos([]);
+                                }
+                              : undefined
+                          }
+                        />
+                      );
+                    });
+                  })()}
                 </div>
 
                 {activePlaylist.tracks.length > 0 && (
@@ -3755,6 +5651,7 @@ export const App: React.FC = () => {
             {tab === "browse" && browseDetail && (
               <div className="view-enter">
                 <div className="detail-banner">
+                  <div className="detail-banner-backdrop">
                   {(browseDetail.page?.thumbnail_url ??
                     browseDetail.initialThumb ??
                     browseDetail.page?.tracks[0]?.thumbnail_url) && (
@@ -3773,18 +5670,38 @@ export const App: React.FC = () => {
                     />
                   )}
                   <div className="detail-banner-scrim" />
+                  </div>
                   <div className="detail-hero">
-                    <CoverArt
-                      src={
-                        browseDetail.page?.thumbnail_url ??
-                        browseDetail.initialThumb ??
-                        browseDetail.page?.tracks[0]?.thumbnail_url
-                      }
-                      fallbackArtist={browseDetail.artist ?? ""}
-                      title={browseDetail.title}
-                      className="detail-cover"
-                      sizePx={720}
-                    />
+                    <button
+                      type="button"
+                      className="detail-cover-btn"
+                      title="View full artwork"
+                      onClick={() => {
+                        const raw =
+                          browseDetail.page?.thumbnail_url ??
+                          browseDetail.initialThumb ??
+                          browseDetail.page?.tracks[0]?.thumbnail_url;
+                        if (raw) {
+                          setArtworkLightbox({
+                            url: upgradeThumbUrl(raw, 1200) || raw,
+                            title: browseDetail.title,
+                            subtitle: browseDetail.page?.subtitle ?? undefined,
+                          });
+                        }
+                      }}
+                    >
+                      <CoverArt
+                        src={
+                          browseDetail.page?.thumbnail_url ??
+                          browseDetail.initialThumb ??
+                          browseDetail.page?.tracks[0]?.thumbnail_url
+                        }
+                        fallbackArtist={browseDetail.artist ?? ""}
+                        title={browseDetail.title}
+                        className="detail-cover"
+                        sizePx={720}
+                      />
+                    </button>
                     <div className="detail-meta">
                       <span className="detail-kind">Collection</span>
                       <h1 className="hero-title">{browseDetail.title}</h1>
@@ -3792,70 +5709,102 @@ export const App: React.FC = () => {
                         {browseDetail.page?.subtitle ||
                           (browseDetail.page ? `${browseDetail.page.tracks.length} songs` : "Loading tracks")}
                       </p>
-                      {browseDetail.page && browseDetail.page.tracks.length > 0 && (
-                        <div className="detail-actions">
-                          <button
-                            type="button"
-                            className="pill-btn primary"
-                            onClick={() => playFromList(browseDetail.page!.tracks, 0)}
-                          >
-                            <Play size={14} fill="currentColor" />
-                            <span>Play all</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="pill-btn"
-                            onClick={() => playShuffled(browseDetail.page!.tracks)}
-                          >
-                            <Shuffle size={14} />
-                            <span>Shuffle</span>
-                          </button>
-                          <WarmTooltip label="Start radio">
+                      {browseDetail.page && browseDetail.page.tracks.length > 0 && (() => {
+                        const brCtxId = `album:${browseDetail.browseId ?? browseDetail.title}`;
+                        const isBrActive = effectiveContextId === brCtxId;
+                        const isBrPlaying = isBrActive && effectivePlaying;
+                        const brCtx: PlaybackContextRef = {
+                          id: brCtxId,
+                          kind: "album",
+                          title: browseDetail.title,
+                          subtitle:
+                            browseDetail.artist ||
+                            browseDetail.page?.subtitle ||
+                            `${browseDetail.page.tracks.length} songs`,
+                          cover:
+                            browseDetail.page?.thumbnail_url ??
+                            browseDetail.initialThumb ??
+                            browseDetail.page.tracks[0]?.thumbnail_url ??
+                            null,
+                          browseId: browseDetail.browseId ?? null,
+                          trackIds: browseDetail.page.tracks.map((tr) => tr.id),
+                        };
+                        return (
+                          <div className="detail-actions">
                             <button
                               type="button"
-                              className="detail-circle-btn"
-                              aria-label="Start radio"
-                              onClick={() => startRadioFor(browseDetail.page!.tracks[0])}
+                              className="hero-play-orb"
+                              aria-label={isBrPlaying ? "Pause collection" : "Play collection"}
+                              onClick={() => {
+                                if (isBrActive) togglePlay();
+                                else playFromList(browseDetail.page!.tracks, 0, { context: brCtx });
+                              }}
                             >
-                              <Radio size={15} />
+                              {isBrPlaying ? (
+                                <TransportPauseGlyph size={21} />
+                              ) : (
+                                <TransportPlayGlyph size={21} />
+                              )}
                             </button>
-                          </WarmTooltip>
-                          {integrations?.ytm_signed_in && browseDetail.page.playlist_id && (
-                            <WarmTooltip
-                              label={browseDetail.page.is_saved ? "Saved in library" : "Save to library"}
-                            >
+                            <WarmTooltip label="Shuffle play">
                               <button
                                 type="button"
-                                className={`detail-circle-btn${browseDetail.page.is_saved ? " lit" : ""}`}
-                                aria-pressed={Boolean(browseDetail.page.is_saved)}
-                                aria-label={browseDetail.page.is_saved ? "Saved in library" : "Save to library"}
-                                onClick={async () => {
-                                  const pid = browseDetail.page!.playlist_id!;
-                                  const nextSaved = !browseDetail.page!.is_saved;
-                                  try {
-                                    await api.toggleSaveCollection(pid, nextSaved);
-                                    setBrowseDetail((prev) =>
-                                      prev && prev.page
-                                        ? { ...prev, page: { ...prev.page, is_saved: nextSaved } }
-                                        : prev
-                                    );
-                                    api.fetchYtmLibrary().then(setYtmLibrary).catch(() => {});
-                                    showToast(
-                                      nextSaved
-                                        ? "Saved to YouTube Music library"
-                                        : "Removed from YouTube Music library"
-                                    );
-                                  } catch (e) {
-                                    showToast(String(e));
-                                  }
-                                }}
+                                className={`hero-action-orb${effectiveShuffled && isBrActive ? " is-active" : ""}`}
+                                aria-label="Shuffle play"
+                                onClick={() => playShuffled(browseDetail.page!.tracks, brCtx)}
                               >
-                                {browseDetail.page.is_saved ? <Check size={15} /> : <Bookmark size={15} />}
+                                <Shuffle size={16} />
                               </button>
                             </WarmTooltip>
-                          )}
-                        </div>
-                      )}
+                            <WarmTooltip label="Start radio">
+                              <button
+                                type="button"
+                                className="hero-action-orb"
+                                aria-label="Start radio"
+                                onClick={() => startRadioFor(browseDetail.page!.tracks[0])}
+                              >
+                                <Radio size={16} />
+                              </button>
+                            </WarmTooltip>
+                            {integrations?.ytm_signed_in && browseDetail.page.playlist_id && (
+                              <WarmTooltip
+                                label={browseDetail.page.is_saved ? "Saved in library" : "Save to library"}
+                              >
+                                <button
+                                  type="button"
+                                  className={`hero-action-orb${browseDetail.page.is_saved ? " is-active" : ""}`}
+                                  aria-pressed={Boolean(browseDetail.page.is_saved)}
+                                  aria-label={
+                                    browseDetail.page.is_saved ? "Saved in library" : "Save to library"
+                                  }
+                                  onClick={async () => {
+                                    const pid = browseDetail.page!.playlist_id!;
+                                    const nextSaved = !browseDetail.page!.is_saved;
+                                    try {
+                                      await api.toggleSaveCollection(pid, nextSaved);
+                                      setBrowseDetail((prev) =>
+                                        prev && prev.page
+                                          ? { ...prev, page: { ...prev.page, is_saved: nextSaved } }
+                                          : prev
+                                      );
+                                      api.fetchYtmLibrary().then(setYtmLibrary).catch(() => {});
+                                      showToast(
+                                        nextSaved
+                                          ? "Saved to YouTube Music library"
+                                          : "Removed from YouTube Music library"
+                                      );
+                                    } catch (e) {
+                                      showToast(String(e));
+                                    }
+                                  }}
+                                >
+                                  {browseDetail.page.is_saved ? <Check size={16} /> : <Bookmark size={16} />}
+                                </button>
+                              </WarmTooltip>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -3882,7 +5831,11 @@ export const App: React.FC = () => {
                           downloading={downloadingIds.has(t.id)}
                           compact={compactRows}
                           showAlbum
-                          onPlay={() => playFromList(browseDetail.page!.tracks, idx)}
+                          onPlay={() => playFromList(browseDetail.page!.tracks, idx, { context: {
+                            id: `album:${browseDetail.browseId ?? browseDetail.title}`, kind: "album", title: browseDetail.title,
+                            subtitle: browseDetail.page?.subtitle ?? "Album", cover: browseDetail.page?.thumbnail_url ?? browseDetail.initialThumb ?? null,
+                            browseId: browseDetail.browseId, trackIds: browseDetail.page!.tracks.map((t) => t.id),
+                          } })}
                           onToggleLike={() => handleToggleLike(t)}
                           onOpenArtist={openArtist}
                           onOpenAlbum={openBrowse}
@@ -3911,6 +5864,7 @@ export const App: React.FC = () => {
                         <ShelfCard
                           key={`${item.title}-${j}`}
                           title={item.title}
+                          onContextMenu={(e) => openCollectionMenu(e, item)}
                           subtitle={item.subtitle}
                           coverUrl={item.thumbnail_url}
                           videoId={item.video_id}
@@ -3979,15 +5933,28 @@ export const App: React.FC = () => {
                 return l.includes("single") || l.includes("album") || l.includes("release");
               });
               const latestRelease = releaseShelf?.items[0] ?? null;
-              const songCols: Track[][] = [];
               const allArtistTracks = artistView.page?.tracks ?? [];
-              for (let k = 0; k < allArtistTracks.length; k += 4) {
-                songCols.push(allArtistTracks.slice(k, k + 4));
-              }
+              const artCtxId = `artist:${artistView.browseId ?? artistView.name}`;
+              const isArtActive =
+                effectiveContextId === artCtxId ||
+                Boolean(
+                  currentSong &&
+                    currentSong.artist.toLowerCase().includes(artistView.name.toLowerCase())
+                );
+              const isArtPlaying = isArtActive && effectivePlaying;
+              const artCtx: PlaybackContextRef = {
+                id: artCtxId,
+                kind: "artist",
+                title: artistView.name,
+                subtitle: artistView.page?.subscriber_count || "Artist",
+                cover: pfpSrc,
+                browseId: artistView.browseId ?? null,
+                artistName: artistView.name,
+                trackIds: allArtistTracks.map((tr) => tr.id),
+              };
 
               return (
-                <div className="view-enter">
-                  {/* Full-width mobile-style centered Artist Hero */}
+                <div className="view-enter artist-editorial-page">
                   <div className="artist-mobile-hero">
                     {bannerSrc && (
                       <img
@@ -3998,54 +5965,116 @@ export const App: React.FC = () => {
                       />
                     )}
                     <div className="artist-mobile-fade" />
-                    <div className="artist-mobile-center">
-                      <CoverArt
-                        src={pfpSrc}
-                        title={artistView.name}
-                        className="artist-center-pfp"
-                        round
-                        artistFallback
-                        sizePx={544}
-                      />
-                      <h1 className="artist-center-name">{artistView.name}</h1>
-                      {artistView.page?.subscriber_count && (
-                        <div className="settings-desc" style={{ marginTop: 4 }}>
-                          {artistView.page.subscriber_count}
+                    <div className="artist-hero-rings" aria-hidden="true" />
+                    {(() => {
+                      const callouts: string[] = [];
+                      if (artistView.page?.subscriber_count) {
+                        callouts.push(artistView.page.subscriber_count);
+                      }
+                      if (allArtistTracks.length > 0) {
+                        callouts.push(`${allArtistTracks.length} popular tracks`);
+                      }
+                      (artistView.page?.sections ?? []).slice(0, 3).forEach((sec) => {
+                        if (sec.title) callouts.push(sec.title);
+                      });
+                      if (callouts.length === 0) return null;
+                      return (
+                        <div className="artist-editorial-callouts" aria-hidden="true">
+                          {callouts.slice(0, 5).map((line, ci) => (
+                            <span
+                              key={`${line}-${ci}`}
+                              className="artist-editorial-line"
+                              style={{ paddingRight: `${ci * 18}px` }}
+                            >
+                              {line}
+                            </span>
+                          ))}
                         </div>
-                      )}
+                      );
+                    })()}
+                    <div className="artist-mobile-center">
+                      <div className="artist-kicker-row">
+                        <span className="artist-verified-kicker">Featured Artist</span>
+                        {artistView.page?.subscriber_count && (
+                          <span className="artist-sub-kicker">
+                            · {artistView.page.subscriber_count}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="artist-identity-lockup">
+                        <button
+                          type="button"
+                          className="artist-pfp-btn"
+                          title="View portrait"
+                          onClick={() => {
+                            if (pfpSrc) {
+                              setArtworkLightbox({
+                                url: upgradeThumbUrl(pfpSrc, 1200) || pfpSrc,
+                                title: artistView.name,
+                                subtitle: artistView.page?.subscriber_count ?? "Artist",
+                              });
+                            }
+                          }}
+                        >
+                          <CoverArt
+                            src={pfpSrc}
+                            title={artistView.name}
+                            className="artist-center-pfp"
+                            round
+                            artistFallback
+                            sizePx={640}
+                          />
+                        </button>
+                        <div className="artist-title-stack">
+                          <h1 className="artist-center-name">{artistView.name}</h1>
+                        </div>
+                      </div>
 
                       {allArtistTracks.length > 0 && (
                         <div className="artist-hero-bubbles">
                           <button
                             type="button"
-                            className={`hero-bubble${shuffled ? " primary" : ""}`}
-                            title="Shuffle artist"
-                            aria-pressed={shuffled}
-                            onClick={() => playShuffled(allArtistTracks)}
+                            className="hero-play-orb"
+                            title={isArtPlaying ? "Pause artist" : "Play top songs"}
+                            aria-label={isArtPlaying ? "Pause artist" : "Play top songs"}
+                            onClick={() => {
+                              if (isArtActive) togglePlay();
+                              else playFromList(allArtistTracks, 0, { context: artCtx });
+                            }}
                           >
-                            <Shuffle size={18} />
+                            {isArtPlaying ? (
+                              <TransportPauseGlyph size={22} />
+                            ) : (
+                              <TransportPlayGlyph size={22} />
+                            )}
                           </button>
-                          <button
-                            type="button"
-                            className="hero-bubble primary"
-                            title="Play top songs"
-                            onClick={() => playFromList(allArtistTracks, 0)}
-                          >
-                            <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />
-                          </button>
-                          <button
-                            type="button"
-                            className="hero-bubble"
-                            title="Artist radio"
-                            onClick={() => startRadioFor(allArtistTracks[0])}
-                          >
-                            <Radio size={18} />
-                          </button>
+                          <WarmTooltip label="Shuffle artist">
+                            <button
+                              type="button"
+                              className={`hero-action-orb${effectiveShuffled && isArtActive ? " is-active" : ""}`}
+                              aria-pressed={effectiveShuffled && isArtActive}
+                              aria-label="Shuffle artist"
+                              onClick={() => playShuffled(allArtistTracks, artCtx)}
+                            >
+                              <Shuffle size={17} />
+                            </button>
+                          </WarmTooltip>
+                          <WarmTooltip label="Artist radio">
+                            <button
+                              type="button"
+                              className="hero-action-orb"
+                              aria-label="Artist radio"
+                              onClick={() => startRadioFor(allArtistTracks[0])}
+                            >
+                              <Radio size={17} />
+                            </button>
+                          </WarmTooltip>
                           {integrations?.ytm_signed_in &&
                             (artistView.page?.channel_id || artistView.browseId) && (
                               <button
                                 type="button"
-                                className={`pill-btn${artistView.page?.is_subscribed ? " primary active" : ""}`}
+                                className={`artist-subscribe-pill${artistView.page?.is_subscribed ? " is-subscribed" : ""}`}
                                 aria-pressed={Boolean(artistView.page?.is_subscribed)}
                                 onClick={async () => {
                                   const cid =
@@ -4062,14 +6091,14 @@ export const App: React.FC = () => {
                                         : cur
                                     );
                                     showToast(
-                                      nextSub ? `Subscribed to ${artistView.name}` : "Unsubscribed"
+                                      nextSub ? `Following ${artistView.name}` : "Unfollowed"
                                     );
                                   } catch (e) {
                                     showToast(String(e));
                                   }
                                 }}
                               >
-                                {artistView.page?.is_subscribed ? "Subscribed" : "Subscribe"}
+                                {artistView.page?.is_subscribed ? "Following" : "Follow"}
                               </button>
                             )}
                         </div>
@@ -4077,67 +6106,83 @@ export const App: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Mobile Latest Release Glass Card */}
-                  {latestRelease && latestRelease.browse_id && (
-                    <section className="section-block">
-                      <button
-                        type="button"
-                        className="latest-release-card"
-                        onClick={() => openBrowse(latestRelease.title, latestRelease.browse_id!)}
-                      >
-                        <CoverArt
-                          src={latestRelease.thumbnail_url}
-                          fallbackArtist={artistView.name}
-                          title={latestRelease.title}
-                          className="latest-release-art"
-                          sizePx={320}
-                        />
-                        <div className="latest-release-meta">
-                          {latestRelease.subtitle && (
-                            <div className="settings-desc">{latestRelease.subtitle}</div>
-                          )}
-                          <div className="latest-release-title">{latestRelease.title}</div>
-                          <div className="settings-desc">Latest release</div>
-                        </div>
-                      </button>
-                    </section>
-                  )}
-
-                  {/* Mobile 4-per-column Horizontal Top Songs */}
-                  {allArtistTracks.length > 0 && (
-                    <section className="section-block">
-                      <h2 className="section-heading">Top songs</h2>
-                      <div className="mobile-songs-columns">
-                        {songCols.map((col, ci) => (
-                          <div key={ci} className="mobile-song-col">
-                            {col.map((t, ri) => {
-                              const idx = ci * 4 + ri;
-                              return (
-                                <TrackRow
-                                  key={`${t.id}-${idx}`}
-                                  track={t}
-                                  active={currentSong?.id === t.id}
-                                  liked={likedIds.has(t.id)}
-                                  downloaded={downloadedIds.has(t.id)}
-                                  downloading={downloadingIds.has(t.id)}
-                                  compact={compactRows}
-                                  onPlay={() => playFromList(allArtistTracks, idx)}
-                                  onToggleLike={() => handleToggleLike(t)}
-                                  onOpenArtist={openArtist}
-                                  onOpenAlbum={openBrowse}
-                                  onDownload={() => handleDownload(t)}
-                                  onAddToPlaylist={() => setPlaylistPickerTrack(t)}
-                                  onContextMenu={openTrackMenu}
-                                />
-                              );
-                            })}
+                  {/* Asymmetric 2-Column Editorial Stage: Popular Tracks + Spotlight Release */}
+                  {(allArtistTracks.length > 0 || (latestRelease && latestRelease.browse_id)) && (
+                    <section className="section-block artist-primary-grid">
+                      {allArtistTracks.length > 0 && (
+                        <div className="artist-popular-col">
+                          <div className="metal-section-head">
+                            <h2 className="section-heading">Popular</h2>
+                            <span className="metal-section-rule" />
                           </div>
-                        ))}
-                      </div>
+                          <div className="track-list">
+                            {allArtistTracks.slice(0, 6).map((t, idx) => (
+                              <TrackRow
+                                key={`${t.id}-${idx}`}
+                                index={idx}
+                                track={t}
+                                active={currentSong?.id === t.id}
+                                liked={likedIds.has(t.id)}
+                                downloaded={downloadedIds.has(t.id)}
+                                downloading={downloadingIds.has(t.id)}
+                                compact={compactRows}
+                                playCount={artistView.page?.track_play_counts?.[t.id] ?? null}
+                                onPlay={() =>
+                                  playFromList(allArtistTracks, idx, { context: artCtx })
+                                }
+                                onToggleLike={() => handleToggleLike(t)}
+                                onOpenArtist={openArtist}
+                                onOpenAlbum={openBrowse}
+                                onDownload={() => handleDownload(t)}
+                                onAddToPlaylist={() => setPlaylistPickerTrack(t)}
+                                onContextMenu={openTrackMenu}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {latestRelease && latestRelease.browse_id && (
+                        <div className="artist-spotlight-col">
+                          <div className="metal-section-head">
+                            <h2 className="section-heading">Latest release</h2>
+                            <span className="metal-section-rule" />
+                          </div>
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            className="artist-spotlight-card"
+                            onClick={() => openBrowse(latestRelease.title, latestRelease.browse_id!)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                openBrowse(latestRelease.title, latestRelease.browse_id!);
+                              }
+                            }}
+                          >
+                            <CoverArt
+                              src={latestRelease.thumbnail_url}
+                              fallbackArtist={artistView.name}
+                              title={latestRelease.title}
+                              className="artist-spotlight-art"
+                              sizePx={480}
+                            />
+                            <div className="artist-spotlight-body">
+                              <span className="artist-spotlight-kicker">
+                                {latestRelease.subtitle || "Featured Release"}
+                              </span>
+                              <div className="artist-spotlight-title">{latestRelease.title}</div>
+                              <div className="artist-spotlight-cta">
+                                <span>Open release</span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </section>
                   )}
 
-                  {/* Mobile Horizontal Shelves (Albums, Singles & EPs, Featured on, Related artists; NO Show More buttons) */}
+                  {/* Discography & Related Artists Carousels */}
                   {artistView.page?.sections.map((sec, i) => (
                     <ShelfSection
                       key={`${sec.title}-${i}`}
@@ -4150,6 +6195,7 @@ export const App: React.FC = () => {
                           <ShelfCard
                             key={`${item.title}-${j}`}
                             title={item.title}
+                          onContextMenu={(e) => openCollectionMenu(e, item, artistView.name)}
                             subtitle={item.subtitle}
                             coverUrl={item.thumbnail_url}
                             videoId={item.video_id}
@@ -4167,10 +6213,15 @@ export const App: React.FC = () => {
 
                   {artistView.page?.subtitle && (
                     <section className="section-block">
-                      <h2 className="section-heading">About the artist</h2>
-                      <p className="settings-desc" style={{ maxWidth: 760, lineHeight: 1.65 }}>
-                        {artistView.page.subtitle}
-                      </p>
+                      <div className="metal-section-head">
+                        <h2 className="section-heading">About {artistView.name}</h2>
+                        <span className="metal-section-rule" />
+                      </div>
+                      <div className="artist-bio-panel">
+                        <div className="artist-bio-heading"><CoverArt src={pfpSrc} title={artistView.name} round artistFallback className="artist-bio-portrait" />{artistView.name}</div>
+                        <p className={`artist-bio-copy${!artistBioExpanded && artistView.page.subtitle.length > 320 ? " is-clamped" : ""}`}>{artistView.page.subtitle}</p>
+                        {artistView.page.subtitle.length > 320 && <button type="button" className="pill-btn" aria-expanded={artistBioExpanded} onClick={() => setArtistBioExpanded((v) => !v)}>{artistBioExpanded ? "Show less" : "Read more"}</button>}
+                      </div>
                     </section>
                   )}
                 </div>
@@ -4196,7 +6247,20 @@ export const App: React.FC = () => {
               return (
                 <div className="view-enter">
                   <div className="hero-header">
-                    <h1 className="hero-title">Spotify playlist sync</h1>
+                    <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                      <h1 className="hero-title">Playlists</h1>
+                      <RubberSegment<"library" | "spotify">
+                        size="sm"
+                        equalSlots={false}
+                        aria-label="Playlists and Spotify sync"
+                        value="spotify"
+                        onChange={(v) => navigate(v)}
+                        items={[
+                          { value: "library", label: "Library" },
+                          { value: "spotify", label: "Spotify sync" },
+                        ]}
+                      />
+                    </div>
                     {integrations?.spotify_connected ? (
                       <button
                         type="button"
@@ -4281,6 +6345,18 @@ export const App: React.FC = () => {
                             coverUrl={mix.cover_url}
                             sizePx={480}
                             onOpen={() => openSpotifyMixOrPlaylist(mix)}
+                          onContextMenu={(e) => {
+                            const link = spotifySyncs.find((s) => s.id === mix.id || s.source_url.includes(mix.id));
+                            const p = playlists.find((p) => p.id === link?.local_playlist_id);
+                            if (p) openPlaylistContextMenu(e, p);
+                            else {
+                              e.preventDefault(); e.stopPropagation();
+                              setCollectionMenu({ x: e.clientX, y: e.clientY, title: mix.title, coverUrl: mix.cover_url,
+                                onOpen: () => void openSpotifyMixOrPlaylist(mix),
+                                onCopyLink: () => void navigator.clipboard.writeText(`https://open.spotify.com/playlist/${mix.id}`).then(() => showToast("Copied link")),
+                              });
+                            }
+                          }}
                           />
                         ))}
                       </div>
@@ -4372,6 +6448,7 @@ export const App: React.FC = () => {
                       {filteredSpotifySyncs.map((s) => (
                         <ShelfCard
                           key={s.id}
+                          onContextMenu={(e) => { const p = playlists.find((p) => p.id === s.local_playlist_id); if (p) openPlaylistContextMenu(e, p); }}
                           title={s.title}
                           subtitle={[
                             `${s.track_count} songs`,
@@ -4381,6 +6458,8 @@ export const App: React.FC = () => {
                             .filter(Boolean)
                             .join(" · ")}
                           coverUrl={s.cover_url}
+                          active={effectiveContextId === `playlist:${s.local_playlist_id}`}
+                          playing={effectivePlaying}
                           sizePx={480}
                           onOpen={() =>
                             openLocalPlaylistById(s.local_playlist_id, {
@@ -4393,9 +6472,22 @@ export const App: React.FC = () => {
                           }
                           onPlay={() =>
                             api.getPlaylistTracks(s.local_playlist_id).then((ts) => {
-                              if (ts.length > 0) playFromList(ts, 0);
+                              if (ts.length > 0) {
+                                playFromList(ts, 0, {
+                                  context: {
+                                    id: `playlist:${s.local_playlist_id}`,
+                                    kind: "playlist",
+                                    title: s.title,
+                                    subtitle: `${ts.length} songs`,
+                                    cover: s.cover_url || ts[0]?.thumbnail_url || null,
+                                    playlistId: s.local_playlist_id,
+                                    trackIds: ts.map((t) => t.id),
+                                  },
+                                });
+                              }
                             })
                           }
+                          onTogglePlay={togglePlay}
                           cornerTools={
                             <>
                               <WarmTooltip label="Sync now" placement="bottom">
@@ -4447,8 +6539,36 @@ export const App: React.FC = () => {
               );
             })()}
 
+            {tab === "releases" && (
+              <div className="view-enter">
+                <div style={{ marginBottom: 18 }}>
+                  <RubberSegment<"explore" | "releases">
+                    size="sm"
+                    equalSlots={false}
+                    aria-label="Explore view"
+                    value="releases"
+                    onChange={(v) => navigate(v)}
+                    items={[
+                      { value: "explore", label: "Discover" },
+                      { value: "releases", label: "Releases" },
+                    ]}
+                  />
+                </div>
+                <ReleasesView
+                  onOpenArtist={openArtist}
+                  onOpenBrowse={openBrowse}
+                  onNotify={showToast}
+                />
+              </div>
+            )}
+
+            {tab === "subsonic" && (
+              <SubsonicView onPlayList={playFromList} onNotify={showToast} />
+            )}
+
             {tab === "settings" && config && (
               <SettingsView
+                onOpenSubsonic={() => navigate("subsonic")}
                 config={config}
                 integrations={integrations}
                 profile={profile}
@@ -4456,6 +6576,32 @@ export const App: React.FC = () => {
                 onUpdateConfig={updateCfg}
                 onRefreshIntegrations={refreshIntegrations}
                 onNotify={showToast}
+                connectView={connectView}
+                syncStatus={syncStatus}
+                activeConnectTargetId={remoteStateParsed?.dev.id ?? null}
+                currentQueue={queue.map((t) => ({
+                  id: t.id,
+                  title: t.title,
+                  artist: t.artist,
+                  thumb: t.thumbnail_url ?? null,
+                  length: t.duration_text ?? null,
+                  album: t.album_name ?? null,
+                }))}
+                currentIndex={queueIndex}
+                positionMs={Math.round(currentSec * 1000)}
+                playing={playing}
+                onSelectLocalTarget={handleSelectLocalTarget}
+                onSelectRemoteTarget={handleSelectRemoteTarget}
+                onPullFromDevice={pullPlaybackFromDevice}
+                onTransferredAway={handleTransferredAway}
+                onRefreshConnect={async () => {
+                  const [cv, ss] = await Promise.allSettled([
+                    api.connectGetView(),
+                    api.getSyncStatus(),
+                  ]);
+                  if (cv.status === "fulfilled") setConnectView(cv.value);
+                  if (ss.status === "fulfilled") setSyncStatus(ss.value);
+                }}
               />
             )}
           </div>
@@ -4468,20 +6614,26 @@ export const App: React.FC = () => {
             onClose={() => setInspectorOpen(false)}
             queue={queue}
             queueIndex={queueIndex}
+            recent={recent}
             currentSong={currentSong}
             playing={playing}
             engine={engineRef.current}
+            nativeAudioActive={nativeAudioActive}
             positionMs={currentSec * 1000}
             lyrics={lyrics}
             lyricsLoading={lyricsLoading}
             syncOffsetMs={lyricsOffsetMs}
             onSyncOffsetChange={setLyricsOffsetMs}
-            artistPhotoUrl={activeArtistPhoto}
-            bio={bio}
-            streamInfo={streamInfo}
             autoPlayRadio={config?.auto_play_radio ?? true}
             onToggleAutoPlay={() => updateCfg({ auto_play_radio: !(config?.auto_play_radio ?? true) })}
-            onSelectIndex={(idx) => playFromList(queue, idx)}
+            onSelectIndex={(idx) => void selectQueueIndex(idx)}
+            onPlayHistoryIndex={(idx) =>
+              void playFromList(
+                recent.map((r) => r.track),
+                idx,
+                { context: null }
+              )
+            }
             onMoveQueue={(from, to) => {
               const next = [...queue];
               const [moved] = next.splice(from, 1);
@@ -4522,14 +6674,33 @@ export const App: React.FC = () => {
             }}
             onSeekMs={(ms) => seekSecSynced(ms / 1000)}
             onOpenArtist={openArtist}
-            onOpenAlbum={openBrowse}
             onContextMenu={openTrackMenu}
           />
         )}
       </div>
 
       {/* Bottom Desktop Player Dock */}
-      <footer className="player-dock">
+      <footer
+        className={`player-dock${remoteStateParsed ? " is-remote-target" : ""}`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (!currentSong) return;
+          setCtxMenu({
+            track: currentSong,
+            x: e.clientX,
+            y: e.clientY,
+            liked: currentLiked,
+            downloaded: downloadedIds.has(currentSong.id),
+            playerMenu: {
+              playing: effectivePlaying,
+              onTogglePlay: togglePlay,
+              onOpenFullscreen: () => setFullscreenOpen(true),
+              onOpenSignalPath: () => setSignalPathOpen(true),
+              onOpenDevices: () => setConnectPopoverOpen(true),
+            },
+          });
+        }}
+      >
         <div className="dock-left">
           {activeRadio ? (
             <>
@@ -4537,11 +6708,14 @@ export const App: React.FC = () => {
                 {activeRadio.favicon ? (
                   <img className="dock-cover" src={activeRadio.favicon} alt="" />
                 ) : (
-                  <Radio size={18} color="var(--accent)" />
+                  <Radio size={18} />
                 )}
               </div>
               <div className="dock-meta">
-                <div className="dock-title">{activeRadio.name}</div>
+                <div className="dock-title-row">
+                  <div className="dock-title">{activeRadio.name}</div>
+                  <span className="audio-tier-tag">LIVE</span>
+                </div>
                 <div className="dock-artist">{activeRadio.country || "Live radio"}</div>
               </div>
             </>
@@ -4563,8 +6737,39 @@ export const App: React.FC = () => {
                 />
               </button>
               <div className="dock-meta">
-                <div className="dock-title" onClick={() => setFullscreenOpen(true)}>
-                  {currentSong.title}
+                <div className="dock-title-row">
+                  <div className="dock-title" onClick={() => setFullscreenOpen(true)}>
+                    {currentSong.title}
+                  </div>
+                  {remoteStateParsed ? (
+                    <button
+                      type="button"
+                      className="audio-tier-tag is-remote"
+                      onClick={() => setConnectPopoverOpen(true)}
+                      title={`Playing on ${remoteStateParsed.dev.name}`}
+                    >
+                      <Smartphone size={10} />
+                      <span>{remoteStateParsed.dev.name}</span>
+                    </button>
+                  ) : (
+                    streamInfo && (
+                      <button
+                        type="button"
+                        className={`audio-tier-tag${streamInfo.lossless ? " is-lossless" : ""}`}
+                        onClick={() => setSignalPathOpen(true)}
+                        title="Inspect audio signal path"
+                      >
+                        {streamInfo.lossless && <LosslessWaveMark size={11} />}
+                        <span>
+                          {streamInfo.lossless
+                            ? "Lossless"
+                            : streamInfo.offline
+                              ? "Offline"
+                              : "Hi-Res"}
+                        </span>
+                      </button>
+                    )
+                  )}
                 </div>
                 <div className="dock-artist">
                   <ArtistLinks
@@ -4579,7 +6784,7 @@ export const App: React.FC = () => {
                   <PulseHeart
                     liked={currentLiked}
                     onToggle={() => handleToggleLike(currentSong)}
-                    size={16}
+                    size={18}
                     compactInline
                     label={currentLiked ? "Unlike" : "Like"}
                   />
@@ -4591,7 +6796,7 @@ export const App: React.FC = () => {
                     onClick={() => setPlaylistPickerTrack(currentSong)}
                     aria-label="Add to playlist"
                   >
-                    <ListPlus size={15} />
+                    <ListPlus size={17} />
                   </button>
                 </WarmTooltip>
               </div>
@@ -4606,160 +6811,176 @@ export const App: React.FC = () => {
 
         <div className="dock-center">
           <div className="dock-transport">
-            <WarmTooltip label={shuffled ? "Disable shuffle" : "Shuffle"}>
+            <WarmTooltip label={effectiveShuffled ? "Disable shuffle" : "Shuffle"}>
               <button
                 type="button"
-                className={`icon-btn${shuffled ? " lit" : ""}`}
-                aria-pressed={shuffled}
+                className={`icon-btn${effectiveShuffled ? " lit" : ""}`}
+                aria-pressed={effectiveShuffled}
                 onClick={toggleShuffle}
                 aria-label="Shuffle"
               >
-                <Shuffle size={15} />
+                <Shuffle size={17} />
               </button>
             </WarmTooltip>
             <WarmTooltip label="Previous">
-              <button type="button" className="icon-btn" onClick={() => stepQueue(-1)} aria-label="Previous">
-                <SkipBack size={18} />
+              <button
+                type="button"
+                className="dock-transport-glyph-btn"
+                onClick={() => stepQueue(-1)}
+                aria-label="Previous"
+              >
+                <TransportPrevGlyph size={22} />
               </button>
             </WarmTooltip>
-            <WarmTooltip label={playing ? "Pause" : "Play"}>
-              <button type="button" className="play-btn-md" onClick={togglePlay} aria-label={playing ? "Pause" : "Play"}>
-                {playing ? (
-                  <Pause size={17} fill="currentColor" />
+            <WarmTooltip label={effectivePlaying ? "Pause" : "Play"}>
+              <button
+                type="button"
+                className="dock-transport-play-btn"
+                onClick={togglePlay}
+                aria-label={effectivePlaying ? "Pause" : "Play"}
+              >
+                {effectivePlaying ? (
+                  <TransportPauseGlyph size={26} />
                 ) : (
-                  <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />
+                  <TransportPlayGlyph size={26} />
                 )}
               </button>
             </WarmTooltip>
             <WarmTooltip label="Next">
-              <button type="button" className="icon-btn" onClick={() => stepQueue(1)} aria-label="Next">
-                <SkipForward size={18} />
-              </button>
-            </WarmTooltip>
-            <WarmTooltip label={`Repeat: ${repeatMode}`}>
               <button
                 type="button"
-                className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-                aria-pressed={repeatMode !== "off"}
-                onClick={cycleRepeat}
-                aria-label={`Repeat: ${repeatMode}`}
+                className="dock-transport-glyph-btn"
+                onClick={() => stepQueue(1)}
+                aria-label="Next"
               >
-                {repeatMode === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
+                <TransportNextGlyph size={22} />
+              </button>
+            </WarmTooltip>
+            <WarmTooltip label={`Repeat: ${effectiveRepeatMode}`}>
+              <button
+                type="button"
+                className={`icon-btn${effectiveRepeatMode !== "off" ? " lit" : ""}`}
+                aria-pressed={effectiveRepeatMode !== "off"}
+                onClick={cycleRepeat}
+                aria-label={`Repeat: ${effectiveRepeatMode}`}
+              >
+                {effectiveRepeatMode === "one" ? <Repeat1 size={17} /> : <Repeat size={17} />}
               </button>
             </WarmTooltip>
           </div>
 
           <div className="dock-scrub">
-            <span className="scrub-time">{formatDuration(currentSec)}</span>
+            <span className="scrub-time">{formatDuration(scrubPreviewSec ?? effectiveCurrentSec)}</span>
             <ElasticSlider
               ariaLabel="Playback position"
               min={0}
-              max={durationSec > 0 ? durationSec : 1}
+              max={effectiveDurationSec > 0 ? effectiveDurationSec : 1}
               step={0.25}
-              value={Math.min(currentSec, durationSec || 1)}
+              value={Math.min(effectiveCurrentSec, effectiveDurationSec || 1)}
               disabled={!currentSong}
-              onChange={(val) => seekSecSynced(val)}
+              playing={effectivePlaying}
+              commitOnRelease
+              onPreviewChange={(v) => {
+                isScrubbingRef.current = v !== null;
+                setScrubPreviewSec(v);
+              }}
+              onChange={(val) => {
+                isScrubbingRef.current = false;
+                setScrubPreviewSec(null);
+                seekSecSynced(val);
+              }}
             />
-            <span className="scrub-time">{formatDuration(durationSec)}</span>
+            <span className="scrub-time">{formatDuration(effectiveDurationSec)}</span>
           </div>
         </div>
 
         <div className="dock-right">
-          {streamInfo && (
-            <WarmTooltip label="Inspect Signal Path">
+          <div className="dock-tool-cluster">
+            <WarmTooltip label="Lyrics">
               <button
                 type="button"
-                className={`quality-pill${streamInfo.lossless ? " lossless" : ""}`}
-                style={{ cursor: "pointer" }}
-                onClick={() => setSignalPathOpen(true)}
+                className={`icon-btn${inspectorOpen && inspectorTab === "lyrics" ? " lit" : ""}`}
+                aria-pressed={inspectorOpen && inspectorTab === "lyrics"}
+                aria-label="Lyrics"
+                onClick={() => {
+                  setInspectorTab("lyrics");
+                  setInspectorOpen((o) => (inspectorTab === "lyrics" ? !o : true));
+                }}
               >
-                {nativeAudioActive
-                  ? streamInfo.lossless
-                    ? "WASAPI · FLAC"
-                    : "WASAPI"
-                  : streamInfo.offline
-                    ? "Offline"
-                    : streamInfo.lossless
-                      ? "FLAC"
-                      : `${streamInfo.bitrate_kbps || 128}k`}
+                <Mic2 size={17} />
               </button>
             </WarmTooltip>
-          )}
 
-          <WarmTooltip label="Lyrics">
-            <button
-              type="button"
-              className={`icon-btn${inspectorOpen && inspectorTab === "lyrics" ? " lit" : ""}`}
-              aria-pressed={inspectorOpen && inspectorTab === "lyrics"}
-              aria-label="Lyrics"
-              onClick={() => {
-                setInspectorTab("lyrics");
-                setInspectorOpen((o) => (inspectorTab === "lyrics" ? !o : true));
-              }}
-            >
-              <Mic2 size={15} />
-            </button>
-          </WarmTooltip>
-
-          <WarmTooltip label="Up next">
-            <button
-              type="button"
-              className={`icon-btn${inspectorOpen && inspectorTab === "queue" ? " lit" : ""}`}
-              aria-pressed={inspectorOpen && inspectorTab === "queue"}
-              aria-label="Up next"
-              onClick={() => {
-                setInspectorTab("queue");
-                setInspectorOpen((o) => (inspectorTab === "queue" ? !o : true));
-              }}
-            >
-              <ListMusic size={15} />
-            </button>
-          </WarmTooltip>
-
-          <WarmTooltip label="Equalizer & speed">
-            <button
-              type="button"
-              className={`icon-btn${eqPopoverOpen ? " lit" : ""}`}
-              aria-pressed={eqPopoverOpen}
-              aria-label="Equalizer & speed"
-              onClick={() => setEqPopoverOpen((o) => !o)}
-            >
-              <SlidersHorizontal size={15} />
-            </button>
-          </WarmTooltip>
-
-          <WarmTooltip label="Sleep timer">
-            <button
-              type="button"
-              className={`icon-btn${sleepEndAt ? " lit" : ""}`}
-              aria-pressed={Boolean(sleepEndAt)}
-              aria-label="Sleep timer"
-              onClick={() => setSleepPopoverOpen((o) => !o)}
-            >
-              <Moon size={15} />
-            </button>
-          </WarmTooltip>
-
-          <div className="volume-wrap">
-            <WarmTooltip label={volume === 0 ? "Unmute" : "Mute"}>
+            <WarmTooltip label="Sound & equalizer">
               <button
                 type="button"
-                className={`icon-btn${volume === 0 ? " lit" : ""}`}
-                aria-pressed={volume === 0}
-                onClick={toggleMute}
-                aria-label={volume === 0 ? "Unmute" : "Mute"}
+                className={`icon-btn${eqPopoverOpen ? " lit" : ""}`}
+                aria-pressed={eqPopoverOpen}
+                aria-label="Sound & equalizer"
+                onClick={() => setEqPopoverOpen((o) => !o)}
               >
-                {volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                <SlidersHorizontal size={17} />
+              </button>
+            </WarmTooltip>
+
+            <WarmTooltip label={sleepEndAt ? "Sleep timer active" : "Sleep timer"}>
+              <button
+                type="button"
+                className={`icon-btn${sleepEndAt ? " lit" : ""}`}
+                aria-pressed={Boolean(sleepEndAt)}
+                aria-label="Sleep timer"
+                onClick={() => setSleepPopoverOpen((o) => !o)}
+              >
+                <Moon size={17} />
+              </button>
+            </WarmTooltip>
+
+            <WarmTooltip
+              label={
+                remoteStateParsed
+                  ? `Listening on ${remoteStateParsed.dev.name}`
+                  : "Connect to a device"
+              }
+            >
+              <button
+                type="button"
+                className={`icon-btn dock-connect-btn${connectPopoverOpen || Boolean(remoteStateParsed) ? " lit" : ""}`}
+                aria-pressed={connectPopoverOpen || Boolean(remoteStateParsed)}
+                aria-label="Connect to a device"
+                onClick={() => setConnectPopoverOpen((o) => !o)}
+              >
+                <Smartphone size={17} />
+                {connectView && connectView.devices.length > 0 && (
+                  <span className="dock-connect-dot" />
+                )}
+              </button>
+            </WarmTooltip>
+          </div>
+
+          <span className="dock-right-divider" aria-hidden="true" />
+
+          <div className="volume-wrap">
+            <WarmTooltip label={effectiveVolume === 0 ? "Unmute" : "Mute"}>
+              <button
+                type="button"
+                className={`icon-btn${effectiveVolume === 0 ? " lit" : ""}`}
+                aria-pressed={effectiveVolume === 0}
+                onClick={toggleMute}
+                aria-label={effectiveVolume === 0 ? "Unmute" : "Mute"}
+              >
+                {effectiveVolume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
               </button>
             </WarmTooltip>
             <ElasticSlider
               ariaLabel="Volume"
               min={0}
               max={100}
-              step={1}
-              value={volume}
+              step={0.5}
+              wheelControl
+              formatValueBubble={(v) => `${Math.round(v)}%`}
+              value={effectiveVolume}
               onChange={(v) => {
-                setVolume(v);
+                if (!remoteStateParsed) setVolume(v);
                 applyVolume01(v / 100);
               }}
             />
@@ -4774,7 +6995,7 @@ export const App: React.FC = () => {
                 aria-label="Fullscreen player"
                 onClick={() => setFullscreenOpen(true)}
               >
-                <Maximize2 size={15} />
+                <Maximize2 size={17} />
               </button>
             </WarmTooltip>
           )}
@@ -4785,15 +7006,16 @@ export const App: React.FC = () => {
       {fullscreenOpen && currentSong && config && (
         <FullscreenPlayer
           song={currentSong}
-          playing={playing}
+          playing={effectivePlaying}
           liked={currentLiked}
           downloaded={downloadedIds.has(currentSong.id)}
-          shuffled={shuffled}
-          repeatMode={repeatMode}
-          currentSec={currentSec}
-          durationSec={durationSec}
-          volume={volume}
-          engine={engineRef.current}
+          shuffled={effectiveShuffled}
+          repeatMode={effectiveRepeatMode}
+          currentSec={effectiveCurrentSec}
+          durationSec={effectiveDurationSec}
+          volume={effectiveVolume}
+          engine={remoteStateParsed ? null : engineRef.current}
+          nativeAudioActive={!remoteStateParsed && nativeAudioActive}
           streamInfo={streamInfo}
           onOpenSignalPath={() => setSignalPathOpen(true)}
           lyrics={lyrics}
@@ -4815,11 +7037,11 @@ export const App: React.FC = () => {
           onAddToPlaylist={() => setPlaylistPickerTrack(currentSong)}
           onSeekSec={(sec) => seekSecSynced(sec)}
           onVolumeChange={(v) => {
-            setVolume(v);
+            if (!remoteStateParsed) setVolume(v);
             applyVolume01(v / 100);
           }}
           onToggleMute={toggleMute}
-          onSelectQueueIndex={(idx) => playFromList(queue, idx)}
+          onSelectQueueIndex={(idx) => void selectQueueIndex(idx)}
           onRemoveQueueIndex={(idx) => {
             const next = queue.filter((_, i) => i !== idx);
             setQueue(next);
@@ -4848,8 +7070,6 @@ export const App: React.FC = () => {
             }
           }}
           onOpenArtist={openArtist}
-          auroraStops={auroraPalette ?? undefined}
-          lightMode={isLightTheme}
         />
       )}
 
@@ -4968,6 +7188,81 @@ export const App: React.FC = () => {
         softwareVolume01={volume / 100}
         durationSec={durationSec}
       />
+
+      {/* Dock Connect Devices Handoff Popover */}
+      {connectPopoverOpen && (
+        <>
+          <div className="popover-backdrop" onClick={() => setConnectPopoverOpen(false)} />
+          <div className="floating-popover connect-dock-popover">
+            <ConnectDevicesCard
+              compactPopover
+              connectView={connectView}
+              syncStatus={syncStatus}
+              activeTargetId={remoteStateParsed?.dev.id ?? null}
+              currentQueue={queue.map((t) => ({
+                id: t.id,
+                title: t.title,
+                artist: t.artist,
+                thumb: t.thumbnail_url ?? null,
+                length: t.duration_text ?? null,
+                album: t.album_name ?? null,
+              }))}
+              currentIndex={queueIndex}
+              positionMs={Math.round(currentSec * 1000)}
+              playing={playing}
+              onSelectLocalTarget={handleSelectLocalTarget}
+              onSelectRemoteTarget={handleSelectRemoteTarget}
+              onPullFromDevice={pullPlaybackFromDevice}
+              onTransferredAway={handleTransferredAway}
+              onRefresh={async () => {
+                const [cv, ss] = await Promise.allSettled([
+                  api.connectGetView(),
+                  api.getSyncStatus(),
+                ]);
+                if (cv.status === "fulfilled") setConnectView(cv.value);
+                if (ss.status === "fulfilled") setSyncStatus(ss.value);
+              }}
+              onNotify={showToast}
+            />
+          </div>
+        </>
+      )}
+
+      {/* Large Album / Single / Playlist Artwork Lightbox */}
+      {artworkLightbox && (
+        <div
+          className="artwork-lightbox-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={artworkLightbox.title}
+          onClick={() => setArtworkLightbox(null)}
+        >
+          <div
+            className="artwork-lightbox-stage"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="artwork-lightbox-close"
+              aria-label="Close artwork"
+              onClick={() => setArtworkLightbox(null)}
+            >
+              <X size={18} />
+            </button>
+            <img
+              src={artworkLightbox.url}
+              alt={artworkLightbox.title}
+              className="artwork-lightbox-img"
+            />
+            <div className="artwork-lightbox-caption">
+              <div className="artwork-lightbox-title">{artworkLightbox.title}</div>
+              {artworkLightbox.subtitle && (
+                <div className="artwork-lightbox-sub">{artworkLightbox.subtitle}</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Sleep Timer Popover */}
       {sleepPopoverOpen && (
@@ -5118,6 +7413,64 @@ export const App: React.FC = () => {
         </>
       )}
 
+      {playlistEditOpen && activePlaylist && (
+        <div className="artwork-lightbox-backdrop" onClick={() => setPlaylistEditOpen(false)}>
+          <form className="playlist-edit-modal" role="dialog" aria-modal="true" aria-label="Edit playlist" onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const id = activePlaylist.summary.id;
+              try {
+                let updated = await api.updatePlaylistDetails({ playlistId: id, name: playlistRenameDraft?.trim(), description: playlistDescDraft, coverUrl: playlistCoverDraft.trim() });
+                if ((activePlaylist.summary.folder_id ?? "") !== playlistFolderDraft) {
+                  updated = await api.movePlaylistToFolder(id, playlistFolderDraft || null);
+                  setPlaylistFolders(await api.listPlaylistFolders());
+                }
+                setPlaylists(updated);
+                const summary = updated.find((p) => p.id === id);
+                if (summary) setActivePlaylist((prev) => prev?.summary.id === id ? { ...prev, summary } : prev);
+                setPlaylistEditOpen(false);
+                setPlaylistRenameDraft(null);
+                showToast("Updated playlist details");
+              } catch (error) { showToast(String(error)); }
+            }}>
+            <h2 className="section-heading">Edit playlist</h2>
+            <div className="playlist-edit-cover-row">
+              <button type="button" className="playlist-edit-cover" aria-label="Upload cover image" onClick={() => playlistUploadRef.current?.click()}>
+                <CoverArt src={playlistCoverDraft} title={playlistRenameDraft} />
+              </button>
+              <div className="playlist-edit-cover-actions">
+                <input ref={playlistUploadRef} hidden type="file" accept="image/*" onChange={async (e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (!file) return;
+                  const url = URL.createObjectURL(file);
+                  try {
+                    const image = new Image(); image.src = url; await image.decode();
+                    const scale = Math.min(1, 640 / Math.max(image.naturalWidth, image.naturalHeight));
+                    const canvas = document.createElement("canvas");
+                    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+                    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+                    const ctx = canvas.getContext("2d");
+                    if (!ctx) throw new Error("Image processing unavailable");
+                    ctx.fillStyle = "#17191b"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+                    setPlaylistCoverDraft(canvas.toDataURL("image/jpeg", .88));
+                  } catch (error) { showToast(String(error)); }
+                  finally { URL.revokeObjectURL(url); }
+                }} />
+                <button type="button" className="pill-btn" onClick={() => playlistUploadRef.current?.click()}>Upload image</button>
+                <button type="button" className="pill-btn" onClick={() => setPlaylistCoverDraft("")}>Clear cover</button>
+                <input className="field-input" aria-label="Image URL" placeholder="Or paste image URL" value={playlistCoverDraft.startsWith("data:") ? "" : playlistCoverDraft} onChange={(e) => setPlaylistCoverDraft(e.target.value)} />
+              </div>
+            </div>
+            <label>Name<input className="field-input" required value={playlistRenameDraft ?? ""} onChange={(e) => setPlaylistRenameDraft(e.target.value)} /></label>
+            <label>Description<textarea className="field-input" value={playlistDescDraft} onChange={(e) => setPlaylistDescDraft(e.target.value)} /></label>
+            <label>Folder<GlideSelect ariaLabel="Folder" value={playlistFolderDraft} onChange={setPlaylistFolderDraft} placement="top" options={[{ value: "", label: "No folder" }, ...playlistFolders.map((f) => ({ value: f.id, label: f.name }))]} /></label>
+            <div className="playlist-edit-actions"><button type="button" className="pill-btn" onClick={() => setPlaylistEditOpen(false)}>Cancel</button><button type="submit" className="pill-btn primary">Save details</button></div>
+          </form>
+        </div>
+      )}
+      <CollectionContextMenu state={collectionMenu} onClose={() => setCollectionMenu(null)} />
       <ContextMenu
         state={ctxMenu}
         playlists={playlists}

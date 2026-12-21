@@ -159,6 +159,8 @@ struct SharedAtomics {
     underruns: AtomicU64,
     device_errors: AtomicU64,
     volume_bits: AtomicU32,
+    flush_ring: AtomicBool,
+    seeking_ms: AtomicU64,
     stop_flag: AtomicBool,
 }
 
@@ -174,6 +176,8 @@ impl SharedAtomics {
             underruns: AtomicU64::new(0),
             device_errors: AtomicU64::new(0),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
+            flush_ring: AtomicBool::new(false),
+            seeking_ms: AtomicU64::new(u64::MAX),
             stop_flag: AtomicBool::new(false),
         }
     }
@@ -274,6 +278,152 @@ pub fn adapt_channels_explicit(
         }
     }
     Some(format!("{src_ch}ch remapped to {dst_ch}ch"))
+}
+
+/// Studio perceptual volume taper (`0.0 ..= 1.0` UI fader -> linear amplitude multiplier).
+/// Maps `1.0` to `0.0 dB` (`1.0`), `0.5` to `-18 dB`, `0.15` to `-38 dB`, with a smooth
+/// linear floor ramp below `4%` down to `0.0` so low-volume listening is ultra-fine and natural.
+pub fn perceptual_volume_gain(volume: f32) -> f32 {
+    let v = volume.clamp(0.0, 1.0);
+    if v <= 0.000_5 {
+        return 0.0;
+    }
+    if (v - 1.0).abs() <= 0.000_5 {
+        return 1.0;
+    }
+    const KNEE: f32 = 0.04;
+    const DB_RANGE: f32 = 44.0;
+    if v < KNEE {
+        let knee_db = (KNEE.powf(0.75) - 1.0) * DB_RANGE;
+        let knee_gain = 10.0_f32.powf(knee_db / 20.0);
+        (v / KNEE) * knee_gain
+    } else {
+        let shaped = v.powf(0.75);
+        let db = (shaped - 1.0) * DB_RANGE;
+        10.0_f32.powf(db / 20.0)
+    }
+}
+
+/// Real-time safe PCM byte encoder supporting Float32, PCM S32LE, PCM S24-in-32LE, packed S24LE, and S16LE.
+/// Performs zero allocations, smooth per-frame gain slewing (eliminating volume zipper clicks),
+/// and strictly clamps all samples into valid numeric range.
+pub fn pack_pcm_samples_slewed(
+    interleaved: &[f32],
+    channels: usize,
+    current_gain: &mut f32,
+    target_gain: f32,
+    slew_coeff: f32,
+    out_bytes: &mut [u8],
+    store_bits: u16,
+    valid_bits: u16,
+    is_float: bool,
+) {
+    let ch = channels.max(1);
+    let mut g = *current_gain;
+    let close_enough = (g - target_gain).abs() <= 0.000_05;
+    if close_enough {
+        *current_gain = target_gain;
+        pack_pcm_samples(interleaved, target_gain, out_bytes, store_bits, valid_bits, is_float);
+        return;
+    }
+
+    if is_float && store_bits == 32 {
+        for (idx, &sample) in interleaved.iter().enumerate() {
+            if idx % ch == 0 {
+                g += (target_gain - g) * slew_coeff;
+            }
+            let v = if sample.is_finite() {
+                (sample * g).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            let pos = idx * 4;
+            if pos + 4 <= out_bytes.len() {
+                out_bytes[pos..pos + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        *current_gain = g;
+        return;
+    }
+
+    match (store_bits, valid_bits) {
+        (32, 24) => {
+            const SCALE_24_IN_32: f64 = 2_147_483_392.0;
+            for (idx, &sample) in interleaved.iter().enumerate() {
+                if idx % ch == 0 {
+                    g += (target_gain - g) * slew_coeff;
+                }
+                let s = if sample.is_finite() {
+                    (f64::from(sample) * f64::from(g)).clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let q = ((s * SCALE_24_IN_32).round() as i32) & !0xFF;
+                let pos = idx * 4;
+                if pos + 4 <= out_bytes.len() {
+                    out_bytes[pos..pos + 4].copy_from_slice(&q.to_le_bytes());
+                }
+            }
+        }
+        (32, _) => {
+            const SCALE_32: f64 = 2_147_483_647.0;
+            for (idx, &sample) in interleaved.iter().enumerate() {
+                if idx % ch == 0 {
+                    g += (target_gain - g) * slew_coeff;
+                }
+                let s = if sample.is_finite() {
+                    (f64::from(sample) * f64::from(g)).clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let q = (s * SCALE_32).round() as i32;
+                let pos = idx * 4;
+                if pos + 4 <= out_bytes.len() {
+                    out_bytes[pos..pos + 4].copy_from_slice(&q.to_le_bytes());
+                }
+            }
+        }
+        (24, _) => {
+            const SCALE_24: f64 = 8_388_607.0;
+            for (idx, &sample) in interleaved.iter().enumerate() {
+                if idx % ch == 0 {
+                    g += (target_gain - g) * slew_coeff;
+                }
+                let s = if sample.is_finite() {
+                    (f64::from(sample) * f64::from(g)).clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let q = (s * SCALE_24).round() as i32;
+                let b = q.to_le_bytes();
+                let pos = idx * 3;
+                if pos + 3 <= out_bytes.len() {
+                    out_bytes[pos] = b[0];
+                    out_bytes[pos + 1] = b[1];
+                    out_bytes[pos + 2] = b[2];
+                }
+            }
+        }
+        _ => {
+            const SCALE_16: f32 = 32_767.0;
+            for (idx, &sample) in interleaved.iter().enumerate() {
+                if idx % ch == 0 {
+                    g += (target_gain - g) * slew_coeff;
+                }
+                let s = if sample.is_finite() {
+                    (sample * g).clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let q = (s * SCALE_16).round() as i16;
+                let pos = idx * 2;
+                if pos + 2 <= out_bytes.len() {
+                    out_bytes[pos..pos + 2].copy_from_slice(&q.to_le_bytes());
+                }
+            }
+        }
+    }
+    *current_gain = g;
 }
 
 /// Real-time safe PCM byte encoder supporting Float32, PCM S32LE, PCM S24-in-32LE, packed S24LE, and S16LE.
@@ -424,7 +574,7 @@ impl WasapiEngine {
     pub fn set_volume(&self, linear: f32) {
         self.atomics.set_volume(linear);
         if let Ok(mut snap) = self.signal_path.write() {
-            snap.dsp.software_volume_db = linear_to_db(linear);
+            snap.dsp.software_volume_db = linear_to_db(perceptual_volume_gain(linear));
             let exclusive = snap
                 .output
                 .as_ref()
@@ -440,6 +590,8 @@ impl WasapiEngine {
     }
 
     pub fn seek(&self, position_ms: u64) {
+        self.atomics.seeking_ms.store(position_ms, Ordering::Release);
+        self.atomics.flush_ring.store(true, Ordering::Release);
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(WorkerCommand::Seek(position_ms));
         }
@@ -484,7 +636,7 @@ impl WasapiEngine {
             .as_ref()
             .map(|o| o.share_mode == "WASAPI Exclusive")
             .unwrap_or(false);
-        snap.dsp.software_volume_db = linear_to_db(self.atomics.volume());
+        snap.dsp.software_volume_db = linear_to_db(perceptual_volume_gain(self.atomics.volume()));
         snap.bit_perfect = SignalPathSnapshot::evaluate_bit_perfect(
             snap.source.as_ref(),
             &snap.dsp,
@@ -492,10 +644,15 @@ impl WasapiEngine {
             exclusive,
         );
 
+        let pending_seek = self.atomics.seeking_ms.load(Ordering::Acquire);
         let base = self.track_base_frame.load(Ordering::Relaxed);
         let rel_frames = rt_frames.saturating_sub(base);
         let rate = u64::from(self.atomics.output_rate_hz.load(Ordering::Relaxed).max(1));
-        let pos_ms = (rel_frames * 1000) / rate;
+        let pos_ms = if pending_seek != u64::MAX {
+            pending_seek
+        } else {
+            (rel_frames * 1000) / rate
+        };
         let current_track_id = self
             .current_track_id
             .read()
@@ -714,7 +871,7 @@ fn build_dsp_and_policy_summary(
         reference_bypass: reference,
         active_effects: effects,
         gain_db: net_gain_db,
-        software_volume_db: linear_to_db(cfg.software_volume),
+        software_volume_db: linear_to_db(perceptual_volume_gain(cfg.software_volume)),
         resampling,
         downmix,
     };
@@ -768,8 +925,8 @@ fn run_windows_playback_worker(
     let target_channels = negotiated.entry.channels;
     atomics.output_rate_hz.store(target_rate, Ordering::Relaxed);
 
-    let ring_samples = (target_rate as usize) * usize::from(target_channels) * 2;
-    let ring = HeapRb::<f32>::new(ring_samples.max(32_768));
+    let ring_samples = (target_rate as usize) * usize::from(target_channels) * 4;
+    let ring = HeapRb::<f32>::new(ring_samples.max(65_536));
     let (mut prod, cons) = ring.split();
 
     let (rt_ready_tx, rt_ready_rx) = mpsc::channel::<Result<(u32, String), WasapiFailure>>();
@@ -815,8 +972,8 @@ fn run_windows_playback_worker(
                 let ring2 = HeapRb::<f32>::new(
                     ((shared_neg.entry.sample_rate_hz as usize)
                         * usize::from(shared_neg.entry.channels)
-                        * 2)
-                        .max(32_768),
+                        * 4)
+                        .max(65_536),
                 );
                 let (prod2, cons2) = ring2.split();
                 prod = prod2;
@@ -1044,6 +1201,7 @@ fn run_decode_feed_loop<P: Producer<Item = f32> + Observer>(
     let mut eof = false;
 
     while !atomics.stop_flag.load(Ordering::Relaxed) {
+        let mut coalesced_seek_ms: Option<u64> = None;
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 WorkerCommand::UpdateConfig {
@@ -1078,19 +1236,7 @@ fn run_decode_feed_loop<P: Producer<Item = f32> + Observer>(
                     queued_next = next;
                 }
                 WorkerCommand::Seek(ms) => {
-                    if let Ok(actual) = decoder.seek_ms(ms) {
-                        pending_first = None;
-                        eof = false;
-                        atomics.ended.store(false, Ordering::Relaxed);
-                        let target_frames =
-                            (actual * u64::from(out_entry.sample_rate_hz)) / 1000;
-                        let rt_now = atomics.position_frames.load(Ordering::Relaxed);
-                        let base_now = rt_now.saturating_sub(target_frames);
-                        track_base_frame.store(base_now, Ordering::Relaxed);
-                        if let Ok(mut tl) = timeline.lock() {
-                            tl.clear();
-                        }
-                    }
+                    coalesced_seek_ms = Some(ms);
                 }
                 WorkerCommand::Stop => {
                     atomics.stop_flag.store(true, Ordering::SeqCst);
@@ -1100,6 +1246,26 @@ fn run_decode_feed_loop<P: Producer<Item = f32> + Observer>(
         }
         if atomics.stop_flag.load(Ordering::Relaxed) {
             break;
+        }
+        if let Some(ms) = coalesced_seek_ms {
+            if let Ok(actual) = decoder.seek_ms(ms) {
+                pending_first = None;
+                eof = false;
+                atomics.ended.store(false, Ordering::Relaxed);
+                if resampler.is_some() {
+                    let (next_r, _) = make_resampler(source_fmt.sample_rate_hz);
+                    resampler = next_r;
+                }
+                atomics.flush_ring.store(true, Ordering::Release);
+                let target_frames = (actual * u64::from(out_entry.sample_rate_hz)) / 1000;
+                track_base_frame.store(0, Ordering::Relaxed);
+                atomics.position_frames.store(target_frames, Ordering::Relaxed);
+                frames_pushed_total = target_frames;
+                if let Ok(mut tl) = timeline.lock() {
+                    tl.clear();
+                }
+            }
+            atomics.seeking_ms.store(u64::MAX, Ordering::Release);
         }
 
         if !eof {
@@ -1362,6 +1528,9 @@ fn run_rt_wasapi_render_loop<C: Consumer<Item = f32> + Observer>(
     let cap_frames = (buffer_frames as usize).max(512);
     let mut float_scratch = vec![0.0f32; cap_frames * ch];
     let mut byte_scratch = vec![0u8; cap_frames * block_align];
+    // ~12 ms one-pole gain slew constant across device sample rates so rapid volume drags never click/zipper.
+    let slew_coeff = (1.0 - (-1.0 / (entry.sample_rate_hz.max(8000) as f32 * 0.012)).exp()).clamp(0.0005, 0.05);
+    let mut current_gain = perceptual_volume_gain(atomics.volume());
 
     // Pre-fill initial silent/buffered frames and start stream.
     if let Ok(avail) = client.get_available_space_in_frames() {
@@ -1374,7 +1543,7 @@ fn run_rt_wasapi_render_loop<C: Consumer<Item = f32> + Observer>(
         }
         pack_pcm_samples(
             &float_scratch[..samples],
-            atomics.volume(),
+            current_gain,
             &mut byte_scratch[..bytes],
             store_bits,
             valid_bits,
@@ -1415,9 +1584,18 @@ fn run_rt_wasapi_render_loop<C: Consumer<Item = f32> + Observer>(
         let bytes = n * block_align;
 
         let paused = atomics.paused.load(Ordering::Relaxed);
-        let gain = if paused { 0.0 } else { atomics.volume() };
+        let target_gain = if paused {
+            0.0
+        } else {
+            perceptual_volume_gain(atomics.volume())
+        };
+
+        if atomics.flush_ring.swap(false, Ordering::AcqRel) {
+            let _ = cons.clear();
+        }
 
         if paused {
+            current_gain = 0.0;
             byte_scratch[..bytes].fill(0);
         } else {
             let got = cons.pop_slice(&mut float_scratch[..samples]);
@@ -1431,9 +1609,12 @@ fn run_rt_wasapi_render_loop<C: Consumer<Item = f32> + Observer>(
                     atomics.underruns.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            pack_pcm_samples(
+            pack_pcm_samples_slewed(
                 &float_scratch[..samples],
-                gain,
+                ch,
+                &mut current_gain,
+                target_gain,
+                slew_coeff,
                 &mut byte_scratch[..bytes],
                 store_bits,
                 valid_bits,

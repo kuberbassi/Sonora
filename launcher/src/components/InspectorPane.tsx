@@ -1,16 +1,31 @@
 import React from "react";
-import { ArrowDown, ArrowUp, ListPlus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Clock, ListPlus, Trash2, X } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration, type SonoraAudioEngine } from "../audio/AudioEngine";
-import type { LyricsBundle, SongBio, StreamPlaybackInfo, Track } from "../types";
+import type { LyricsBundle, PlayEntry, Track } from "../types";
 import { BeautifulLyrics } from "./BeautifulLyrics";
+import { CommentsTab } from "./CommentsTab";
 import { CoverArt } from "./CoverArt";
 import { FuseButton } from "./FuseButton";
 import { HoldButton } from "./HoldButton";
 import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
+import { WaveformBars } from "./TransportGlyphs";
 
-export type InspectorTab = "queue" | "lyrics" | "about";
+export type InspectorTab = "queue" | "history" | "lyrics" | "comments";
+
+function formatRelativePlayedAt(playedAtMs?: number | null): string {
+  if (!playedAtMs || playedAtMs <= 0) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - playedAtMs) / 1000));
+  if (diffSec < 60) return "Just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(playedAtMs).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
 
 export const InspectorPane: React.FC<{
   tab: InspectorTab;
@@ -18,27 +33,26 @@ export const InspectorPane: React.FC<{
   onClose: () => void;
   queue: Track[];
   queueIndex: number;
+  recent: PlayEntry[];
   currentSong: Track | null;
   playing: boolean;
   engine: SonoraAudioEngine | null;
+  nativeAudioActive?: boolean;
   positionMs: number;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
   syncOffsetMs?: number;
   onSyncOffsetChange?: (ms: number) => void;
-  artistPhotoUrl?: string | null;
-  bio: SongBio | null;
-  streamInfo: StreamPlaybackInfo | null;
   autoPlayRadio: boolean;
   onToggleAutoPlay: () => void;
   onSelectIndex: (idx: number) => void;
+  onPlayHistoryIndex: (idx: number) => void;
   onMoveQueue: (from: number, to: number) => void;
   onRemoveQueue: (idx: number) => void;
   onClearQueue: () => void;
   onSaveQueuePlaylist: () => void;
   onSeekMs: (ms: number) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
-  onOpenAlbum?: (title: string, id: string) => void;
   onContextMenu?: (e: React.MouseEvent, track: Track) => void;
 }> = ({
   tab,
@@ -46,29 +60,34 @@ export const InspectorPane: React.FC<{
   onClose,
   queue,
   queueIndex,
+  recent,
   currentSong,
   playing,
   engine,
+  nativeAudioActive = false,
   positionMs,
   lyrics,
   lyricsLoading,
   syncOffsetMs,
   onSyncOffsetChange,
-  artistPhotoUrl,
-  bio,
-  streamInfo,
   autoPlayRadio,
   onToggleAutoPlay,
   onSelectIndex,
+  onPlayHistoryIndex,
   onMoveQueue,
   onRemoveQueue,
   onClearQueue,
   onSaveQueuePlaylist,
   onSeekMs,
   onOpenArtist,
-  onOpenAlbum,
   onContextMenu,
 }) => {
+  const activeTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : currentSong;
+  const upcomingTracks =
+    queueIndex >= 0 && queueIndex + 1 < queue.length
+      ? queue.slice(queueIndex + 1).map((track, off) => ({ track, index: queueIndex + 1 + off }))
+      : [];
+
   return (
     <aside className="inspector-pane">
       <div className="inspector-head">
@@ -79,8 +98,9 @@ export const InspectorPane: React.FC<{
           onChange={onTabChange}
           items={[
             { value: "queue", label: "Queue" },
+            { value: "history", label: "History" },
             { value: "lyrics", label: "Lyrics" },
-            { value: "about", label: "About" },
+            { value: "comments", label: "Chat" },
           ]}
         />
         <button type="button" className="icon-btn" title="Close pane" onClick={onClose}>
@@ -99,7 +119,7 @@ export const InspectorPane: React.FC<{
               height={22}
               ariaLabel="AutoPlay similar radio when queue ends"
             />
-            {queue.length > 0 && (
+            {upcomingTracks.length > 0 && (
               <div style={{ display: "flex", gap: 6 }}>
                 <FuseButton
                   size="sm"
@@ -124,19 +144,151 @@ export const InspectorPane: React.FC<{
             )}
           </div>
 
-          {queue.length === 0 ? (
+          {!activeTrack && upcomingTracks.length === 0 ? (
             <div className="empty-state">
-              <p>Queue is empty. Play a song to begin.</p>
+              <p>Queue is empty. Double-click a song to begin.</p>
             </div>
           ) : (
             <div className="queue-list">
-              {queue.map((t, i) => {
-                const isActive = i === queueIndex;
+              {activeTrack && (
+                <>
+                  <div className="inspector-section-kicker">Now playing</div>
+                  <div
+                    className="queue-row active"
+                    onContextMenu={(e) => {
+                      if (onContextMenu) {
+                        e.preventDefault();
+                        onContextMenu(e, activeTrack);
+                      }
+                    }}
+                  >
+                    <CoverArt
+                      src={activeTrack.thumbnail_url}
+                      videoId={activeTrack.id}
+                      fallbackArtist={activeTrack.artist}
+                      title={activeTrack.title}
+                      className="queue-art"
+                      sizePx={180}
+                    />
+                    <div className="queue-meta">
+                      <div className="track-title">{activeTrack.title}</div>
+                      <div className="track-artist" onClick={(e) => e.stopPropagation()}>
+                        <ArtistLinks
+                          artist={activeTrack.artist}
+                          artistId={activeTrack.artist_id}
+                          onOpenArtist={onOpenArtist}
+                        />
+                      </div>
+                    </div>
+                    <WaveformBars playing={playing} size="sm" />
+                  </div>
+                </>
+              )}
+
+              {upcomingTracks.length > 0 ? (
+                <>
+                  <div className="inspector-section-kicker" style={{ marginTop: 10 }}>
+                    Next up · {upcomingTracks.length}
+                  </div>
+                  {upcomingTracks.map(({ track: t, index: i }) => (
+                    <div
+                      key={`${t.id}-q-${i}`}
+                      className="queue-row"
+                      onDoubleClick={() => onSelectIndex(i)}
+                      onClick={() => onSelectIndex(i)}
+                      onContextMenu={(e) => {
+                        if (onContextMenu) {
+                          e.preventDefault();
+                          onContextMenu(e, t);
+                        }
+                      }}
+                    >
+                      <CoverArt
+                        src={t.thumbnail_url}
+                        videoId={t.id}
+                        fallbackArtist={t.artist}
+                        title={t.title}
+                        className="queue-art"
+                        sizePx={180}
+                      />
+                      <div className="queue-meta">
+                        <div className="track-title">{t.title}</div>
+                        <div className="track-artist" onClick={(e) => e.stopPropagation()}>
+                          <ArtistLinks
+                            artist={t.artist}
+                            artistId={t.artist_id}
+                            onOpenArtist={onOpenArtist}
+                          />
+                        </div>
+                      </div>
+                      <span className="track-dur" style={{ fontSize: 11 }}>
+                        {t.duration_text ||
+                          (t.duration_ms ? formatDuration(Math.round(t.duration_ms / 1000)) : "")}
+                      </span>
+                      <div className="queue-row-btns" onClick={(e) => e.stopPropagation()}>
+                        {i > queueIndex + 1 && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Move up"
+                            onClick={() => onMoveQueue(i, i - 1)}
+                          >
+                            <ArrowUp size={13} />
+                          </button>
+                        )}
+                        {i < queue.length - 1 && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Move down"
+                            onClick={() => onMoveQueue(i, i + 1)}
+                          >
+                            <ArrowDown size={13} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Remove from queue"
+                          onClick={() => onRemoveQueue(i)}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              ) : (
+                <div className="inspector-queue-empty-note">
+                  {autoPlayRadio
+                    ? "AutoPlay will queue similar tracks automatically."
+                    : "No upcoming tracks in queue."}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "history" && (
+        <div className="inspector-body">
+          {recent.length === 0 ? (
+            <div className="empty-state">
+              <Clock size={18} />
+              <p>Recently played songs appear here.</p>
+            </div>
+          ) : (
+            <div className="queue-list">
+              <div className="inspector-section-kicker">Recently played · {recent.length}</div>
+              {recent.map((entry, idx) => {
+                const t = entry.track;
+                const isCurrent = currentSong?.id === t.id;
+                const relTime = formatRelativePlayedAt(entry.played_at_ms);
                 return (
                   <div
-                    key={`${t.id}-q-${i}`}
-                    className={`queue-row${isActive ? " active" : ""}`}
-                    onClick={() => onSelectIndex(i)}
+                    key={`${t.id}-hist-${entry.played_at_ms}-${idx}`}
+                    className={`queue-row${isCurrent ? " active" : ""}`}
+                    onClick={() => onPlayHistoryIndex(idx)}
                     onContextMenu={(e) => {
                       if (onContextMenu) {
                         e.preventDefault();
@@ -154,7 +306,7 @@ export const InspectorPane: React.FC<{
                     />
                     <div className="queue-meta">
                       <div className="track-title">{t.title}</div>
-                      <div className="track-artist">
+                      <div className="track-artist" onClick={(e) => e.stopPropagation()}>
                         <ArtistLinks
                           artist={t.artist}
                           artistId={t.artist_id}
@@ -163,36 +315,10 @@ export const InspectorPane: React.FC<{
                       </div>
                     </div>
                     <span className="track-dur" style={{ fontSize: 11 }}>
-                      {t.duration_text ||
+                      {relTime ||
+                        t.duration_text ||
                         (t.duration_ms ? formatDuration(Math.round(t.duration_ms / 1000)) : "")}
                     </span>
-                    <div className="queue-row-btns" onClick={(e) => e.stopPropagation()}>
-                      {i > 0 && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          onClick={() => onMoveQueue(i, i - 1)}
-                        >
-                          <ArrowUp size={13} />
-                        </button>
-                      )}
-                      {i < queue.length - 1 && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          onClick={() => onMoveQueue(i, i + 1)}
-                        >
-                          <ArrowDown size={13} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        onClick={() => onRemoveQueue(i)}
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
                   </div>
                 );
               })}
@@ -206,6 +332,7 @@ export const InspectorPane: React.FC<{
           lyrics={lyrics}
           loading={lyricsLoading}
           engine={engine}
+          nativeActive={nativeAudioActive}
           playing={playing}
           fallbackMs={positionMs}
           syncOffsetMs={syncOffsetMs}
@@ -215,158 +342,9 @@ export const InspectorPane: React.FC<{
         />
       )}
 
-      {tab === "about" && (
-        <div className="inspector-body spotify-npv-stack">
-          {currentSong ? (
-            <>
-              <div className="npv-card">
-                <CoverArt
-                  src={currentSong.thumbnail_url}
-                  videoId={currentSong.id}
-                  fallbackArtist={currentSong.artist}
-                  title={currentSong.title}
-                  className="npv-cover"
-                  sizePx={640}
-                />
-                <div className="npv-meta">
-                  <div className="npv-title">{currentSong.title}</div>
-                  <div className="settings-desc" style={{ marginTop: 3 }}>
-                    <ArtistLinks
-                      artist={currentSong.artist}
-                      artistId={currentSong.artist_id}
-                      onOpenArtist={onOpenArtist}
-                    />
-                    {currentSong.album_name && currentSong.album_id && onOpenAlbum && (
-                      <>
-                        <span> · </span>
-                        <button
-                          type="button"
-                          className="artist-link"
-                          onClick={() => onOpenAlbum(currentSong.album_name!, currentSong.album_id!)}
-                        >
-                          {currentSong.album_name}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                  {streamInfo && (
-                    <div className="stream-badge-row" style={{ marginTop: 10 }}>
-                      <span className={`quality-pill${streamInfo.lossless ? " lossless" : ""}`}>
-                        {streamInfo.source_label}
-                      </span>
-                      {(streamInfo.sample_rate_hz || engine?.getSampleRateHz()) && (
-                        <span className="quality-pill">
-                          {Math.round(
-                            (streamInfo.sample_rate_hz ?? engine?.getSampleRateHz() ?? 48000) / 1000
-                          )}{" "}
-                          kHz
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="npv-artist-card">
-                <div className="npv-artist-media">
-                  <CoverArt
-                    src={artistPhotoUrl ?? currentSong.thumbnail_url}
-                    videoId={artistPhotoUrl ? null : currentSong.id}
-                    fallbackArtist={currentSong.artist}
-                    title={currentSong.artist}
-                    className="npv-artist-bg"
-                    artistFallback
-                    sizePx={640}
-                  />
-                  <div className="npv-artist-scrim" />
-                  <span className="npv-artist-label">About the artist</span>
-                </div>
-                <div className="npv-artist-body">
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <div className="settings-title" style={{ fontSize: 15 }}>
-                      {currentSong.artist.split(",")[0]?.trim() || currentSong.artist}
-                    </div>
-                    <button
-                      type="button"
-                      className="pill-btn"
-                      style={{ height: 28, padding: "0 12px", fontSize: 11 }}
-                      onClick={() =>
-                        onOpenArtist(
-                          currentSong.artist.split(",")[0]?.trim() || currentSong.artist,
-                          currentSong.artist_id
-                        )
-                      }
-                    >
-                      View artist
-                    </button>
-                  </div>
-                  {bio ? (
-                    <div className="bio-block" style={{ marginTop: 10 }}>
-                      <p>{bio.summary}</p>
-                      {bio.url && (
-                        <a
-                          className="bio-link"
-                          href={bio.url}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          Read more on {bio.source}
-                        </a>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="settings-desc" style={{ marginTop: 8 }}>
-                      Tap "View artist" for full discography, top songs, and artist radio.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {queueIndex >= 0 && queueIndex + 1 < queue.length && (
-                <div className="npv-next-card">
-                  <div className="npv-next-head">
-                    <span>Next in queue</span>
-                    <button
-                      type="button"
-                      className="artist-link"
-                      style={{ fontSize: 11 }}
-                      onClick={() => onTabChange("queue")}
-                    >
-                      Open queue
-                    </button>
-                  </div>
-                  <div
-                    className="queue-row"
-                    style={{ marginTop: 6 }}
-                    onClick={() => onSelectIndex(queueIndex + 1)}
-                  >
-                    <CoverArt
-                      src={queue[queueIndex + 1].thumbnail_url}
-                      videoId={queue[queueIndex + 1].id}
-                      fallbackArtist={queue[queueIndex + 1].artist}
-                      title={queue[queueIndex + 1].title}
-                      className="queue-art"
-                      sizePx={160}
-                    />
-                    <div className="queue-meta">
-                      <div className="track-title">{queue[queueIndex + 1].title}</div>
-                      <div className="track-artist">{queue[queueIndex + 1].artist}</div>
-                    </div>
-                    <span className="track-dur">
-                      {queue[queueIndex + 1].duration_text ||
-                        (queue[queueIndex + 1].duration_ms
-                          ? formatDuration(Math.round(queue[queueIndex + 1].duration_ms! / 1000))
-                          : "")}
-                    </span>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="empty-state">
-              <p>Select a track to inspect audio details</p>
-            </div>
-          )}
+      {tab === "comments" && (
+        <div className="inspector-scroll">
+          <CommentsTab videoId={currentSong?.id ?? null} />
         </div>
       )}
     </aside>

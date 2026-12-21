@@ -142,6 +142,9 @@ sealed interface ConnectMsg {
 
         /** [msg] sealed for [group], its queue cut from the end until it fits a relay's limit. */
         fun fit(msg: ConnectMsg, group: ConnectGroup, limit: Int = MAX_SEALED): String {
+            if (com.sonora.core.RustCore.available) {
+                com.sonora.core.RustCore.connectFitMsg(group.encoded, encode(msg), limit)?.let { return it }
+            }
             var m = trimmed(msg, MAX_QUEUE)
             var sealed = group.seal(encode(m))
             while (sealed.length > limit) {

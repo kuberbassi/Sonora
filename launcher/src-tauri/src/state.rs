@@ -27,6 +27,7 @@ pub struct AppState {
     pub discord: Mutex<DiscordIpc>,
     pub pairing_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub connect_changed: tokio::sync::Notify,
+    pub connect_control: Mutex<Option<crate::device_connect::ConnectControlHandle>>,
     pub ctx_track_json: Mutex<Option<String>>,
     pub worker_pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
     pub worker_seq: Arc<AtomicU64>,
@@ -54,15 +55,11 @@ pub fn err_str(e: impl std::fmt::Display) -> String {
 
 pub fn sync_proxy_settings(state: &AppState) {
     if let Ok(db) = state.db.lock() {
-        let cookie = db
-            .get_setting("ytm_cookie")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
+        let cookie = crate::secrets::get_secret(&db, "ytm_cookie");
         if let Ok(mut g) = state.proxy.cookie.lock() {
             *g = cookie;
         }
-        let subsonic_cfg = db.get_subsonic_server().ok().flatten();
+        let subsonic_cfg = crate::secrets::get_subsonic_server(&db);
         if let Ok(mut g) = state.proxy.subsonic_cfg.lock() {
             *g = subsonic_cfg;
         }

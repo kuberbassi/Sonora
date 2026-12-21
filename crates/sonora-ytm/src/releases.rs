@@ -152,6 +152,7 @@ mod tests {
             chips: vec![],
             moods: vec![],
             continuation: None,
+            track_play_counts: Default::default(),
             sections: vec![ShelfSection {
                 title: "Singles & EPs".into(),
                 items: vec![mk_shelf("MPRE_new", "New Single"), mk_shelf("MPRE_old", "Old EP")],

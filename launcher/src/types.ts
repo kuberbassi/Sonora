@@ -133,6 +133,7 @@ export interface BrowsePage {
   chips?: BrowseChip[];
   moods?: MoodGenreItem[];
   continuation?: string | null;
+  track_play_counts?: Record<string, string>;
   sections: ShelfSection[];
   tracks: Track[];
 }
@@ -260,6 +261,67 @@ export interface LastFmTokenInit {
   auth_url: string;
 }
 
+export interface ConnectCTrack {
+  id: string;
+  title: string;
+  artist?: string;
+  thumb?: string | null;
+  length?: string | null;
+  album?: string | null;
+}
+
+export interface ConnectLocalSnapshot {
+  track?: ConnectCTrack | null;
+  private?: boolean;
+  playing?: boolean;
+  pos?: number;
+  queue?: ConnectCTrack[];
+  volume?: number;
+  shuffle?: boolean;
+  smart?: boolean;
+  canSmart?: boolean;
+  repeat?: string;
+  autoplay?: boolean | null;
+  quality?: string | null;
+  wants?: boolean | null;
+}
+
+export interface ConnectRemoteDevice {
+  id: string;
+  name: string;
+  form: string;
+  last_seen: number;
+  state?: Record<string, unknown> | null;
+  received_at: number;
+  since: number;
+}
+
+export interface ConnectSessionView {
+  my_id: string;
+  my_name: string;
+  relays: number;
+  active_id?: string | null;
+  devices: ConnectRemoteDevice[];
+  pending?: string[];
+}
+
+export interface SyncStatus {
+  linked: boolean;
+  device_id?: string | null;
+  counter: number;
+  last_sync_ms: number;
+  record_count: number;
+  conflict_count: number;
+}
+
+export interface SyncReport {
+  pushed_events: number;
+  received_chunks: number;
+  merged_records: number;
+  conflicts: number;
+  last_sync_ms: number;
+}
+
 export interface UpdateCheckResult {
   tag_name: string;
   html_url: string;
@@ -268,7 +330,7 @@ export interface UpdateCheckResult {
 
 export type ThemeMode = "System" | "Light" | "Dark";
 export type WindowControlStyle = "WindowsGlass" | "MacOsTrafficLights";
-export type GlassStyle = "Liquid" | "Frosted" | "Solid";
+export type GlassStyle = "Liquid" | "Frosted" | "Solid" | "Matte";
 export type AudioQuality = "Auto" | "High" | "Lossless";
 export type NormalizationLevel = "Quiet" | "Normal" | "Loud";
 export type SpatialMode =
@@ -457,6 +519,7 @@ export interface AppConfig {
   color_from_artwork: boolean;
   window_controls: WindowControlStyle;
   glass_style: GlassStyle;
+  glass_intensity?: number;
   reduce_motion: boolean;
   yt_history_two_way_sync: boolean;
   spotify_auto_sync: boolean;
@@ -494,6 +557,15 @@ export interface AppConfig {
   endpoints: ServiceEndpoints;
 }
 
+export interface PlaylistFolder {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  position: number;
+  created_at_ms: number;
+  playlist_count: number;
+}
+
 export interface PlaylistSummary {
   id: string;
   name: string;
@@ -505,6 +577,12 @@ export interface PlaylistSummary {
   folder_name?: string | null;
   owner_name?: string | null;
   spotify_revision?: string | null;
+  description?: string | null;
+  folder_id?: string | null;
+  pinned?: boolean;
+  pin_position?: number;
+  updated_at_ms?: number;
+  is_editable?: boolean;
 }
 
 export interface PlayEntry {

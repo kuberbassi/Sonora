@@ -1,9 +1,46 @@
-//! Transport-independent conflict preservation for future device synchronization.
+//! Version-vector conflict preservation and encrypted Nostr relay transport
+//! for account-scoped library and non-device-specific settings synchronization.
 
+use crate::connect::{
+    CONNECT_RELAYS, ConnectError, MAX_EVENT_BYTES, NostrEvent, PLAY_MAIL_KIND, derive,
+    group_secret, hex, open_bytes, seal_bytes,
+};
+use futures_util::{SinkExt, StreamExt};
+use k256::schnorr::SigningKey;
+use ring::aead;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 use thiserror::Error;
+use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+
+pub const SYNC_MAIL_KIND: u32 = PLAY_MAIL_KIND;
+pub const SYNC_MAX_CHUNK_BYTES: usize = 32_768;
+pub const SYNC_SETTINGS_ALLOWLIST: &[&str] = &[
+    "theme_mode",
+    "pure_black",
+    "color_from_artwork",
+    "reduce_motion",
+    "auto_play_radio",
+    "compact_rows",
+    "lyrics_blur_lines",
+    "country_code",
+    "taste_genres",
+    "taste_artists",
+];
+
+pub fn is_syncable_setting(key: &str) -> bool {
+    SYNC_SETTINGS_ALLOWLIST.contains(&key)
+}
+
+pub fn filter_syncable_settings(settings: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    settings
+        .iter()
+        .filter(|(k, _)| is_syncable_setting(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
 
 /// A version vector whose entries are durable, monotonically increasing device counters.
 pub type SyncClock = BTreeMap<String, u64>;
@@ -165,6 +202,298 @@ pub fn merge_documents(
         schema_version: SYNC_SCHEMA_VERSION,
         records,
     })
+}
+
+/// Returns the winning value for a merged record. When concurrent edit and
+/// deletion collide, `Present` wins conservatively so user data is not dropped.
+pub fn resolve_winning_value(record: &SyncRecord) -> Option<&SyncValue> {
+    if record.versions.len() == 1 {
+        return record.versions.first().map(|v| &v.value);
+    }
+    record
+        .versions
+        .iter()
+        .find(|v| matches!(v.value, SyncValue::Present(_)))
+        .or_else(|| record.versions.first())
+        .map(|v| &v.value)
+}
+
+/// Inserts a causally dominating local edit or tombstone for `(collection, key)`,
+/// incrementing `counter` monotonically so clocks are never reused.
+pub fn record_local_change(
+    doc: &mut SyncDocument,
+    device_id: &str,
+    counter: &mut u64,
+    collection: &str,
+    key: &str,
+    value: SyncValue,
+) {
+    let mut clock = SyncClock::new();
+    if let Some(existing) = doc
+        .records
+        .iter()
+        .find(|r| r.collection == collection && r.key == key)
+    {
+        for v in &existing.versions {
+            for (actor, cnt) in &v.clock {
+                let entry = clock.entry(actor.clone()).or_insert(0);
+                if *cnt > *entry {
+                    *entry = *cnt;
+                }
+            }
+        }
+    }
+    let next_local = clock.get(device_id).copied().unwrap_or(0).max(*counter).saturating_add(1);
+    *counter = next_local;
+    clock.insert(device_id.to_string(), next_local);
+
+    let new_ver = SyncVersion { clock, value };
+    if let Some(existing) = doc
+        .records
+        .iter_mut()
+        .find(|r| r.collection == collection && r.key == key)
+    {
+        existing.versions = vec![new_ver];
+    } else {
+        doc.records.push(SyncRecord {
+            collection: collection.to_string(),
+            key: key.to_string(),
+            versions: vec![new_ver],
+        });
+    }
+}
+
+/// Splits a document into bounded chunks suitable for relay event size limits.
+pub fn chunk_document(doc: &SyncDocument, max_bytes: usize) -> Vec<SyncDocument> {
+    if doc.records.is_empty() {
+        return Vec::new();
+    }
+    let budget = max_bytes.max(1024);
+    let mut chunks = Vec::new();
+    let mut current = SyncDocument::default();
+    let mut approx_bytes = 64usize;
+    for rec in &doc.records {
+        let rec_bytes = serde_json::to_vec(rec).map(|b| b.len()).unwrap_or(256);
+        if !current.records.is_empty() && approx_bytes.saturating_add(rec_bytes) > budget {
+            chunks.push(current);
+            current = SyncDocument::default();
+            approx_bytes = 64;
+        }
+        approx_bytes = approx_bytes.saturating_add(rec_bytes);
+        current.records.push(rec.clone());
+    }
+    if !current.records.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SyncEnvelope {
+    device: String,
+    chunk: u32,
+    doc: SyncDocument,
+}
+
+/// Domain-separated encrypted NIP-78 sync transport sharing the Connect group secret.
+pub struct SyncMail {
+    signing: SigningKey,
+    key: aead::LessSafeKey,
+    salt: [u8; 32],
+    author: String,
+}
+
+impl SyncMail {
+    pub fn from_encoded_secret(secret: &str) -> Result<Self, ConnectError> {
+        let raw = group_secret(secret)?;
+        let signing = SigningKey::from_bytes(&derive::<32>(&raw, "sonora/sync/sign")?)
+            .map_err(|_| ConnectError::InvalidData)?;
+        let author = hex(&signing.verifying_key().to_bytes());
+        let key = aead::UnboundKey::new(
+            &aead::AES_256_GCM,
+            &derive::<32>(&raw, "sonora/sync/key")?,
+        )
+        .map_err(|_| ConnectError::InvalidData)?;
+        Ok(Self {
+            signing,
+            key: aead::LessSafeKey::new(key),
+            salt: derive(&raw, "sonora/sync/d")?,
+            author,
+        })
+    }
+
+    pub fn author(&self) -> &str {
+        &self.author
+    }
+
+    fn tag(&self, device: &str, chunk: u32) -> Result<String, ConnectError> {
+        let mut ikm = self.salt.to_vec();
+        ikm.extend_from_slice(format!("sync/v1/{device}/{chunk}").as_bytes());
+        Ok(hex(&derive::<16>(&ikm, "sonora/sync/tag")?))
+    }
+
+    pub fn seal_chunk(
+        &self,
+        device_id: &str,
+        chunk_index: u32,
+        doc: &SyncDocument,
+        created_at: u64,
+    ) -> Result<NostrEvent, ConnectError> {
+        let tag = self.tag(device_id, chunk_index)?;
+        let envelope = SyncEnvelope {
+            device: device_id.to_string(),
+            chunk: chunk_index,
+            doc: doc.clone(),
+        };
+        let bytes = serde_json::to_vec(&envelope)?;
+        let content = seal_bytes(&self.key, &tag, bytes)?;
+        let mut event = NostrEvent {
+            id: String::new(),
+            pubkey: self.author.clone(),
+            created_at,
+            kind: SYNC_MAIL_KIND,
+            tags: vec![vec!["d".into(), tag]],
+            content,
+            sig: String::new(),
+        };
+        event.sign(&self.signing)?;
+        Ok(event)
+    }
+
+    pub fn open_chunk(&self, event: &NostrEvent) -> Result<SyncDocument, ConnectError> {
+        if event.kind != SYNC_MAIL_KIND
+            || event.pubkey != self.author
+            || event.content.len() > MAX_EVENT_BYTES
+        {
+            return Err(ConnectError::InvalidData);
+        }
+        event.verify()?;
+        let tag = event
+            .tags
+            .iter()
+            .find(|t| t.first().map(String::as_str) == Some("d"))
+            .and_then(|t| t.get(1))
+            .ok_or(ConnectError::InvalidData)?;
+        let plain = open_bytes(&self.key, tag, &event.content)?;
+        let env: SyncEnvelope = serde_json::from_slice(&plain)?;
+        if env.doc.schema_version != SYNC_SCHEMA_VERSION {
+            return Err(ConnectError::InvalidData);
+        }
+        Ok(env.doc)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncStatus {
+    pub linked: bool,
+    pub device_id: Option<String>,
+    pub counter: u64,
+    pub last_sync_ms: i64,
+    pub record_count: usize,
+    pub conflict_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncReport {
+    pub pushed_events: usize,
+    pub received_chunks: usize,
+    pub merged_records: usize,
+    pub conflicts: usize,
+    pub last_sync_ms: i64,
+}
+
+/// Exchanges encrypted sync chunks with one allowed Connect relay.
+pub async fn exchange_sync_chunks(
+    relay: &str,
+    mail: &SyncMail,
+    outgoing: &[NostrEvent],
+) -> Result<(Vec<SyncDocument>, HashSet<String>), ConnectError> {
+    if !CONNECT_RELAYS.contains(&relay) || outgoing.len() > 64 {
+        return Err(ConnectError::InvalidData);
+    }
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_EVENT_BYTES * 2))
+        .max_frame_size(Some(MAX_EVENT_BYTES * 2));
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let (mut socket, _) =
+            tokio_tungstenite::connect_async_with_config(relay, Some(config), false)
+                .await
+                .map_err(|_| ConnectError::Relay)?;
+        let sub = serde_json::json!([
+            "REQ",
+            "sonora-sync",
+            { "kinds": [SYNC_MAIL_KIND], "authors": [mail.author()] }
+        ]);
+        socket
+            .send(Message::Text(sub.to_string().into()))
+            .await
+            .map_err(|_| ConnectError::Relay)?;
+
+        let mut received = Vec::new();
+        let mut accepted = HashSet::new();
+        let mut pending: HashSet<String> = outgoing.iter().map(|e| e.id.clone()).collect();
+        let mut seen = HashSet::new();
+        let mut eose = false;
+
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    let Ok(arr) = serde_json::from_str::<Vec<Value>>(&text) else {
+                        continue;
+                    };
+                    match arr.first().and_then(Value::as_str) {
+                        Some("EVENT") if arr.get(1).and_then(Value::as_str) == Some("sonora-sync") => {
+                            if let Some(ev_val) = arr.get(2) {
+                                if let Ok(ev) = serde_json::from_value::<NostrEvent>(ev_val.clone()) {
+                                    if seen.insert(ev.id.clone()) && seen.len() <= 256 {
+                                        if let Ok(doc) = mail.open_chunk(&ev) {
+                                            received.push(doc);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some("EOSE") if arr.get(1).and_then(Value::as_str) == Some("sonora-sync") => {
+                            eose = true;
+                            for ev in outgoing {
+                                let frame = serde_json::json!(["EVENT", ev]).to_string();
+                                socket
+                                    .send(Message::Text(frame.into()))
+                                    .await
+                                    .map_err(|_| ConnectError::Relay)?;
+                            }
+                            if pending.is_empty() {
+                                break;
+                            }
+                        }
+                        Some("OK") => {
+                            if let (Some(id), Some(ok)) = (
+                                arr.get(1).and_then(Value::as_str),
+                                arr.get(2).and_then(Value::as_bool),
+                            ) {
+                                if pending.remove(id) && ok {
+                                    accepted.insert(id.to_string());
+                                }
+                                if eose && pending.is_empty() {
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some(Ok(Message::Ping(p))) => {
+                    let _ = socket.send(Message::Pong(p)).await;
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                _ => {}
+            }
+        }
+        let _ = socket.send(Message::Close(None)).await;
+        Ok((received, accepted))
+    })
+    .await
+    .map_err(|_| ConnectError::Relay)?
 }
 
 #[cfg(test)]
@@ -360,5 +689,75 @@ mod tests {
             merge_documents(&SyncDocument::default(), &bad),
             Err(SyncError::InvalidRecord)
         ));
+    }
+
+    #[test]
+    fn sync_mail_roundtrips_and_rejects_tampering() {
+        let secret = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+        let mail = SyncMail::from_encoded_secret(secret).unwrap();
+        let d = doc(vec![version(
+            &[("desk", 1)],
+            SyncValue::Present(json!({"name": "Favorites"})),
+        )]);
+        let mut ev = mail.seal_chunk("desk", 0, &d, 1_800_000_000).unwrap();
+        assert_eq!(mail.open_chunk(&ev).unwrap(), d);
+        ev.content.push('A');
+        assert!(mail.open_chunk(&ev).is_err());
+    }
+
+    #[test]
+    fn record_local_change_supersedes_prior_and_preserves_tombstones() {
+        let mut d = SyncDocument::default();
+        let mut counter = 0u64;
+        record_local_change(
+            &mut d,
+            "desk",
+            &mut counter,
+            "likes",
+            "vid1",
+            SyncValue::Present(json!({"id": "vid1"})),
+        );
+        assert_eq!(counter, 1);
+        record_local_change(
+            &mut d,
+            "desk",
+            &mut counter,
+            "likes",
+            "vid1",
+            SyncValue::Deleted,
+        );
+        assert_eq!(counter, 2);
+        assert_eq!(d.records[0].versions.len(), 1);
+        assert_eq!(d.records[0].versions[0].value, SyncValue::Deleted);
+    }
+
+    #[test]
+    fn settings_allowlist_excludes_credentials_and_device_output() {
+        assert!(is_syncable_setting("theme_mode"));
+        assert!(is_syncable_setting("country_code"));
+        assert!(!is_syncable_setting("ytm_cookie"));
+        assert!(!is_syncable_setting("spotify_sp_dc"));
+        assert!(!is_syncable_setting("output_device_id"));
+        assert!(!is_syncable_setting("dac_passthrough"));
+    }
+
+    #[test]
+    fn chunk_document_splits_large_documents_under_budget() {
+        let mut d = SyncDocument::default();
+        let mut counter = 0u64;
+        for i in 0..40 {
+            record_local_change(
+                &mut d,
+                "desk",
+                &mut counter,
+                "likes",
+                &format!("vid{i:03}"),
+                SyncValue::Present(json!({"title": "x".repeat(120)})),
+            );
+        }
+        let chunks = chunk_document(&d, 1500);
+        assert!(chunks.len() > 1);
+        let total: usize = chunks.iter().map(|c| c.records.len()).sum();
+        assert_eq!(total, 40);
     }
 }

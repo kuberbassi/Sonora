@@ -215,10 +215,40 @@ pub fn build_engine_configs(
         SpatialStudioMode::from_config_str(&cfg.spatial_mode)
     };
 
-    let eq_bands = if cfg.eq_enabled && !reference && cfg.eq_bands.len() == 10 {
+    let mut eq_bands = if cfg.eq_enabled && !reference && cfg.eq_bands.len() == 10 {
         ParametricBand::graphic_preset_bands(&cfg.eq_bands)
     } else {
         Vec::new()
+    };
+
+    // Match the tuned Sonora speaker DSP curve from AudioDsp.kt (commit 495f6391):
+    // 150 Hz +1.8 dB (Q 1.0), 3.2 kHz -1.2 dB (Q 0.9), 5 kHz -1.2 dB high shelf, -2 dB headroom.
+    // Bypassed automatically when DAC passthrough / reference bypass is enabled.
+    let tuned_preamp_db = if !reference && !cfg.dac_passthrough {
+        eq_bands.push(ParametricBand {
+            freq_hz: 150.0,
+            gain_db: 1.8,
+            q: 1.0,
+            kind: sonora_dsp::FilterKind::Peaking,
+            enabled: true,
+        });
+        eq_bands.push(ParametricBand {
+            freq_hz: 3200.0,
+            gain_db: -1.2,
+            q: 0.9,
+            kind: sonora_dsp::FilterKind::Peaking,
+            enabled: true,
+        });
+        eq_bands.push(ParametricBand {
+            freq_hz: 5000.0,
+            gain_db: -1.2,
+            q: std::f64::consts::FRAC_1_SQRT_2,
+            kind: sonora_dsp::FilterKind::HighShelf,
+            enabled: true,
+        });
+        -2.0
+    } else {
+        0.0
     };
 
     let target_lufs = match cfg.normalization_level.as_str() {
@@ -269,9 +299,9 @@ pub fn build_engine_configs(
     let dsp = DspConfig {
         reference_bypass: reference,
         ab_bypass_matched: ab_matched,
-        eq_enabled: cfg.eq_enabled && !reference,
+        eq_enabled: (cfg.eq_enabled || !cfg.dac_passthrough) && !reference,
         eq_bands,
-        preamp_db: 0.0,
+        preamp_db: tuned_preamp_db,
         auto_headroom: true,
         bass: BassConfig {
             enabled: bass_db > 0.05 && !reference,

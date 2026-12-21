@@ -7,23 +7,25 @@ import {
   ListPlus,
   Mic2,
   Music,
-  Pause,
-  Play,
   Repeat,
   Repeat1,
   Shuffle,
-  SkipBack,
-  SkipForward,
   Trash2,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
+import {
+  LosslessWaveMark,
+  TransportNextGlyph,
+  TransportPauseGlyph,
+  TransportPlayGlyph,
+  TransportPrevGlyph,
+} from "./TransportGlyphs";
 import { api } from "../api";
 import { ArtistLinks } from "../ArtistLinks";
 import { SonoraAudioEngine, formatDuration } from "../audio/AudioEngine";
 import type { AppConfig, LyricsBundle, StreamPlaybackInfo, Track } from "../types";
-import { Aurora } from "./Aurora";
 import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
 import { ElasticSlider } from "./ElasticSlider";
@@ -45,6 +47,7 @@ export const FullscreenPlayer: React.FC<{
   durationSec: number;
   volume: number;
   engine: SonoraAudioEngine | null;
+  nativeAudioActive?: boolean;
   streamInfo: StreamPlaybackInfo | null;
   onOpenSignalPath?: () => void;
   lyrics: LyricsBundle | null;
@@ -85,6 +88,7 @@ export const FullscreenPlayer: React.FC<{
   durationSec,
   volume,
   engine,
+  nativeAudioActive = false,
   streamInfo,
   onOpenSignalPath,
   lyrics,
@@ -112,10 +116,10 @@ export const FullscreenPlayer: React.FC<{
   onClearQueue,
   onSaveQueuePlaylist,
   onOpenArtist,
-  auroraStops,
-  lightMode = false,
 }) => {
   const [rightTab, setRightTab] = useState<"lyrics" | "queue" | "cinema">("lyrics");
+  const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
+  const displaySec = scrubPreviewSec ?? currentSec;
   const [lyricsEnabled, setLyricsEnabled] = useState(true);
   const [mediaMode, setMediaMode] = useState<"audio" | "video">("audio");
   const [videoInfo, setVideoInfo] = useState<StreamPlaybackInfo | null>(null);
@@ -257,26 +261,8 @@ export const FullscreenPlayer: React.FC<{
   return (
     <div className="player-sheet">
       <div className="player-sheet-backdrop" aria-hidden="true">
-        {heroArt && (
-          <>
-            <img className="backdrop-orb orb-a" src={heroArt} alt="" />
-            <img className="backdrop-orb orb-b" src={heroArt} alt="" />
-            <img className="backdrop-orb orb-c" src={heroArt} alt="" />
-            <img className="backdrop-orb orb-d" src={heroArt} alt="" />
-          </>
-        )}
-        <Aurora
-          colorStops={auroraStops ?? ["#5b4cff", "#0ea5e9", "#ec4899"]}
-          blend={0.72}
-          amplitude={1.24}
-          height={0.78}
-          layers={3}
-          glow={0.88}
-          brightness={lightMode ? 0.98 : 1.18}
-          speed={0.42}
-          lightMode={lightMode}
-        />
-        <div className="backdrop-aurora-wash" />
+        {heroArt && <img className="backdrop-orb orb-a" src={heroArt} alt="" />}
+        <div className="metal-stage-arc" />
         <div className="backdrop-scrim" />
       </div>
 
@@ -424,10 +410,13 @@ export const FullscreenPlayer: React.FC<{
                 step={0.25}
                 value={Math.min(currentSec, durationSec || 1)}
                 disabled={durationSec <= 0}
+                playing={playing}
+                commitOnRelease
+                onPreviewChange={setScrubPreviewSec}
                 onChange={onSeekSec}
               />
               <div className="scrub-times">
-                <span>{formatDuration(currentSec)}</span>
+                <span>{formatDuration(displaySec)}</span>
                 {qualitySummary && (
                   <button
                     type="button"
@@ -453,17 +442,17 @@ export const FullscreenPlayer: React.FC<{
                 <Shuffle size={16} />
               </button>
               <button type="button" className="icon-btn" onClick={() => onStepQueue(-1)} aria-label="Previous">
-                <SkipBack size={18} />
+                <TransportPrevGlyph size={19} />
               </button>
-              <button type="button" className="play-btn-md" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}>
+              <button type="button" className="play-btn-bare" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}>
                 {playing ? (
-                  <Pause size={17} fill="currentColor" />
+                  <TransportPauseGlyph size={21} />
                 ) : (
-                  <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />
+                  <TransportPlayGlyph size={21} />
                 )}
               </button>
               <button type="button" className="icon-btn" onClick={() => onStepQueue(1)} aria-label="Next">
-                <SkipForward size={18} />
+                <TransportNextGlyph size={19} />
               </button>
               <button
                 type="button"
@@ -485,6 +474,7 @@ export const FullscreenPlayer: React.FC<{
               lyrics={lyrics}
               loading={lyricsLoading}
               engine={engine}
+              nativeActive={nativeAudioActive}
               playing={playing}
               fallbackMs={currentSec * 1000}
               syncOffsetMs={syncOffsetMs}
@@ -502,10 +492,13 @@ export const FullscreenPlayer: React.FC<{
                   step={0.25}
                   value={Math.min(currentSec, durationSec || 1)}
                   disabled={durationSec <= 0}
+                  playing={playing}
+                  commitOnRelease
+                  onPreviewChange={setScrubPreviewSec}
                   onChange={onSeekSec}
                 />
                 <div className="scrub-times">
-                  <span>{formatDuration(currentSec)}</span>
+                  <span>{formatDuration(displaySec)}</span>
                   {qualitySummary && (
                     <button
                       type="button"
@@ -556,17 +549,17 @@ export const FullscreenPlayer: React.FC<{
                   <Shuffle size={16} />
                 </button>
                 <button type="button" className="icon-btn" onClick={() => onStepQueue(-1)} aria-label="Previous">
-                  <SkipBack size={18} />
+                  <TransportPrevGlyph size={19} />
                 </button>
-                <button type="button" className="play-btn-md" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}>
+                <button type="button" className="play-btn-bare" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}>
                   {playing ? (
-                    <Pause size={17} fill="currentColor" />
+                    <TransportPauseGlyph size={21} />
                   ) : (
-                    <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />
+                    <TransportPlayGlyph size={21} />
                   )}
                 </button>
                 <button type="button" className="icon-btn" onClick={() => onStepQueue(1)} aria-label="Next">
-                  <SkipForward size={18} />
+                  <TransportNextGlyph size={19} />
                 </button>
                 <button
                   type="button"
@@ -627,8 +620,27 @@ export const FullscreenPlayer: React.FC<{
 
             <div className="player-sheet-head-row">
               <div className="player-sheet-meta">
-                <div className="player-sheet-title" title={song.title}>
-                  {song.title}
+                <div className="player-sheet-title-line">
+                  <div className="player-sheet-title" title={song.title}>
+                    {song.title}
+                  </div>
+                  {streamInfo && (
+                    <button
+                      type="button"
+                      className={`audio-tier-tag${streamInfo.lossless ? " is-lossless" : ""}`}
+                      onClick={onOpenSignalPath}
+                      title="Inspect audio signal path"
+                    >
+                      {streamInfo.lossless && <LosslessWaveMark size={11} />}
+                      <span>
+                        {streamInfo.lossless
+                          ? "Lossless"
+                          : streamInfo.offline
+                            ? "Offline"
+                            : "Hi-Res"}
+                      </span>
+                    </button>
+                  )}
                 </div>
                 <div className="player-sheet-artist">
                   <ArtistLinks
@@ -683,10 +695,13 @@ export const FullscreenPlayer: React.FC<{
                 step={0.25}
                 value={Math.min(currentSec, durationSec || 1)}
                 disabled={durationSec <= 0}
+                playing={playing}
+                commitOnRelease
+                onPreviewChange={setScrubPreviewSec}
                 onChange={onSeekSec}
               />
               <div className="scrub-times">
-                <span>{formatDuration(currentSec)}</span>
+                <span>{formatDuration(displaySec)}</span>
                 {qualitySummary && (
                   <button
                     type="button"
@@ -720,7 +735,7 @@ export const FullscreenPlayer: React.FC<{
                   onClick={() => onStepQueue(-1)}
                   aria-label="Previous"
                 >
-                  <SkipBack size={22} />
+                  <TransportPrevGlyph size={24} />
                 </button>
               </WarmTooltip>
               <WarmTooltip label={playing ? "Pause" : "Play"}>
@@ -731,9 +746,9 @@ export const FullscreenPlayer: React.FC<{
                   aria-label={playing ? "Pause" : "Play"}
                 >
                   {playing ? (
-                    <Pause size={22} fill="currentColor" />
+                    <TransportPauseGlyph size={25} />
                   ) : (
-                    <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />
+                    <TransportPlayGlyph size={25} />
                   )}
                 </button>
               </WarmTooltip>
@@ -744,7 +759,7 @@ export const FullscreenPlayer: React.FC<{
                   onClick={() => onStepQueue(1)}
                   aria-label="Next"
                 >
-                  <SkipForward size={22} />
+                  <TransportNextGlyph size={24} />
                 </button>
               </WarmTooltip>
               <WarmTooltip label={`Repeat: ${repeatMode}`}>
@@ -761,7 +776,7 @@ export const FullscreenPlayer: React.FC<{
             </div>
 
             <div className="player-sheet-footer-row">
-              <div className="volume-wrap" style={{ width: 152 }}>
+              <div className="volume-wrap" style={{ width: 164 }}>
                 <WarmTooltip label={volume === 0 ? "Unmute" : "Mute"}>
                   <button
                     type="button"
@@ -770,14 +785,16 @@ export const FullscreenPlayer: React.FC<{
                     onClick={onToggleMute}
                     aria-label={volume === 0 ? "Unmute" : "Mute"}
                   >
-                    {volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                    {volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
                   </button>
                 </WarmTooltip>
                 <ElasticSlider
                   ariaLabel="Volume"
                   min={0}
                   max={100}
-                  step={1}
+                  step={0.5}
+                  wheelControl
+                  formatValueBubble={(v) => `${Math.round(v)}%`}
                   value={volume}
                   onChange={onVolumeChange}
                 />
@@ -808,6 +825,7 @@ export const FullscreenPlayer: React.FC<{
                   lyrics={lyrics}
                   loading={lyricsLoading}
                   engine={engine}
+                  nativeActive={nativeAudioActive}
                   playing={playing}
                   fallbackMs={currentSec * 1000}
                   syncOffsetMs={syncOffsetMs}

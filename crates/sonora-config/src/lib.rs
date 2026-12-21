@@ -53,6 +53,7 @@ pub enum GlassStyle {
     Liquid,
     Frosted,
     Solid,
+    Matte,
 }
 
 /// All external network services are explicit user-controlled endpoints here.
@@ -156,6 +157,10 @@ fn default_accent_argb() -> u32 {
     0xFFF4F4F6
 }
 
+fn default_glass_intensity() -> f32 {
+    0.65
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme_mode: ThemeMode,
@@ -165,6 +170,8 @@ pub struct AppConfig {
     pub color_from_artwork: bool,
     pub window_controls: WindowControlStyle,
     pub glass_style: GlassStyle,
+    #[serde(default = "default_glass_intensity")]
+    pub glass_intensity: f32,
     pub reduce_motion: bool,
     pub yt_history_two_way_sync: bool,
     pub spotify_auto_sync: bool,
@@ -242,6 +249,7 @@ impl Default for AppConfig {
             color_from_artwork: true,
             window_controls: WindowControlStyle::WindowsGlass,
             glass_style: GlassStyle::Liquid,
+            glass_intensity: default_glass_intensity(),
             reduce_motion: false,
             yt_history_two_way_sync: true,
             spotify_auto_sync: true,
@@ -288,6 +296,7 @@ impl AppConfig {
         }
         let raw = std::fs::read_to_string(path)?;
         let mut cfg: Self = serde_json::from_str(&raw)?;
+        cfg.glass_intensity = cfg.glass_intensity.clamp(0.0, 1.0);
         if cfg
             .endpoints
             .lossless_addon_url

@@ -2275,7 +2275,7 @@ private fun settingsSections(
                 Entry("Source code", "github open source license gpl") {
                     NavRow("Source code", {
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, links.github.toUri())) }
-                    }, summary = links.github.removePrefix("https://").trimEnd('/') + " · GPL v3", icon = ImageVector.vectorResource(AppIcons.Code))
+                    }, summary = links.github.removePrefix("https://").trimEnd('/') + " · GPL v3", icon = githubLogo)
                 },
             ) + followEntries(links, context) + listOf(
                 Entry("Kuber Bassi", "github developer creator kuberbassi") {

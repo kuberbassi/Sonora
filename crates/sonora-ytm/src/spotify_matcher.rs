@@ -472,7 +472,27 @@ pub fn duration_similarity(expected: Option<u64>, actual: Option<u64>) -> Option
 
 fn incompatible_versions(track: &TrackIdentity, candidate: &MatchCandidate) -> Vec<&'static str> {
     let expected: HashSet<&str> = version_markers(&track.title).into_iter().collect();
-    let actual: HashSet<&str> = version_markers(&candidate.title).into_iter().collect();
+    let mut actual: HashSet<&str> = version_markers(&candidate.title).into_iter().collect();
+    if let Some(ref alb) = candidate.album {
+        for m in version_markers(alb) {
+            if matches!(
+                m,
+                "remix"
+                    | "live"
+                    | "acoustic"
+                    | "cover"
+                    | "instrumental"
+                    | "karaoke"
+                    | "slowed"
+                    | "sped-up"
+                    | "nightcore"
+                    | "8d"
+                    | "lofi"
+            ) {
+                actual.insert(m);
+            }
+        }
+    }
     let required: HashSet<&str> = [
         "remix",
         "live",
@@ -496,6 +516,9 @@ fn incompatible_versions(track: &TrackIdentity, candidate: &MatchCandidate) -> V
 
     let mut conflicts = Vec::new();
     for m in &actual {
+        if *m == "remaster" && !expected.contains("remaster") {
+            continue;
+        }
         if !expected.contains(m) {
             conflicts.push(*m);
         }
@@ -567,16 +590,20 @@ pub fn evaluate_candidate(
 
     let expected_title = canonical_title(&track.title, &track.artists);
     let actual_title = canonical_title(&candidate.title, &track.artists);
-    let title = text_similarity(&expected_title, &actual_title).max(text_similarity(
-        &feature_agnostic_title(&track.title),
-        &feature_agnostic_title(&candidate.title),
-    ));
+    let plain_expected = feature_agnostic_title(&clean_search_title(&track.title));
+    let plain_actual = feature_agnostic_title(&clean_search_title(&candidate.title));
+    let title = text_similarity(&expected_title, &actual_title)
+        .max(text_similarity(
+            &feature_agnostic_title(&track.title),
+            &feature_agnostic_title(&candidate.title),
+        ))
+        .max(text_similarity(&plain_expected, &plain_actual));
 
     let measured_artist = artist_similarity(track, candidate);
     let localized_catalog_recovery = candidate.result_type == "song"
         && title >= 0.85
-        && duration_diff.map(|d| d <= 3).unwrap_or(false)
-        && (measured_artist >= 0.35 || candidate.odesli_linked);
+        && duration_diff.map(|d| d <= 5).unwrap_or(false)
+        && (measured_artist >= 0.25 || candidate.odesli_linked);
 
     let artist = if authoritative_owner(track, candidate) {
         measured_artist.max(0.92)
@@ -586,17 +613,17 @@ pub fn evaluate_candidate(
         measured_artist
     };
 
-    // Tiered duration limit: strict when `exact_length` is enabled,SaveWave tolerance otherwise.
+    // Tiered duration limit: strict when `exact_length` is enabled, SaveWave tolerance otherwise.
     let base_duration_limit = track.duration.map(|d| {
         if exact_length {
             (d as f64 * 0.04).max(6.0) as u64
         } else {
-            (d as f64 * 0.08).max(12.0) as u64
+            (d as f64 * 0.10).max(16.0) as u64
         }
     });
     let duration_limit = match base_duration_limit {
-        Some(limit) if candidate.result_type != "song" && title >= 0.90 && artist >= 0.85 => {
-            Some(limit.max(if exact_length { 12 } else { 25 }))
+        Some(limit) if candidate.result_type != "song" && title >= 0.88 && artist >= 0.82 => {
+            Some(limit.max(if exact_length { 14 } else { 35 }))
         }
         other => other,
     };
@@ -606,10 +633,10 @@ pub fn evaluate_candidate(
         }
     }
 
-    if title < 0.60 {
+    if title < 0.58 {
         rejection_reasons.push("TITLE_MISMATCH".into());
     }
-    if track_has_artists && artist < 0.68 {
+    if track_has_artists && artist < 0.62 {
         rejection_reasons.push("ARTIST_MISMATCH".into());
     }
     if candidate.result_type == "generic-video" {
@@ -1156,11 +1183,11 @@ pub async fn resolve_spotify_track_on_ytm(
 
     let ranked = rank_candidates(&identity, &pool, exact_length);
     let top = ranked.first()?;
-    if top.score >= 80.0
+    if top.score >= 78.0
         || (!exact_length
-            && top.score >= 76.0
-            && top.evidence.title >= 0.78
-            && top.evidence.artist >= 0.76)
+            && top.score >= 72.0
+            && top.evidence.title >= 0.74
+            && top.evidence.artist >= 0.70)
     {
         let existing = track_by_id.get(&top.candidate.video_id);
         return Some(finalized_track(sp, &top.candidate, existing));

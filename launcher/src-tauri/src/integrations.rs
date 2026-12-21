@@ -84,8 +84,8 @@ fn bundled_discord_app_id() -> Option<String> {
 
 fn effective_lastfm_keys(state: &AppState) -> Option<(String, String)> {
     if let Ok(db) = state.db.lock() {
-        let k = db.get_setting("lastfm_key").ok().flatten().unwrap_or_default();
-        let s = db.get_setting("lastfm_secret").ok().flatten().unwrap_or_default();
+        let k = crate::secrets::get_secret(&db, "lastfm_key").unwrap_or_default();
+        let s = crate::secrets::get_secret(&db, "lastfm_secret").unwrap_or_default();
         if !k.trim().is_empty() && !s.trim().is_empty() {
             return Some((k.trim().to_string(), s.trim().to_string()));
         }
@@ -178,7 +178,7 @@ pub async fn resolve_stream_info(
                 .db
                 .lock()
                 .ok()
-                .and_then(|db| db.get_subsonic_server().ok().flatten());
+                .and_then(|db| crate::secrets::get_subsonic_server(&db));
             if let Some(direct) =
                 crate::audio_proxy::resolve_direct_non_ytm_stream(&video_id, subsonic_cfg.as_ref())
             {
@@ -188,11 +188,7 @@ pub async fn resolve_stream_info(
                 if sonora_ytm::subsonic::is_subsonic_track_id(&video_id) {
                     return Err("Subsonic server is not connected or the track ID is invalid".into());
                 }
-                let cookie = state
-                    .db
-                    .lock()
-                    .ok()
-                    .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+                let cookie = read_ytm_cookie(&state);
                 let cfg = state.config.read().await.clone();
                 let hint = match (title.as_deref(), artist.as_deref()) {
                     (Some(t), Some(a)) if !t.is_empty() => Some((t, a)),
@@ -255,11 +251,7 @@ pub async fn prefetch_stream(
     if state.proxy.get_cached(&video_id).is_some() {
         return Ok(());
     }
-    let cookie = state
-        .db
-        .lock()
-        .ok()
-        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+    let cookie = read_ytm_cookie(&state);
     let cfg = state.config.read().await.clone();
     let hint = match (title.as_deref(), artist.as_deref()) {
         (Some(t), Some(a)) if !t.is_empty() => Some((t, a)),
@@ -322,8 +314,9 @@ pub async fn open_ytm_login(app: AppHandle) -> Result<(), String> {
                     if extract_sapisid(&header).is_some() {
                         let st = app_clone.state::<AppState>();
                         if let Ok(db) = st.db.lock() {
-                            let _ = db.set_setting("ytm_cookie", &header);
+                            let _ = crate::secrets::set_secret(&db, "ytm_cookie", &header);
                         }
+                        let _ = st.core.set_ytm_session_cookie(Some(&header));
                         st.ytm.clear_session_cache().await;
                         sync_proxy_settings(&st);
                         let _ = popup.close();
@@ -344,8 +337,9 @@ pub async fn sign_out_ytm(state: State<'_, AppState>) -> Result<bool, String> {
     {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         db.set_setting(crate::device_connect::ENROLLMENT_KEY, "").map_err(err_str)?;
-        db.set_setting("ytm_cookie", "").map_err(err_str)?;
+        crate::secrets::set_secret(&db, "ytm_cookie", "")?;
     }
+    let _ = state.core.set_ytm_session_cookie(None);
     state.connect_changed.notify_one();
     state.ytm.clear_session_cache().await;
     state.ytm.select_channel(None, None, None);
@@ -381,8 +375,9 @@ pub async fn open_spotify_login(app: AppHandle) -> Result<(), String> {
                     if !val.is_empty() {
                         let st = app_clone.state::<AppState>();
                         if let Ok(db) = st.db.lock() {
-                            let _ = db.set_setting("spotify_sp_dc", &val);
+                            let _ = crate::secrets::set_secret(&db, "spotify_sp_dc", &val);
                         }
+                        let _ = st.core.set_spotify_session_cookie(Some(&val));
                         let _ = popup.close();
                         let _ = app_clone.emit("sonora://spotify-connected", true);
                         break;
@@ -400,9 +395,10 @@ pub async fn open_spotify_login(app: AppHandle) -> Result<(), String> {
 pub async fn sign_out_spotify(state: State<'_, AppState>) -> Result<bool, String> {
     {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.set_setting("spotify_sp_dc", "").map_err(err_str)?;
+        crate::secrets::set_secret(&db, "spotify_sp_dc", "")?;
         let _ = db.set_setting("spotify_mixes_cache", "");
     }
+    let _ = state.core.set_spotify_session_cookie(None);
     state.ytm.clear_spotify_session_cache().await;
     Ok(false)
 }
@@ -437,10 +433,10 @@ pub(crate) async fn match_and_persist_spotify_playlist(
         .or_else(|| matched.first().and_then(|t| t.thumbnail_url.clone()));
 
     let versioned_rev = sp.revision_id.as_deref().map(|r| {
-        if r.starts_with("v2:") {
+        if r.starts_with("v3:") {
             r.to_string()
         } else {
-            format!("v2:{r}")
+            format!("v3:{r}")
         }
     });
 
@@ -486,9 +482,7 @@ pub async fn sync_spotify_account(
 ) -> Result<(Vec<PlaylistSummary>, Vec<SpotifySyncLink>), String> {
     let sp_dc = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.get_setting("spotify_sp_dc")
-            .map_err(err_str)?
-            .unwrap_or_default()
+        crate::secrets::get_secret(&db, "spotify_sp_dc").unwrap_or_default()
     };
     if sp_dc.trim().is_empty() {
         return Err("Connect your Spotify account first.".into());
@@ -570,12 +564,12 @@ pub async fn sync_spotify_account(
 
         // Revision unchanged -> only update metadata/folder/title cleanly without re-searching tracks!
         if let (Some(prev), Some(rev)) = (existing, remote_rev.as_ref()) {
-            let v2_rev = if rev.starts_with("v2:") {
+            let v3_rev = if rev.starts_with("v3:") {
                 rev.clone()
             } else {
-                format!("v2:{rev}")
+                format!("v3:{rev}")
             };
-            if prev.revision.as_deref() == Some(v2_rev.as_str()) && prev.track_count > 0 {
+            if prev.revision.as_deref() == Some(v3_rev.as_str()) && prev.track_count > 0 {
                 let updated = SpotifySyncLink {
                     title: entry.title.clone(),
                     cover_url: entry.cover_url.clone().or_else(|| prev.cover_url.clone()),
@@ -593,7 +587,7 @@ pub async fn sync_spotify_account(
                     Some("spotify"),
                     updated.folder_name.as_deref(),
                     updated.owner_name.as_deref(),
-                    Some(v2_rev.as_str()),
+                    Some(v3_rev.as_str()),
                 )
                 .map_err(err_str)?;
                 db.upsert_spotify_sync(&updated).map_err(err_str)?;
@@ -638,11 +632,7 @@ pub async fn sync_due_spotify_playlists(
 ) -> Result<(Vec<PlaylistSummary>, Vec<SpotifySyncLink>), String> {
     let (sp_dc, links) = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let dc = db
-            .get_setting("spotify_sp_dc")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
+        let dc = crate::secrets::get_secret(&db, "spotify_sp_dc");
         let l = db.list_spotify_syncs().map_err(err_str)?;
         (dc, l)
     };
@@ -654,12 +644,12 @@ pub async fn sync_due_spotify_playlists(
         if let Some(ref dc) = sp_dc {
             if let Some(sp_id) = link.local_playlist_id.strip_prefix("sp-") {
                 if let Ok(Some(rev)) = state.ytm.fetch_spotify_revision(dc, sp_id).await {
-                    let v2_rev = if rev.starts_with("v2:") {
+                    let v3_rev = if rev.starts_with("v3:") {
                         rev
                     } else {
-                        format!("v2:{rev}")
+                        format!("v3:{rev}")
                     };
-                    if link.revision.as_deref() == Some(v2_rev.as_str()) && link.track_count > 0 {
+                    if link.revision.as_deref() == Some(v3_rev.as_str()) && link.track_count > 0 {
                         let updated = SpotifySyncLink {
                             last_synced_at_ms: now_ms(),
                             ..link
@@ -690,11 +680,7 @@ pub async fn sync_due_spotify_playlists(
 
 #[tauri::command]
 pub async fn search_all(state: State<'_, AppState>, query: String) -> Result<SearchBundle, String> {
-    let cookie = state
-        .db
-        .lock()
-        .ok()
-        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten());
+    let cookie = read_ytm_cookie(&state);
     state
         .ytm
         .search_all(&query, cookie.as_deref())
@@ -842,14 +828,8 @@ pub async fn get_integrations_status(
 
     let has_keys = effective_lastfm_keys(&state).is_some();
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    let ytm_signed_in = db
-        .get_setting("ytm_cookie")
-        .map_err(err_str)?
-        .is_some_and(|s| !s.trim().is_empty());
-    let spotify_connected = db
-        .get_setting("spotify_sp_dc")
-        .map_err(err_str)?
-        .is_some_and(|s| !s.trim().is_empty());
+    let ytm_signed_in = crate::secrets::get_secret(&db, "ytm_cookie").is_some();
+    let spotify_connected = crate::secrets::get_secret(&db, "spotify_sp_dc").is_some();
     let listenbrainz_user = db
         .get_setting("listenbrainz_user")
         .map_err(err_str)?
@@ -888,13 +868,13 @@ pub async fn set_listenbrainz_token(
     let clean = token.trim();
     if clean.is_empty() {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.set_setting("listenbrainz_token", "").map_err(err_str)?;
+        crate::secrets::set_secret(&db, "listenbrainz_token", "")?;
         db.set_setting("listenbrainz_user", "").map_err(err_str)?;
         return Ok(None);
     }
     let user = state.ytm.listenbrainz_validate(clean).await.map_err(err_str)?;
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.set_setting("listenbrainz_token", clean).map_err(err_str)?;
+    crate::secrets::set_secret(&db, "listenbrainz_token", clean)?;
     db.set_setting("listenbrainz_user", &user).map_err(err_str)?;
     Ok(Some(user))
 }
@@ -906,8 +886,8 @@ pub async fn set_lastfm_keys(
     secret: String,
 ) -> Result<bool, String> {
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.set_setting("lastfm_key", api_key.trim()).map_err(err_str)?;
-    db.set_setting("lastfm_secret", secret.trim()).map_err(err_str)?;
+    crate::secrets::set_secret(&db, "lastfm_key", api_key.trim())?;
+    crate::secrets::set_secret(&db, "lastfm_secret", secret.trim())?;
     Ok(!api_key.trim().is_empty() && !secret.trim().is_empty())
 }
 
@@ -935,7 +915,7 @@ pub async fn finish_lastfm_auth(
         .await
         .map_err(err_str)?;
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.set_setting("lastfm_session", &sess.session_key).map_err(err_str)?;
+    crate::secrets::set_secret(&db, "lastfm_session", &sess.session_key)?;
     db.set_setting("lastfm_user", &sess.username).map_err(err_str)?;
     Ok(sess.username)
 }
@@ -943,7 +923,7 @@ pub async fn finish_lastfm_auth(
 #[tauri::command]
 pub async fn sign_out_lastfm(state: State<'_, AppState>) -> Result<(), String> {
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.set_setting("lastfm_session", "").map_err(err_str)?;
+    crate::secrets::set_secret(&db, "lastfm_session", "")?;
     db.set_setting("lastfm_user", "").map_err(err_str)?;
     Ok(())
 }
@@ -958,16 +938,8 @@ pub async fn scrobble_event(
 ) -> Result<(), String> {
     let (lb_token, lfm_sess) = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let lb = db
-            .get_setting("listenbrainz_token")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
-        let lfm = db
-            .get_setting("lastfm_session")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
+        let lb = crate::secrets::get_secret(&db, "listenbrainz_token");
+        let lfm = crate::secrets::get_secret(&db, "lastfm_session");
         (lb, lfm)
     };
 
@@ -1109,12 +1081,7 @@ pub async fn check_app_update(state: State<'_, AppState>) -> Result<Option<Updat
 pub async fn get_account_profile(
     state: State<'_, AppState>,
 ) -> Result<Option<AccountProfile>, String> {
-    let cookie = {
-        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.get_setting("ytm_cookie")
-            .map_err(err_str)?
-            .unwrap_or_default()
-    };
+    let cookie = read_ytm_cookie(&state).unwrap_or_default();
     if cookie.trim().is_empty() {
         return Ok(None);
     }
@@ -1129,10 +1096,7 @@ pub async fn get_account_profile(
 pub async fn get_spotify_mixes(state: State<'_, AppState>) -> Result<Vec<SpotifyMix>, String> {
     let (sp_dc, cached) = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let dc = db
-            .get_setting("spotify_sp_dc")
-            .map_err(err_str)?
-            .unwrap_or_default();
+        let dc = crate::secrets::get_secret(&db, "spotify_sp_dc").unwrap_or_default();
         let c: Vec<SpotifyMix> = db
             .get_setting("spotify_mixes_cache")
             .ok()
@@ -1271,8 +1235,7 @@ fn read_ytm_cookie(state: &AppState) -> Option<String> {
         .db
         .lock()
         .ok()
-        .and_then(|db| db.get_setting("ytm_cookie").ok().flatten())
-        .filter(|s| !s.trim().is_empty())
+        .and_then(|db| crate::secrets::get_secret(&db, "ytm_cookie"))
 }
 
 /// Fills missing track durations from SQLite cache first, then fast bounded parallel `/player` lookups.
@@ -1827,10 +1790,18 @@ pub async fn subsonic_connect(
     user: String,
     password: String,
 ) -> Result<SubsonicStatus, String> {
-    let status = state
-        .core
+    let cfg = state
+        .ytm
         .subsonic_connect(&address, &user, &password)
         .await
+        .map_err(err_str)?;
+    {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        crate::secrets::save_subsonic_server(&db, &cfg)?;
+    }
+    let status = state
+        .core
+        .sync_subsonic_session_config(Some(&cfg))
         .map_err(err_str)?;
     sync_proxy_settings(&state);
     Ok(status)
@@ -1838,7 +1809,14 @@ pub async fn subsonic_connect(
 
 #[tauri::command]
 pub fn subsonic_disconnect(state: State<'_, AppState>) -> Result<SubsonicStatus, String> {
-    let status = state.core.subsonic_disconnect().map_err(err_str)?;
+    {
+        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        db.clear_subsonic_server().map_err(err_str)?;
+    }
+    let status = state
+        .core
+        .sync_subsonic_session_config(None)
+        .map_err(err_str)?;
     sync_proxy_settings(&state);
     Ok(status)
 }

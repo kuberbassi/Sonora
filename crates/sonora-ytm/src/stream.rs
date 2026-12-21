@@ -1,3 +1,4 @@
+use crate::cipher::{CipherOp, decipher_stream_url};
 use crate::crypto::sapisid_hash_header;
 use crate::{YTM_NEXT_URL, YtmClient, YtmError, YtmResult, parse_music_video_counterpart};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,7 @@ enum ProbeReachability {
 /// matching `Innertube.kt`'s `PlayerClient.apiBase()`.
 const YT_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const VISITOR_TTL: Duration = Duration::from_secs(60 * 60);
+const PLAYER_JS_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
 struct ClientProfile {
     name: &'static str,
@@ -166,6 +168,76 @@ impl YtmClient {
             .map(ToString::to_string)
     }
 
+    pub(crate) async fn get_or_fetch_cipher_ops(&self) -> Option<Vec<CipherOp>> {
+        if let Ok(key_guard) = self.cipher_player_key.lock() {
+            if let Some((at, ref key)) = *key_guard {
+                if at.elapsed() < PLAYER_JS_TTL {
+                    if let Ok(cache) = self.cipher_cache.lock() {
+                        if let Some(ops) = cache.get(key) {
+                            return Some(ops.to_vec());
+                        }
+                    }
+                }
+            }
+        }
+
+        let (player_key, js_url) = self.fetch_player_js_url().await?;
+        if let Ok(cache) = self.cipher_cache.lock() {
+            if let Some(ops) = cache.get(&player_key) {
+                if let Ok(mut key_guard) = self.cipher_player_key.lock() {
+                    *key_guard = Some((Instant::now(), player_key));
+                }
+                return Some(ops.to_vec());
+            }
+        }
+
+        let resp = self
+            .http
+            .get(&js_url)
+            .timeout(Duration::from_secs(6))
+            .header("User-Agent", crate::USER_AGENT)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let js_text = resp.text().await.ok()?;
+        let ops = {
+            let mut cache = self.cipher_cache.lock().ok()?;
+            cache.get_or_extract(&player_key, &js_text)?.to_vec()
+        };
+        if let Ok(mut key_guard) = self.cipher_player_key.lock() {
+            *key_guard = Some((Instant::now(), player_key));
+        }
+        Some(ops)
+    }
+
+    async fn fetch_player_js_url(&self) -> Option<(String, String)> {
+        for page_url in ["https://www.youtube.com/iframe_api", "https://music.youtube.com/"] {
+            let Ok(resp) = self
+                .http
+                .get(page_url)
+                .timeout(Duration::from_secs(4))
+                .header("User-Agent", crate::USER_AGENT)
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(body) = resp.text().await else {
+                continue;
+            };
+            if let Some(found) = extract_player_js_url(&body) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     /// Resolves a progressive HTTPS audio stream across Innertube device clients (`www.youtube.com`),
     /// preferring Lossless FLAC when `prefer_lossless` is enabled, with JioSaavn fallback.
     pub async fn resolve_stream(
@@ -196,12 +268,23 @@ impl YtmClient {
         jiosaavn_enabled: bool,
         track_hint: Option<(&str, &str)>,
     ) -> YtmResult<ResolvedStream> {
+        let expected_duration = if track_hint.is_some()
+            && (prefer_lossless || jiosaavn_enabled)
+        {
+            self.fetch_track_duration_sec(video_id).await
+        } else {
+            None
+        };
+
         if prefer_lossless {
             if let (Some(base), Some((title, artist))) = (
                 lossless_addon_url.map(str::trim).filter(|u| u.starts_with("https://")),
                 track_hint,
             ) {
-                if let Ok(Some(stream)) = self.try_lossless_addon(base, video_id, title, artist).await {
+                if let Ok(Some(stream)) = self
+                    .try_lossless_addon(base, video_id, title, artist, expected_duration)
+                    .await
+                {
                     return Ok(stream);
                 }
             }
@@ -352,12 +435,18 @@ impl YtmClient {
 
         // If adaptive YouTube streams stopped past 1 MB on this CDN POP, prefer full-length
         // lossless / JioSaavn 320 kbps sources before settling for a short-range adaptive stream.
+        let fallback_duration = expected_duration
+            .or_else(|| short_fallback.as_ref().and_then(|s| s.duration_sec))
+            .or_else(|| mux_fallback.as_ref().and_then(|s| s.duration_sec));
         if !prefer_lossless {
             if let (Some(base), Some((title, artist))) = (
                 lossless_addon_url.map(str::trim).filter(|u| u.starts_with("https://")),
                 track_hint,
             ) {
-                if let Ok(Some(stream)) = self.try_lossless_addon(base, video_id, title, artist).await {
+                if let Ok(Some(stream)) = self
+                    .try_lossless_addon(base, video_id, title, artist, fallback_duration)
+                    .await
+                {
                     return Ok(stream);
                 }
             }
@@ -365,9 +454,10 @@ impl YtmClient {
 
         if jiosaavn_enabled {
             if let Some((title, artist)) = track_hint {
-                let duration = short_fallback.as_ref().and_then(|s| s.duration_sec)
-                    .or_else(|| mux_fallback.as_ref().and_then(|s| s.duration_sec));
-                if let Ok(Some(stream)) = self.try_jiosaavn(video_id, title, artist, duration).await {
+                if let Ok(Some(stream)) = self
+                    .try_jiosaavn(video_id, title, artist, fallback_duration)
+                    .await
+                {
                     return Ok(stream);
                 }
             }
@@ -485,7 +575,18 @@ impl YtmClient {
                 }
             }
             let Some(root) = root_opt else { continue };
-            let candidates = pick_video_candidates(&target_id, &root, profile.user_agent, profile.origin);
+            let mut candidates = pick_video_candidates(&target_id, &root, profile.user_agent, profile.origin);
+            if candidates.is_empty() && streaming_data_has_cipher(&root) {
+                if let Some(ops) = self.get_or_fetch_cipher_ops().await {
+                    candidates = pick_video_candidates_with_cipher(
+                        &target_id,
+                        &root,
+                        profile.user_agent,
+                        profile.origin,
+                        Some(&ops),
+                    );
+                }
+            }
             if candidates.is_empty() {
                 last_err = format!("{} (no direct video formats)", profile.name);
                 continue;
@@ -954,13 +1055,33 @@ impl YtmClient {
             return Ok((Vec::new(), reason, None));
         }
 
-        let picked = pick_audio_candidates(
+        let mut picked = pick_audio_candidates(
             video_id,
             &root,
             profile.user_agent,
             profile.origin,
         );
-        let mux = pick_mux_fallback(video_id, &root, profile.user_agent, profile.origin);
+        let mut mux = pick_mux_fallback(video_id, &root, profile.user_agent, profile.origin);
+        if picked.is_empty() && streaming_data_has_cipher(&root) {
+            if let Some(ops) = self.get_or_fetch_cipher_ops().await {
+                picked = pick_audio_candidates_with_cipher(
+                    video_id,
+                    &root,
+                    profile.user_agent,
+                    profile.origin,
+                    Some(&ops),
+                );
+                if mux.is_none() {
+                    mux = pick_mux_fallback_with_cipher(
+                        video_id,
+                        &root,
+                        profile.user_agent,
+                        profile.origin,
+                        Some(&ops),
+                    );
+                }
+            }
+        }
         let msg = if !picked.is_empty() {
             "OK".to_string()
         } else if mux.is_some() {
@@ -1049,6 +1170,7 @@ impl YtmClient {
         video_id: &str,
         title: &str,
         artist: &str,
+        expected_duration: Option<u32>,
     ) -> YtmResult<Option<ResolvedStream>> {
         let base_trimmed = base.trim_end_matches('/');
         let q = format!("{title} {artist}");
@@ -1078,6 +1200,10 @@ impl YtmClient {
             };
             let picked = tracks_arr.iter().take(10).find(|cand| {
                 let matched_title = cand.get("title").and_then(Value::as_str).unwrap_or("");
+                let matched_album = cand
+                    .get("album")
+                    .and_then(|v| v.as_str().or_else(|| v.get("name").and_then(Value::as_str)))
+                    .unwrap_or("");
                 let matched_artist = cand
                     .get("artist")
                     .or_else(|| cand.get("artists"))
@@ -1092,7 +1218,28 @@ impl YtmClient {
                         })
                     })
                     .unwrap_or_default();
-                strict_track_match(title, artist, matched_title, &matched_artist)
+                let cand_dur_sec = cand
+                    .get("duration")
+                    .or_else(|| cand.get("durationSec"))
+                    .or_else(|| cand.get("durationMs"))
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    })
+                    .map(|raw| if raw > 20_000 { (raw / 1000) as u32 } else { raw as u32 })
+                    .filter(|&d| d > 0);
+                if let (Some(exp), Some(cd)) = (expected_duration, cand_dur_sec) {
+                    if exp.abs_diff(cd) > 4 {
+                        return false;
+                    }
+                }
+                strict_track_match_with_album(
+                    title,
+                    artist,
+                    matched_title,
+                    &matched_artist,
+                    Some(matched_album),
+                )
             });
             let Some(cand) = picked else {
                 continue;
@@ -1190,6 +1337,10 @@ impl YtmClient {
                 return false;
             }
             let song_title = cand.get("song").and_then(Value::as_str).unwrap_or("");
+            let song_album = cand
+                .pointer("/more_info/album")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let song_artist = cand
                 .pointer("/more_info/artistMap/primary_artists")
                 .and_then(Value::as_array)
@@ -1201,14 +1352,20 @@ impl YtmClient {
                 })
                 .or_else(|| cand.get("subtitle").and_then(Value::as_str).map(ToString::to_string))
                 .unwrap_or_default();
-            strict_track_match(title, artist, song_title, &song_artist)
+            strict_track_match_with_album(
+                title,
+                artist,
+                song_title,
+                &song_artist,
+                Some(song_album),
+            )
         }) else {
             return Ok(None);
         };
         let Some(duration) = first.pointer("/more_info/duration")
             .and_then(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).or_else(|| v.as_str().and_then(|s| s.parse().ok())))
             .filter(|&d| d > 0) else { return Ok(None); };
-        if expected_duration.is_some_and(|expected| expected.abs_diff(duration) > 5) { return Ok(None); }
+        if expected_duration.is_some_and(|expected| expected.abs_diff(duration) > 4) { return Ok(None); }
         if let Some(media_url) = first
             .get("media_preview_url")
             .and_then(Value::as_str)
@@ -1300,11 +1457,80 @@ pub fn pick_best_audio_format(
     pick_audio_candidates(video_id, root, user_agent, None).into_iter().next()
 }
 
+/// Extracts YouTube player version key and full `base.js` URL from `iframe_api` or HTML.
+pub fn extract_player_js_url(source: &str) -> Option<(String, String)> {
+    let normalized = source.replace("\\/", "/");
+    let marker = "/s/player/";
+    let mut from = 0usize;
+    while let Some(rel) = normalized[from..].find(marker) {
+        let start = from + rel;
+        let after_marker = start + marker.len();
+        let tail = &normalized[after_marker..];
+        let Some(hash_end) = tail.find('/') else {
+            break;
+        };
+        let hash = &tail[..hash_end];
+        if hash.is_empty() || !hash.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            from = after_marker;
+            continue;
+        }
+        let end = tail
+            .find(|c: char| matches!(c, '"' | '\'' | '\\' | ')' | ' ' | '\n' | '\r' | '<' | '>'))
+            .unwrap_or(tail.len());
+        let rel_path = &normalized[start..after_marker + end];
+        if rel_path.ends_with(".js") {
+            return Some((hash.to_string(), format!("https://www.youtube.com{rel_path}")));
+        }
+        from = after_marker + end;
+    }
+    None
+}
+
+fn streaming_data_has_cipher(root: &Value) -> bool {
+    for ptr in ["/streamingData/adaptiveFormats", "/streamingData/formats"] {
+        if let Some(arr) = root.pointer(ptr).and_then(Value::as_array) {
+            if arr.iter().any(|fmt| {
+                fmt.get("signatureCipher")
+                    .or_else(|| fmt.get("cipher"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn resolve_format_url(fmt: &Value, cipher_ops: Option<&[CipherOp]>) -> Option<String> {
+    if let Some(url) = fmt.get("url").and_then(Value::as_str) {
+        if !url.is_empty() {
+            return Some(url.to_string());
+        }
+    }
+    let ops = cipher_ops?;
+    let cipher = fmt
+        .get("signatureCipher")
+        .or_else(|| fmt.get("cipher"))
+        .and_then(Value::as_str)?;
+    decipher_stream_url(cipher, ops)
+}
+
 pub fn pick_audio_candidates(
     video_id: &str,
     root: &Value,
     user_agent: &str,
     origin: Option<&str>,
+) -> Vec<ResolvedStream> {
+    pick_audio_candidates_with_cipher(video_id, root, user_agent, origin, None)
+}
+
+pub fn pick_audio_candidates_with_cipher(
+    video_id: &str,
+    root: &Value,
+    user_agent: &str,
+    origin: Option<&str>,
+    cipher_ops: Option<&[CipherOp]>,
 ) -> Vec<ResolvedStream> {
     let adaptive = root
         .pointer("/streamingData/adaptiveFormats")
@@ -1321,7 +1547,7 @@ pub fn pick_audio_candidates(
     let mut ranked: Vec<(u8, u32, ResolvedStream)> = Vec::new();
     for list in [adaptive, progressive].into_iter().flatten() {
         for fmt in list {
-            let Some(url) = fmt.get("url").and_then(Value::as_str) else {
+            let Some(url) = resolve_format_url(fmt, cipher_ops) else {
                 continue;
             };
             let mime = fmt.get("mimeType").and_then(Value::as_str).unwrap_or("");
@@ -1361,7 +1587,7 @@ pub fn pick_audio_candidates(
                 bitrate,
                 ResolvedStream {
                     video_id: video_id.to_string(),
-                    url: url.to_string(),
+                    url,
                     mime_type: clean_mime,
                     bitrate_kbps: kbps,
                     user_agent: user_agent.to_string(),
@@ -1386,11 +1612,21 @@ pub fn pick_mux_fallback(
     user_agent: &str,
     origin: Option<&str>,
 ) -> Option<ResolvedStream> {
+    pick_mux_fallback_with_cipher(video_id, root, user_agent, origin, None)
+}
+
+pub fn pick_mux_fallback_with_cipher(
+    video_id: &str,
+    root: &Value,
+    user_agent: &str,
+    origin: Option<&str>,
+    cipher_ops: Option<&[CipherOp]>,
+) -> Option<ResolvedStream> {
     let progressive = root.pointer("/streamingData/formats").and_then(Value::as_array)?;
     let duration_sec = extract_player_duration_sec(root);
     progressive.iter().find_map(|fmt| {
         let itag = fmt.get("itag").and_then(Value::as_u64).unwrap_or(0);
-        let url = fmt.get("url").and_then(Value::as_str)?;
+        let url = resolve_format_url(fmt, cipher_ops)?;
         let mime = fmt.get("mimeType").and_then(Value::as_str).unwrap_or("");
         if itag != 18 && !mime.to_lowercase().starts_with("video/mp4") {
             return None;
@@ -1404,7 +1640,7 @@ pub fn pick_mux_fallback(
         let kbps = (bitrate / 1000).max(64);
         Some(ResolvedStream {
             video_id: video_id.to_string(),
-            url: url.to_string(),
+            url,
             mime_type: clean_mime,
             bitrate_kbps: kbps,
             user_agent: user_agent.to_string(),
@@ -1424,6 +1660,16 @@ pub fn pick_video_candidates(
     user_agent: &str,
     origin: Option<&str>,
 ) -> Vec<ResolvedStream> {
+    pick_video_candidates_with_cipher(video_id, root, user_agent, origin, None)
+}
+
+pub fn pick_video_candidates_with_cipher(
+    video_id: &str,
+    root: &Value,
+    user_agent: &str,
+    origin: Option<&str>,
+    cipher_ops: Option<&[CipherOp]>,
+) -> Vec<ResolvedStream> {
     let adaptive = root
         .pointer("/streamingData/adaptiveFormats")
         .and_then(Value::as_array);
@@ -1436,7 +1682,7 @@ pub fn pick_video_candidates(
     for (is_prog, list) in [(false, adaptive), (true, progressive)] {
         let Some(arr) = list else { continue };
         for fmt in arr {
-            let Some(url) = fmt.get("url").and_then(Value::as_str) else {
+            let Some(url) = resolve_format_url(fmt, cipher_ops) else {
                 continue;
             };
             let mime = fmt.get("mimeType").and_then(Value::as_str).unwrap_or("");
@@ -1464,7 +1710,7 @@ pub fn pick_video_candidates(
                 height,
                 ResolvedStream {
                     video_id: video_id.to_string(),
-                    url: url.to_string(),
+                    url,
                     mime_type: clean_mime,
                     bitrate_kbps: bitrate / 1000,
                     user_agent: user_agent.to_string(),
@@ -1503,19 +1749,32 @@ fn title_variant_tags(s: &str) -> std::collections::BTreeSet<&'static str> {
         "acoustic",
         "live",
         "remix",
+        "remixed",
+        "vip",
+        "bootleg",
+        "flip",
+        "rework",
+        "club",
+        "dub",
+        "edit",
         "lofi",
         "8d",
         "mashup",
         "cover",
+        "tribute",
         "unplugged",
         "extended",
         "acapella",
         "stripped",
+        "dj",
     ] {
         let needle = format!(" {tag} ");
         if padded.contains(&needle) {
             tags.insert(tag);
         }
+    }
+    if padded.contains(" lo fi ") {
+        tags.insert("lofi");
     }
     tags
 }
@@ -1545,39 +1804,93 @@ fn core_track_title(s: &str) -> String {
 }
 
 /// Ensures external lossless/Hi-Fi sources NEVER substitute a slowed/sped-up/remix/live
-/// variant when matching a track, and rejects mismatched artists.
+/// variant when matching a track, and rejects mismatched artists or remix albums/artists.
 pub fn strict_track_match(
     expected_title: &str,
     expected_artist: &str,
     cand_title: &str,
     cand_artist: &str,
 ) -> bool {
-    if title_variant_tags(expected_title) != title_variant_tags(cand_title) {
+    strict_track_match_with_album(expected_title, expected_artist, cand_title, cand_artist, None)
+}
+
+pub fn strict_track_match_with_album(
+    expected_title: &str,
+    expected_artist: &str,
+    cand_title: &str,
+    cand_artist: &str,
+    cand_album: Option<&str>,
+) -> bool {
+    let exp_tags = title_variant_tags(expected_title);
+    let cand_tags = title_variant_tags(cand_title);
+    if exp_tags != cand_tags {
         return false;
     }
+    // Reject external candidates whose album or artist credit sneaks in remix/cover/live/slowed/DJ tags
+    // when the requested track didn't ask for them (e.g. title "Softly" on album "Softly (DJ Shadow Remix)").
+    let mut extra_tags = title_variant_tags(cand_artist);
+    if let Some(alb) = cand_album {
+        extra_tags.extend(title_variant_tags(alb));
+    }
+    let exp_artist_tags = title_variant_tags(expected_artist);
+    for forbidden in [
+        "remix",
+        "remixed",
+        "bootleg",
+        "mashup",
+        "cover",
+        "tribute",
+        "karaoke",
+        "instrumental",
+        "slowed",
+        "reverb",
+        "sped",
+        "nightcore",
+        "lofi",
+        "live",
+        "unplugged",
+        "8d",
+        "dj",
+    ] {
+        if extra_tags.contains(forbidden)
+            && !exp_tags.contains(forbidden)
+            && !exp_artist_tags.contains(forbidden)
+        {
+            return false;
+        }
+    }
+
     let a = core_track_title(expected_title);
     let b = core_track_title(cand_title);
     if a.is_empty() || b.is_empty() {
         return false;
     }
+    // Exact core title match (after stripping non-variant feat/remaster parens),
+    // preventing "Lose Control" from matching "Lose Control - Part 2" or "Lose Control (Outro)".
     let title_ok = a == b
-        || (a.len() >= 4 && b.contains(&a) && b.len() <= a.len() + 12)
-        || (b.len() >= 4 && a.contains(&b) && a.len() <= b.len() + 12);
+        || (a.len() >= 6
+            && (b.starts_with(&format!("{a} remaster")) || a.starts_with(&format!("{b} remaster"))));
     if !title_ok {
         return false;
     }
     let exp_artists: Vec<String> = sonora_model::split_artists(expected_artist)
         .into_iter()
-        .map(|s| s.to_lowercase())
+        .map(|s| s.to_lowercase().trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    if exp_artists.is_empty() || cand_artist.trim().is_empty() {
+    if exp_artists.is_empty() {
         return true;
     }
-    let cand_low = cand_artist.to_lowercase();
-    exp_artists
-        .iter()
-        .any(|ea| cand_low.contains(ea) || ea.contains(cand_low.trim()))
+    if cand_artist.trim().is_empty() {
+        return false;
+    }
+    let cand_artists: Vec<String> = sonora_model::split_artists(cand_artist)
+        .into_iter()
+        .map(|s| s.to_lowercase().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let primary_exp = &exp_artists[0];
+    cand_artists.iter().any(|ca| ca == primary_exp || ca.contains(primary_exp) || primary_exp.contains(ca))
 }
 
 #[cfg(test)]
@@ -1630,6 +1943,19 @@ mod tests {
             "Stereo Love (Sped Up)",
             "icxn"
         ));
+        assert!(!strict_track_match_with_album(
+            "Softly",
+            "Karan Aujla",
+            "Softly",
+            "Karan Aujla, DJ Shadow",
+            Some("Softly (Club Remix)")
+        ));
+        assert!(!strict_track_match(
+            "Lose Control",
+            "Teddy Swims",
+            "Lose Control (Live From The Village)",
+            "Teddy Swims"
+        ));
         assert!(strict_track_match(
             "Stereo Love (Super Slowed)",
             "icxn",
@@ -1662,6 +1988,41 @@ mod tests {
         assert_eq!(mux.url, "https://example.com/prog18.mp4");
         assert_eq!(mux.mime_type, "video/mp4");
         assert_eq!(mux.duration_sec, Some(215));
+    }
+
+    #[test]
+    fn extracts_player_js_url_and_deciphers_audio_candidates() {
+        let iframe_js = r#"var scriptUrl='https:\/\/www.youtube.com\/s\/player\/abcd1234\/player_ias.vflset\/en_US\/base.js';"#;
+        let (key, url) = extract_player_js_url(iframe_js).unwrap();
+        assert_eq!(key, "abcd1234");
+        assert_eq!(
+            url,
+            "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js"
+        );
+
+        let mock = json!({
+            "videoDetails": { "lengthSeconds": "200" },
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "mimeType": "audio/webm; codecs=\"opus\"",
+                        "bitrate": 160000,
+                        "signatureCipher": "s=abcdef&sp=sig&url=https%3A%2F%2Faudio.example.com%2Fvideoplayback%3Fitag%3D251"
+                    }
+                ]
+            }
+        });
+        assert!(streaming_data_has_cipher(&mock));
+        assert!(pick_audio_candidates("vid3", &mock, "UA", None).is_empty());
+
+        let ops = [
+            CipherOp::Swap { index: 2 },
+            CipherOp::Reverse,
+            CipherOp::Slice { count: 1 },
+        ];
+        let decoded = pick_audio_candidates_with_cipher("vid3", &mock, "UA", None, Some(&ops));
+        assert_eq!(decoded.len(), 1);
+        assert!(decoded[0].url.contains("sig=edabc"));
     }
 
     #[tokio::test]

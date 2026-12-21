@@ -19,6 +19,7 @@ import type {
   NativeTransportState,
   PhonePairingOffer,
   PlayEntry,
+  PlaylistFolder,
   PlaylistSummary,
   RadioStation,
   ReplayStats,
@@ -32,6 +33,11 @@ import type {
   StreamPlaybackInfo,
   Track,
   UpdateCheckResult,
+  ConnectCTrack,
+  ConnectLocalSnapshot,
+  ConnectSessionView,
+  SyncReport,
+  SyncStatus,
   YtmLibraryBundle,
   YtmLikedSyncResult,
 } from "./types";
@@ -175,6 +181,74 @@ export const api = {
   getReplayStats: (days: number) => invoke<ReplayStats>("get_replay_stats", { days }),
   getIntegrationsStatus: () => invoke<IntegrationsStatus>("get_integrations_status"),
   unlinkConnectHistory: () => invoke<void>("unlink_connect_history"),
+  connectGetView: () => invoke<ConnectSessionView | null>("connect_get_view"),
+  connectReportLocalState: (snapshot: ConnectLocalSnapshot | null) =>
+    invoke<void>("connect_report_local_state", { snapshot }),
+  connectAckCommand: (to: string, id: string, ok: boolean, reason?: string | null) =>
+    invoke<void>("connect_ack_command", { to, id, ok, reason: reason ?? null }),
+  connectSendCommand: (args: {
+    to: string;
+    action: string;
+    pos?: number;
+    value?: number;
+    track?: ConnectCTrack | null;
+    tracks?: ConnectCTrack[];
+    mode?: string | null;
+    index?: number | null;
+  }) =>
+    invoke<string>("connect_send_command", {
+      to: args.to,
+      action: args.action,
+      pos: args.pos ?? null,
+      value: args.value ?? null,
+      track: args.track ?? null,
+      tracks: args.tracks ?? null,
+      mode: args.mode ?? null,
+      index: args.index ?? null,
+    }),
+  connectTransferTo: (to: string, queue: ConnectCTrack[], index: number, pos: number, playing: boolean) =>
+    invoke<string>("connect_transfer_to", { to, queue, index, pos, playing }),
+  getSyncStatus: () => invoke<SyncStatus>("get_sync_status"),
+  triggerDeviceSync: () => invoke<SyncReport>("trigger_device_sync"),
+  listPlaylistFolders: () => invoke<PlaylistFolder[]>("list_playlist_folders"),
+  createPlaylistFolder: (name: string, parentId?: string | null) =>
+    invoke<PlaylistFolder[]>("create_playlist_folder", { name, parentId: parentId ?? null }),
+  renamePlaylistFolder: (id: string, name: string) =>
+    invoke<PlaylistFolder[]>("rename_playlist_folder", { id, name }),
+  deletePlaylistFolder: (id: string) =>
+    invoke<[PlaylistFolder[], PlaylistSummary[]]>("delete_playlist_folder", { id }),
+  reorderPlaylistFolders: (folderIds: string[]) =>
+    invoke<PlaylistFolder[]>("reorder_playlist_folders", { folderIds }),
+  movePlaylistToFolder: (playlistId: string, folderId: string | null) =>
+    invoke<PlaylistSummary[]>("move_playlist_to_folder", { playlistId, folderId }),
+  setPlaylistPinned: (playlistId: string, pinned: boolean) =>
+    invoke<PlaylistSummary[]>("set_playlist_pinned", { playlistId, pinned }),
+  reorderPlaylists: (playlistIds: string[]) =>
+    invoke<PlaylistSummary[]>("reorder_playlists", { playlistIds }),
+  updatePlaylistDetails: (args: {
+    playlistId: string;
+    name?: string | null;
+    description?: string | null;
+    coverUrl?: string | null;
+  }) =>
+    invoke<PlaylistSummary[]>("update_playlist_details", {
+      playlistId: args.playlistId,
+      name: args.name ?? null,
+      description: args.description ?? null,
+      coverUrl: args.coverUrl ?? null,
+    }),
+  reorderPlaylistTracks: (playlistId: string, fromIndex: number, toIndex: number) =>
+    invoke<Track[]>("reorder_playlist_tracks", { playlistId, fromIndex, toIndex }),
+  addTracksToPlaylist: (playlistId: string, tracks: Track[], skipDuplicates = true) =>
+    invoke<[number, PlaylistSummary[]]>("add_tracks_to_playlist", {
+      playlistId,
+      tracks,
+      skipDuplicates,
+    }),
+  removeTracksFromPlaylist: (playlistId: string, positions: number[]) =>
+    invoke<[number, Track[]]>("remove_tracks_from_playlist", { playlistId, positions }),
+  duplicatePlaylist: (sourceId: string, newName?: string | null) =>
+    invoke<PlaylistSummary[]>("duplicate_playlist", { sourceId, newName: newName ?? null }),
   setListenBrainzToken: (token: string) =>
     invoke<string | null>("set_listenbrainz_token", { token }),
   startLastfmAuth: () => invoke<LastFmTokenInit>("start_lastfm_auth"),
@@ -215,6 +289,7 @@ export const api = {
   updatePlaybackMetadata: (args: {
     title?: string | null;
     artist?: string | null;
+    artwork_url?: string | null;
     playing: boolean;
     liked: boolean;
   }) => invoke<void>("update_playback_metadata", { args }),

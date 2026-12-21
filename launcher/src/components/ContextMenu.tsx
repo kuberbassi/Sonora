@@ -1,22 +1,59 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  Activity,
   Check,
   ChevronRight,
   Copy,
   Disc3,
   Download,
+  ExternalLink,
   Heart,
   ListEnd,
   ListPlus,
   ListStart,
+  Maximize2,
+  Pause,
+  Pencil,
+  Pin,
+  PinOff,
   Play,
   Plus,
   Radio,
+  Shuffle,
+  Smartphone,
   Trash2,
   User,
 } from "lucide-react";
 import type { PlaylistSummary, Track } from "../types";
 import { CoverArt } from "./CoverArt";
+
+export interface CollectionContextState {
+  x: number;
+  y: number;
+  title: string;
+  subtitle?: string | null;
+  coverUrl?: string | null;
+  round?: boolean;
+  onOpen: () => void;
+  onPlay?: () => void;
+  onShuffle?: () => void;
+  onPlayNext?: () => void;
+  onAddQueue?: () => void;
+  onEdit?: () => void;
+  onTogglePin?: () => void;
+  pinned?: boolean;
+  onDuplicate?: () => void;
+  onCopyLink?: () => void;
+  onDelete?: () => void;
+}
+
+export interface PlayerContextMenuExtras {
+  playing: boolean;
+  onTogglePlay: () => void;
+  onOpenFullscreen: () => void;
+  onOpenSignalPath: () => void;
+  onOpenDevices: () => void;
+}
 
 export interface TrackContextState {
   track: Track;
@@ -25,6 +62,7 @@ export interface TrackContextState {
   liked: boolean;
   downloaded: boolean;
   onRemove?: () => void;
+  playerMenu?: PlayerContextMenuExtras;
 }
 
 export const ContextMenu: React.FC<{
@@ -63,7 +101,9 @@ export const ContextMenu: React.FC<{
   const [showPlaylists, setShowPlaylists] = useState(false);
   const [newName, setNewName] = useState("");
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
+  const [menuHeight, setMenuHeight] = useState(390);
   const hoverTimerRef = useRef<number | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setShowPlaylists(false);
@@ -72,6 +112,13 @@ export const ContextMenu: React.FC<{
     if (hoverTimerRef.current !== null) {
       window.clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = null;
+    }
+  }, [state]);
+
+  useLayoutEffect(() => {
+    if (state && menuRef.current) {
+      const h = menuRef.current.getBoundingClientRect().height;
+      if (h > 40) setMenuHeight(h);
     }
   }, [state]);
 
@@ -86,15 +133,17 @@ export const ContextMenu: React.FC<{
 
   if (!state) return null;
 
-  const menuW = 248;
-  const subW = 236;
-  const estH = 385;
-  const left = Math.max(10, Math.min(state.x, window.innerWidth - menuW - 14));
-  const top = Math.max(10, Math.min(state.y, window.innerHeight - estH - 14));
+  const menuW = 256;
+  const subW = 240;
+  const left = Math.max(12, Math.min(state.x, window.innerWidth - menuW - 16));
+  const fitsBelow = state.y + menuHeight + 16 <= window.innerHeight;
+  const top = fitsBelow
+    ? Math.max(12, state.y)
+    : Math.max(12, Math.min(state.y - menuHeight - 6, window.innerHeight - menuHeight - 16));
   const subLeft =
-    left + menuW + subW + 14 <= window.innerWidth ? left + menuW + 6 : Math.max(10, left - subW - 6);
+    left + menuW + subW + 16 <= window.innerWidth ? left + menuW + 6 : Math.max(12, left - subW - 6);
 
-  const { track } = state;
+  const { track, playerMenu } = state;
 
   return (
     <>
@@ -106,7 +155,12 @@ export const ContextMenu: React.FC<{
           onClose();
         }}
       />
-      <div className="ctx-menu" style={{ left, top, width: menuW }}>
+      <div
+        ref={menuRef}
+        className="ctx-menu"
+        style={{ left, top, width: menuW }}
+        onContextMenu={(e) => e.preventDefault()}
+      >
         <div className="ctx-header">
           <CoverArt
             src={track.thumbnail_url}
@@ -122,39 +176,91 @@ export const ContextMenu: React.FC<{
           </div>
         </div>
 
-        <button
-          type="button"
-          className="ctx-item"
-          onClick={() => {
-            onPlayNow(track);
-            onClose();
-          }}
-        >
-          <Play size={14} />
-          <span>Play now</span>
-        </button>
-        <button
-          type="button"
-          className="ctx-item"
-          onClick={() => {
-            onPlayNext(track);
-            onClose();
-          }}
-        >
-          <ListStart size={14} />
-          <span>Play next</span>
-        </button>
-        <button
-          type="button"
-          className="ctx-item"
-          onClick={() => {
-            onAddQueue(track);
-            onClose();
-          }}
-        >
-          <ListEnd size={14} />
-          <span>Add to queue</span>
-        </button>
+        {playerMenu ? (
+          <>
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                playerMenu.onTogglePlay();
+                onClose();
+              }}
+            >
+              {playerMenu.playing ? <Pause size={14} /> : <Play size={14} />}
+              <span>{playerMenu.playing ? "Pause playback" : "Resume playback"}</span>
+            </button>
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                playerMenu.onOpenFullscreen();
+                onClose();
+              }}
+            >
+              <Maximize2 size={14} />
+              <span>Open fullscreen player</span>
+            </button>
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                playerMenu.onOpenSignalPath();
+                onClose();
+              }}
+            >
+              <Activity size={14} />
+              <span>Inspect signal path</span>
+            </button>
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                playerMenu.onOpenDevices();
+                onClose();
+              }}
+            >
+              <Smartphone size={14} />
+              <span>Connected devices</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                onPlayNow(track);
+                onClose();
+              }}
+            >
+              <Play size={14} />
+              <span>Play now</span>
+            </button>
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                onPlayNext(track);
+                onClose();
+              }}
+            >
+              <ListStart size={14} />
+              <span>Play next</span>
+            </button>
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                onAddQueue(track);
+                onClose();
+              }}
+            >
+              <ListEnd size={14} />
+              <span>Add to queue</span>
+            </button>
+          </>
+        )}
+
         <button
           type="button"
           className="ctx-item"
@@ -201,7 +307,7 @@ export const ContextMenu: React.FC<{
           className="ctx-item"
           onMouseEnter={() => {
             if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
-            hoverTimerRef.current = window.setTimeout(() => setShowPlaylists(true), 180);
+            hoverTimerRef.current = window.setTimeout(() => setShowPlaylists(true), 160);
           }}
           onMouseLeave={() => {
             if (hoverTimerRef.current !== null) {
@@ -276,7 +382,8 @@ export const ContextMenu: React.FC<{
       {showPlaylists && (
         <div
           className="ctx-menu ctx-submenu"
-          style={{ left: subLeft, top: Math.min(top + 150, window.innerHeight - 280), width: subW }}
+          style={{ left: subLeft, top: Math.min(top + 110, window.innerHeight - 280), width: subW }}
+          onContextMenu={(e) => e.preventDefault()}
         >
           <form
             className="ctx-inline-create"
@@ -290,12 +397,12 @@ export const ContextMenu: React.FC<{
           >
             <input
               className="field-input"
-              style={{ height: 28, fontSize: 12, padding: "0 8px" }}
+              style={{ height: 30, fontSize: 12, padding: "0 10px" }}
               placeholder="New playlist..."
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
             />
-            <button type="submit" className="icon-btn" title="Create & add">
+            <button type="submit" className="icon-btn" title="Create and add">
               <Plus size={14} />
             </button>
           </form>
@@ -314,7 +421,7 @@ export const ContextMenu: React.FC<{
                     className="ctx-item"
                     onClick={() => {
                       onQuickAddPlaylist(p.id, track);
-                      setAddedIds((prev) => new Set([...prev, p.id]));
+                      onClose();
                     }}
                   >
                     <CoverArt
@@ -335,6 +442,214 @@ export const ContextMenu: React.FC<{
           </div>
         </div>
       )}
+    </>
+  );
+};
+
+export const CollectionContextMenu: React.FC<{
+  state: CollectionContextState | null;
+  onClose: () => void;
+}> = ({ state, onClose }) => {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [menuHeight, setMenuHeight] = useState(260);
+
+  useLayoutEffect(() => {
+    if (state && menuRef.current) {
+      const h = menuRef.current.getBoundingClientRect().height;
+      if (h > 40) setMenuHeight(h);
+    }
+  }, [state]);
+
+  useEffect(() => {
+    if (!state) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [state, onClose]);
+
+  if (!state) return null;
+
+  const menuW = 244;
+  const left = Math.max(12, Math.min(state.x, window.innerWidth - menuW - 16));
+  const fitsBelow = state.y + menuHeight + 16 <= window.innerHeight;
+  const top = fitsBelow
+    ? Math.max(12, state.y)
+    : Math.max(12, Math.min(state.y - menuHeight - 6, window.innerHeight - menuHeight - 16));
+
+  return (
+    <>
+      <div
+        className="ctx-backdrop"
+        onClick={onClose}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+      />
+      <div
+        ref={menuRef}
+        className="ctx-menu"
+        style={{ left, top, width: menuW }}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <div className="ctx-header">
+          <CoverArt
+            src={state.coverUrl}
+            title={state.title}
+            round={state.round}
+            artistFallback={state.round}
+            className="queue-art"
+            sizePx={120}
+          />
+          <div className="ctx-head-meta">
+            <div className="ctx-title">{state.title}</div>
+            {state.subtitle && <div className="ctx-sub">{state.subtitle}</div>}
+          </div>
+        </div>
+
+        {state.onPlay && (
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              state.onPlay?.();
+              onClose();
+            }}
+          >
+            <Play size={14} />
+            <span>Play</span>
+          </button>
+        )}
+        {state.onShuffle && (
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              state.onShuffle?.();
+              onClose();
+            }}
+          >
+            <Shuffle size={14} />
+            <span>Shuffle play</span>
+          </button>
+        )}
+        {state.onPlayNext && (
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              state.onPlayNext?.();
+              onClose();
+            }}
+          >
+            <ListStart size={14} />
+            <span>Play next</span>
+          </button>
+        )}
+        {state.onAddQueue && (
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              state.onAddQueue?.();
+              onClose();
+            }}
+          >
+            <ListEnd size={14} />
+            <span>Add all to queue</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          className="ctx-item"
+          onClick={() => {
+            state.onOpen();
+            onClose();
+          }}
+        >
+          <ExternalLink size={14} />
+          <span>{state.round ? "Open artist" : "Open collection"}</span>
+        </button>
+
+        {(state.onTogglePin || state.onEdit || state.onDuplicate) && <div className="ctx-sep" />}
+
+        {state.onTogglePin && (
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              state.onTogglePin?.();
+              onClose();
+            }}
+          >
+            {state.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+            <span>{state.pinned ? "Unpin playlist" : "Pin to top"}</span>
+          </button>
+        )}
+        {state.onEdit && (
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              state.onEdit?.();
+              onClose();
+            }}
+          >
+            <Pencil size={14} />
+            <span>Edit details</span>
+          </button>
+        )}
+        {state.onDuplicate && (
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              state.onDuplicate?.();
+              onClose();
+            }}
+          >
+            <Copy size={14} />
+            <span>Duplicate playlist</span>
+          </button>
+        )}
+
+        {state.onCopyLink && (
+          <>
+            <div className="ctx-sep" />
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                state.onCopyLink?.();
+                onClose();
+              }}
+            >
+              <Copy size={14} />
+              <span>Copy share link</span>
+            </button>
+          </>
+        )}
+
+        {state.onDelete && (
+          <>
+            <div className="ctx-sep" />
+            <button
+              type="button"
+              className="ctx-item danger"
+              onClick={() => {
+                state.onDelete?.();
+                onClose();
+              }}
+            >
+              <Trash2 size={14} />
+              <span>Delete playlist</span>
+            </button>
+          </>
+        )}
+      </div>
     </>
   );
 };

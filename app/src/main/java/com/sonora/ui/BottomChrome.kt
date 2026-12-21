@@ -244,7 +244,7 @@ fun BottomChrome(
     // screen's edge and the mini player has the bottom to itself. [away]
     // runs 0 (the chrome as usual) to 1 (away), and every piece reads
     // it, so nothing is ever clipped: each piece travels whole, shadow
-    // and all, the dock far enough to clear the edge — its own height,
+    // and all, the dock far enough to clear the edge  -  its own height,
     // the room under the chrome, and its shadow's reach.
     val awayProgress = animateFloatAsState(
         if (dockAway) 1f else 0f,
@@ -736,7 +736,7 @@ private fun DockPill(
     if (shown != null) resting = shown
     // Press-and-drag across the dock: while a finger scrubs, the lens follows
     // the tab under it, and letting go on a tab opens it. A plain tap never
-    // gets here — it stays with the items' own clicks — and [suppressTap]
+    // gets here  -  it stays with the items' own clicks  -  and [suppressTap]
     // swallows the one click a finished drag would otherwise leave behind.
     var dragTarget by remember { mutableStateOf<Int?>(null) }
     var suppressTap by remember { mutableStateOf(false) }
@@ -795,7 +795,7 @@ private fun DockPill(
             .fillMaxSize()
             .dockShadow(pill, soft = expressive)
             .lensSource(lensSource)
-            .glass(pill, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh)
+            .glass(pill, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh, matteChrome = true)
             .dockHighlight(pill)
             .clip(pill)
             .pointerInput(c.tabs.size, folded, slot) {
@@ -820,7 +820,7 @@ private fun DockPill(
                     awaitEachGesture {
                         // The initial pass watches the press before the items
                         // see it. The scrub is a long-press feature: a plain
-                        // press or a quick swipe never engages it — the finger
+                        // press or a quick swipe never engages it  -  the finger
                         // must hold still past the long-press timeout first.
                         val down = awaitFirstDown(
                             requireUnconsumed = false,
@@ -830,7 +830,7 @@ private fun DockPill(
                         var dragging = false
                         try {
                             // Phase one: wait out the long press. Only lifting
-                            // early cancels it — the finger may already be
+                            // early cancels it  -  the finger may already be
                             // moving; what counts is that it stayed down.
                             var lastX = down.position.x
                             val engaged = withTimeoutOrNull(160L) {
@@ -1217,7 +1217,7 @@ internal fun SearchOrb(selected: Boolean, modifier: Modifier = Modifier, onLongP
             .tipAnchor(recognizeTip)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .dockShadow(CircleShape, soft = com.sonora.ui.theme.expressiveLook())
-            .glass(CircleShape, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh)
+            .glass(CircleShape, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh, matteChrome = true)
             .dockHighlight(CircleShape)
             .padding(DOCK_INSET)
             .clip(CircleShape)
@@ -1262,7 +1262,7 @@ private fun TabOrb(
             .size(MINI_ROW)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .dockShadow(CircleShape, soft = com.sonora.ui.theme.expressiveLook())
-            .glass(CircleShape, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh)
+            .glass(CircleShape, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh, matteChrome = true)
             .dockHighlight(CircleShape)
             .clip(CircleShape)
             .clickable(
@@ -1321,6 +1321,19 @@ internal fun dockInk(): DockInk {
         rimTop = Color.Transparent, rimBottom = Color.Transparent,
         film = scheme.surfaceContainerHigh, shade = null,
     )
+    if (ui.glassStyle == GlassStyle.MATTE) {
+        return DockInk(
+            on = Color(0xFF17191B),
+            off = Color(0xFF36393D),
+            search = Color(0xFF17191B),
+            lensTop = Color(0xFFF4F4F1),
+            lensBottom = Color(0xFFE5E5E2),
+            rimTop = Color.White.copy(alpha = 0.72f),
+            rimBottom = Color.White.copy(alpha = 0.18f),
+            film = Color(0xDBE5E5E2),
+            shade = null,
+        )
+    }
     // The two Liquid Glass styles: the web player's (Liquid Glass) and Apple's frosted one (Frosted).
     val web = ui.glassStyle == GlassStyle.WEB
     val liquid =
@@ -1408,7 +1421,7 @@ internal fun rememberStretchingLens(
     var rightVel by remember { mutableFloatStateOf(0f) }
     // The rubber lives in the width while scrubbing: the faster the scrub,
     // the wider the lens stretches, and the stretch melts back as the finger
-    // slows — measured on the frame clock in the loop below, so holding
+    // slows  -  measured on the frame clock in the loop below, so holding
     // still melts it too, not only lifting the finger.
     var dragged by remember { mutableStateOf(false) }
     var stretchValue by remember { mutableFloatStateOf(1f) }
@@ -1419,7 +1432,7 @@ internal fun rememberStretchingLens(
     val stretchTrack = spring<Float>(dampingRatio = 0.5f, stiffness = 520f)
     val stretchReturn = spring<Float>(dampingRatio = 0.4f, stiffness = 300f)
     // One physics loop on the frame clock, never restarted: each edge is a
-    // spring integrated by hand toward wherever it belongs — the finger's
+    // spring integrated by hand toward wherever it belongs  -  the finger's
     // span while scrubbing, its slot's span otherwise. Restarting animateTo
     // on every finger event starved the springs; this cannot starve.
     LaunchedEffect(Unit) {
@@ -1477,7 +1490,7 @@ internal fun rememberStretchingLens(
                 val lSpec = if (movingRight) follow else lead
                 val rSpec = if (movingRight) lead else follow
                 // Substeps: a stiff spring integrated once per frame is
-                // numerically unstable at 60 Hz and the edges run away —
+                // numerically unstable at 60 Hz and the edges run away  -
                 // small steps keep it exact at any frame rate.
                 val steps = (dt / 0.0075f).toInt().coerceIn(1, 6)
                 val h = dt / steps

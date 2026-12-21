@@ -1,8 +1,10 @@
 pub mod audiobooks;
+pub mod cipher;
 pub mod comments;
 pub mod covers;
 pub mod crypto;
 pub mod discovery_filter;
+pub mod links;
 pub mod lyrics;
 pub mod podcasts;
 pub mod reco;
@@ -79,6 +81,8 @@ pub struct BrowsePage {
     pub moods: Vec<MoodGenreItem>,
     #[serde(default)]
     pub continuation: Option<String>,
+    #[serde(default)]
+    pub track_play_counts: std::collections::HashMap<String, String>,
     pub sections: Vec<ShelfSection>,
     pub tracks: Vec<Track>,
 }
@@ -279,6 +283,8 @@ pub struct YtmClient {
     pub(crate) artist_hero_cache: StdMutex<HashMap<String, Option<covers::AppleArtistHero>>>,
     pub(crate) track_cover_cache: StdMutex<HashMap<String, Option<String>>>,
     pub(crate) last_working_client: StdMutex<Option<&'static str>>,
+    pub(crate) cipher_player_key: StdMutex<Option<(Instant, String)>>,
+    pub(crate) cipher_cache: StdMutex<cipher::CipherOpsCache>,
     pub(crate) js_prep: StdMutex<Option<stream::YtPrepFn>>,
     pub(crate) js_decipher: StdMutex<Option<stream::YtDecipherFn>>,
     pub(crate) spotify_bundle_cache: AsyncMutex<Option<social::CachedWebBundle>>,
@@ -306,6 +312,8 @@ impl YtmClient {
             artist_hero_cache: StdMutex::new(HashMap::new()),
             track_cover_cache: StdMutex::new(HashMap::new()),
             last_working_client: StdMutex::new(None),
+            cipher_player_key: StdMutex::new(None),
+            cipher_cache: StdMutex::new(cipher::CipherOpsCache::default()),
             js_prep: StdMutex::new(None),
             js_decipher: StdMutex::new(None),
             spotify_bundle_cache: AsyncMutex::new(None),
@@ -882,6 +890,8 @@ pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
     }
 
     let continuation = find_continuation_token(root);
+    let mut track_play_counts = std::collections::HashMap::new();
+    collect_play_counts(root, &mut track_play_counts);
 
     BrowsePage {
         title,
@@ -895,8 +905,68 @@ pub fn parse_browse_page(root: &Value, cover_px: u32) -> BrowsePage {
         chips,
         moods,
         continuation,
+        track_play_counts,
         sections,
         tracks,
+    }
+}
+
+fn extract_row_play_count(row: &Value) -> Option<String> {
+    let cols = row.get("flexColumns").and_then(Value::as_array)?;
+    for col in cols.iter().skip(1) {
+        let Some(runs) = col
+            .pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for run in runs {
+            let Some(txt) = run.get("text").and_then(Value::as_str) else {
+                continue;
+            };
+            for seg in txt.split(['•', '·']) {
+                let s = seg.trim();
+                let low = s.to_lowercase();
+                if (low.ends_with(" plays") || low.ends_with(" play") || low.ends_with(" views"))
+                    && low.chars().next().is_some_and(|c| c.is_ascii_digit())
+                {
+                    return Some(s.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_play_counts(node: &Value, out: &mut std::collections::HashMap<String, String>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(row) = map.get("musicResponsiveListItemRenderer") {
+                let vid = row
+                    .pointer("/playlistItemData/videoId")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        row.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")
+                            .and_then(Value::as_str)
+                    })
+                    .or_else(|| {
+                        row.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/videoId")
+                            .and_then(Value::as_str)
+                    });
+                if let (Some(id), Some(count)) = (vid, extract_row_play_count(row)) {
+                    out.entry(id.to_string()).or_insert(count);
+                }
+            }
+            for v in map.values() {
+                collect_play_counts(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_play_counts(v, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1048,6 +1118,10 @@ fn collect_section_nodes(
                     if let Some(item) = parse_two_row_item(two_row, cover_px) {
                         items.push(item);
                     }
+                } else if let Some(lockup) = entry.get("lockupViewModel") {
+                    if let Some(item) = parse_lockup_view_model(lockup, cover_px) {
+                        items.push(item);
+                    }
                 }
             }
         }
@@ -1081,6 +1155,10 @@ fn collect_section_nodes(
             for entry in contents {
                     if let Some(two_row) = entry.get("musicTwoRowItemRenderer") {
                     if let Some(item) = parse_two_row_item(two_row, cover_px) {
+                        items.push(item);
+                    }
+                } else if let Some(lockup) = entry.get("lockupViewModel") {
+                    if let Some(item) = parse_lockup_view_model(lockup, cover_px) {
                         items.push(item);
                     }
                 } else if let Some(row) = entry.get("musicResponsiveListItemRenderer") {
@@ -1320,6 +1398,14 @@ pub fn parse_search_shelf_items(root: &Value, cover_px: u32) -> Vec<ShelfItem> {
                             if let Some(item) = parse_responsive_browse_item(row, cover_px) {
                                 items.push(item);
                             }
+                        } else if let Some(two_row) = entry.get("musicTwoRowItemRenderer") {
+                            if let Some(item) = parse_two_row_item(two_row, cover_px) {
+                                items.push(item);
+                            }
+                        } else if let Some(lockup) = entry.get("lockupViewModel") {
+                            if let Some(item) = parse_lockup_view_model(lockup, cover_px) {
+                                items.push(item);
+                            }
                         }
                     }
                 }
@@ -1448,6 +1534,129 @@ pub fn parse_music_video_counterpart(root: &Value, video_id: &str) -> Option<Str
         }
     }
     None
+}
+
+/// Matches Android `InnertubeParser.isEditablePlaylist`: excludes Liked Music,
+/// Episodes for Later, generated radio mixes (`RD*`), and albums (`OLAK*`/`MPRE*`).
+pub fn is_editable_playlist_id(browse_id: &str) -> bool {
+    let id = browse_id.trim().strip_prefix("VL").unwrap_or(browse_id.trim());
+    !id.is_empty()
+        && id != "LM"
+        && id != "SE"
+        && !id.starts_with("RD")
+        && !id.starts_with("OLAK")
+        && !id.starts_with("MPRE")
+}
+
+/// Normalizes a raw collection ID (`PL*`, `RD*`, `OLAK*`) into its `VL*` browse ID.
+pub fn canonical_collection_browse_id(raw_id: &str) -> Option<String> {
+    let id = raw_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    if id.starts_with("VL") || id.starts_with("MPRE") || id.starts_with("UC") {
+        return Some(id.to_string());
+    }
+    if id.starts_with("PL") || id.starts_with("RD") || id.starts_with("OLAK") {
+        return Some(format!("VL{id}"));
+    }
+    Some(id.to_string())
+}
+
+fn first_browse_id_in(node: &Value) -> Option<String> {
+    match node {
+        Value::Object(map) => {
+            if let Some(id) = map
+                .get("browseEndpoint")
+                .and_then(|ep| ep.get("browseId"))
+                .and_then(Value::as_str)
+            {
+                return canonical_collection_browse_id(id);
+            }
+            for v in map.values() {
+                if let Some(found) = first_browse_id_in(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(first_browse_id_in),
+        _ => None,
+    }
+}
+
+fn first_lockup_thumbnail(node: &Value, cover_px: u32) -> Option<String> {
+    match node {
+        Value::Object(map) => {
+            if let Some(thumbs) = map.get("thumbnails") {
+                if let Some(url) = extract_best_thumbnail(Some(thumbs), cover_px) {
+                    return Some(url);
+                }
+            }
+            if let Some(sources) = map.get("sources") {
+                if let Some(url) = extract_best_thumbnail(Some(sources), cover_px) {
+                    return Some(url);
+                }
+            }
+            for v in map.values() {
+                if let Some(url) = first_lockup_thumbnail(v, cover_px) {
+                    return Some(url);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(|v| first_lockup_thumbnail(v, cover_px)),
+        _ => None,
+    }
+}
+
+/// Parses newer YouTube Music `lockupViewModel` cards (used for OST albums & playlists).
+fn parse_lockup_view_model(lockup: &Value, cover_px: u32) -> Option<ShelfItem> {
+    let raw_id = lockup
+        .get("contentId")
+        .and_then(Value::as_str)
+        .and_then(canonical_collection_browse_id)
+        .or_else(|| first_browse_id_in(lockup))?;
+    let meta = lockup.pointer("/metadata/lockupMetadataViewModel");
+    let title = meta
+        .and_then(|m| m.pointer("/title/content"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| meta.and_then(|m| m.get("title")).and_then(runs_text))?;
+    let subtitle = meta
+        .and_then(|m| m.pointer("/metadata/contentMetadataViewModel/metadataRows"))
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| r.get("metadataParts").and_then(Value::as_array))
+                .flatten()
+                .filter_map(|p| p.pointer("/text/content").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != title)
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .unwrap_or_default();
+    let thumbnail_url = first_lockup_thumbnail(lockup.get("contentImage").unwrap_or(lockup), cover_px);
+    let playlist_id = raw_id
+        .strip_prefix("VL")
+        .filter(|id| id.starts_with("PL") || id.starts_with("OLAK") || id.starts_with("RD"))
+        .map(ToString::to_string);
+    let is_artist = raw_id.starts_with("UC");
+    Some(ShelfItem {
+        title,
+        subtitle,
+        thumbnail_url,
+        video_id: None,
+        browse_id: Some(raw_id),
+        is_explicit: false,
+        params: None,
+        playlist_id,
+        is_artist,
+        is_video: false,
+    })
 }
 
 fn parse_two_row_item(item: &Value, cover_px: u32) -> Option<ShelfItem> {
@@ -2287,5 +2496,127 @@ mod tests {
         });
         let t_omv = parse_responsive_track(&row_omv_valid, 544, None).unwrap();
         assert!(t_omv.is_video);
+    }
+
+    #[test]
+    fn extracts_artist_song_play_counts_from_flex_columns() {
+        let page_json = json!({
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicShelfRenderer": {
+                                            "title": { "runs": [{ "text": "Top songs" }] },
+                                            "contents": [
+                                                {
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": { "videoId": "vid_plays" },
+                                                        "flexColumns": [
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track One" }] } } },
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist" }, { "text": " • " }, { "text": "12M plays" }] } } }
+                                                        ]
+                                                    }
+                                                },
+                                                {
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": { "videoId": "vid_views" },
+                                                        "flexColumns": [
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track Two" }] } } },
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist • 62M views" }] } } }
+                                                        ]
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let parsed = parse_browse_page(&page_json, 544);
+        assert_eq!(parsed.track_play_counts.get("vid_plays").map(String::as_str), Some("12M plays"));
+        assert_eq!(parsed.track_play_counts.get("vid_views").map(String::as_str), Some("62M views"));
+    }
+
+    #[test]
+    fn lockup_view_model_parses_ost_album_and_playlist_cards() {
+        let lockup = json!({
+            "contentId": "MPREb_ost123",
+            "contentImage": {
+                "collectionThumbnailViewModel": {
+                    "primaryThumbnail": {
+                        "thumbnailViewModel": {
+                            "image": {
+                                "sources": [{"url": "https://lh3.googleusercontent.com/abc=w120-h120"}]
+                            }
+                        }
+                    }
+                }
+            },
+            "metadata": {
+                "lockupMetadataViewModel": {
+                    "title": {"content": "Original Soundtrack (OST)"},
+                    "metadata": {
+                        "contentMetadataViewModel": {
+                            "metadataRows": [
+                                {"metadataParts": [{"text": {"content": "Album"}}, {"text": {"content": "Composer Name"}}]}
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let item = parse_lockup_view_model(&lockup, 544).expect("lockup parsed");
+        assert_eq!(item.title, "Original Soundtrack (OST)");
+        assert_eq!(item.browse_id.as_deref(), Some("MPREb_ost123"));
+        assert_eq!(item.subtitle, "Album · Composer Name");
+        assert!(item.thumbnail_url.as_deref().unwrap_or("").contains("w544-h544"));
+        assert!(!item.is_artist);
+
+        let search_json = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicShelfRenderer": {
+                                            "contents": [{ "lockupViewModel": lockup }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let items = parse_search_shelf_items(&search_json, 544);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].browse_id.as_deref(), Some("MPREb_ost123"));
+    }
+
+    #[test]
+    fn editable_playlist_guard_rejects_olak_mpre_rd_lm_se() {
+        assert!(is_editable_playlist_id("PL123456"));
+        assert!(is_editable_playlist_id("VLPL123456"));
+        assert!(!is_editable_playlist_id("LM"));
+        assert!(!is_editable_playlist_id("VLLM"));
+        assert!(!is_editable_playlist_id("SE"));
+        assert!(!is_editable_playlist_id("RDAMVMabc"));
+        assert!(!is_editable_playlist_id("OLAK5uy_ost123"));
+        assert!(!is_editable_playlist_id("VLOLAK5uy_ost123"));
+        assert!(!is_editable_playlist_id("MPREb_album1"));
+        assert_eq!(
+            canonical_collection_browse_id("OLAK5uy_ost123").as_deref(),
+            Some("VLOLAK5uy_ost123")
+        );
     }
 }
