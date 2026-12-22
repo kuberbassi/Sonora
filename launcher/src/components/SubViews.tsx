@@ -450,7 +450,7 @@ export const ReplayView: React.FC<{
     }
   };
 
-  const totalMinutes = stats ? Math.round(stats.total_heard_ms / 60_000) : 0;
+  const totalMinutes = stats ? Math.floor(stats.total_heard_ms / 60_000) : 0;
   const totalHours = (totalMinutes / 60).toFixed(1);
   const tracksOnly = stats?.top_tracks.map((x) => x.track) ?? [];
   const topTrack = stats?.top_tracks[0] ?? null;

@@ -944,6 +944,13 @@ pub async fn get_integrations_status(
 }
 
 #[tauri::command]
+pub async fn include_earlier_history(state: State<'_, AppState>) -> Result<(), String> {
+    crate::device_connect::include_earlier_history(&state.core)?;
+    state.connect_changed.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn unlink_connect_history(state: State<'_, AppState>) -> Result<(), String> {
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
     db.set_setting(crate::device_connect::ENROLLMENT_KEY, "").map_err(err_str)?;

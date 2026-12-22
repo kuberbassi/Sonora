@@ -8798,3 +8798,7 @@ h2,
 .lyric-translation { display: block; margin-top: .32em; font-weight: 450; font-size: .55em; line-height: 1.35; color: #e6edf7; opacity: .84; }
 .plain-lyric-line { white-space: pre-wrap; margin-bottom: .35em; line-height: 1.65; }
 .plain-lyric-line .lyric-translation { font-size: .83em; color: var(--text-secondary); }
+
+.immersive-player .player-sheet-backdrop .backdrop-orb { width: 108vw; height: 120vh; left: -4%; top: -10%; object-fit: cover; filter: blur(58px) saturate(1.15); }
+.lyrics-view .karaoke-word.sung { filter: none; }
+.settings-inline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }

@@ -31,6 +31,17 @@ class PlayMailTest {
     private fun record(id: String, at: Long, ms: Long = 200_000, device: String? = null, fromAccount: Boolean = false) =
         PlayRecord(id, "Title $id", "Artist $id", null, "3:30", "Album $id", at, ms, fromAccount = fromAccount, device = device)
 
+    @Test
+    fun accountEstimatesUseSeparateCompatibleBoxes() {
+        val now = 1_800_000_000_000L
+        val record = PlayRecord("dQw4w9WgXcQ", "Song", "Artist", playedAt = now - 1000, listenedMs = 180_000, fromAccount = true)
+        val box = PlayMailRules.accountBoxes("phone", listOf(record), now).single()
+        assertTrue(box.plays.isEmpty())
+        assertEquals(10_000, box.part)
+        assertTrue(PlayMailRules.records(box).single().fromAccount)
+        assertEquals("phone", PlayMailRules.records(box).single().device)
+    }
+
     @Test fun opensWhatTheWebPlayerSealed() {
         val mail = PlayMail(secret)
         assertEquals(vectors["author"]!!.jsonPrimitive.content, mail.author)
@@ -89,6 +100,20 @@ class PlayMailTest {
         val ids = History.records.value.map { it.videoId to it.device }
         assertEquals(listOf("new" to "pc", "song" to "pc", "other" to null), ids)
         History.clear()
+    }
+
+    @Test fun accountEstimatesNeverDuplicateQualifiedPlays() {
+        History.clear()
+        try {
+            val at = 1_765_190_000_000L
+            val estimate = record("song", at, 180_000, device = "phone", fromAccount = true)
+            assertEquals(1, History.mergeShared(listOf(estimate)))
+            assertEquals(0, History.mergeShared(listOf(estimate)))
+            val actual = record("song", at + 1000L, 90_000, device = "pc")
+            assertEquals(1, History.mergeShared(listOf(actual)))
+            assertEquals(0, History.mergeShared(listOf(estimate)))
+            assertEquals(listOf(actual), History.records.value)
+        } finally { History.clear() }
     }
 
     @Test fun laterListeningDurationSurvivesDuplicateAndStaleDelivery() {

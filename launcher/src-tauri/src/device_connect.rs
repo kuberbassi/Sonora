@@ -158,8 +158,24 @@ pub fn seal_enrollment(secret: &str, previous: Option<&str>) -> Result<String, S
     Ok(STANDARD.encode(encrypted?))
 }
 
+/// Expand an already paired group's upload window after explicit local authorization.
+pub fn include_earlier_history(core: &sonora_core::SonoraCore) -> Result<(), String> {
+    let db = core.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    let sealed = db.get_setting(ENROLLMENT_KEY).map_err(err_str)?
+        .filter(|value| !value.is_empty()).ok_or_else(|| "Pair this computer before expanding history sync".to_string())?;
+    let mut enrollment = open(&sealed)?;
+    if enrollment.since_ms == 0 { return Ok(()); }
+    enrollment.since_ms = 0;
+    let mut bytes = serde_json::to_vec(&enrollment).map_err(err_str)?;
+    let encrypted = crate::secrets::protect_bytes(&bytes, false);
+    bytes.fill(0);
+    db.set_setting(ENROLLMENT_KEY, &STANDARD.encode(encrypted?)).map_err(err_str)?;
+    Ok(())
+}
+
 /// One serial background loop. A linked desktop only publishes listens created
-/// after the user authorizes history sharing in the phone pairing dialog.
+/// after the user authorizes history sharing in the phone pairing dialog, unless
+/// they explicitly opt in to including earlier local listens.
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {

@@ -1670,6 +1670,7 @@ export const App: React.FC = () => {
     if (!nativeAudioActive) return;
     let alive = true;
     let polling = false;
+    let lastUiClock = 0;
     const id = window.setInterval(async () => {
       if (polling) return;
       polling = true;
@@ -1730,8 +1731,13 @@ export const App: React.FC = () => {
           }
         }
 
-        if (!isScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
-          setCurrentSec(cur);
+        const clockNow = Date.now();
+        if (!isScrubbingRef.current && clockNow >= seekLockUntilRef.current) {
+          currentSecRef.current = cur;
+          if (st.paused || clockNow - lastUiClock >= 235) {
+            lastUiClock = clockNow;
+            setCurrentSec(cur);
+          }
         }
         if (st.duration_ms > 0) setDurationSec(dur);
 

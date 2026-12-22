@@ -557,6 +557,11 @@ pub fn run() {
     let dir = data_dir();
     let downloads_dir = dir.join("downloads");
     let core = Arc::new(SonoraCore::open(&dir).expect("failed to initialize sonora-core"));
+    if std::env::args().any(|arg| arg == "--include-earlier-history") {
+        if let Err(error) = device_connect::include_earlier_history(&core) {
+            eprintln!("Couldn't include earlier listening history: {error}");
+        }
+    }
     secrets::migrate_plaintext_credentials(&core);
     secrets::load_session_credentials_into_core(&core);
     let ytm_warm = core.ytm.clone();
@@ -794,6 +799,7 @@ pub fn run() {
             integrations::save_smart_playlists,
             integrations::get_integrations_status,
             integrations::unlink_connect_history,
+            integrations::include_earlier_history,
             integrations::set_listenbrainz_token,
             integrations::set_lastfm_keys,
             integrations::start_lastfm_auth,

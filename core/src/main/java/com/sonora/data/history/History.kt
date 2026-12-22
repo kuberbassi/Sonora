@@ -53,8 +53,8 @@ data class PlayRecord(
 
 /**
  * What makes two records one play: the moment it started and the song it was.
- * Two songs can start on the same millisecond — Amazon's export does it at 255
- * moments in a year — and both are real listens, so the song belongs in the key.
+ * Two songs can start on the same millisecond  -  Amazon's export does it at 255
+ * moments in a year  -  and both are real listens, so the song belongs in the key.
  * One song reported twice at one moment is one play, however each row names the
  * video the import found it on.
  */
@@ -62,8 +62,8 @@ private data class PlayKey(val playedAt: Long, val song: String)
 
 /**
  * A song as the key reads it: its title and its act, as [songTitle] and
- * [actWords] read them — without case, without the bracketed asides either
- * service hangs on them, and without the marks the letters wear — so one
+ * [actWords] read them  -  without case, without the bracketed asides either
+ * service hangs on them, and without the marks the letters wear  -  so one
  * import's "Beyoncé" and the next one's "Beyonce" are one song at one moment
  * rather than two plays. Both readings live in `library/SongNames.kt`, where
  * the import compares names the same way.
@@ -135,12 +135,14 @@ object History {
     fun record(song: Song, listenedMs: Long): Long {
         val now = System.currentTimeMillis()
         // The credit written is the fullest known for the song: the played
-        // song's own, widened by the library's book — and the book learns
+        // song's own, widened by the library's book  -  and the book learns
         // from the play in return, so one good credit heals every list.
         val artist = com.sonora.data.model.fullerArtist(song.artist,
             com.sonora.data.library.LibraryStore.artistLine(song.videoId)) ?: song.artist
         val r = PlayRecord(song.videoId, song.title, artist, song.thumbnailUrl, song.durationText, song.albumName, now, listenedMs, song.isExplicit, song.artistId)
-        _records.update { (listOf(r) + it).take(MAX_RECORDS) }
+        _records.update { current ->
+            (listOf(r) + current.filterNot { it.fromAccount && it.videoId == r.videoId && kotlin.math.abs(it.playedAt - now) < 86_400_000L }).take(MAX_RECORDS)
+        }
         com.sonora.data.library.LibraryStore.learnArtistLines(mapOf(song.videoId to artist))
         com.sonora.core.RustCore.recordPlay(song, now, listenedMs)
         return now
@@ -224,7 +226,7 @@ object History {
     /**
      * Brings in plays that happened elsewhere, with the times they happened:
      * an imported Amazon Music history. A play is a moment and a song, so a
-     * play already here at that moment, of that song, isn't added again —
+     * play already here at that moment, of that song, isn't added again -
      * whichever video the import found it on, however differently the two
      * services name it: importing the same backup twice changes nothing, while
      * a song heard twice keeps both plays.
@@ -235,8 +237,8 @@ object History {
 
     /**
      * [addImported], also saying how many plays the [MAX_RECORDS] cap dropped to keep the
-     * newest ones. A long imported history can push older plays — the user's own among
-     * them — out of the file, and a run that does should say so rather than look like it
+     * newest ones. A long imported history can push older plays  -  the user's own among
+     * them  -  out of the file, and a run that does should say so rather than look like it
      * only added.
      *
      * [Imported.added] counts the imported plays the file kept once the cap was applied, and
@@ -275,28 +277,47 @@ object History {
         if (shared.isEmpty()) return 0
         var added = 0
         _records.update { current ->
+            added = 0
+            val day = 86_400_000L
+            val actual = shared.filterNot { it.fromAccount }
             val merged = current.toMutableList()
             val indices = current.withIndex().associate { (index, record) -> (record.videoId to record.playedAt) to index }.toMutableMap()
-            val fresh = mutableListOf<PlayRecord>()
-            for (record in shared) {
+            for (record in actual) {
                 val key = record.videoId to record.playedAt
                 val index = indices[key]
                 if (index == null) {
-                    fresh += record
+                    added++
                     indices[key] = merged.size
                     merged += record
                 } else {
                     val previous = merged[index]
-                    if (previous.device != null && previous.device == record.device && record.listenedMs > previous.listenedMs) {
+                    if (previous.fromAccount) {
+                        merged[index] = record
+                    } else if (previous.device != null && previous.device == record.device && record.listenedMs > previous.listenedMs) {
                         merged[index] = previous.copy(listenedMs = record.listenedMs)
                     }
                 }
             }
-            added = fresh.size
-            val day = 86_400_000L
-            val echoes = fresh.groupBy { it.videoId }
-            merged.filterNot { r -> r.fromAccount && echoes[r.videoId]?.any { kotlin.math.abs(it.playedAt - r.playedAt) < day } == true }
-                .sortedByDescending { it.playedAt }.take(MAX_RECORDS)
+            val echoes = actual.groupBy { it.videoId }
+            val resolved = merged.filterNot { record ->
+                record.fromAccount && echoes[record.videoId]?.any { kotlin.math.abs(it.playedAt - record.playedAt) < day } == true
+            }.toMutableList()
+            for (estimate in shared.filter { it.fromAccount }) {
+                val matching = resolved.withIndex().filter { (_, record) ->
+                    record.videoId == estimate.videoId && kotlin.math.abs(record.playedAt - estimate.playedAt) < day
+                }
+                if (matching.any { !it.value.fromAccount }) continue
+                val existing = matching.minByOrNull { it.value.playedAt }
+                if (existing == null) {
+                    added++
+                    resolved += estimate
+                } else {
+                    val previous = existing.value
+                    val canonical = if (estimate.playedAt < previous.playedAt) estimate else previous
+                    resolved[existing.index] = canonical.copy(listenedMs = maxOf(previous.listenedMs, estimate.listenedMs))
+                }
+            }
+            resolved.sortedByDescending { it.playedAt }.take(MAX_RECORDS)
         }
         return added
     }
@@ -362,7 +383,7 @@ object History {
 
     /**
      * Replaces this history with a saved file's. The file came from wherever it
-     * came from — an older build, a sync that wrote one play twice — so a play
+     * came from  -  an older build, a sync that wrote one play twice  -  so a play
      * it holds more than once is taken once, keeping the row that knows the
      * most of the listen.
      */

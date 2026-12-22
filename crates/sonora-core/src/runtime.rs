@@ -1019,18 +1019,19 @@ impl SonoraCore {
     /// Synchronize history for a currently linked device. The opaque enrollment
     /// value is checked before and after network work to prevent stale imports.
     pub async fn sync_connect_history(&self, secret: &str, device: &str, since_ms: i64, enrollment: &str) -> CoreResult<usize> {
-        use crate::connect::{PlayMail, PublicationPlan, PublicationState, exchange_play_mail, history_boxes, imported_plays};
+        use crate::connect::{PlayMail, PublicationPlan, PublicationState, account_history_boxes, exchange_play_mail, history_boxes, imported_account_plays, imported_plays};
         let mail = PlayMail::from_encoded_secret(secret)?;
         let now = now_ms();
         let cutoff = since_ms.max(now.saturating_sub(400 * 86_400_000));
-        let rows = {
+        let (rows, account_rows) = {
             let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
             if db.get_setting("connect_enrollment")?.as_deref() != Some(enrollment) {
                 return Err(CoreError::InvalidInput("Connect enrollment changed".into()));
             }
-            db.list_local_play_history(cutoff, 10_000)?
+            (db.list_local_play_history(cutoff, 10_000)?, db.list_local_account_history(cutoff, 10_000)?)
         };
-        let boxes = history_boxes(device, rows);
+        let mut boxes = history_boxes(device, rows);
+        boxes.extend(account_history_boxes(device, account_rows));
         let mut connected = false;
         let mut received = 0usize;
         for relay in ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net"] {
@@ -1051,9 +1052,11 @@ impl SonoraCore {
             for b in result.received {
                 if b.device == device { continue; }
                 let origin = format!("{}:{}", mail.author(), b.device);
+                let estimates = imported_account_plays(&b);
                 let entries = imported_plays(b);
                 db.merge_device_plays(&origin, &entries)?;
-                received += entries.len();
+                db.merge_device_account_plays(&origin, &estimates)?;
+                received += entries.len() + estimates.len();
             }
             let state = plan.acknowledged(&result.accepted);
             db.set_setting(&key, &serde_json::to_string(&state).map_err(|_| CoreError::InvalidInput("Invalid Connect publication state".into()))?)?;

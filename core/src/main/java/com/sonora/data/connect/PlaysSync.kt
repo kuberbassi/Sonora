@@ -107,7 +107,8 @@ internal class PlaysSync(
             store.fullInProgress = true
         }
         val said = store.said
-        val boxes = PlayMailRules.boxes(myId, PlayMailRules.shareable(records(), now))
+        val snapshot = records()
+        val boxes = PlayMailRules.boxes(myId, PlayMailRules.shareable(snapshot, now)) + PlayMailRules.accountBoxes(myId, snapshot, now)
         val keys = boxes.mapTo(HashSet()) { "${it.day}/${it.part}" }
         // Days gone past the window are forgotten; a box not said yet keeps its old fingerprint.
         val next = HashMap(said.filterKeys { it in keys })

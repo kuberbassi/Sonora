@@ -10,6 +10,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -31,7 +32,13 @@ data class SharedPlay(
 
 /** Part of one device's plays on one day (UTC). Only [device] writes it. */
 @Serializable
-data class PlaysBox(val device: String, val day: String, val part: Int, val plays: List<SharedPlay>)
+data class PlaysBox(
+    val device: String,
+    val day: String,
+    val part: Int,
+    val plays: List<SharedPlay>,
+    @SerialName("account_plays") val accountPlays: List<SharedPlay> = emptyList(),
+)
 
 /**
  * The plays each of a person's devices has made, kept on the relays so the others can count
@@ -125,11 +132,22 @@ object PlayMailRules {
             }
         }
 
-    /** A box's plays as records here, marked with the device they came from. */
-    fun records(box: PlaysBox): List<PlayRecord> = box.plays.map {
-        PlayRecord(it.videoId, it.title, it.artist, it.thumbnailUrl, it.durationText, it.albumName, it.playedAt, it.listenedMs, device = box.device)
+    /** Historical account estimates use separate boxes so older clients ignore them. */
+    fun accountBoxes(device: String, records: List<PlayRecord>, now: Long): List<PlaysBox> {
+        val from = now - PlayMail.KEEP_DAYS * 86_400_000L
+        val local = records.filter { it.fromAccount && it.device == null && it.playedAt >= from }
+        return boxes(device, local).map { box -> box.copy(part = box.part + 10_000, plays = emptyList(), accountPlays = box.plays) }
     }
 
+    /** A box's plays as records here, marked with their source device and confidence. */
+    fun records(box: PlaysBox): List<PlayRecord> =
+        box.plays.map { toRecord(it, box.device, false) } + box.accountPlays.map { toRecord(it, box.device, true) }
+
+    private fun toRecord(play: SharedPlay, device: String, estimate: Boolean) =
+        PlayRecord(play.videoId, play.title, play.artist, play.thumbnailUrl, play.durationText, play.albumName,
+            play.playedAt, play.listenedMs, fromAccount = estimate, device = device)
+
     /** A box's fingerprint, to tell whether it changed since it was last said. */
-    fun fingerprint(box: PlaysBox): String = box.plays.joinToString(",") { "${it.videoId}@${it.playedAt}:${it.listenedMs / 1000}" }.hashCode().toString(16)
+    fun fingerprint(box: PlaysBox): String = (box.plays + box.accountPlays).joinToString(",") { "${it.videoId}@${it.playedAt}:${it.listenedMs / 1000}" }.hashCode().toString(16)
+
 }

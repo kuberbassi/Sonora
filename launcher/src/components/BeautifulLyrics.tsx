@@ -113,14 +113,52 @@ export const BeautifulLyrics: React.FC<{
   useEffect(() => {
     if (!clockReady || !playing || loading || prepared.length === 0) return;
     let frame = 0;
-    let last = 0;
+    let lastIndex = -2;
+    let lastInterlude = false;
+    let lastDotUpdate = 0;
+    let activeRow: Element | null = null;
+    let words: HTMLElement[] = [];
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
-      if (now - last < 12) return;
-      last = now;
       const nativePosition = anchor.current.ms + (anchor.current.advancing ? Math.min(320, Math.max(0, now - anchor.current.wall)) * playbackRate : 0);
       const position = nativeActive || !engine ? nativePosition : engine.getPreciseTimeMs();
-      if (Number.isFinite(position)) setClockMs(Math.max(0, position));
+      if (!Number.isFinite(position)) return;
+      let low = 0, high = prepared.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (prepared[middle].line.start_ms <= position) low = middle + 1;
+        else high = middle;
+      }
+      const index = low - 1;
+      const current = prepared[index];
+      const interlude = Boolean(current && current.gap > 4500 && position > current.end && position < prepared[index + 1]?.line.start_ms);
+      if (index !== lastIndex || interlude !== lastInterlude) {
+        lastIndex = index;
+        lastInterlude = interlude;
+        setClockMs(position);
+        activeRow = null;
+        return;
+      }
+      if (index < 0 || interlude) {
+        if (now - lastDotUpdate >= 50) { lastDotUpdate = now; setClockMs(position); }
+        return;
+      }
+      // Only the active line needs a per-frame update. Painting its word fills
+      // directly keeps the rest of the lyric list out of the React render loop.
+      const row = scrollRef.current?.querySelector('[data-active="true"]') ?? null;
+      if (row !== activeRow) {
+        activeRow = row;
+        words = Array.from(row?.querySelectorAll<HTMLElement>(".karaoke-word") ?? []);
+      }
+      current.segments.forEach((word, i) => {
+        const span = words[i];
+        if (!span) return;
+        const progress = clamp01((position - word.start_ms) / Math.max(40, word.end_ms - word.start_ms));
+        const fill = `${progress * 100}%`;
+        if (span.style.getPropertyValue("--fill") !== fill) span.style.setProperty("--fill", fill);
+        span.classList.toggle("singing", progress > 0 && progress < 1);
+        span.classList.toggle("sung", progress >= 1);
+      });
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);

@@ -203,6 +203,7 @@ export const api = {
   getSmartPlaylists: () => invoke<import("./types").SmartPlaylist[]>("get_smart_playlists"),
   saveSmartPlaylists: (playlists: import("./types").SmartPlaylist[]) => invoke<void>("save_smart_playlists", { playlists }),
   getIntegrationsStatus: () => invoke<IntegrationsStatus>("get_integrations_status"),
+  includeEarlierHistory: () => invoke<void>("include_earlier_history"),
   unlinkConnectHistory: () => invoke<void>("unlink_connect_history"),
   connectGetView: () => invoke<ConnectSessionView | null>("connect_get_view"),
   connectReportLocalState: (snapshot: ConnectLocalSnapshot | null) =>

@@ -175,15 +175,31 @@ pub fn history_boxes(device: &str, rows: Vec<PlayEntry>) -> Vec<PlaysBox> {
                 day: day.clone(),
                 part: part as u32,
                 plays: chunk.to_vec(),
+                account_plays: Vec::new(),
             });
         }
     }
     boxes
 }
 
+pub fn account_history_boxes(device: &str, rows: Vec<PlayEntry>) -> Vec<PlaysBox> {
+    history_boxes(device, rows).into_iter().map(|mut box_data| {
+        box_data.part += 10_000;
+        box_data.account_plays = std::mem::take(&mut box_data.plays);
+        box_data
+    }).collect()
+}
+
+pub fn imported_account_plays(box_data: &PlaysBox) -> Vec<PlayEntry> {
+    imported_play_entries(box_data.account_plays.clone())
+}
+
 pub fn imported_plays(b: PlaysBox) -> Vec<PlayEntry> {
-    b.plays
-        .into_iter()
+    imported_play_entries(b.plays)
+}
+
+fn imported_play_entries(plays: Vec<SharedPlay>) -> Vec<PlayEntry> {
+    plays.into_iter()
         .filter(|p| crate::downloads::is_youtube_id(&p.video_id))
         .map(|p| PlayEntry {
             track: Track {
@@ -346,6 +362,8 @@ pub struct PlaysBox {
     pub day: String,
     pub part: u32,
     pub plays: Vec<SharedPlay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_plays: Vec<SharedPlay>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -649,8 +667,8 @@ fn validate_box(b: &PlaysBox) -> Result<(), ConnectError> {
     if b.device.is_empty()
         || b.device.len() > 128
         || b.day.len() != 10
-        || b.plays.len() > PLAY_MAIL_LIMIT
-        || b.plays.iter().any(|p| {
+        || b.plays.len() + b.account_plays.len() > PLAY_MAIL_LIMIT
+        || b.plays.iter().chain(&b.account_plays).any(|p| {
             p.video_id.is_empty() || p.video_id.len() > 512 || p.played_at <= 0 || p.listened_ms < 0
         })
     {

@@ -768,6 +768,12 @@ export const SettingsView: React.FC<{
                     Unlink this computer from your paired Sonora phone group
                   </div>
                 </div>
+                <div className="settings-inline-actions">
+                <button type="button" className="pill-btn" onClick={async () => {
+                  if (!window.confirm("Include your older local listening history in this encrypted paired device group?")) return;
+                  try { await api.includeEarlierHistory(); onNotify("Earlier listening included in the next sync"); }
+                  catch(error) { onNotify(String(error)); }
+                }}>Include earlier history</button>
                 <button
                   type="button"
                   className="pill-btn"
@@ -779,6 +785,7 @@ export const SettingsView: React.FC<{
                 >
                   Unlink device
                 </button>
+                </div>
               </div>
             )}
           </div>
