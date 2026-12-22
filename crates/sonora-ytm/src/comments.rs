@@ -7,7 +7,7 @@ use sonora_model::{CommentPage, CommentThread, SongComment};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-const YT_WEB_NEXT_URL: &str = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
+const YT_WEB_BASE_URL: &str = "https://www.youtube.com/youtubei/v1";
 const YT_WEB_VERSION: &str = "2.20260401.00.00";
 
 /// Extracts the `comment-item-section` continuation token (or turned-off state) from YouTube's `next` payload.
@@ -299,10 +299,10 @@ fn attach_toolbar_actions(
 }
 
 impl YtmClient {
-    async fn post_youtube_web(&self, payload: Value, cookie: Option<&str>) -> YtmResult<Value> {
+    async fn post_youtube_web(&self, endpoint: &str, payload: Value, cookie: Option<&str>) -> YtmResult<Value> {
         let mut req = self
             .http
-            .post(YT_WEB_NEXT_URL)
+            .post(format!("{YT_WEB_BASE_URL}/{endpoint}?prettyPrint=false"))
             .timeout(Duration::from_secs(10))
             .header("User-Agent", crate::USER_AGENT)
             .header("X-YouTube-Client-Name", "1")
@@ -335,7 +335,7 @@ impl YtmClient {
             }
         });
         let own_raw = self
-            .post_youtube_web(json!({ "context": web_ctx, "videoId": video_id }), cookie)
+            .post_youtube_web("next", json!({ "context": web_ctx, "videoId": video_id }), cookie)
             .await?;
         let own = parse_comment_thread_section(&own_raw, video_id, false);
         if own.first_token.is_some() {
@@ -359,6 +359,7 @@ impl YtmClient {
                 if other != video_id {
                     if let Ok(vid_raw) = self
                         .post_youtube_web(
+                            "next",
                             json!({
                                 "context": {
                                     "client": {
@@ -401,9 +402,38 @@ impl YtmClient {
             },
             "continuation": continuation_token,
         });
-        let raw = self.post_youtube_web(payload, cookie).await?;
+        let raw = self.post_youtube_web("next", payload, cookie).await?;
         Ok(parse_comment_page(&raw))
     }
+
+    /// Mutations use the exact parameters returned by the signed-in YouTube comment UI.
+    /// A post is never automatically retried, so a lost reply cannot create duplicates.
+    pub async fn mutate_comment(&self, kind: &str, params: &str, text: Option<&str>, cookie: &str) -> YtmResult<CommentPage> {
+        if params.trim().is_empty() || cookie.trim().is_empty() {
+            return Err(crate::YtmError::Parse("Sign in to YouTube before changing comments".into()));
+        }
+        let mut payload = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": YT_WEB_VERSION, "hl": "en", "gl": self.get_country_code() } } });
+        let endpoint = match kind {
+            "post" | "reply" => {
+                let text = text.unwrap_or("").trim();
+                if text.is_empty() || text.chars().count() > 10_000 { return Err(crate::YtmError::Parse("Enter a comment between 1 and 10000 characters".into())); }
+                payload["commentText"] = json!(text);
+                if kind == "post" { payload["createCommentParams"] = json!(params); "comment/create_comment" }
+                else { payload["createReplyParams"] = json!(params); "comment/create_comment_reply" }
+            }
+            "action" => { payload["actions"] = json!([params]); "comment/perform_comment_action" }
+            _ => return Err(crate::YtmError::Parse("Unsupported comment action".into())),
+        };
+        let raw = self.post_youtube_web(endpoint, payload, Some(cookie)).await?;
+        let results = raw.get("actionResult").into_iter().chain(raw.get("actionResults").and_then(Value::as_array).into_iter().flatten());
+        for result in results {
+            if result.get("status").and_then(Value::as_str).is_some_and(|status| status != "STATUS_SUCCEEDED") {
+                return Err(crate::YtmError::Parse(result.pointer("/feedback/0/text").and_then(Value::as_str).unwrap_or("YouTube did not accept the comment action").to_string()));
+            }
+        }
+        Ok(parse_comment_page(&raw))
+    }
+
 }
 
 fn find_first<'a, F>(node: &'a Value, pred: &F) -> Option<&'a Value>

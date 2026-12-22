@@ -375,10 +375,7 @@ export const PlaylistFoldersPanel: React.FC<PlaylistFoldersPanelProps> = ({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       {/* Folders & quick filters bar */}
-      <div
-        className="settings-group"
-        style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}
-      >
+      <div className="library-toolbar">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <button
@@ -436,7 +433,7 @@ export const PlaylistFoldersPanel: React.FC<PlaylistFoldersPanelProps> = ({
           </div>
         )}
 
-        <form
+        {organizeMode && <form
           onSubmit={async (e) => {
             e.preventDefault();
             const clean = newFolderName.trim();
@@ -473,7 +470,7 @@ export const PlaylistFoldersPanel: React.FC<PlaylistFoldersPanelProps> = ({
             <FolderPlus size={14} />
             <span>Create folder</span>
           </button>
-        </form>
+        </form>}
       </div>
 
       {pinnedPlaylists.length > 0 && (

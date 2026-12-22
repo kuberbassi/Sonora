@@ -26,8 +26,9 @@ export const ShelfSection: React.FC<{
 
   useEffect(() => {
     syncScrollBounds();
-    window.addEventListener("resize", syncScrollBounds);
-    return () => window.removeEventListener("resize", syncScrollBounds);
+    const observer = new ResizeObserver(syncScrollBounds);
+    if (trackRef.current) observer.observe(trackRef.current);
+    return () => observer.disconnect();
   }, [syncScrollBounds, children]);
 
   const scrollByStep = (dir: -1 | 1) => {
@@ -37,6 +38,9 @@ export const ShelfSection: React.FC<{
     el.scrollBy({ left: dir * step, behavior: "smooth" });
   };
 
+  const cards = React.Children.toArray(children);
+  if (cards.length === 0) return null;
+
   return (
     <section className="section-block">
       <div className="section-head">
@@ -44,40 +48,26 @@ export const ShelfSection: React.FC<{
           <h2 className="section-heading">{title}</h2>
           {subtitle && <div className="section-sub">{subtitle}</div>}
         </div>
-        {action && <div className="section-action">{action}</div>}
+        <div className="shelf-navigation">
+          {action}
+          {layout === "carousel" && (canLeft || canRight) && <>
+            <button type="button" className="shelf-nav-btn" disabled={!canLeft} aria-label={`Scroll ${title} left`} onClick={() => scrollByStep(-1)}><ChevronLeft size={17} /></button>
+            <button type="button" className="shelf-nav-btn" disabled={!canRight} aria-label={`Scroll ${title} right`} onClick={() => scrollByStep(1)}><ChevronRight size={17} /></button>
+          </>}
+        </div>
       </div>
 
       {layout === "grid" ? (
-        <div className="shelf-grid">{children}</div>
+        <div className="shelf-grid">{cards}</div>
       ) : (
         <div className="shelf-carousel-shell">
-          {canLeft && (
-            <button
-              type="button"
-              className="shelf-scroll-btn left"
-              aria-label={`Scroll ${title} left`}
-              onClick={() => scrollByStep(-1)}
-            >
-              <ChevronLeft size={18} />
-            </button>
-          )}
           <div
             ref={trackRef}
             className="shelf-carousel"
             onScroll={syncScrollBounds}
           >
-            {children}
+            {cards}
           </div>
-          {canRight && (
-            <button
-              type="button"
-              className="shelf-scroll-btn right"
-              aria-label={`Scroll ${title} right`}
-              onClick={() => scrollByStep(1)}
-            >
-              <ChevronRight size={18} />
-            </button>
-          )}
         </div>
       )}
     </section>

@@ -1166,6 +1166,7 @@ pub trait ControlEventSink: Send + Sync + 'static {
     fn on_command(&self, cmd: ConnectMsg);
     fn on_transfer(&self, transfer: ConnectMsg, adjusted_pos_ms: i64);
     fn on_yield(&self);
+    fn on_ack(&self, _ack: ConnectMsg) {}
     fn on_leave_next(&self, next_secret: String);
 }
 
@@ -1298,6 +1299,9 @@ pub async fn run_control_relay_loop(
                                         }
                                         if let Some((tr, pos)) = outcome.execute_transfer {
                                             sink_r.on_transfer(tr, pos);
+                                        }
+                                        if let Some(ack) = outcome.ack_received {
+                                            sink_r.on_ack(ack);
                                         }
                                         if let Some(next) = outcome.left_next {
                                             sink_r.on_leave_next(next);

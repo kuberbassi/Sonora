@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -6,6 +7,7 @@ import {
   Check,
   CheckSquare,
   ChevronLeft,
+  ChevronRight,
   Compass,
   Copy,
   Download,
@@ -75,9 +77,15 @@ import { PlaylistFoldersPanel } from "./components/PlaylistFoldersPanel";
 import { PulseHeart } from "./components/PulseHeart";
 import { RubberSegment } from "./components/RubberSegment";
 import { SettingsView } from "./components/SettingsView";
-import { ShelfCard } from "./components/ShelfCard";
+import { EditorialMixArtwork, ShelfCard } from "./components/ShelfCard";
 import { ShelfSection } from "./components/ShelfSection";
+import { EmptyState, PageHeader } from "./components/PageChrome";
+import { SmartPlaylistsPanel, loadSmartMix } from "./components/SmartPlaylistsPanel";
 import { SignalPathModal } from "./components/SignalPathModal";
+import { TogetherView, toRoomTrack, fromRoomTrack } from "./components/TogetherView";
+import { RoomCode, roomIdentity } from "./together/crypto";
+import { RoomSession, type RoomPlayer, type RoomView } from "./together/session";
+import { UsersRound } from "lucide-react";
 import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
 import { SwipeToast, type SwipeToastVariant } from "./components/SwipeToast";
 import {
@@ -95,6 +103,13 @@ import {
 } from "./components/TransportGlyphs";
 import { ElasticSlider } from "./components/ElasticSlider";
 import { WarmTooltip } from "./components/WarmTooltip";
+
+function isRegularSpotifyPlaylist(s: SpotifySyncLink): boolean {
+  const folder = s.folder_name?.split(/\s*[/\\>]\s*/).map(name => name.trim().toLowerCase()) ?? [];
+  const generatedFolder = folder.some(name => /^(blends?|mix(?:es)?)$/.test(name));
+  const generatedBySpotify = s.owner_name?.trim().toLowerCase() === "spotify" && /^(daily mix|discover weekly|release radar|daylist|blend\b|.*\b mix\b)/i.test(s.title);
+  return !generatedFolder && !generatedBySpotify;
+}
 
 function formatRuntimeSummary(tracks: Track[]): string {
   const totalMs = tracks.reduce((sum, t) => sum + Math.max(0, t.duration_ms ?? 0), 0);
@@ -141,6 +156,7 @@ import type {
   DeviceEqProfile,
   DownloadedTrack,
   GeneratedMix,
+  FollowedArtist,
   IntegrationsStatus,
   LocalLibraryBundle,
   LyricsBundle,
@@ -174,6 +190,9 @@ type TabKey =
   | "history"
   | "downloads"
   | "replay"
+  | "wrapped"
+  | "listening"
+  | "together"
   | "spotify"
   | "settings"
   | "search"
@@ -274,10 +293,17 @@ export const App: React.FC = () => {
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
   const [playlistFolders, setPlaylistFolders] = useState<PlaylistFolder[]>([]);
   const [connectView, setConnectView] = useState<ConnectSessionView | null>(null);
+  const roomRef = useRef<RoomSession | null>(null);
+  const roomPlayerRef = useRef<RoomPlayer | null>(null);
+  const [roomView, setRoomView] = useState<RoomView | null>(null);
+  const [roomPicksPlayNow, setRoomPicksPlayNow] = useState(() => localStorage.getItem("sonora:room-picks-play-now") !== "off");
+  const [roomStarting, setRoomStarting] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [playlistDescDraft, setPlaylistDescDraft] = useState<string>("");
   const [playlistCoverDraft, setPlaylistCoverDraft] = useState<string>("");
   const [playlistEditOpen, setPlaylistEditOpen] = useState(false);
+  const [playlistEditSaving, setPlaylistEditSaving] = useState(false);
+  const [playlistImageLoading, setPlaylistImageLoading] = useState(false);
   const [playlistFolderDraft, setPlaylistFolderDraft] = useState("");
   const playlistUploadRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -288,6 +314,8 @@ export const App: React.FC = () => {
   }, [playlistEditOpen]);
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
   const [playlistSelectMode, setPlaylistSelectMode] = useState(false);
+  const playlistRemovalRef = useRef(false);
+  const [playlistRemoving, setPlaylistRemoving] = useState(false);
   const [playlistSelectedPos, setPlaylistSelectedPos] = useState<number[]>([]);
   const [playlistSortBy, setPlaylistSortBy] = useState<"custom" | "title" | "artist" | "album" | "duration">("custom");
   const [playlistSortDesc, setPlaylistSortDesc] = useState(false);
@@ -297,6 +325,8 @@ export const App: React.FC = () => {
   const [remoteOptimistic, setRemoteOptimistic] = useState<{
     devId: string;
     playing?: boolean;
+    track?: ConnectCTrack;
+    queue?: ConnectCTrack[];
     posSec?: number;
     volumePct?: number;
     shuffle?: boolean;
@@ -307,6 +337,10 @@ export const App: React.FC = () => {
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [likedTracks, setLikedTracks] = useState<Track[]>([]);
   const [recent, setRecent] = useState<PlayEntry[]>([]);
+  const [playTimestamps, setPlayTimestamps] = useState<number[]>([]);
+  const [followedArtists, setFollowedArtists] = useState<FollowedArtist[]>([]);
+  const mainScrollRef = useRef<HTMLElement>(null);
+  const refreshListening = useCallback(() => { api.listListeningTimestamps().then(setPlayTimestamps).catch(() => {}); }, []);
   const [likedSort, setLikedSort] = useState<"latest" | "title" | "artist" | "album" | "duration">("latest");
   const [likedReverse, setLikedReverse] = useState(false);
   const [historyOldest, setHistoryOldest] = useState(false);
@@ -320,17 +354,17 @@ export const App: React.FC = () => {
   }, [likedTracks, likedSort, likedReverse]);
   const sortedHistory = useMemo(() => historyOldest ? [...recent].reverse() : recent, [recent, historyOldest]);
   const likedSortButton = (key: typeof likedSort, label: string) => (
-    <button type="button" className={`track-table-sort-btn${likedSort === key ? " is-active" : ""}`}
+    <button type="button" title={key === "latest" ? (likedReverse ? "Sort newest first" : "Sort oldest first") : `Sort by ${label}`} className={`track-table-sort-btn${likedSort === key ? " is-active" : ""}`}
       onClick={() => {
         if (likedSort === key) setLikedReverse((v) => !v);
         else { setLikedSort(key); setLikedReverse(false); }
       }}>
-      {label}{likedSort === key ? (likedReverse ? " \u2191" : " \u2193") : ""}
+      {label}{likedSort === key ? (key === "latest" ? (likedReverse ? " \u2191" : " \u2193") : (likedReverse ? " \u2193" : " \u2191")) : ""}
     </button>
   );
   const likedHeader = (
-    <div className="track-table-head is-sortable">
-      <span>{likedSortButton("latest", likedSort === "latest" && likedReverse ? "Oldest" : "Latest")}</span>
+    <div className={`track-table-head is-sortable liked-table-head${config?.compact_rows ? " compact" : ""}`}>
+      <span className="track-table-head-num">{likedSortButton("latest", "#")}</span>
       <span className="track-table-head-spacer" />
       <span className="track-table-head-title">{likedSortButton("title", "Title")} / {likedSortButton("artist", "Artist")}</span>
       <span className="track-table-head-album">{likedSortButton("album", "Album")}</span>
@@ -358,14 +392,13 @@ export const App: React.FC = () => {
   const [spotifyFolderFilter, setSpotifyFolderFilter] = useState<string>("all");
 
   const [tab, setTab] = useState<TabKey>("home");
+  const [libraryView, setLibraryView] = useState<"overview" | "playlists" | "artists" | "smart">("overview");
   const [homeChip, setHomeChip] = useState<"all" | "recents" | "playlists" | "liked">("all");
   const [historyStack, setHistoryStack] = useState<TabKey[]>(["home"]);
   const [toast, setToast] = useState<ToastItem | null>(null);
 
   const [homePage, setHomePage] = useState<BrowsePage | null>(null);
   const [ytmMixesPage, setYtmMixesPage] = useState<BrowsePage | null>(null);
-  const [filteredHomePage, setFilteredHomePage] = useState<BrowsePage | null>(null);
-  const [activeMoodChip, setActiveMoodChip] = useState<string | null>(null);
   const [explorePage, setExplorePage] = useState<BrowsePage | null>(null);
   const [chartsCountry, setChartsCountry] = useState<string>("US");
   const [ytmLibrary, setYtmLibrary] = useState<YtmLibraryBundle | null>(null);
@@ -384,6 +417,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [activePlaylist, setActivePlaylist] = useState<{ summary: PlaylistSummary; tracks: Track[] } | null>(null);
   const [playlistRenameDraft, setPlaylistRenameDraft] = useState<string | null>(null);
+  useEffect(() => { setPlaylistSortBy("custom"); setPlaylistSortDesc(false); setPlaylistSelectMode(false); setPlaylistSelectedPos([]); }, [activePlaylist?.summary.id]);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchBundle, setSearchBundle] = useState<SearchBundle | null>(null);
@@ -394,7 +428,7 @@ export const App: React.FC = () => {
   const [activeRadio, setActiveRadio] = useState<RadioStation | null>(null);
 
   const [replayStats, setReplayStats] = useState<ReplayStats | null>(null);
-  const [replayDays, setReplayDays] = useState(30);
+  const [replayDays, setReplayDays] = useState(365);
 
   const [queue, setQueue] = useState<Track[]>([]);
   const [queueIndex, setQueueIndex] = useState<number>(-1);
@@ -417,6 +451,8 @@ export const App: React.FC = () => {
     trackId: string;
     seekSec: number;
     shouldPlay: boolean;
+    sourceDeviceId?: string;
+    projectionStartedAt?: number;
   } | null>(null);
   const [connectPopoverOpen, setConnectPopoverOpen] = useState(false);
   const [speedDialPage, setSpeedDialPage] = useState(0);
@@ -428,6 +464,7 @@ export const App: React.FC = () => {
     url: string;
     title: string;
     subtitle?: string;
+    mix?: { covers: string[]; paletteIndex: number };
   } | null>(null);
   const [streamInfo, setStreamInfo] = useState<StreamPlaybackInfo | null>(null);
   const [, setActiveArtistPhoto] = useState<string | null>(null);
@@ -444,6 +481,12 @@ export const App: React.FC = () => {
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("queue");
+  const [panelKind, setPanelKind] = useState<"inspector" | "together">("inspector");
+  const reducedMotion = Boolean(useReducedMotion() || config?.reduce_motion);
+  const togglePanel = (kind: "inspector" | "together") => {
+    setInspectorOpen(open => panelKind === kind ? !open : true);
+    setPanelKind(kind);
+  };
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [signalPathOpen, setSignalPathOpen] = useState(false);
   const [nativeAudioActive, setNativeAudioActive] = useState(false);
@@ -526,18 +569,20 @@ export const App: React.FC = () => {
     const opt =
       remoteOptimistic &&
       remoteOptimistic.devId === remoteTargetDevice.id &&
-      Date.now() - remoteOptimistic.at < 4500
+      Date.now() - remoteOptimistic.at < 4500 &&
+      !(remoteOptimistic.track && st.track?.id === remoteOptimistic.track.id && remoteTargetDevice.received_at >= remoteOptimistic.at)
         ? remoteOptimistic
         : null;
-    const track: Track | null = st.track?.id
+    const remoteTrack = opt?.track && opt.track.id !== st.track?.id ? opt.track : st.track;
+    const track: Track | null = remoteTrack?.id
       ? {
-          id: st.track.id,
-          title: st.track.title,
-          artist: st.track.artist || "",
-          album_name: st.track.album ?? null,
-          thumbnail_url: st.track.thumb ?? null,
-          duration_text: st.track.length ?? null,
-          duration_ms: st.track.length ? (parseDurationTextSec(st.track.length) ?? 0) * 1000 || null : null,
+          id: remoteTrack.id,
+          title: remoteTrack.title,
+          artist: remoteTrack.artist || "",
+          album_name: remoteTrack.album ?? null,
+          thumbnail_url: remoteTrack.thumb ?? null,
+          duration_text: remoteTrack.length ?? null,
+          duration_ms: remoteTrack.length ? (parseDurationTextSec(remoteTrack.length) ?? 0) * 1000 || null : null,
           is_explicit: false,
         }
       : null;
@@ -548,7 +593,7 @@ export const App: React.FC = () => {
         : typeof st.pos === "number"
           ? Math.max(0, st.pos / 1000)
           : 0;
-    const durSec = parseDurationTextSec(st.track?.length) ?? 0;
+    const durSec = parseDurationTextSec(remoteTrack?.length) ?? 0;
     const volPct =
       opt?.volumePct !== undefined
         ? opt.volumePct
@@ -636,9 +681,9 @@ export const App: React.FC = () => {
       ).padStart(2, "0")}`;
     const todayStr = fmtDay(new Date());
     let todayPlays = 0;
-    for (const entry of recent) {
-      if (!entry.played_at_ms) continue;
-      const ds = fmtDay(new Date(entry.played_at_ms));
+    for (const timestamp of playTimestamps) {
+      if (!timestamp) continue;
+      const ds = fmtDay(new Date(timestamp));
       daySet.add(ds);
       if (ds === todayStr) todayPlays++;
     }
@@ -657,7 +702,15 @@ export const App: React.FC = () => {
       cursor.setDate(cursor.getDate() - 1);
     }
     return { days, playedToday, todayPlays };
-  }, [recent]);
+  }, [playTimestamps]);
+
+  useEffect(() => { refreshListening(); }, [recent, refreshListening]);
+  useEffect(() => {
+    if (tab !== "replay" && tab !== "wrapped" && tab !== "listening") return;
+    let active = true;
+    api.getReplayStats(replayDays).then((stats) => { if (active) setReplayStats(stats); }).catch(() => {});
+    return () => { active = false; };
+  }, [tab, replayDays, recent]);
 
   // Track IDs & albums already represented by an active or recent collection (playlist/album/mix/artist)
   // so Recent & active and Speed Dial never repeat songs whose parent album or playlist is already shown.
@@ -717,7 +770,8 @@ export const App: React.FC = () => {
     const recentTracks = recent.map((r) => r.track);
 
     // Lead with up to 2 subscribed/top artists (circular artist orbs)
-    for (const art of (ytmLibrary?.artists ?? []).slice(0, 2)) {
+    const dialArtists = [...followedArtists.map((artist) => ({ browse_id: artist.browse_id, title: artist.name, thumbnail_url: artist.thumbnail_url })), ...(ytmLibrary?.artists ?? [])];
+    for (const art of dialArtists.filter((a, index, all) => all.findIndex((other) => other.browse_id === a.browse_id) === index).slice(0, 2)) {
       if (art.browse_id) {
         items.push({
           kind: "artist",
@@ -732,7 +786,11 @@ export const App: React.FC = () => {
 
     // Surface active & recent playlists/albums/mixes as single compact collection tiles instead of flooding 20 songs from them
     for (const ctx of coveredCollectionLookup.ordered) {
-      if (ctx.kind === "artist" || seenCollectionIds.has(ctx.id) || items.length >= 30) continue;
+      if (seenCollectionIds.has(ctx.id) || items.length >= 30) continue;
+      if (ctx.kind === "artist") {
+        if (ctx.browseId && !items.some((item) => item.kind === "artist" && item.browseId === ctx.browseId)) items.unshift({ kind: "artist", key: `dial-art-${ctx.browseId}`, title: ctx.artistName || ctx.title, subtitle: "Artist", cover: ctx.cover, browseId: ctx.browseId });
+        continue;
+      }
       seenCollectionIds.add(ctx.id);
       items.push({
         kind: "collection",
@@ -769,7 +827,7 @@ export const App: React.FC = () => {
     });
 
     return items;
-  }, [recent, ytmLibrary?.artists, tasteTracks, coveredCollectionLookup]);
+  }, [recent, followedArtists, ytmLibrary?.artists, tasteTracks, coveredCollectionLookup]);
 
   const clearToast = useCallback(() => setToast(null), []);
 
@@ -794,9 +852,11 @@ export const App: React.FC = () => {
   const navigate = useCallback((next: TabKey) => {
     clearGlobalTrackSelection();
     setSelectedDialKey(null);
+    if (next === "home") setSpeedDialPage(0);
     setPlaylistMenuOpen(false);
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
     setTab(next);
-    setHistoryStack((s) => [...s.slice(-19), next]);
+    setHistoryStack((s) => s[s.length - 1] === next ? s : [...s.slice(-19), next]);
   }, []);
 
   // Global WebView2 browser contextmenu blocker so native Edge "Back | Refresh | Save as | Print" never appears
@@ -894,6 +954,7 @@ export const App: React.FC = () => {
         setPlaylists(boot.playlists);
         setLikedIds(new Set(boot.liked_ids));
         setRecent(boot.recent);
+        api.listFollowedArtists().then(setFollowedArtists).catch(() => {});
         setSpotifySyncs(boot.spotify_syncs);
         hydrateTrackListDurations(boot.recent.map((r) => r.track));
         const [home, explore, dl, localRes, integ, homeRecs, mixedForYou, foldersRes, connRes, syncRes] = await Promise.allSettled([
@@ -1004,6 +1065,7 @@ export const App: React.FC = () => {
     );
     const unlistenConnect = listen<PlayEntry[]>("sonora://connect-history-updated", (event) => {
       setRecent(event.payload);
+      api.fetchHomeRecommendations().then((result) => setDailyMixes(result.daily_mixes)).catch(() => {});
       void refreshIntegrations();
     });
     const unlistenConnectView = listen<ConnectSessionView | null>(
@@ -1014,8 +1076,9 @@ export const App: React.FC = () => {
     );
     const unlistenSyncUpdated = listen<unknown>("sonora://sync-updated", () => {
       api.getSyncStatus().then(setSyncStatus).catch(() => {});
-      api.bootstrap().then((b) => setPlaylists(b.playlists)).catch(() => {});
+      api.bootstrap().then((b) => { setPlaylists(b.playlists); setSpotifySyncs(b.spotify_syncs); setRecent(b.recent); }).catch(() => {});
       api.listPlaylistFolders().then(setPlaylistFolders).catch(() => {});
+      api.listFollowedArtists().then(setFollowedArtists).catch(() => {});
     });
     const unlistenSpProgress = listen<{ current: string; index: number; count: number }>(
       "sonora://spotify-sync-progress",
@@ -1034,6 +1097,7 @@ export const App: React.FC = () => {
         showToast(`Synced ${links.length} Spotify playlists`);
       } catch (e) {
         showToast(String(e));
+        api.bootstrap().then((b)=>{setPlaylists(b.playlists); setSpotifySyncs(b.spotify_syncs);}).catch(()=>{});
       } finally {
         setSpotifySyncProgress(null);
       }
@@ -1448,15 +1512,20 @@ export const App: React.FC = () => {
           if (pendingTransferRef.current?.trackId === currentSong.id) {
             const xfer = pendingTransferRef.current;
             pendingTransferRef.current = null;
-            if (xfer.seekSec > 0) {
+            const projected = xfer.seekSec + (xfer.shouldPlay && xfer.projectionStartedAt ? Math.max(0, Date.now() - xfer.projectionStartedAt) / 1000 : 0);
+            const target = Math.min(optimisticDur || Number.MAX_SAFE_INTEGER, projected);
+            if (target > 0) {
               seekLockUntilRef.current = Date.now() + 550;
               if (usedNative) {
-                await api.audioControl("seek", xfer.seekSec * 1000).catch(() => {});
+                await api.audioControl("seek", target * 1000).catch(() => {});
               } else {
-                engineRef.current?.seek(xfer.seekSec);
+                engineRef.current?.seek(target);
               }
-              setCurrentSec(xfer.seekSec);
+              setCurrentSec(target);
               setSeekEpoch((e) => e + 1);
+            }
+            if (xfer.sourceDeviceId && xfer.shouldPlay) {
+              api.connectSendCommand({ to: xfer.sourceDeviceId, action: "pause" }).catch((error) => showToast(String(error)));
             }
             if (!xfer.shouldPlay) {
               if (usedNative) {
@@ -1733,6 +1802,7 @@ export const App: React.FC = () => {
   const seekSecSynced = useCallback(
     (sec: number) => {
       const clamped = Math.max(0, sec);
+      if (roomRef.current?.intercept({kind: "seek", ms: clamped * 1000})) return;
       if (remoteStateParsed) {
         setRemoteOptimistic((prev) => ({
           devId: remoteStateParsed.dev.id,
@@ -1809,6 +1879,7 @@ export const App: React.FC = () => {
   ]);
 
   const togglePlay = useCallback(() => {
+    if (roomRef.current?.intercept({kind:"toggle"})) return;
     if (remoteStateParsed) {
       const nextPlaying = !remoteStateParsed.playing;
       setRemoteOptimistic((prev) => ({
@@ -2017,6 +2088,7 @@ export const App: React.FC = () => {
       list: Track[],
       index: number,
       opts?: {
+        forceLocal?: boolean;
         preserveAutoplayIds?: boolean;
         preserveShuffleOrder?: boolean;
         pushPrevToHistory?: boolean;
@@ -2026,11 +2098,17 @@ export const App: React.FC = () => {
     ) => {
       const song = list[index];
       if (!song) return;
+      if (!opts?.forceLocal && roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
+        const shared = toRoomTrack(song);
+        if (shared) roomRef.current.suggest(shared, roomPicksPlayNow);
+        else showToast("This track cannot be shared in a room");
+        return;
+      }
       if (opts && "context" in opts) {
         rememberPlaybackContext(opts.context ?? null);
       }
-      if (remoteTargetId && remoteStateParsed) {
-        const cTracks: ConnectCTrack[] = list.slice(0, 60).map((t) => ({
+      if (!opts?.forceLocal && remoteStateParsed) {
+        const cTracks: ConnectCTrack[] = list.slice(index, index + 60).map((t) => ({
           id: t.id,
           title: t.title,
           artist: t.artist,
@@ -2038,9 +2116,11 @@ export const App: React.FC = () => {
           length: t.duration_text ?? null,
           album: t.album_name ?? null,
         }));
-        const boundedIndex = Math.min(index, Math.max(0, cTracks.length - 1));
+        const boundedIndex = 0;
         setRemoteOptimistic({
           devId: remoteStateParsed.dev.id,
+          track: cTracks[0],
+          queue: cTracks.slice(1),
           playing: true,
           posSec: 0,
           at: Date.now(),
@@ -2116,6 +2196,7 @@ export const App: React.FC = () => {
       rememberPlaybackContext,
       remoteTargetId,
       remoteStateParsed,
+      roomPicksPlayNow,
       showToast,
     ]
   );
@@ -2154,6 +2235,12 @@ export const App: React.FC = () => {
 
   const insertPlayNext = useCallback(
     (track: Track) => {
+      if (roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
+        const shared = toRoomTrack(track);
+        if (shared) roomRef.current.suggest(shared, false);
+        else showToast("This track cannot be shared in a room");
+        return;
+      }
       if (queue.length === 0 || queueIndex < 0) {
         playFromList([track], 0);
         return;
@@ -2168,6 +2255,12 @@ export const App: React.FC = () => {
 
   const appendToQueue = useCallback(
     (track: Track) => {
+      if (roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
+        const shared = toRoomTrack(track);
+        if (shared) roomRef.current.suggest(shared, false);
+        else showToast("This track cannot be shared in a room");
+        return;
+      }
       if (queue.length === 0 || queueIndex < 0) {
         playFromList([track], 0);
         return;
@@ -2196,6 +2289,10 @@ export const App: React.FC = () => {
 
   const stepQueue = useCallback(
     async (delta: number, autoEnded = false) => {
+      if (roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
+        if (!autoEnded) roomRef.current.intercept({kind:delta >= 0 ? "next" : "previous"});
+        return;
+      }
       if (!autoEnded && remoteStateParsed) {
         if (delta < 0 && effectiveCurrentSec > 3.0) {
           seekSecSynced(0);
@@ -2364,6 +2461,81 @@ export const App: React.FC = () => {
   );
   stepQueueRef.current = stepQueue;
 
+  const roomSeek = (ms: number) => {
+    const sec = Math.max(0, ms / 1000);
+    seekLockUntilRef.current = Date.now() + 550;
+    if (nativeAudioActiveRef.current) void api.audioControl("seek", sec * 1000).catch(() => {});
+    else engineRef.current?.seek(sec);
+    currentSecRef.current = sec;
+    setCurrentSec(sec);
+    setSeekEpoch((e) => e + 1);
+  };
+  const roomPlay = (on: boolean) => {
+    if (nativeAudioActiveRef.current) void api.audioControl(on ? "resume" : "pause").catch(() => {});
+    else if (on) void engineRef.current?.play().catch(() => {});
+    else engineRef.current?.pause();
+    playingRef.current = on;
+    setPlaying(on);
+  };
+  roomPlayerRef.current = {
+    currentId: () => localSong?.id ?? null,
+    current: () => toRoomTrack(localSong),
+    upcoming: () => queue.slice(queueIndex + 1).map(toRoomTrack).filter((track): track is NonNullable<typeof track> => Boolean(track)),
+    upcomingIds: () => queue.slice(queueIndex + 1).map((track) => track.id),
+    playing: () => playingRef.current,
+    buffering: () => Boolean(pendingTransferRef.current) || Boolean(localSong && !streamInfo),
+    positionMs: () => currentSecRef.current * 1000,
+    setRate: (rate) => { if (!nativeAudioActiveRef.current) engineRef.current?.setSpeed(rate * (config?.playback_speed || 1)); },
+    play: () => roomPlay(true),
+    pause: () => roomPlay(false),
+    seekTo: roomSeek,
+    load: (tracks, startMs, shouldPlay) => {
+      const list = tracks.filter((t) => /^[A-Za-z0-9_-]{11}$/.test(t.id)).map(fromRoomTrack);
+      if (!list.length) return;
+      pendingTransferRef.current = { trackId: list[0].id, seekSec: startMs / 1000, shouldPlay, projectionStartedAt: Date.now() };
+      void playFromList(list, 0, { forceLocal: true, preserveShuffleOrder: true, context: null });
+    },
+    replaceUpcoming: (tracks) => setQueue((previous) => [...previous.slice(0, queueIndex + 1), ...tracks.filter((t) => /^[A-Za-z0-9_-]{11}$/.test(t.id)).map(fromRoomTrack)]),
+    addToQueue: (track) => { if (/^[A-Za-z0-9_-]{11}$/.test(track.id)) appendToQueue(fromRoomTrack(track)); },
+    playNow: (track) => { if (/^[A-Za-z0-9_-]{11}$/.test(track.id)) void playFromList([fromRoomTrack(track), ...queue.slice(queueIndex + 1)], 0); },
+    skipNext: () => { void stepQueue(1); },
+    skipPrevious: () => { void stepQueue(-1); },
+  };
+  useEffect(() => { roomRef.current?.playerChanged(); }, [localSong?.id, queue, playing, seekEpoch]);
+  useEffect(() => () => roomRef.current?.stop(false), []);
+  const leaveRoom = () => {
+    roomRef.current?.stop(true);
+    roomRef.current = null;
+    setRoomView(null);
+  };
+  const startRoom = async (name: string, codeText: string | null, askToJoin: boolean) => {
+    if (roomStarting || roomRef.current) return;
+    if (remoteTargetId) { showToast("Switch playback to this computer to listen together"); return; }
+    setRoomStarting(true);
+    try {
+      const hosting = codeText === null;
+      const code = hosting ? RoomCode.generate() : RoomCode.parse(codeText);
+      if (!code) throw new Error("Enter a valid 12-character room code");
+      const identity = await roomIdentity();
+      const proxy = new Proxy({} as RoomPlayer, { get: (_, key) => (...args: unknown[]) => {
+        const player = roomPlayerRef.current;
+        if (!player) return;
+        const method = player[key as keyof RoomPlayer] as (...values: unknown[]) => unknown;
+        return method(...args);
+      } });
+      const room = new RoomSession(identity, await RoomCode.of(code), name.trim().slice(0, 40) || "Listener", hosting, proxy, setRoomView, showToast, askToJoin);
+      roomRef.current = room;
+      setRoomView(room.view);
+      await room.start();
+    } catch (error) {
+      roomRef.current?.stop(false);
+      roomRef.current = null;
+      setRoomView(null);
+      showToast(String(error));
+    } finally { setRoomStarting(false); }
+  };
+
+
   // Keep native gapless pre-buffer aligned if queue, shuffle, or repeat mode changes
   useEffect(() => {
     if (!nativeAudioActive || !gaplessQueuedForRef.current) return;
@@ -2460,7 +2632,7 @@ export const App: React.FC = () => {
     });
 
     const unlistenConnectTransfer = listen<{
-      transfer?: { queue?: ConnectCTrack[]; index?: number | null; playing?: boolean };
+      transfer?: { queue?: ConnectCTrack[]; index?: number | null; playing?: boolean; from?: string; id?: string };
       adjusted_pos_ms?: number;
     }>("sonora://connect-transfer", async (event) => {
       const tr = event.payload?.transfer;
@@ -2484,7 +2656,10 @@ export const App: React.FC = () => {
         seekSec: targetSec,
         shouldPlay: tr.playing !== false,
       };
-      await playFromList(mapped, idx);
+      setRemoteTargetId(null);
+      setRemoteOptimistic(null);
+      await playFromList(mapped, idx, { forceLocal: true });
+      if (tr.from && tr.id) api.connectAckCommand(tr.from, tr.id, true).catch(() => {});
       showToast(`Switched "${mapped[idx].title}" to desktop`);
     });
 
@@ -2565,11 +2740,13 @@ export const App: React.FC = () => {
       } else if (k === "l") {
         e.preventDefault();
         setInspectorTab("lyrics");
-        setInspectorOpen((o) => (inspectorTab === "lyrics" ? !o : true));
+        setInspectorOpen((o) => (panelKind === "inspector" && inspectorTab === "lyrics" ? !o : true));
+        setPanelKind("inspector");
       } else if (k === "q") {
         e.preventDefault();
         setInspectorTab("queue");
-        setInspectorOpen((o) => (inspectorTab === "queue" ? !o : true));
+        setInspectorOpen((o) => (panelKind === "inspector" && inspectorTab === "queue" ? !o : true));
+        setPanelKind("inspector");
       } else if (k === "f") {
         e.preventDefault();
         if (currentSong) setFullscreenOpen((o) => !o);
@@ -2600,6 +2777,7 @@ export const App: React.FC = () => {
     durationSec,
     volume,
     inspectorTab,
+    panelKind,
     playing,
     playFromList,
     applyVolume01,
@@ -2623,7 +2801,7 @@ export const App: React.FC = () => {
           : null,
         playing,
         pos: Math.max(0, Math.round(currentSec * 1000)),
-        queue: queue.slice(0, 40).map((t) => ({
+        queue: queue.slice(Math.max(0, queueIndex + 1), Math.max(0, queueIndex + 1) + 40).map((t) => ({
           id: t.id,
           title: t.title,
           artist: t.artist,
@@ -2642,8 +2820,6 @@ export const App: React.FC = () => {
 
   const pullPlaybackFromDevice = useCallback(
     async (dev: ConnectRemoteDevice) => {
-      setRemoteTargetId(null);
-      setRemoteOptimistic(null);
       const st = (dev.state ?? {}) as {
         track?: ConnectCTrack | null;
         queue?: ConnectCTrack[];
@@ -2651,12 +2827,18 @@ export const App: React.FC = () => {
         playing?: boolean;
         volume?: number;
       };
-      if (!st.track?.id) {
+      const shown = remoteStateParsed?.dev.id === dev.id ? remoteStateParsed : null;
+      const optimistic = remoteOptimistic?.devId === dev.id && remoteOptimistic.track?.id === shown?.track?.id ? remoteOptimistic : null;
+      const transferTrack = optimistic?.track ?? st.track;
+      if (!transferTrack?.id) {
+        setRemoteTargetId(null);
+        setRemoteOptimistic(null);
         setConnectPopoverOpen(false);
         showToast("Switched output to this computer");
         return;
       }
-      const rawQueue = Array.isArray(st.queue) && st.queue.length > 0 ? st.queue : [st.track];
+      const tail = optimistic?.queue ?? st.queue ?? [];
+      const rawQueue = [transferTrack, ...(tail[0]?.id === transferTrack.id ? tail.slice(1) : tail)];
       const mapped: Track[] = rawQueue.map((ct) => ({
         id: ct.id,
         title: ct.title,
@@ -2666,72 +2848,57 @@ export const App: React.FC = () => {
         duration_text: ct.length ?? null,
         is_explicit: false,
       }));
-      const foundIdx = mapped.findIndex((t) => t.id === st.track!.id);
-      const idx = foundIdx >= 0 ? foundIdx : 0;
+      const idx = 0;
       const basePosMs = typeof st.pos === "number" ? Math.max(0, st.pos) : 0;
-      const elapsedMs =
-        st.playing && dev.received_at > 0 ? Math.max(0, Date.now() - dev.received_at) : 0;
-      const projectedSec = (basePosMs + Math.min(elapsedMs, 15_000)) / 1000;
+      const elapsedMs = st.playing && dev.received_at > 0 ? Math.max(0, Date.now() - dev.received_at) : 0;
+      const durationMs = (parseDurationTextSec(transferTrack.length) ?? 0) * 1000;
+      const projectedSec = shown ? effectiveCurrentSec : Math.min(durationMs || Number.MAX_SAFE_INTEGER, basePosMs + elapsedMs) / 1000;
 
-      if (st.playing) {
-        api.connectSendCommand({ to: dev.id, action: "pause" }).catch(() => {});
-      }
+      setRemoteTargetId(null);
+      setRemoteOptimistic(null);
       pendingTransferRef.current = {
         trackId: mapped[idx].id,
         seekSec: projectedSec,
-        shouldPlay: true,
+        shouldPlay: shown?.playing ?? Boolean(st.playing),
+        sourceDeviceId: dev.id,
+        projectionStartedAt: Date.now(),
       };
-      await playFromList(mapped, idx);
+      await playFromList(mapped, idx, { forceLocal: true });
       setConnectPopoverOpen(false);
       showToast(`Listening on this computer`);
     },
-    [playFromList, showToast]
+    [playFromList, showToast, remoteStateParsed, remoteOptimistic, effectiveCurrentSec]
   );
 
   const handleSelectRemoteTarget = useCallback(
-    (dev: ConnectRemoteDevice) => {
-      const st = (dev.state ?? {}) as { playing?: boolean; track?: { id?: string } | null };
-      const devAlreadyPlaying = Boolean(st.playing && st.track?.id);
-      if (!devAlreadyPlaying && queue.length > 0) {
-        const cQueue: ConnectCTrack[] = queue.slice(0, 60).map((t) => ({
-          id: t.id,
-          title: t.title,
-          artist: t.artist,
-          thumb: t.thumbnail_url ?? null,
-          length: t.duration_text ?? null,
-          album: t.album_name ?? null,
-        }));
-        const idx = Math.max(0, Math.min(cQueue.length - 1, queueIndex));
-        if (playingRef.current) {
-          if (nativeAudioActiveRef.current) {
-            api.audioControl("pause").catch(() => {});
-          } else {
-            engineRef.current?.pause();
+    async (dev: ConnectRemoteDevice) => {
+      if (roomRef.current?.view.phase === "live") { showToast("Leave the listening room to switch devices"); return; }
+      if (remoteStateParsed?.dev.id === dev.id) return;
+      const remoteSnapshot = remoteStateParsed?.dev.state as { track?: ConnectCTrack; queue?: ConnectCTrack[] } | undefined;
+      const source = remoteSnapshot?.track ? [remoteSnapshot.track, ...(remoteSnapshot.queue ?? []).filter((t) => t.id !== remoteSnapshot.track!.id)] : queue.slice(Math.max(0, queueIndex)).map((t) => ({ id: t.id, title: t.title, artist: t.artist, thumb: t.thumbnail_url ?? null, length: t.duration_text ?? null, album: t.album_name ?? null }));
+      const transferAt = Date.now();
+      try {
+        if (source.length) {
+          await api.connectTransferTo(dev.id, source.slice(0, 60), 0, Math.max(0, Math.round(effectiveCurrentSec * 1000)), effectivePlaying);
+          if (remoteStateParsed) await api.connectSendCommand({ to: remoteStateParsed.dev.id, action: "pause" });
+          else if (playingRef.current) {
+            if (nativeAudioActiveRef.current) await api.audioControl("pause");
+            else engineRef.current?.pause();
+            setPlaying(false);
           }
-          setPlaying(false);
         }
-        api
-          .connectTransferTo(dev.id, cQueue, idx, Math.max(0, Math.round(currentSec * 1000)), playing)
-          .catch((e) => showToast(String(e)));
-      } else if (playingRef.current) {
-        if (nativeAudioActiveRef.current) {
-          api.audioControl("pause").catch(() => {});
-        } else {
-          engineRef.current?.pause();
-        }
-        setPlaying(false);
-      }
-      setRemoteTargetId(dev.id);
-      setConnectPopoverOpen(false);
-      showToast(`Listening on ${dev.name}`);
-    },
-    [queue, queueIndex, currentSec, playing, showToast]
+        setRemoteTargetId(dev.id);
+        setRemoteOptimistic(source[0] ? { devId: dev.id, track: source[0], queue: source.slice(1, 60), playing: effectivePlaying, posSec: effectiveCurrentSec, at: transferAt } : null);
+        setConnectPopoverOpen(false);
+        showToast(`Listening on ${dev.name}`);
+      } catch (error) { showToast(String(error)); }
+    }, [remoteStateParsed, queue, queueIndex, effectiveCurrentSec, effectivePlaying, showToast]
   );
 
   const handleSelectLocalTarget = useCallback(
-    (pullFrom?: ConnectRemoteDevice | null) => {
+    async (pullFrom?: ConnectRemoteDevice | null) => {
       if (pullFrom) {
-        void pullPlaybackFromDevice(pullFrom);
+        await pullPlaybackFromDevice(pullFrom);
         return;
       }
       setRemoteTargetId(null);
@@ -3186,7 +3353,7 @@ export const App: React.FC = () => {
   const libraryNavItems: { key: TabKey; label: string; active: boolean; icon: React.ReactNode }[] = [
     {
       key: "library",
-      label: "Playlists",
+      label: "Library",
       active: tab === "library" || tab === "playlist" || tab === "spotify",
       icon: <Library size={15} strokeWidth={1.7} />,
     },
@@ -3195,7 +3362,7 @@ export const App: React.FC = () => {
     {
       key: "history",
       label: "History",
-      active: tab === "history" || tab === "replay",
+      active: tab === "history" || tab === "replay" || tab === "wrapped" || tab === "listening",
       icon: <History size={15} strokeWidth={1.7} />,
     },
   ];
@@ -3208,12 +3375,33 @@ export const App: React.FC = () => {
       if (dlRes.status === "fulfilled") setDownloads(dlRes.value);
       if (localRes.status === "fulfilled") setLocalLibrary(localRes.value);
     }
-    if (key === "replay") setReplayStats(await api.getReplayStats(replayDays));
     if (key === "radio" && radioStations.length === 0) {
       setRadioLoading(true);
       api.fetchRadioStations(null).then(setRadioStations).finally(() => setRadioLoading(false));
     }
   };
+
+  const openTrackAlbum = async (track: Track) => {
+    try {
+      const resolved = track.album_id && track.album_name ? track : await api.resolveTrackAlbum(track);
+      if (resolved?.album_id && resolved.album_name) await openBrowse(resolved.album_name, resolved.album_id, null, null, resolved.thumbnail_url, resolved.artist);
+      else showToast("No album is available for this track");
+    } catch (error) { showToast(String(error)); }
+  };
+
+  const openDailyMix = (mix: GeneratedMix) => {
+    const covers = Array.from(new Set(mix.tracks.map((track) => track.thumbnail_url).filter((v): v is string => Boolean(v)))).slice(0, 4);
+    setActivePlaylist({ summary: { id: mix.id, name: mix.title, position: 0, track_count: mix.tracks.length, cover_url: covers[0] ?? null, collage_urls: covers, description: mix.subtitle, source: "sonora-mix", is_editable: false }, tracks: mix.tracks });
+    setPlaylistRenameDraft(null);
+    navigate("playlist");
+  };
+  const libraryNavigation = <RubberSegment<"overview" | "playlists" | "artists" | "smart" | "spotify"> size="sm" equalSlots={false} aria-label="Library sections" value={tab === "spotify" ? "spotify" : libraryView} onChange={(value) => {
+    if (value === "spotify") navigate("spotify");
+    else { setLibraryView(value); navigate("library"); }
+  }} items={[{ value: "overview", label: "Library" }, { value: "playlists", label: "Playlists" }, { value: "artists", label: "Artists" }, { value: "smart", label: "Smart playlists" }, { value: "spotify", label: "Spotify" }]} />;
+  const listeningNavigation = <RubberSegment<"history" | "replay" | "wrapped" | "listening"> size="sm" equalSlots={false} aria-label="Listening history sections" value={tab === "wrapped" || tab === "listening" || tab === "replay" ? tab : "history"} onChange={onNavClick} items={[{value:"history",label:"Recent"},{value:"replay",label:"Replay"},{value:"wrapped",label:"Wrapped"},{value:"listening",label:"Your listening"}]}/>;
+  const audioNavigation = <RubberSegment<"radio" | "podcasts" | "audiobooks"> size="sm" equalSlots={false} aria-label="Broadcast and spoken audio" value={tab === "podcasts" || tab === "audiobooks" ? tab : "radio"} onChange={onNavClick} items={[{value:"radio",label:"Live radio"},{value:"podcasts",label:"Podcasts"},{value:"audiobooks",label:"Audiobooks"}]}/>;
+  const exploreNavigation = <RubberSegment<"explore" | "releases"> size="sm" equalSlots={false} aria-label="Explore sections" value={tab === "releases" ? "releases" : "explore"} onChange={navigate} items={[{value:"explore",label:"Discover"},{value:"releases",label:"Releases"}]}/>;
 
   const openShelfItem = (item: ShelfItem, fallbackArtist?: string) => {
     const cleanedArtist = cleanShelfArtist(item.subtitle) || fallbackArtist || "";
@@ -3255,16 +3443,7 @@ export const App: React.FC = () => {
         cleanedArtist || null
       );
     } else if (item.video_id) {
-      // Open radio mix / release view rather than playing abruptly on single click
-      const mixPid = `RDAMVM${item.video_id}`;
-      openBrowse(
-        item.title,
-        mixPid,
-        null,
-        mixPid,
-        item.thumbnail_url,
-        cleanedArtist || null
-      );
+      void openTrackAlbum({ id: item.video_id, title: item.title, artist: cleanedArtist, thumbnail_url: item.thumbnail_url, is_explicit: item.is_explicit });
     }
   };
 
@@ -3370,6 +3549,16 @@ export const App: React.FC = () => {
     });
   };
 
+  const ytmPlaylistCards = (ytmLibrary?.playlists ?? []).map((item, idx) => (
+    <ShelfCard key={`ytm-playlist-${item.browse_id ?? item.playlist_id ?? idx}`} title={item.title}
+      subtitle={item.subtitle || "YouTube Music"} coverUrl={item.thumbnail_url}
+      onOpen={() => item.browse_id && openBrowse(item.title, item.browse_id, item.params, item.playlist_id)}
+      onPlay={() => playShelfItem(item)} onContextMenu={(e) => openCollectionMenu(e, item)} />
+  ));
+  const regularSpotifySyncs = spotifySyncs.filter(isRegularSpotifyPlaylist);
+  const localLibraryPlaylists = playlists.filter((p) => p.source !== "spotify" && !spotifySyncByLocalId.has(p.id));
+  const hasLibraryOverview = Boolean(recent.length || ytmPlaylistCards.length || localLibraryPlaylists.length || regularSpotifySyncs.length || followedArtists.length || ytmLibrary?.artists.length);
+
   return (
     <div className="desktop-shell">
       {proxyPort > 0 && (
@@ -3436,6 +3625,7 @@ export const App: React.FC = () => {
               onClick={() => {
                 const nextStack = historyStack.slice(0, -1);
                 setHistoryStack(nextStack);
+                mainScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
                 setTab(nextStack[nextStack.length - 1]);
               }}
             >
@@ -3459,7 +3649,8 @@ export const App: React.FC = () => {
             ref={searchInputRef}
             className="top-search-input"
             placeholder="Search songs, albums, artists"
-            value={searchQuery}
+            value={tab === "search" ? searchQuery : ""}
+            spellCheck={false}
             onFocus={() => {
               if (tab !== "search") navigate("search");
             }}
@@ -3480,11 +3671,14 @@ export const App: React.FC = () => {
             </button>
           )}
 
+          <button type="button" className={`glass-circle-btn${inspectorOpen && panelKind === "together" ? " active" : ""}${roomView ? " room-active" : ""}`} title="Listen together" aria-label="Listen together" aria-pressed={inspectorOpen && panelKind === "together"} onClick={() => togglePanel("together")}><UsersRound size={16} strokeWidth={1.8} /></button>
           <button
             type="button"
-            className={`glass-circle-btn${inspectorOpen ? " active" : ""}`}
-            title="Toggle inspector"
-            onClick={() => setInspectorOpen((o) => !o)}
+            className={`glass-circle-btn${inspectorOpen && panelKind === "inspector" ? " active" : ""}`}
+            title="Queue and player panels"
+            aria-label="Queue and player panels"
+            aria-pressed={inspectorOpen && panelKind === "inspector"}
+            onClick={() => togglePanel("inspector")}
           >
             <ListMusic size={15} />
           </button>
@@ -3640,8 +3834,8 @@ export const App: React.FC = () => {
           </div>
         </aside>
 
-        <main className="main-scroll">
-          <div className="main-container">
+        <main className="main-scroll" ref={mainScrollRef}>
+          <div className="main-container page-transition" key={`${tab}:${tab === "playlist" ? activePlaylist?.summary.id : tab === "browse" ? browseDetail?.browseId || browseDetail?.title : tab === "artist" ? artistView?.browseId || artistView?.name : ""}`}>
             {tab === "home" && (
               <div className="view-enter">
                 <div className="home-metal-hero">
@@ -3718,223 +3912,15 @@ export const App: React.FC = () => {
                     value={homeChip}
                     onChange={async (id) => {
                       setHomeChip(id);
-                      setActiveMoodChip(null);
-                      setFilteredHomePage(null);
                       if (id === "liked") setLikedTracks(await api.listLiked());
                     }}
                     items={[
                       { value: "all", label: "For you" },
-                      { value: "recents", label: "Quick picks" },
                       { value: "playlists", label: "Playlists" },
                       { value: "liked", label: "Liked songs" },
                     ]}
                   />
-                  {homePage?.chips?.filter((c) => !/^(podcasts?|episodes?)$/i.test(c.label.trim())).slice(0, 7).map((c) => (
-                    <button
-                      key={c.label}
-                      type="button"
-                      className={`chip${activeMoodChip === c.label ? " active" : ""}`}
-                      onClick={async () => {
-                        setHomeChip("all");
-                        if (activeMoodChip === c.label) {
-                          setActiveMoodChip(null);
-                          setFilteredHomePage(null);
-                          return;
-                        }
-                        setActiveMoodChip(c.label);
-                        try {
-                          const p = await api.browseYtmParams(c.browse_id, c.params);
-                          setFilteredHomePage(p);
-                        } catch (e) {
-                          showToast(String(e));
-                        }
-                      }}
-                    >
-                      {c.label}
-                    </button>
-                  ))}
                 </div>
-
-                {homeChip === "all" && (recentContexts.length > 0 || recent.length > 0) && (() => {
-                  type ContinueItem = {
-                    key: string;
-                    kindLabel: string;
-                    title: string;
-                    subtitle: string;
-                    cover: string | null;
-                    round?: boolean;
-                    isActive: boolean;
-                    onClick: () => void;
-                    onPlayToggle: () => void;
-                  };
-                  const cards: ContinueItem[] = [];
-                  const seenKeys = new Set<string>();
-
-                  const openOrPlayContext = (ctx: PlaybackContextRef, autoPlay = false) => {
-                    if (ctx.kind === "playlist" && ctx.playlistId) {
-                      if (autoPlay) {
-                        api.getPlaylistTracks(ctx.playlistId).then((ts) => {
-                          if (ts.length > 0) {
-                            playFromList(ts, 0, {
-                              context: { ...ctx, trackIds: ts.map((t) => t.id) },
-                            });
-                          }
-                        });
-                      } else {
-                        void openLocalPlaylistById(ctx.playlistId, {
-                          name: ctx.title,
-                          cover_url: ctx.cover,
-                        });
-                      }
-                    } else if (ctx.kind === "artist" && ctx.artistName) {
-                      void openArtist(ctx.artistName, ctx.browseId);
-                    } else if (ctx.kind === "album" && ctx.browseId) {
-                      void openBrowse(ctx.title, ctx.browseId, null, null, ctx.cover, ctx.subtitle);
-                    } else if (ctx.kind === "radio" && ctx.stationUrl) {
-                      const found = radioStations.find((s) => s.stream_url === ctx.stationUrl);
-                      if (found) {
-                        void playRadioStation(found);
-                      } else {
-                        void playRadioStation({
-                          id: ctx.id,
-                          name: ctx.title,
-                          country: ctx.subtitle,
-                          tags: "",
-                          stream_url: ctx.stationUrl,
-                          favicon: ctx.cover,
-                          bitrate: 128,
-                        });
-                      }
-                    } else if (ctx.kind === "mix") {
-                      const dm = dailyMixes.find((m) => `mix:${m.id}` === ctx.id);
-                      if (dm) {
-                        playFromList(dm.tracks, 0, {
-                          context: { ...ctx, trackIds: dm.tracks.map((t) => t.id) },
-                        });
-                      }
-                    }
-                  };
-
-                  const orderedContexts = [
-                    ...(activeContext && effectiveContextId === activeContext.id ? [activeContext] : []),
-                    ...recentContexts,
-                  ];
-                  for (const ctx of orderedContexts) {
-                    if (seenKeys.has(ctx.id) || cards.length >= 4) continue;
-                    seenKeys.add(ctx.id);
-                    const isCtxActive = effectiveContextId === ctx.id;
-                    const kindLabel =
-                      ctx.kind === "playlist"
-                        ? "Playlist"
-                        : ctx.kind === "radio"
-                          ? "Live Radio"
-                          : ctx.kind === "artist"
-                            ? "Artist"
-                            : ctx.kind === "mix"
-                              ? "Mix"
-                              : "Album";
-                    cards.push({
-                      key: ctx.id,
-                      kindLabel,
-                      title: ctx.title,
-                      subtitle: ctx.subtitle,
-                      cover: ctx.cover,
-                      round: ctx.kind === "artist",
-                      isActive: isCtxActive,
-                      onClick: () => openOrPlayContext(ctx, ctx.kind === "radio" || ctx.kind === "mix"),
-                      onPlayToggle: () => {
-                        if (isCtxActive) togglePlay();
-                        else openOrPlayContext(ctx, true);
-                      },
-                    });
-                  }
-
-                  recent.forEach((entry, idx) => {
-                    const k = `track:${entry.track.id}`;
-                    if (
-                      seenKeys.has(k) ||
-                      coveredCollectionLookup.isCovered(entry.track) ||
-                      cards.length >= 6
-                    ) {
-                      return;
-                    }
-                    seenKeys.add(k);
-                    const isTrackActive = currentSong?.id === entry.track.id;
-                    cards.push({
-                      key: k,
-                      kindLabel: "Song",
-                      title: entry.track.title,
-                      subtitle: entry.track.artist,
-                      cover: entry.track.thumbnail_url ?? null,
-                      isActive: isTrackActive,
-                      onClick: () => {
-                        if (isTrackActive) togglePlay();
-                        else playFromList(recent.map((r) => r.track), idx, { context: null });
-                      },
-                      onPlayToggle: () => {
-                        if (isTrackActive) togglePlay();
-                        else playFromList(recent.map((r) => r.track), idx, { context: null });
-                      },
-                    });
-                  });
-
-                  if (cards.length === 0) return null;
-
-                  return (
-                    <section className="section-block">
-                      <div className="metal-section-head">
-                        <h2 className="section-heading">Recent &amp; active</h2>
-                        <span className="metal-section-rule" />
-                      </div>
-                      <div className="continue-cards-row">
-                        {cards.slice(0, 6).map((card) => (
-                          <div
-                            key={card.key}
-                            role="button"
-                            tabIndex={0}
-                            className={`continue-metal-card${card.isActive ? " is-active-source" : ""}`}
-                            onClick={card.onClick}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                card.onClick();
-                              }
-                            }}
-                          >
-                            <CoverArt
-                              src={card.cover}
-                              title={card.title}
-                              className={`continue-metal-cover${card.round ? " is-round" : ""}`}
-                              round={card.round}
-                              artistFallback={card.round}
-                              sizePx={200}
-                            />
-                            <div className="continue-metal-meta">
-                              <div className="continue-metal-kicker">{card.kindLabel}</div>
-                              <div className="continue-metal-title">{card.title}</div>
-                              <div className="continue-metal-artist">{card.subtitle}</div>
-                            </div>
-                            <button
-                              type="button"
-                              className="continue-metal-play"
-                              aria-label={card.isActive && effectivePlaying ? `Pause ${card.title}` : `Play ${card.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                card.onPlayToggle();
-                              }}
-                            >
-                              {card.isActive ? (
-                                <WaveformBars playing={effectivePlaying} size="sm" />
-                              ) : (
-                                <TransportPlayGlyph size={14} />
-                              )}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  );
-                })()}
 
                 {homeChip === "all" && recent.length === 0 && (spotifyMixes.length > 0 || dailyMixes.length > 0) && (() => {
                   const featured: Array<{
@@ -3978,6 +3964,7 @@ export const App: React.FC = () => {
                             cover_url: dmCover,
                             collage_urls: [],
                             source: "sonora-mix",
+                            is_editable: false,
                           },
                           tracks: dm.tracks,
                         });
@@ -4056,7 +4043,9 @@ export const App: React.FC = () => {
                         <h2 className="section-heading">Speed dial</h2>
                         <span className="metal-section-rule" />
                         {pageCount > 1 && (
-                          <div className="speed-dial-dots" role="tablist" aria-label="Speed dial pages">
+                          <div className="shelf-navigation">
+                            <button className="shelf-nav-btn" type="button" aria-label="Previous speed dial page" disabled={clampedPage === 0} onClick={() => { const el = speedDialPagerRef.current; if (el) el.scrollTo({ left: (clampedPage - 1) * (el.clientWidth + 20), behavior: "smooth" }); }}><ChevronLeft size={17} /></button>
+                            <div className="speed-dial-dots" role="tablist" aria-label="Speed dial pages">
                             {Array.from({ length: pageCount }, (_, pi) => (
                               <button
                                 key={pi}
@@ -4068,6 +4057,8 @@ export const App: React.FC = () => {
                                 onClick={() => { const el = speedDialPagerRef.current; if (el) el.scrollTo({ left: pi * (el.clientWidth + 20), behavior: "smooth" }); }}
                               />
                             ))}
+                            </div>
+                            <button className="shelf-nav-btn" type="button" aria-label="Next speed dial page" disabled={clampedPage === pageCount - 1} onClick={() => { const el = speedDialPagerRef.current; if (el) el.scrollTo({ left: (clampedPage + 1) * (el.clientWidth + 20), behavior: "smooth" }); }}><ChevronRight size={17} /></button>
                           </div>
                         )}
                       </div>
@@ -4126,7 +4117,7 @@ export const App: React.FC = () => {
                                   openArtist(item.title, item.browseId);
                                 }}
                                 onKeyDown={(e) => {
-                                  if (e.key === "Enter" || e.key === " ") {
+                                  if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                                     e.preventDefault();
                                     openArtist(item.title, item.browseId);
                                   }
@@ -4141,6 +4132,7 @@ export const App: React.FC = () => {
                                     artistFallback
                                     sizePx={420}
                                   />
+                                  <button type="button" className={`speed-dial-play${isArtistPlaying ? " is-visible" : ""}`} aria-label={`${isArtistPlaying && effectivePlaying ? "Pause" : "Play"} ${item.title}`} onClick={(e) => { e.stopPropagation(); if (isArtistPlaying) togglePlay(); else void playShelfItem({title:item.title, thumbnail_url:item.cover, browse_id:item.browseId, subtitle:"Artist", is_explicit:false, is_artist:true}); }}>{isArtistPlaying && effectivePlaying ? <TransportPauseGlyph size={17} /> : <TransportPlayGlyph size={17} />}</button>
                                   {isArtistPlaying && (
                                     <span className="speed-dial-artist-wave">
                                       <WaveformBars playing={effectivePlaying} size="sm" />
@@ -4174,7 +4166,8 @@ export const App: React.FC = () => {
                                   });
                                 }
                               } else if (ctx.kind === "album" && ctx.browseId) {
-                                void openBrowse(ctx.title, ctx.browseId, null, null, ctx.cover, ctx.subtitle);
+                                if (autoPlay) api.browseYtm(ctx.browseId).then((p) => { if (p.tracks.length) playFromList(p.tracks, 0, { context: { ...ctx, trackIds: p.tracks.map((t) => t.id) } }); }).catch((error) => showToast(String(error)));
+                                else void openBrowse(ctx.title, ctx.browseId, null, null, ctx.cover, ctx.subtitle);
                               } else if (ctx.kind === "radio" && ctx.stationUrl) {
                                 void playRadioStation({
                                   id: ctx.id,
@@ -4188,9 +4181,14 @@ export const App: React.FC = () => {
                               } else if (ctx.kind === "mix") {
                                 const dm = dailyMixes.find((m) => `mix:${m.id}` === ctx.id);
                                 if (dm) {
-                                  playFromList(dm.tracks, 0, {
-                                    context: { ...ctx, trackIds: dm.tracks.map((tr) => tr.id) },
-                                  });
+                                  if (autoPlay) playFromList(dm.tracks, 0, { context: { ...ctx, trackIds: dm.tracks.map((tr) => tr.id) } });
+                                  else openDailyMix(dm);
+                                } else if (ctx.id.startsWith("mix:smart:")) {
+                                  void loadSmartMix(ctx.id.slice(4)).then((mix) => {
+                                    if (!mix) return;
+                                    if (autoPlay && mix.tracks.length) playFromList(mix.tracks, 0, {context:{...ctx, trackIds:mix.tracks.map(track=>track.id)}});
+                                    else openDailyMix(mix);
+                                  }).catch(error => showToast(String(error)));
                                 }
                               }
                             };
@@ -4203,12 +4201,12 @@ export const App: React.FC = () => {
                                 className={`speed-dial-tile${isCtxActive ? " is-playing" : ""}${isSel ? " is-selected" : ""}`}
                                 onClick={() => {
                                   setSelectedDialKey(item.key);
-                                  openCtx(ctx.kind === "radio" || ctx.kind === "mix");
+                                  openCtx(ctx.kind === "radio");
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") {
                                     e.preventDefault();
-                                    openCtx(true);
+                                    openCtx(ctx.kind === "radio");
                                   }
                                 }}
                               >
@@ -4260,8 +4258,7 @@ export const App: React.FC = () => {
                               tabIndex={0}
                               aria-selected={isSel || isCurrent}
                               className={`speed-dial-tile${isCurrent ? " is-playing" : ""}${isSel ? " is-selected" : ""}`}
-                              onClick={() => setSelectedDialKey(item.key)}
-                              onDoubleClick={() => playFromList(item.list, item.index, { context: null })}
+                              onClick={() => { setSelectedDialKey(item.key); void openTrackAlbum(t); }}
                               onContextMenu={(e) => {
                                 e.preventDefault();
                                 setSelectedDialKey(item.key);
@@ -4270,8 +4267,7 @@ export const App: React.FC = () => {
                               onKeyDown={(e) => {
                                 if (e.key === "Enter") {
                                   e.preventDefault();
-                                  if (isCurrent) togglePlay();
-                                  else playFromList(item.list, item.index, { context: null });
+                                  void openTrackAlbum(t);
                                 }
                               }}
                             >
@@ -4400,35 +4396,21 @@ export const App: React.FC = () => {
                               e.preventDefault(); e.stopPropagation();
                               const context: PlaybackContextRef = { id: `mix:${mix.id}`, kind: "mix", title: mix.title, subtitle: mix.subtitle, cover, trackIds: mix.tracks.map((t) => t.id) };
                               setCollectionMenu({ x: e.clientX, y: e.clientY, title: mix.title, subtitle: mix.subtitle, coverUrl: cover,
-                                onOpen: () => { setActivePlaylist({ summary: { id: mix.id, name: mix.title, position: 0, track_count: mix.tracks.length, cover_url: cover, source: "sonora-mix" }, tracks: mix.tracks }); navigate("playlist"); },
+                                onOpen: () => openDailyMix(mix),
                                 onPlay: () => void playFromList(mix.tracks, 0, { context }), onShuffle: () => void playShuffled(mix.tracks, context) });
                             }}
                             subtitle={mix.subtitle}
                             coverUrl={cover}
                             active={effectiveContextId === `mix:${mix.id}`}
                             playing={effectivePlaying}
+                            collageUrls={Array.from(new Set(mix.tracks.map((t) => t.thumbnail_url).filter((v): v is string => Boolean(v)))).slice(0, 4)}
                             editorialMix={{
                               badge: mix.id.includes("repeat") ? "Heavy Rotation" : "Sonora Mix",
                               paletteIndex: mIdx,
                             }}
                             fallbackArtist={mix.tracks[0]?.artist}
                             sizePx={480}
-                            onOpen={() => {
-                              setActivePlaylist({
-                                summary: {
-                                  id: mix.id,
-                                  name: mix.title,
-                                  position: 0,
-                                  track_count: mix.tracks.length,
-                                  cover_url: cover,
-                                  collage_urls: [],
-                                  source: "sonora-mix",
-                                },
-                                tracks: mix.tracks,
-                              });
-                              setPlaylistRenameDraft(null);
-                              navigate("playlist");
-                            }}
+                            onOpen={() => openDailyMix(mix)}
                             onPlay={() =>
                               playFromList(mix.tracks, 0, {
                                 context: {
@@ -4478,10 +4460,11 @@ export const App: React.FC = () => {
                   </section>
                 )}
 
-                {homeChip === "playlists" && (
+                {homeChip === "playlists" && (playlists.length || ytmPlaylistCards.length ? (
                   <section className="section-block">
                     <h2 className="section-heading">Your playlists</h2>
                     <div className="shelf-grid">
+                      {ytmPlaylistCards}
                       {playlists.map((p) => {
                         const spMeta = spotifySyncByLocalId.get(p.id);
                         return (
@@ -4519,7 +4502,7 @@ export const App: React.FC = () => {
                       })}
                     </div>
                   </section>
-                )}
+                ) : <EmptyState icon={<ListMusic size={30}/>} title="No playlists yet" description="Save or create a playlist from your library."/>)}
 
                 {homeChip === "all" && tasteTracks.length > 0 && (
                   <section className="section-block">
@@ -4551,7 +4534,7 @@ export const App: React.FC = () => {
                 )}
 
                 {homeChip === "all" &&
-                  (filteredHomePage ?? homePage)?.sections.map((sec, i) => (
+                  homePage?.sections.map((sec, i) => (
                     <ShelfSection
                       key={`${sec.title}-${i}`}
                       title={sec.title || "For you"}
@@ -4572,7 +4555,7 @@ export const App: React.FC = () => {
                             artistFallback={artistCard}
                             sizePx={480}
                             onOpen={() => openShelfItem(item)}
-                            onPlay={artistCard ? undefined : () => playShelfItem(item)}
+                            onPlay={() => playShelfItem(item)}
                           />
                         );
                       })}
@@ -4583,22 +4566,7 @@ export const App: React.FC = () => {
 
             {tab === "explore" && (
               <div className="view-enter">
-                <div className="hero-header">
-                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                    <h1 className="hero-title">Explore</h1>
-                    <RubberSegment<"explore" | "releases">
-                      size="sm"
-                      equalSlots={false}
-                      aria-label="Explore view"
-                      value="explore"
-                      onChange={(v) => navigate(v)}
-                      items={[
-                        { value: "explore", label: "Discover" },
-                        { value: "releases", label: "Releases" },
-                      ]}
-                    />
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <PageHeader title="Explore" tabs={exploreNavigation} actions={<>
                     <button
                       type="button"
                       className="pill-btn"
@@ -4642,8 +4610,7 @@ export const App: React.FC = () => {
                         }
                       }}
                     />
-                  </div>
-                </div>
+                </>}/>
 
                 {explorePage?.moods && explorePage.moods.length > 0 && (
                   <section className="section-block">
@@ -4690,7 +4657,7 @@ export const App: React.FC = () => {
                           artistFallback={artistCard}
                           sizePx={480}
                           onOpen={() => openShelfItem(item)}
-                          onPlay={artistCard ? undefined : () => playShelfItem(item)}
+                          onPlay={() => playShelfItem(item)}
                         />
                       );
                     })}
@@ -4701,20 +4668,7 @@ export const App: React.FC = () => {
 
             {(tab === "radio" || tab === "podcasts" || tab === "audiobooks") && (
               <div className="view-enter">
-                <div style={{ marginBottom: 18 }}>
-                  <RubberSegment<"radio" | "podcasts" | "audiobooks">
-                    size="sm"
-                    equalSlots={false}
-                    aria-label="Broadcast and spoken audio"
-                    value={tab}
-                    onChange={(v) => onNavClick(v)}
-                    items={[
-                      { value: "radio", label: "Live radio" },
-                      { value: "podcasts", label: "Podcasts" },
-                      { value: "audiobooks", label: "Audiobooks" },
-                    ]}
-                  />
-                </div>
+                <PageHeader title={tab === "radio" ? "Live radio" : tab === "podcasts" ? "Podcasts" : "Audiobooks"} tabs={audioNavigation}/>
                 {tab === "radio" && (
                   <RadioView
                     stations={radioStations}
@@ -4758,6 +4712,7 @@ export const App: React.FC = () => {
                 onDownload={handleDownload}
                 onOpenArtist={openArtist}
                 onOpenBrowse={(title, bid, params) => openBrowse(title, bid, params)}
+                onOpenTrackAlbum={openTrackAlbum}
                 onOpenShelfItem={(it) => openShelfItem(it)}
                 onPlayShelfItem={(it) => playShelfItem(it)}
                 onContextMenu={openTrackMenu}
@@ -4766,21 +4721,7 @@ export const App: React.FC = () => {
 
             {tab === "history" && (
               <div className="view-enter">
-                <div className="hero-header">
-                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                    <h1 className="hero-title">History</h1>
-                    <RubberSegment<"history" | "replay">
-                      size="sm"
-                      equalSlots={false}
-                      aria-label="History and Wrapped"
-                      value="history"
-                      onChange={(v) => onNavClick(v)}
-                      items={[
-                        { value: "history", label: "Recent" },
-                        { value: "replay", label: "Wrapped" },
-                      ]}
-                    />
-                  </div>
+                <PageHeader title="History" tabs={listeningNavigation} actions={
                   <button
                     type="button"
                     className="pill-btn"
@@ -4799,11 +4740,12 @@ export const App: React.FC = () => {
                     }}
                   >
                     <RefreshCw size={14} />
-                    <span>Sync YT Music history</span>
+                    <span>Sync</span>
                   </button>
-                </div>
-                <button className="pill-btn" type="button" onClick={() => setHistoryOldest((v) => !v)}>{historyOldest ? "Oldest \u2191" : "Latest \u2193"}</button>
-                <div className="track-table-head">
+                }/>
+                {sortedHistory.length === 0 ? <EmptyState icon={<History size={28}/>} title="Your history is quiet" description="Play music or sync your YouTube Music listening history."/> : <>
+                <button className="pill-btn history-sort-control" type="button" onClick={() => setHistoryOldest((v) => !v)}>{historyOldest ? "Oldest \u2191" : "Latest \u2193"}</button>
+                <div className={`track-table-head${compactRows ? " compact" : ""}`}>
                   <span className="track-table-head-num">#</span><span className="track-table-head-spacer" />
                   <span className="track-table-head-title">Title</span><span className="track-table-head-album">Album</span>
                   <span className="track-table-head-actions" /><span className="track-table-head-dur">Time</span>
@@ -4829,7 +4771,8 @@ export const App: React.FC = () => {
                       onContextMenu={openTrackMenu}
                     />
                   ))}
-                </div>
+                </div></>
+                }
               </div>
             )}
 
@@ -4863,7 +4806,7 @@ export const App: React.FC = () => {
                         }}
                       >
                         <RefreshCw size={14} />
-                        <span>Sync YT Music likes</span>
+                        <span>Sync</span>
                       </button>
                     )}
                     {likedTracks.length > 0 && (
@@ -4878,7 +4821,7 @@ export const App: React.FC = () => {
                     )}
                   </div>
                 </div>
-                {likedHeader}
+                {sortedLiked.length === 0 ? <EmptyState icon={<Heart size={27}/>} title="Keep your favourites close" description="Like songs to build your personal collection."/> : <>{likedHeader}
                 <div className="track-list">
                   {sortedLiked.map((t, idx) => (
                     <TrackRow
@@ -4900,7 +4843,7 @@ export const App: React.FC = () => {
                       onContextMenu={openTrackMenu}
                     />
                   ))}
-                </div>
+                </div></>}
               </div>
             )}
 
@@ -4922,59 +4865,38 @@ export const App: React.FC = () => {
               />
             )}
 
-            {tab === "replay" && (
+            {(tab === "replay" || tab === "wrapped" || tab === "listening") && (
               <div className="view-enter">
-                <div style={{ marginBottom: 16 }}>
-                  <RubberSegment<"history" | "replay">
-                    size="sm"
-                    equalSlots={false}
-                    aria-label="History and Wrapped"
-                    value="replay"
-                    onChange={(v) => onNavClick(v)}
-                    items={[
-                      { value: "history", label: "Recent" },
-                      { value: "replay", label: "Wrapped" },
-                    ]}
-                  />
-                </div>
                 <ReplayView
+                  mode={tab === "listening" ? "profile" : tab}
+                  navigation={listeningNavigation}
+                  onOpenWrapped={()=>navigate("wrapped")}
+                  historyLinked={Boolean(integrations?.connect_history_linked)}
+                  historyLastContact={integrations?.connect_history_last_contact ?? null}
                   stats={replayStats}
                   days={replayDays}
                   likedIds={likedIds}
                   currentSongId={currentSong?.id ?? null}
+                  playbackBusy={effectivePlaying || (!remoteStateParsed && Boolean(localSong && !streamInfo))}
+                  onTogglePlayback={togglePlay}
                   compact={compactRows}
-                  onChangeDays={async (d) => {
-                    setReplayDays(d);
-                    setReplayStats(await api.getReplayStats(d));
-                  }}
+                  onChangeDays={value=>{if(value!==replayDays){setReplayStats(null);setReplayDays(value);}}}
                   onPlayList={playFromList}
                   onToggleLike={handleToggleLike}
                   onOpenArtist={openArtist}
                   onOpenAlbum={openBrowse}
+                  onPlayCollection={(item) => { void playShelfItem(item); }}
                   onContextMenu={openTrackMenu}
                 />
               </div>
             )}
 
+            {tab === "together" && <TogetherView profileName={profile?.name} room={roomView} starting={roomStarting} session={roomRef.current} picksPlayNow={roomPicksPlayNow} onPicksPlayNow={(value)=>{setRoomPicksPlayNow(value);localStorage.setItem("sonora:room-picks-play-now",value?"on":"off");}} onStart={startRoom} onLeave={leaveRoom} />}
+
             {tab === "library" && (
               <div className="view-enter">
-                <div className="hero-header">
-                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                    <h1 className="hero-title">Playlists</h1>
-                    <RubberSegment<"library" | "spotify">
-                      size="sm"
-                      equalSlots={false}
-                      aria-label="Playlists and Spotify sync"
-                      value="library"
-                      onChange={(v) => navigate(v)}
-                      items={[
-                        { value: "library", label: "Library" },
-                        { value: "spotify", label: "Spotify sync" },
-                      ]}
-                    />
-                  </div>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    {integrations?.ytm_signed_in && (
+                <PageHeader title="Your library" tabs={libraryNavigation} actions={<>
+                    {integrations?.ytm_signed_in && libraryView !== "smart" && (
                       <button
                         type="button"
                         className="pill-btn"
@@ -4987,10 +4909,10 @@ export const App: React.FC = () => {
                         }}
                       >
                         <RefreshCw size={14} />
-                        <span>Sync YTM library</span>
+                        <span>Sync</span>
                       </button>
                     )}
-                    <button
+                    {(libraryView === "playlists" || libraryView === "overview")&&<button
                       type="button"
                       className="pill-btn primary"
                       onClick={async () => {
@@ -5000,12 +4922,18 @@ export const App: React.FC = () => {
                     >
                       <Plus size={14} />
                       <span>New playlist</span>
-                    </button>
-                  </div>
-                </div>
-                <PlaylistFoldersPanel
+                    </button>}
+                </>}/>
+                {libraryView === "overview" && <>
+                  {!hasLibraryOverview && <EmptyState icon={<Library size={32}/>} title="Your library is waiting" description="Save playlists, follow artists or play some music to see them here."/>}
+                  {recent.length > 0 && <ShelfSection title="Recently played">{recent.slice(0, 18).map((entry) => <ShelfCard key={entry.track.id} title={entry.track.title} subtitle={entry.track.artist} coverUrl={entry.track.thumbnail_url} videoId={entry.track.id} onOpen={() => void openTrackAlbum(entry.track)} onPlay={() => playFromList(recent.map((r) => r.track), recent.indexOf(entry))} onContextMenu={(e) => openTrackMenu(e, entry.track)} />)}</ShelfSection>}
+                  <ShelfSection title="Playlists" action={<button type="button" className="pill-btn" onClick={() => setLibraryView("playlists")}>View all</button>}>{ytmPlaylistCards.slice(0, 18)}{localLibraryPlaylists.slice(0, 12).map((p) => <ShelfCard key={p.id} title={p.name} subtitle={`${p.track_count} songs`} coverUrl={p.cover_url} collageUrls={p.collage_urls} onOpen={() => openLocalPlaylistById(p.id,p)} onPlay={() => api.getPlaylistTracks(p.id).then((tracks) => playFromList(tracks,0, { context: { id:`playlist:${p.id}`, kind:"playlist", title:p.name, subtitle:`${tracks.length} songs`, cover:p.cover_url ?? null, playlistId:p.id, trackIds:tracks.map((t)=>t.id) } }))} onContextMenu={(e)=>openPlaylistContextMenu(e,p)} />)}</ShelfSection>
+                  {spotifySyncs.length > 0 && <ShelfSection title="Spotify playlists" action={<button type="button" className="pill-btn" onClick={() => navigate("spotify")}>View all</button>}>{regularSpotifySyncs.slice(0, 14).map((link) => <ShelfCard key={link.id} title={link.title} subtitle={`${link.track_count} songs`} coverUrl={link.cover_url} onOpen={() => openLocalPlaylistById(link.local_playlist_id, {name:link.title,cover_url:link.cover_url,source:"spotify"})} onPlay={() => api.getPlaylistTracks(link.local_playlist_id).then((tracks) => playFromList(tracks,0, { context:{id:`playlist:${link.local_playlist_id}`,kind:"playlist",title:link.title,subtitle:`${tracks.length} songs`,cover:link.cover_url ?? null,playlistId:link.local_playlist_id,trackIds:tracks.map((t)=>t.id)} }))} />)}</ShelfSection>}
+                </>}
+                {libraryView === "smart" && <SmartPlaylistsPanel revision={`${playTimestamps.length}:${recent[0]?.played_at_ms ?? 0}:${likedIds.size}:${downloads.length}:${playlists.map(p=>`${p.id}:${p.track_count}:${p.updated_at_ms}`).join("|")}`} onOpen={openDailyMix} onPlay={(mix)=>playFromList(mix.tracks,0,{context:{id:`mix:${mix.id}`,kind:"mix",title:mix.title,subtitle:mix.subtitle,cover:mix.tracks[0]?.thumbnail_url ?? null,trackIds:mix.tracks.map(t=>t.id)}})} onNotify={showToast}/>}
+                {libraryView === "playlists" && <PlaylistFoldersPanel
                   onContextMenuPlaylist={openPlaylistContextMenu}
-                  playlists={playlists}
+                  playlists={localLibraryPlaylists}
                   folders={playlistFolders}
                   activeSourceId={effectiveContextId}
                   playing={effectivePlaying}
@@ -5053,7 +4981,9 @@ export const App: React.FC = () => {
                     showToast(nextPinned ? "Pinned playlist" : "Unpinned playlist");
                   }}
                   onReorderPlaylists={async (ids) => {
-                    setPlaylists(await api.reorderPlaylists(ids));
+                    const ordered = [...ids];
+                    const remaining = playlists.filter((playlist) => !ordered.includes(playlist.id));
+                    setPlaylists(await api.reorderPlaylists([...ordered, ...remaining.map((playlist) => playlist.id)]));
                   }}
                   onDuplicatePlaylist={async (playlistId) => {
                     setPlaylists(await api.duplicatePlaylist(playlistId));
@@ -5065,29 +4995,15 @@ export const App: React.FC = () => {
                     setPlaylistFolders(await api.listPlaylistFolders());
                     showToast("Deleted playlist");
                   }}
-                />
+                />}
 
-                {ytmLibrary && ytmLibrary.playlists.length > 0 && (
+                {libraryView === "playlists" && ytmLibrary && ytmLibrary.playlists.length > 0 && (
                   <ShelfSection title="YouTube Music playlists" layout="carousel">
-                    {ytmLibrary.playlists.map((item, idx) => (
-                      <ShelfCard
-                        key={`ytmpl-${item.browse_id ?? idx}`}
-                        title={item.title}
-                          onContextMenu={(e) => openCollectionMenu(e, item)}
-                        subtitle={item.subtitle || "YouTube Music"}
-                        coverUrl={item.thumbnail_url}
-                        sizePx={480}
-                        onOpen={() =>
-                          item.browse_id &&
-                          openBrowse(item.title, item.browse_id, item.params, item.playlist_id)
-                        }
-                        onPlay={() => playShelfItem(item)}
-                      />
-                    ))}
+                    {ytmPlaylistCards}
                   </ShelfSection>
                 )}
 
-                {ytmLibrary && ytmLibrary.albums.length > 0 && (
+                {libraryView === "playlists" && ytmLibrary && ytmLibrary.albums.length > 0 && (
                   <ShelfSection title="Saved albums" layout="carousel">
                     {ytmLibrary.albums.map((item, idx) => (
                       <ShelfCard
@@ -5106,7 +5022,10 @@ export const App: React.FC = () => {
                   </ShelfSection>
                 )}
 
-                {ytmLibrary && ytmLibrary.artists.length > 0 && (
+                {(libraryView === "artists" || libraryView === "overview") && followedArtists.length > 0 && <ShelfSection title="Followed artists" action={<button className="pill-btn" type="button" onClick={() => navigate("releases")}>View all</button>}>
+                  {followedArtists.map((artist) => <ShelfCard key={artist.browse_id} title={artist.name} subtitle="Artist" coverUrl={artist.thumbnail_url} round artistFallback onOpen={() => openArtist(artist.name, artist.browse_id)} onPlay={() => playShelfItem({ title: artist.name, subtitle: "Artist", browse_id: artist.browse_id, thumbnail_url: artist.thumbnail_url, is_artist: true, is_explicit: false })} />)}
+                </ShelfSection>}
+                {(libraryView === "artists" || libraryView === "overview") && ytmLibrary && ytmLibrary.artists.length > 0 && (
                   <ShelfSection title="Subscribed artists" layout="carousel">
                     {ytmLibrary.artists.map((item, idx) => (
                       <ShelfCard
@@ -5119,6 +5038,7 @@ export const App: React.FC = () => {
                         artistFallback
                         sizePx={480}
                         onOpen={() => openArtist(item.title, item.browse_id)}
+                        onPlay={() => playShelfItem(item)}
                       />
                     ))}
                   </ShelfSection>
@@ -5154,8 +5074,20 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="detail-cover-btn"
-                      title="View full artwork"
+                      title={activePlaylist.summary.is_editable !== false ? "Edit playlist cover" : "View full artwork"}
                       onClick={() => {
+                        if (activePlaylist.summary.is_editable !== false) {
+                          setPlaylistRenameDraft(activePlaylist.summary.name);
+                          setPlaylistDescDraft(activePlaylist.summary.description ?? "");
+                          setPlaylistCoverDraft(activePlaylist.summary.cover_url ?? "");
+                          setPlaylistFolderDraft(activePlaylist.summary.folder_id ?? "");
+                          setPlaylistEditOpen(true);
+                          return;
+                        }
+                        if (activePlaylist.summary.source === "sonora-mix" && !activePlaylist.summary.id.startsWith("smart:")) {
+                          setArtworkLightbox({url:activePlaylist.summary.cover_url ?? "", title:activePlaylist.summary.name, subtitle:activePlaylist.summary.description ?? undefined, mix:{covers:activePlaylist.summary.collage_urls ?? [], paletteIndex:Math.max(0,dailyMixes.findIndex((mix)=>mix.id===activePlaylist.summary.id))}});
+                          return;
+                        }
                         const raw =
                           activePlaylist.summary.cover_url ??
                           activePlaylist.tracks[0]?.thumbnail_url;
@@ -5168,7 +5100,7 @@ export const App: React.FC = () => {
                         }
                       }}
                     >
-                      <CoverArt
+                      {activePlaylist.summary.source === "sonora-mix" && !activePlaylist.summary.id.startsWith("smart:") ? <EditorialMixArtwork title={activePlaylist.summary.name} coverUrl={activePlaylist.summary.cover_url} collageUrls={Array.from(new Set(activePlaylist.tracks.map((t)=>t.thumbnail_url).filter((v):v is string=>Boolean(v)))).slice(0,4)} paletteIndex={Math.max(0,dailyMixes.findIndex((mix)=>mix.id===activePlaylist.summary.id))} className="detail-cover" /> : <CoverArt
                         src={
                           activePlaylist.summary.cover_url ??
                           activePlaylist.tracks[0]?.thumbnail_url
@@ -5177,12 +5109,13 @@ export const App: React.FC = () => {
                         title={activePlaylist.summary.name}
                         className="detail-cover"
                         sizePx={640}
-                      />
+                      />}
+                      {activePlaylist.summary.is_editable !== false && <span className="playlist-art-hover"><Pencil size={22}/>Change cover</span>}
                     </button>
                     <div className="detail-meta">
                       <span className="detail-kind">
                         {[
-                          activePlaylist.summary.source === "spotify" ? "Spotify Playlist" : "Playlist",
+                          activePlaylist.summary.source === "spotify" ? "Spotify Playlist" : activePlaylist.summary.id.startsWith("smart:") ? "Smart playlist" : activePlaylist.summary.source === "sonora-mix" ? "Sonora Mix" : "Playlist",
                           activePlaylist.summary.folder_name,
                         ]
                           .filter(Boolean)
@@ -5192,7 +5125,10 @@ export const App: React.FC = () => {
                       <p className="settings-desc">
                         {[
                           activePlaylist.summary.owner_name ? `By ${activePlaylist.summary.owner_name}` : null,
-                          `${activePlaylist.tracks.length} songs`,
+                          (() => {
+                            const link = spotifySyncByLocalId.get(activePlaylist.summary.id);
+                            return link?.source_count && link.source_count > activePlaylist.tracks.length ? `${activePlaylist.tracks.length} of ${link.source_count} songs matched` : `${activePlaylist.tracks.length} songs`;
+                          })(),
                           formatRuntimeSummary(activePlaylist.tracks),
                         ]
                           .filter(Boolean)
@@ -5200,12 +5136,12 @@ export const App: React.FC = () => {
                       </p>
                       <div className="detail-actions">
                         {activePlaylist.tracks.length > 0 && (() => {
-                          const plCtxId = `playlist:${activePlaylist.summary.id}`;
+                          const plCtxId = `${activePlaylist.summary.source === "sonora-mix" ? "mix" : "playlist"}:${activePlaylist.summary.id}`;
                           const isPlActive = effectiveContextId === plCtxId;
                           const isPlPlaying = isPlActive && effectivePlaying;
                           const plCtx: PlaybackContextRef = {
                             id: plCtxId,
-                            kind: "playlist",
+                            kind: activePlaylist.summary.source === "sonora-mix" ? "mix" : "playlist",
                             title: activePlaylist.summary.name,
                             subtitle: `${activePlaylist.tracks.length} songs`,
                             cover:
@@ -5271,11 +5207,11 @@ export const App: React.FC = () => {
                           const linkedSp = spotifySyncByLocalId.get(activePlaylist.summary.id);
                           if (!linkedSp) return null;
                           return (
-                            <WarmTooltip label="Refresh from Spotify">
+                            <WarmTooltip label="Sync playlist">
                               <button
                                 type="button"
-                                className="hero-action-orb"
-                                aria-label="Refresh from Spotify"
+                                className="pill-btn collection-sync-btn"
+                                aria-label="Sync playlist"
                                 disabled={busy}
                                 onClick={async () => {
                                   setBusy(true);
@@ -5293,7 +5229,7 @@ export const App: React.FC = () => {
                                       folder_name: res.link.folder_name,
                                       owner_name: res.link.owner_name,
                                     });
-                                    showToast(`Refreshed (${res.matched_tracks.length} tracks)`);
+                                    showToast(`Synced ${res.matched_tracks.length} of ${res.source_count} Spotify tracks${res.unmatched_count ? ` (${res.unmatched_count} unmatched)` : ""}`);
                                   } catch (err) {
                                     showToast(String(err));
                                   } finally {
@@ -5301,7 +5237,7 @@ export const App: React.FC = () => {
                                   }
                                 }}
                               >
-                                <RefreshCw size={16} className={busy ? "spin" : undefined} />
+                                <RefreshCw size={16} className={busy ? "spin" : undefined} /> <span>Sync</span>
                               </button>
                             </WarmTooltip>
                           );
@@ -5439,23 +5375,33 @@ export const App: React.FC = () => {
                           {activePlaylist.summary.description}
                         </p>
                       )}
+                      {(() => {
+                        const link = spotifySyncByLocalId.get(activePlaylist.summary.id);
+                        if (!link?.source_count || link.source_count <= activePlaylist.tracks.length) return null;
+                        const missing = link.source_count - activePlaylist.tracks.length;
+                        return <details className="spotify-match-details"><summary>{missing} {missing === 1 ? "track needs" : "tracks need"} a catalogue match</summary>{link.unmatched_tracks?.length ? <ul>{link.unmatched_tracks.map((name, idx) => <li key={`${name}-${idx}`}>{name}</li>)}</ul> : null}<p className="settings-desc">Sync retries missing matches while preserving the existing playlist.</p></details>;
+                      })()}
                       {playlistSelectMode && activePlaylist.summary.is_editable !== false && (
                         <div className="playlist-select-bar">
                           <span className="quality-pill">{playlistSelectedPos.length} selected</span>
+                          <button type="button" className="pill-btn" disabled={playlistRemoving || activePlaylist.tracks.length === 0} onClick={() => setPlaylistSelectedPos(playlistSelectedPos.length === activePlaylist.tracks.length ? [] : activePlaylist.tracks.map((_, index) => index))}>{playlistSelectedPos.length === activePlaylist.tracks.length ? "Clear selection" : "Select all"}</button>
                           {playlistSelectedPos.length > 0 && (
                             <button
                               type="button"
                               className="pill-btn"
+                              disabled={playlistRemoving}
                               onClick={async () => {
-                                const [, nextTracks] = await api.removeTracksFromPlaylist(
-                                  activePlaylist.summary.id,
-                                  playlistSelectedPos
-                                );
-                                setActivePlaylist({ ...activePlaylist, tracks: nextTracks });
-                                setPlaylists(await api.bootstrap().then((b) => b.playlists));
-                                setPlaylistSelectedPos([]);
-                                setPlaylistSelectMode(false);
-                                showToast("Removed selected tracks");
+                                if (playlistRemovalRef.current) return;
+                                playlistRemovalRef.current = true; setPlaylistRemoving(true);
+                                const id = activePlaylist.summary.id;
+                                try {
+                                  const [, nextTracks] = await api.removeTracksFromPlaylist(id, playlistSelectedPos);
+                                  setActivePlaylist(previous => previous?.summary.id === id ? {...previous, tracks:nextTracks} : previous);
+                                  setPlaylists(await api.bootstrap().then((b) => b.playlists));
+                                  setPlaylistSelectedPos([]); setPlaylistSelectMode(false);
+                                  showToast("Removed selected tracks");
+                                } catch (error) { showToast(String(error)); }
+                                finally { playlistRemovalRef.current = false; setPlaylistRemoving(false); }
                               }}
                             >
                               Remove selected
@@ -5464,6 +5410,7 @@ export const App: React.FC = () => {
                           <button
                             type="button"
                             className="pill-btn"
+                            disabled={playlistRemoving}
                             onClick={() => {
                               setPlaylistSelectedPos([]);
                               setPlaylistSelectMode(false);
@@ -5478,7 +5425,7 @@ export const App: React.FC = () => {
                 </div>
 
                 {activePlaylist.tracks.length > 0 && (
-                  <div className="track-table-head is-sortable">
+                  <div className={`track-table-head is-sortable${compactRows ? " compact" : ""}${activePlaylist.summary.is_editable !== false ? " editable" : ""}`}>
                     <button
                       type="button"
                       className={`track-table-head-num track-table-sort-btn${playlistSortBy === "custom" ? " is-active" : ""}`}
@@ -5571,8 +5518,8 @@ export const App: React.FC = () => {
                       });
                     }
                     const plCtx: PlaybackContextRef = {
-                      id: `playlist:${activePlaylist.summary.id}`,
-                      kind: "playlist",
+                      id: `${activePlaylist.summary.source === "sonora-mix" ? "mix" : "playlist"}:${activePlaylist.summary.id}`,
+                      kind: activePlaylist.summary.source === "sonora-mix" ? "mix" : "playlist",
                       title: activePlaylist.summary.name,
                       subtitle: `${activePlaylist.tracks.length} songs`,
                       cover:
@@ -5622,10 +5569,16 @@ export const App: React.FC = () => {
                           onRemove={
                             editable
                               ? async () => {
-                                  const nextTracks = await api.removePlaylistTrack(activePlaylist.summary.id, idx);
-                                  setActivePlaylist({ ...activePlaylist, tracks: nextTracks });
-                                  setPlaylists(await api.bootstrap().then((b) => b.playlists));
-                                  setPlaylistSelectedPos([]);
+                                  if (playlistRemovalRef.current) return;
+                                  playlistRemovalRef.current = true; setPlaylistRemoving(true);
+                                  const id = activePlaylist.summary.id;
+                                  try {
+                                    const nextTracks = await api.removePlaylistTrack(id, idx);
+                                    setActivePlaylist(previous => previous?.summary.id === id ? {...previous, tracks:nextTracks} : previous);
+                                    setPlaylists(await api.bootstrap().then((b) => b.playlists));
+                                    setPlaylistSelectedPos([]);
+                                  } catch (error) { showToast(String(error)); }
+                                  finally { playlistRemovalRef.current = false; setPlaylistRemoving(false); }
                                 }
                               : undefined
                           }
@@ -5811,7 +5764,7 @@ export const App: React.FC = () => {
 
                 {browseDetail.page && browseDetail.page.tracks.length > 0 && (
                   <>
-                    <div className="track-table-head">
+                    <div className={`track-table-head${compactRows ? " compact" : ""}`}>
                       <span className="track-table-head-num">#</span>
                       <span className="track-table-head-spacer" />
                       <span className="track-table-head-title">Title</span>
@@ -5873,7 +5826,7 @@ export const App: React.FC = () => {
                           artistFallback={artistCard}
                           sizePx={480}
                           onOpen={() => openShelfItem(item)}
-                          onPlay={artistCard ? undefined : () => playShelfItem(item)}
+                          onPlay={() => playShelfItem(item)}
                         />
                       );
                     })}
@@ -5928,11 +5881,10 @@ export const App: React.FC = () => {
                 : null;
               const bannerSrc =
                 artistView.heroUrl ?? artistView.page?.thumbnail_url ?? null;
-              const releaseShelf = artistView.page?.sections.find((s) => {
-                const l = s.title.toLowerCase();
-                return l.includes("single") || l.includes("album") || l.includes("release");
-              });
-              const latestRelease = releaseShelf?.items[0] ?? null;
+              const discography = (artistView.page?.sections ?? []).filter((section) => /album|single|release/i.test(section.title));
+              const relatedShelves = (artistView.page?.sections ?? []).filter((section) => !discography.includes(section) && !/^(top |popular )?songs$/i.test(section.title));
+              const releaseYear = (item: ShelfItem) => Number(item.subtitle.match(/\b(?:19|20)\d{2}\b/)?.[0] ?? 0);
+              const latestRelease = discography.flatMap((section) => section.items).filter((item) => item.browse_id).sort((a,b) => releaseYear(b) - releaseYear(a))[0] ?? null;
               const allArtistTracks = artistView.page?.tracks ?? [];
               const artCtxId = `artist:${artistView.browseId ?? artistView.name}`;
               const isArtActive =
@@ -5966,35 +5918,9 @@ export const App: React.FC = () => {
                     )}
                     <div className="artist-mobile-fade" />
                     <div className="artist-hero-rings" aria-hidden="true" />
-                    {(() => {
-                      const callouts: string[] = [];
-                      if (artistView.page?.subscriber_count) {
-                        callouts.push(artistView.page.subscriber_count);
-                      }
-                      if (allArtistTracks.length > 0) {
-                        callouts.push(`${allArtistTracks.length} popular tracks`);
-                      }
-                      (artistView.page?.sections ?? []).slice(0, 3).forEach((sec) => {
-                        if (sec.title) callouts.push(sec.title);
-                      });
-                      if (callouts.length === 0) return null;
-                      return (
-                        <div className="artist-editorial-callouts" aria-hidden="true">
-                          {callouts.slice(0, 5).map((line, ci) => (
-                            <span
-                              key={`${line}-${ci}`}
-                              className="artist-editorial-line"
-                              style={{ paddingRight: `${ci * 18}px` }}
-                            >
-                              {line}
-                            </span>
-                          ))}
-                        </div>
-                      );
-                    })()}
                     <div className="artist-mobile-center">
                       <div className="artist-kicker-row">
-                        <span className="artist-verified-kicker">Featured Artist</span>
+                        <span className="artist-verified-kicker">Artist</span>
                         {artistView.page?.subscriber_count && (
                           <span className="artist-sub-kicker">
                             · {artistView.page.subscriber_count}
@@ -6070,37 +5996,20 @@ export const App: React.FC = () => {
                               <Radio size={17} />
                             </button>
                           </WarmTooltip>
-                          {integrations?.ytm_signed_in &&
-                            (artistView.page?.channel_id || artistView.browseId) && (
-                              <button
-                                type="button"
-                                className={`artist-subscribe-pill${artistView.page?.is_subscribed ? " is-subscribed" : ""}`}
-                                aria-pressed={Boolean(artistView.page?.is_subscribed)}
-                                onClick={async () => {
-                                  const cid =
-                                    artistView.page?.channel_id ?? artistView.browseId!;
-                                  const nextSub = !artistView.page?.is_subscribed;
-                                  try {
-                                    await api.toggleSubscribeArtist(cid, nextSub);
-                                    setArtistView((cur) =>
-                                      cur && cur.page
-                                        ? {
-                                            ...cur,
-                                            page: { ...cur.page, is_subscribed: nextSub },
-                                          }
-                                        : cur
-                                    );
-                                    showToast(
-                                      nextSub ? `Following ${artistView.name}` : "Unfollowed"
-                                    );
-                                  } catch (e) {
-                                    showToast(String(e));
-                                  }
-                                }}
-                              >
-                                {artistView.page?.is_subscribed ? "Following" : "Follow"}
-                              </button>
-                            )}
+                          {artistView.browseId && (
+                            <button type="button" className={`artist-subscribe-pill${followedArtists.some((a) => a.browse_id === artistView.browseId) ? " is-subscribed" : ""}`}
+                              aria-pressed={followedArtists.some((a) => a.browse_id === artistView.browseId)}
+                              onClick={async () => {
+                                const id = artistView.browseId!;
+                                const following = followedArtists.some((a) => a.browse_id === id);
+                                try {
+                                  const known = artistView.page?.sections.filter((sec) => /album|single|release/i.test(sec.title)).flatMap((sec) => sec.items.map((i) => i.browse_id).filter((v): v is string => Boolean(v))) ?? [];
+                                  setFollowedArtists(following ? await api.unfollowArtist(id) : await api.followArtist(id, artistView.name, pfpSrc, known));
+                                  if (integrations?.ytm_signed_in) api.toggleSubscribeArtist(artistView.page?.channel_id ?? id, !following).catch(() => {});
+                                  showToast(following ? `Unfollowed ${artistView.name}` : `Following ${artistView.name}`);
+                                } catch (error) { showToast(String(error)); }
+                              }}>{followedArtists.some((a) => a.browse_id === artistView.browseId) ? "Following" : "Follow"}</button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -6183,13 +6092,13 @@ export const App: React.FC = () => {
                   )}
 
                   {/* Discography & Related Artists Carousels */}
-                  {artistView.page?.sections.map((sec, i) => (
+                  {[...discography, ...relatedShelves].map((sec, i) => (
                     <ShelfSection
                       key={`${sec.title}-${i}`}
                       title={sec.title || "Discography"}
                       layout="carousel"
                     >
-                      {sec.items.map((item, j) => {
+                      {(discography.includes(sec) ? [...sec.items].sort((a,b) => releaseYear(b) - releaseYear(a)) : sec.items).map((item, j) => {
                         const isArtistItem = isArtistCard(item);
                         return (
                           <ShelfCard
@@ -6204,7 +6113,7 @@ export const App: React.FC = () => {
                             artistFallback={isArtistItem}
                             sizePx={480}
                             onOpen={() => openShelfItem(item, artistView.name)}
-                            onPlay={isArtistItem ? undefined : () => playShelfItem(item, artistView.name)}
+                            onPlay={() => playShelfItem(item, artistView.name)}
                           />
                         );
                       })}
@@ -6239,28 +6148,13 @@ export const App: React.FC = () => {
               const filteredSpotifySyncs = spotifySyncs.filter((s) => {
                 if (spotifyFolderFilter === "all") return true;
                 if (spotifyFolderFilter === "__created__") {
-                  const pl = playlists.find((p) => p.id === s.local_playlist_id);
-                  return Boolean(pl?.source === "spotify" || !s.owner_name || s.id === "liked-songs");
+                  return isRegularSpotifyPlaylist(s);
                 }
                 return (s.folder_name ?? "") === spotifyFolderFilter;
               });
               return (
                 <div className="view-enter">
-                  <div className="hero-header">
-                    <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                      <h1 className="hero-title">Playlists</h1>
-                      <RubberSegment<"library" | "spotify">
-                        size="sm"
-                        equalSlots={false}
-                        aria-label="Playlists and Spotify sync"
-                        value="spotify"
-                        onChange={(v) => navigate(v)}
-                        items={[
-                          { value: "library", label: "Library" },
-                          { value: "spotify", label: "Spotify sync" },
-                        ]}
-                      />
-                    </div>
+                  <PageHeader title="Your library" tabs={libraryNavigation} actions={<>
                     {integrations?.spotify_connected ? (
                       <button
                         type="button"
@@ -6276,6 +6170,7 @@ export const App: React.FC = () => {
                             showToast(`Synced ${links.length} Spotify playlists`);
                           } catch (e) {
                             showToast(String(e));
+                            api.bootstrap().then((b)=>{setPlaylists(b.playlists); setSpotifySyncs(b.spotify_syncs);}).catch(()=>{});
                           } finally {
                             setSpotifySyncProgress(null);
                             setBusy(false);
@@ -6283,7 +6178,7 @@ export const App: React.FC = () => {
                         }}
                       >
                         <RefreshCw size={14} />
-                        <span>{busy ? "Syncing" : "Sync full Spotify account"}</span>
+                        <span>Sync</span>
                       </button>
                     ) : (
                       <button
@@ -6294,7 +6189,7 @@ export const App: React.FC = () => {
                         Connect Spotify account
                       </button>
                     )}
-                  </div>
+                  </>}/>
 
                   {spotifySyncProgress && (
                     <div
@@ -6382,7 +6277,7 @@ export const App: React.FC = () => {
                           folder_name: res.link.folder_name,
                           owner_name: res.link.owner_name,
                         });
-                        showToast(`Synced "${res.link.title}" (${res.matched_tracks.length} tracks)`);
+                        showToast(`Synced ${res.matched_tracks.length} of ${res.source_count} tracks`);
                       } catch (err) {
                         showToast(String(err));
                       } finally {
@@ -6397,9 +6292,9 @@ export const App: React.FC = () => {
                       value={spotifyUrlDraft}
                       onChange={(e) => setSpotifyUrlDraft(e.target.value)}
                     />
-                    <button type="submit" className="pill-btn primary" disabled={busy}>
-                      <RefreshCw size={14} />
-                      <span>{busy ? "Syncing" : "Add playlist"}</span>
+                    <button type="submit" className="pill-btn primary" disabled={busy} aria-label="Sync Spotify playlist from URL">
+                      <RefreshCw size={14} className={busy ? "spin" : undefined} />
+                      <span>Sync</span>
                     </button>
                   </form>
 
@@ -6433,16 +6328,7 @@ export const App: React.FC = () => {
                   )}
 
                   {filteredSpotifySyncs.length === 0 ? (
-                    <div className="settings-group">
-                      <div className="settings-row">
-                        <div>
-                          <div className="settings-title">No synced Spotify playlists</div>
-                          <div className="settings-desc">
-                            Connect Spotify or paste any playlist URL to mirror folders and created playlists automatically
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                    <EmptyState icon={<Library size={28}/>} title={spotifySyncs.length ? "No playlists in this filter" : "Connect your Spotify library"} description={spotifySyncs.length ? "Choose another collection to see more playlists." : "Connect Spotify or paste a playlist link to sync your music."} action={spotifySyncs.length?<button type="button" className="pill-btn" onClick={()=>setSpotifyFolderFilter("all")}>Show all playlists</button>:undefined}/>
                   ) : (
                     <div className="shelf-grid">
                       {filteredSpotifySyncs.map((s) => (
@@ -6451,7 +6337,7 @@ export const App: React.FC = () => {
                           onContextMenu={(e) => { const p = playlists.find((p) => p.id === s.local_playlist_id); if (p) openPlaylistContextMenu(e, p); }}
                           title={s.title}
                           subtitle={[
-                            `${s.track_count} songs`,
+                            s.source_count && s.source_count > s.track_count ? `${s.track_count} of ${s.source_count} songs` : `${s.track_count} songs`,
                             s.folder_name,
                             s.owner_name ? `by ${s.owner_name}` : null,
                           ]
@@ -6493,7 +6379,7 @@ export const App: React.FC = () => {
                               <WarmTooltip label="Sync now" placement="bottom">
                                 <button
                                   type="button"
-                                  className="shelf-corner-btn"
+                                  className="shelf-corner-btn shelf-sync-btn"
                                   aria-label={`Sync ${s.title}`}
                                   disabled={busy}
                                   onClick={async () => {
@@ -6506,7 +6392,7 @@ export const App: React.FC = () => {
                                         res.link,
                                       ]);
                                       setPlaylists(await api.bootstrap().then((b) => b.playlists));
-                                      showToast(`Synced "${res.link.title}" (${res.matched_tracks.length} tracks)`);
+                                      showToast(`Synced ${res.matched_tracks.length} of ${res.source_count} tracks`);
                                     } catch (err) {
                                       showToast(String(err));
                                     } finally {
@@ -6514,7 +6400,7 @@ export const App: React.FC = () => {
                                     }
                                   }}
                                 >
-                                  <RefreshCw size={13} className={busy ? "spin" : undefined} />
+                                  <RefreshCw size={13} className={busy ? "spin" : undefined} /><span>Sync</span>
                                 </button>
                               </WarmTooltip>
                               <HoldButton
@@ -6541,21 +6427,13 @@ export const App: React.FC = () => {
 
             {tab === "releases" && (
               <div className="view-enter">
-                <div style={{ marginBottom: 18 }}>
-                  <RubberSegment<"explore" | "releases">
-                    size="sm"
-                    equalSlots={false}
-                    aria-label="Explore view"
-                    value="releases"
-                    onChange={(v) => navigate(v)}
-                    items={[
-                      { value: "explore", label: "Discover" },
-                      { value: "releases", label: "Releases" },
-                    ]}
-                  />
-                </div>
                 <ReleasesView
+                  navigation={exploreNavigation}
+                  followed={followedArtists}
+                  onFollowedChange={setFollowedArtists}
+                  subscriptions={ytmLibrary?.artists ?? []}
                   onOpenArtist={openArtist}
+                  onPlayArtist={(item)=>void playShelfItem(item)}
                   onOpenBrowse={openBrowse}
                   onNotify={showToast}
                 />
@@ -6575,6 +6453,7 @@ export const App: React.FC = () => {
                 hardwareSampleRateHz={engineRef.current?.getSampleRateHz() ?? null}
                 onUpdateConfig={updateCfg}
                 onRefreshIntegrations={refreshIntegrations}
+                onRefreshLibrary={async () => { const boot = await api.bootstrap(); setPlaylists(boot.playlists); setSpotifySyncs(boot.spotify_syncs); setSpotifySyncProgress(null); }}
                 onNotify={showToast}
                 connectView={connectView}
                 syncStatus={syncStatus}
@@ -6607,8 +6486,11 @@ export const App: React.FC = () => {
           </div>
         </main>
 
+        <AnimatePresence initial={false}>
         {inspectorOpen && (
-          <InspectorPane
+          <motion.div className="right-panel-shell" key="right-panel" initial={{ width: 0, opacity: 0 }} animate={{ width: 392, opacity: 1 }} exit={{ width: 0, opacity: 0 }} transition={reducedMotion ? {duration:0} : {duration:.26,ease:[.22,1,.36,1]}}>
+            <div className="right-panel-inner">
+            {panelKind === "together" ? <aside className="inspector-pane together-inspector"><div className="inspector-head together-inspector-head"><div><UsersRound size={19}/><h2>Listen together</h2></div><button type="button" className="icon-btn" aria-label="Close Listen Together" onClick={()=>setInspectorOpen(false)}><X size={17}/></button></div><div className="inspector-scroll"><TogetherView compact profileName={profile?.name} room={roomView} starting={roomStarting} session={roomRef.current} picksPlayNow={roomPicksPlayNow} onPicksPlayNow={(value)=>{setRoomPicksPlayNow(value);localStorage.setItem("sonora:room-picks-play-now",value?"on":"off");}} onStart={startRoom} onLeave={leaveRoom}/></div></aside> : <InspectorPane
             tab={inspectorTab}
             onTabChange={setInspectorTab}
             onClose={() => setInspectorOpen(false)}
@@ -6616,10 +6498,11 @@ export const App: React.FC = () => {
             queueIndex={queueIndex}
             recent={recent}
             currentSong={currentSong}
-            playing={playing}
-            engine={engineRef.current}
-            nativeAudioActive={nativeAudioActive}
-            positionMs={currentSec * 1000}
+            playing={effectivePlaying}
+            engine={remoteStateParsed ? null : engineRef.current}
+            nativeAudioActive={!remoteStateParsed && nativeAudioActive}
+            playbackRate={config?.playback_speed ?? 1}
+            positionMs={effectiveCurrentSec * 1000}
             lyrics={lyrics}
             lyricsLoading={lyricsLoading}
             syncOffsetMs={lyricsOffsetMs}
@@ -6675,8 +6558,10 @@ export const App: React.FC = () => {
             onSeekMs={(ms) => seekSecSynced(ms / 1000)}
             onOpenArtist={openArtist}
             onContextMenu={openTrackMenu}
-          />
+          />}
+          </div></motion.div>
         )}
+        </AnimatePresence>
       </div>
 
       {/* Bottom Desktop Player Dock */}
@@ -6802,7 +6687,7 @@ export const App: React.FC = () => {
               </div>
             </>
           ) : (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--text-muted)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, color: "#343941" }}>
               <Music size={16} />
               <span style={{ fontSize: 13 }}>Select a track to play</span>
             </div>
@@ -6899,12 +6784,13 @@ export const App: React.FC = () => {
             <WarmTooltip label="Lyrics">
               <button
                 type="button"
-                className={`icon-btn${inspectorOpen && inspectorTab === "lyrics" ? " lit" : ""}`}
-                aria-pressed={inspectorOpen && inspectorTab === "lyrics"}
+                className={`icon-btn${inspectorOpen && panelKind === "inspector" && inspectorTab === "lyrics" ? " lit" : ""}`}
+                aria-pressed={inspectorOpen && panelKind === "inspector" && inspectorTab === "lyrics"}
                 aria-label="Lyrics"
                 onClick={() => {
                   setInspectorTab("lyrics");
-                  setInspectorOpen((o) => (inspectorTab === "lyrics" ? !o : true));
+                  setInspectorOpen((o) => (panelKind === "inspector" && inspectorTab === "lyrics" ? !o : true));
+                  setPanelKind("inspector");
                 }}
               >
                 <Mic2 size={17} />
@@ -7074,8 +6960,9 @@ export const App: React.FC = () => {
       )}
 
       {/* Account Popover (Google Profile + Phone QR Login, zero manual secret boxes) */}
+      <AnimatePresence initial={false}>
       {accountOpen && (
-        <>
+        <React.Fragment key="account-popover">
           <div
             className="popover-backdrop"
             onClick={() => {
@@ -7083,7 +6970,7 @@ export const App: React.FC = () => {
               setAccountQrOpen(false);
             }}
           />
-          <div className="floating-popover left-popover">
+          <motion.div className="floating-popover left-popover account-popover" initial={reducedMotion?false:{opacity:0,y:-6,scale:.98}} animate={{opacity:1,y:0,scale:1}} exit={reducedMotion?{opacity:0}:{opacity:0,y:-5,scale:.98}} transition={{duration:reducedMotion?0:.18,ease:[.22,1,.36,1]}}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 {profile?.avatar_url && (
@@ -7116,7 +7003,7 @@ export const App: React.FC = () => {
               Scan a pairing QR code from Sonora on your phone.
             </p>
 
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+            <div className="account-popover-actions">
               {integrations?.ytm_signed_in && (
                 <button
                   type="button"
@@ -7158,9 +7045,10 @@ export const App: React.FC = () => {
                 <PhoneQrCard />
               </div>
             )}
-          </div>
-        </>
+          </motion.div>
+        </React.Fragment>
       )}
+      </AnimatePresence>
 
       {/* Equalizer Popover */}
       {eqPopoverOpen && config && (
@@ -7249,11 +7137,11 @@ export const App: React.FC = () => {
             >
               <X size={18} />
             </button>
-            <img
+            {artworkLightbox.mix ? <EditorialMixArtwork title={artworkLightbox.title} coverUrl={artworkLightbox.url} collageUrls={artworkLightbox.mix.covers} paletteIndex={artworkLightbox.mix.paletteIndex} className="mix-lightbox-art"/> :             <img
               src={artworkLightbox.url}
               alt={artworkLightbox.title}
               className="artwork-lightbox-img"
-            />
+            />}
             <div className="artwork-lightbox-caption">
               <div className="artwork-lightbox-title">{artworkLightbox.title}</div>
               {artworkLightbox.subtitle && (
@@ -7414,13 +7302,23 @@ export const App: React.FC = () => {
       )}
 
       {playlistEditOpen && activePlaylist && (
-        <div className="artwork-lightbox-backdrop" onClick={() => setPlaylistEditOpen(false)}>
+        <div className="artwork-lightbox-backdrop" onClick={() => { if (!playlistEditSaving && !playlistImageLoading) setPlaylistEditOpen(false); }}>
           <form className="playlist-edit-modal" role="dialog" aria-modal="true" aria-label="Edit playlist" onClick={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
               e.preventDefault();
+              if (playlistEditSaving || playlistImageLoading) return;
+              if (!playlistRenameDraft?.trim()) { showToast("Enter a playlist name"); return; }
+              const cover = playlistCoverDraft.trim();
+              if (cover && !cover.startsWith("data:image/")) {
+                try {
+                  const url = new URL(cover);
+                  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Invalid image URL");
+                } catch { showToast("Enter a valid HTTP or HTTPS image URL"); return; }
+              }
               const id = activePlaylist.summary.id;
+              setPlaylistEditSaving(true);
               try {
-                let updated = await api.updatePlaylistDetails({ playlistId: id, name: playlistRenameDraft?.trim(), description: playlistDescDraft, coverUrl: playlistCoverDraft.trim() });
+                let updated = await api.updatePlaylistDetails({ playlistId: id, name: playlistRenameDraft?.trim(), description: playlistDescDraft, coverUrl: cover });
                 if ((activePlaylist.summary.folder_id ?? "") !== playlistFolderDraft) {
                   updated = await api.movePlaylistToFolder(id, playlistFolderDraft || null);
                   setPlaylistFolders(await api.listPlaylistFolders());
@@ -7432,17 +7330,19 @@ export const App: React.FC = () => {
                 setPlaylistRenameDraft(null);
                 showToast("Updated playlist details");
               } catch (error) { showToast(String(error)); }
+              finally { setPlaylistEditSaving(false); }
             }}>
             <h2 className="section-heading">Edit playlist</h2>
             <div className="playlist-edit-cover-row">
-              <button type="button" className="playlist-edit-cover" aria-label="Upload cover image" onClick={() => playlistUploadRef.current?.click()}>
-                <CoverArt src={playlistCoverDraft} title={playlistRenameDraft} />
+              <button type="button" className="playlist-edit-cover" disabled={playlistImageLoading || playlistEditSaving} aria-label="Upload cover image" onClick={() => playlistUploadRef.current?.click()}>
+                <CoverArt src={playlistCoverDraft} title={playlistRenameDraft} /><span className="playlist-art-hover"><Pencil size={20}/>Change cover</span>
               </button>
               <div className="playlist-edit-cover-actions">
                 <input ref={playlistUploadRef} hidden type="file" accept="image/*" onChange={async (e) => {
                   const file = e.currentTarget.files?.[0];
                   e.currentTarget.value = "";
                   if (!file) return;
+                  setPlaylistImageLoading(true);
                   const url = URL.createObjectURL(file);
                   try {
                     const image = new Image(); image.src = url; await image.decode();
@@ -7456,17 +7356,17 @@ export const App: React.FC = () => {
                     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
                     setPlaylistCoverDraft(canvas.toDataURL("image/jpeg", .88));
                   } catch (error) { showToast(String(error)); }
-                  finally { URL.revokeObjectURL(url); }
+                  finally { URL.revokeObjectURL(url); setPlaylistImageLoading(false); }
                 }} />
-                <button type="button" className="pill-btn" onClick={() => playlistUploadRef.current?.click()}>Upload image</button>
-                <button type="button" className="pill-btn" onClick={() => setPlaylistCoverDraft("")}>Clear cover</button>
-                <input className="field-input" aria-label="Image URL" placeholder="Or paste image URL" value={playlistCoverDraft.startsWith("data:") ? "" : playlistCoverDraft} onChange={(e) => setPlaylistCoverDraft(e.target.value)} />
+                <button type="button" className="pill-btn" disabled={playlistImageLoading || playlistEditSaving} onClick={() => playlistUploadRef.current?.click()}>{playlistImageLoading ? "Preparing image" : "Upload image"}</button>
+                <button type="button" className="pill-btn" disabled={playlistImageLoading || playlistEditSaving} onClick={() => setPlaylistCoverDraft("")}>Clear cover</button>
+                <input className="field-input" disabled={playlistImageLoading || playlistEditSaving} aria-label="Image URL" placeholder="Or paste image URL" value={playlistCoverDraft.startsWith("data:") ? "" : playlistCoverDraft} onChange={(e) => setPlaylistCoverDraft(e.target.value)} />
               </div>
             </div>
             <label>Name<input className="field-input" required value={playlistRenameDraft ?? ""} onChange={(e) => setPlaylistRenameDraft(e.target.value)} /></label>
             <label>Description<textarea className="field-input" value={playlistDescDraft} onChange={(e) => setPlaylistDescDraft(e.target.value)} /></label>
             <label>Folder<GlideSelect ariaLabel="Folder" value={playlistFolderDraft} onChange={setPlaylistFolderDraft} placement="top" options={[{ value: "", label: "No folder" }, ...playlistFolders.map((f) => ({ value: f.id, label: f.name }))]} /></label>
-            <div className="playlist-edit-actions"><button type="button" className="pill-btn" onClick={() => setPlaylistEditOpen(false)}>Cancel</button><button type="submit" className="pill-btn primary">Save details</button></div>
+            <div className="playlist-edit-actions"><button type="button" className="pill-btn" disabled={playlistEditSaving || playlistImageLoading} onClick={() => setPlaylistEditOpen(false)}>Cancel</button><button type="submit" className="pill-btn primary" disabled={playlistEditSaving || playlistImageLoading}>{playlistEditSaving ? "Saving" : "Save details"}</button></div>
           </form>
         </div>
       )}

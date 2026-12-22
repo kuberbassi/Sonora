@@ -52,6 +52,7 @@ struct SpotifySyncResult {
     link: SpotifySyncLink,
     matched_tracks: Vec<Track>,
     unmatched_count: usize,
+    source_count: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -453,6 +454,7 @@ async fn sync_spotify_playlist(
     source_url: String,
     auto_sync: bool,
 ) -> Result<SpotifySyncResult, String> {
+    let _sync_guard = state.spotify_sync_lock.try_lock().map_err(|_| "Spotify sync is already running".to_string())?;
     let sp_dc = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         secrets::get_secret(&db, "spotify_sp_dc")
@@ -481,6 +483,7 @@ async fn sync_spotify_playlist(
         link,
         matched_tracks,
         unmatched_count,
+        source_count: sp.source_count.unwrap_or(sp.tracks.len()).max(sp.tracks.len()),
     })
 }
 
@@ -615,6 +618,7 @@ pub fn run() {
             worker_pending: worker_pending.clone(),
             worker_seq: worker_seq.clone(),
             audio_engine: Mutex::new(WasapiEngine::new()),
+            spotify_sync_lock: tokio::sync::Mutex::new(()),
         })
         .on_menu_event(|app, event| {
             let id = event.id.as_ref();
@@ -772,6 +776,10 @@ pub fn run() {
             integrations::list_downloads,
             integrations::remove_download,
             integrations::get_replay_stats,
+            integrations::get_artist_genre,
+            integrations::get_smart_song_facts,
+            integrations::get_smart_playlists,
+            integrations::save_smart_playlists,
             integrations::get_integrations_status,
             integrations::unlink_connect_history,
             integrations::set_listenbrainz_token,
@@ -799,6 +807,8 @@ pub fn run() {
             integrations::fetch_mix_queue,
             integrations::search_suggestions,
             integrations::hydrate_track_durations,
+            integrations::list_listening_timestamps,
+            integrations::resolve_track_album,
             integrations::update_track_duration,
             integrations::fetch_ytm_library,
             integrations::sync_ytm_liked,
@@ -834,6 +844,10 @@ pub fn run() {
             integrations::search_rss_podcasts,
             integrations::open_comment_thread,
             integrations::fetch_comment_page,
+            integrations::mutate_comment,
+            integrations::room_sign,
+            integrations::room_shared_secret,
+            integrations::room_verify,
             integrations::follow_artist,
             integrations::unfollow_artist,
             integrations::list_followed_artists,

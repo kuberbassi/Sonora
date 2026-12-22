@@ -357,6 +357,7 @@ pub async fn open_spotify_login(app: AppHandle) -> Result<(), String> {
 
     let win = WebviewWindowBuilder::new(&app, "spotify-login", WebviewUrl::External(spotify_url.clone()))
         .title("Connect Spotify - Sonora")
+        .incognito(true)
         .inner_size(520.0, 720.0)
         .center()
         .build()
@@ -378,6 +379,7 @@ pub async fn open_spotify_login(app: AppHandle) -> Result<(), String> {
                             let _ = crate::secrets::set_secret(&db, "spotify_sp_dc", &val);
                         }
                         let _ = st.core.set_spotify_session_cookie(Some(&val));
+                        st.ytm.clear_spotify_session_cache().await;
                         let _ = popup.close();
                         let _ = app_clone.emit("sonora://spotify-connected", true);
                         break;
@@ -393,6 +395,7 @@ pub async fn open_spotify_login(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn sign_out_spotify(state: State<'_, AppState>) -> Result<bool, String> {
+    let _sync_guard = state.spotify_sync_lock.try_lock().map_err(|_| "Wait for the current Spotify sync to finish".to_string())?;
     {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         crate::secrets::set_secret(&db, "spotify_sp_dc", "")?;
@@ -421,11 +424,15 @@ pub(crate) async fn match_and_persist_spotify_playlist(
         db.get_spotify_track_matches(&uris).unwrap_or_default()
     };
 
-    let (mut matched, newly_cached, unmatched_count) = state
+    let (mut matched, newly_cached, unmatched_indices) = state
         .ytm
         .match_spotify_tracks_concurrent(&sp.tracks, &cached, false)
         .await;
     fill_missing_track_durations(state, &mut matched).await;
+    let source_count = sp.source_count.unwrap_or(sp.tracks.len()).max(sp.tracks.len());
+    let unmatched_count = unmatched_indices.len().max(source_count.saturating_sub(matched.len()));
+    let unmatched_tracks = unmatched_indices.iter().filter_map(|index| sp.tracks.get(*index))
+        .map(|track| format!("{} - {}", track.title, track.artist)).collect();
 
     let cover_fallback = sp
         .cover_url
@@ -433,12 +440,13 @@ pub(crate) async fn match_and_persist_spotify_playlist(
         .or_else(|| matched.first().and_then(|t| t.thumbnail_url.clone()));
 
     let versioned_rev = sp.revision_id.as_deref().map(|r| {
-        if r.starts_with("v3:") {
+        if unmatched_count > 0 { return "incomplete".to_string(); }
+        if r.starts_with("v4:") {
             r.to_string()
         } else {
-            format!("v3:{r}")
+            format!("v4:{r}")
         }
-    });
+    }).or_else(|| (unmatched_count > 0).then(|| "incomplete".to_string()));
 
     let link = SpotifySyncLink {
         id: format!("sync-{}", sp.id),
@@ -452,11 +460,17 @@ pub(crate) async fn match_and_persist_spotify_playlist(
         folder_name: sp.folder_name.clone(),
         owner_name: sp.owner_name.clone(),
         revision: versioned_rev.clone(),
+        source_count: Some(source_count as i64),
+        unmatched_tracks,
     };
 
     {
         let mut db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         let _ = db.put_spotify_track_matches(&newly_cached, now_ms());
+        let previous_count = db.list_playlist_tracks(&local_playlist_id).map_err(err_str)?.len();
+        if unmatched_count > 0 && matched.len() < previous_count && source_count >= previous_count {
+            return Err(format!("Only {} of {} Spotify songs matched this time. The existing {} song playlist was kept. Sync again to retry.", matched.len(), source_count, previous_count));
+        }
         db.create_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
         db.rename_playlist(&local_playlist_id, &sp.title).map_err(err_str)?;
         db.replace_playlist_tracks(&local_playlist_id, &matched).map_err(err_str)?;
@@ -480,6 +494,7 @@ pub async fn sync_spotify_account(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(Vec<PlaylistSummary>, Vec<SpotifySyncLink>), String> {
+    let _sync_guard = state.spotify_sync_lock.try_lock().map_err(|_| "Spotify sync is already running".to_string())?;
     let sp_dc = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         crate::secrets::get_secret(&db, "spotify_sp_dc").unwrap_or_default()
@@ -488,40 +503,7 @@ pub async fn sync_spotify_account(
         return Err("Connect your Spotify account first.".into());
     }
 
-    let entries = match state.ytm.fetch_spotify_library_index(&sp_dc).await {
-        Ok(list) => list,
-        Err(err) => {
-            let links = {
-                let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-                db.list_spotify_syncs().map_err(err_str)?
-            };
-            if links.is_empty() {
-                return Err(format!(
-                    "{err}. Paste any public Spotify playlist URL below to sync directly."
-                ));
-            }
-            for link in links {
-                if let Ok(sp) = state
-                    .ytm
-                    .fetch_spotify_playlist_smart(&link.source_url, Some(&sp_dc))
-                    .await
-                {
-                    let _ = match_and_persist_spotify_playlist(
-                        &state,
-                        &sp,
-                        &link.source_url,
-                        link.auto_sync,
-                    )
-                    .await;
-                }
-            }
-            let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-            return Ok((
-                db.list_playlists().map_err(err_str)?,
-                db.list_spotify_syncs().map_err(err_str)?,
-            ));
-        }
-    };
+    let entries = state.ytm.fetch_spotify_library_index(&sp_dc).await.map_err(err_str)?;
 
     let existing_by_id: HashMap<String, SpotifySyncLink> = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
@@ -533,6 +515,7 @@ pub async fn sync_spotify_account(
     };
 
     let mut keep_ids = HashSet::new();
+    let mut failures = Vec::new();
     let total_entries = entries.len();
 
     for (idx, entry) in entries.into_iter().enumerate() {
@@ -564,12 +547,12 @@ pub async fn sync_spotify_account(
 
         // Revision unchanged -> only update metadata/folder/title cleanly without re-searching tracks!
         if let (Some(prev), Some(rev)) = (existing, remote_rev.as_ref()) {
-            let v3_rev = if rev.starts_with("v3:") {
+            let v4_rev = if rev.starts_with("v4:") {
                 rev.clone()
             } else {
-                format!("v3:{rev}")
+                format!("v4:{rev}")
             };
-            if prev.revision.as_deref() == Some(v3_rev.as_str()) && prev.track_count > 0 {
+            if prev.revision.as_deref() == Some(v4_rev.as_str()) && prev.track_count > 0 {
                 let updated = SpotifySyncLink {
                     title: entry.title.clone(),
                     cover_url: entry.cover_url.clone().or_else(|| prev.cover_url.clone()),
@@ -587,7 +570,7 @@ pub async fn sync_spotify_account(
                     Some("spotify"),
                     updated.folder_name.as_deref(),
                     updated.owner_name.as_deref(),
-                    Some(v3_rev.as_str()),
+                    Some(v4_rev.as_str()),
                 )
                 .map_err(err_str)?;
                 db.upsert_spotify_sync(&updated).map_err(err_str)?;
@@ -595,11 +578,12 @@ pub async fn sync_spotify_account(
             }
         }
 
-        if let Ok(mut sp) = state
+        match state
             .ytm
             .fetch_spotify_pathfinder_playlist(&sp_dc, &entry.id)
             .await
         {
+            Ok(mut sp) => {
             sp.title = entry.title;
             if sp.cover_url.is_none() {
                 sp.cover_url = entry.cover_url;
@@ -610,10 +594,15 @@ pub async fn sync_spotify_account(
             if sp.revision_id.is_none() {
                 sp.revision_id = remote_rev;
             }
-            let _ = match_and_persist_spotify_playlist(&state, &sp, &source_url, true).await;
+            if let Err(error) = match_and_persist_spotify_playlist(&state, &sp, &source_url, true).await { failures.push(error); }
+            }
+            Err(error) => failures.push(format!("{}: {error}", entry.title)),
         }
     }
 
+    if !failures.is_empty() {
+        return Err(format!("Spotify sync completed with {} incomplete playlists. {}", failures.len(), failures[0]));
+    }
     {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         if !keep_ids.is_empty() {
@@ -629,7 +618,14 @@ pub async fn sync_spotify_account(
 #[tauri::command]
 pub async fn sync_due_spotify_playlists(
     state: State<'_, AppState>,
-) -> Result<(Vec<PlaylistSummary>, Vec<SpotifySyncLink>), String> {
+ ) -> Result<(Vec<PlaylistSummary>, Vec<SpotifySyncLink>), String> {
+    let _sync_guard = match state.spotify_sync_lock.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+            return Ok((db.list_playlists().map_err(err_str)?, db.list_spotify_syncs().map_err(err_str)?));
+        }
+    };
     let (sp_dc, links) = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         let dc = crate::secrets::get_secret(&db, "spotify_sp_dc");
@@ -644,12 +640,12 @@ pub async fn sync_due_spotify_playlists(
         if let Some(ref dc) = sp_dc {
             if let Some(sp_id) = link.local_playlist_id.strip_prefix("sp-") {
                 if let Ok(Some(rev)) = state.ytm.fetch_spotify_revision(dc, sp_id).await {
-                    let v3_rev = if rev.starts_with("v3:") {
+                    let v4_rev = if rev.starts_with("v4:") {
                         rev
                     } else {
-                        format!("v3:{rev}")
+                        format!("v4:{rev}")
                     };
-                    if link.revision.as_deref() == Some(v3_rev.as_str()) && link.track_count > 0 {
+                    if link.revision.as_deref() == Some(v4_rev.as_str()) && link.track_count > 0 {
                         let updated = SpotifySyncLink {
                             last_synced_at_ms: now_ms(),
                             ..link
@@ -804,14 +800,93 @@ pub async fn remove_download(
 pub async fn get_replay_stats(
     state: State<'_, AppState>,
     days: i64,
+    since_ms: Option<i64>,
+    estimate_missing: Option<bool>,
 ) -> Result<ReplayStats, String> {
-    let since_ms = if days <= 0 {
+    let since_ms = if let Some(since) = since_ms {
+        since.max(0)
+    } else if days <= 0 {
         0
     } else {
         now_ms().saturating_sub(days * 86_400_000)
     };
-    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-    db.replay_stats(since_ms).map_err(err_str)
+    state.core.replay_stats_with_estimates(since_ms, estimate_missing.unwrap_or(false)).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_artist_genre(state: State<'_, AppState>, artist: String) -> Result<Option<String>, String> {
+    const DAY_MS: i64 = 86_400_000;
+    static GENRE_REQUEST: tokio::sync::Mutex<Option<std::time::Instant>> = tokio::sync::Mutex::const_new(None);
+    let normalized = sonora_ytm::covers::artist_genre_key(&artist);
+    if normalized.is_empty() { return Ok(None); }
+    let key = format!("artist_genre:{normalized}");
+    let mut last_request = GENRE_REQUEST.lock().await;
+    let cached = state.db.lock().map_err(err_str)?.get_setting(&key).map_err(err_str)?;
+    if let Some(cached) = cached {
+        if let Some((timestamp, genre)) = cached.split_once('|') {
+            if let Ok(timestamp) = timestamp.parse::<i64>() {
+                let ttl = if genre.is_empty() { 14 } else { 120 } * DAY_MS;
+                if now_ms().saturating_sub(timestamp) < ttl {
+                    return Ok((!genre.is_empty()).then(|| genre.to_string()));
+                }
+            }
+        }
+    }
+    if let Some(last) = *last_request {
+        let gap = Duration::from_millis(3100);
+        tokio::time::sleep(gap.saturating_sub(last.elapsed())).await;
+    }
+    let genre = state.ytm.resolve_artist_genre(&artist).await;
+    *last_request = Some(std::time::Instant::now());
+    let genre = genre.map_err(err_str)?;
+    let value = format!("{}|{}", now_ms(), genre.as_deref().unwrap_or_default());
+    state.db.lock().map_err(err_str)?.set_setting(&key, &value).map_err(err_str)?;
+    Ok(genre)
+}
+
+#[derive(Serialize)]
+pub struct SmartSongFact {
+    track: Track,
+    played_at_ms: Vec<i64>,
+    liked: bool,
+    downloaded_at_ms: Option<i64>,
+    lossless: bool,
+}
+
+#[tauri::command]
+pub async fn get_smart_song_facts(state: State<'_, AppState>) -> Result<Vec<SmartSongFact>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    let mut facts = HashMap::new();
+    fn know<'a>(facts: &'a mut HashMap<String, SmartSongFact>, track: Track) -> &'a mut SmartSongFact {
+        facts.entry(track.id.clone()).or_insert(SmartSongFact { track, played_at_ms: Vec::new(), liked: false, downloaded_at_ms: None, lossless: false })
+    }
+    for play in db.list_play_history(i64::MAX as usize).map_err(err_str)? {
+        know(&mut facts, play.track).played_at_ms.push(play.played_at_ms);
+    }
+    for track in db.list_liked().map_err(err_str)? { know(&mut facts, track).liked = true; }
+    for download in db.list_downloads().map_err(err_str)? {
+        let format = download.format_label.to_uppercase();
+        let fact = know(&mut facts, download.track);
+        fact.downloaded_at_ms = Some(download.downloaded_at_ms);
+        fact.lossless = ["FLAC", "ALAC", "WAV", "LOSSLESS"].iter().any(|label| format.contains(label));
+    }
+    for playlist in db.list_playlists().map_err(err_str)? {
+        for track in db.list_playlist_tracks(&playlist.id).map_err(err_str)? { know(&mut facts, track); }
+    }
+    Ok(facts.into_values().collect())
+}
+
+#[tauri::command]
+pub async fn get_smart_playlists(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    let value = db.get_setting("smart_playlists").map_err(err_str)?;
+    value.map(|json| serde_json::from_str(&json).map_err(err_str)).unwrap_or_else(|| Ok(serde_json::json!([])))
+}
+
+#[tauri::command]
+pub async fn save_smart_playlists(state: State<'_, AppState>, playlists: serde_json::Value) -> Result<(), String> {
+    if !playlists.is_array() { return Err("Invalid smart playlists".into()); }
+    state.db.lock().map_err(err_str)?.set_setting("smart_playlists", &playlists.to_string()).map_err(err_str)
 }
 
 #[tauri::command]
@@ -1313,6 +1388,48 @@ pub async fn search_suggestions(
 }
 
 #[tauri::command]
+pub fn list_listening_timestamps(state: State<'_, AppState>) -> Result<Vec<i64>, String> {
+    state.db.lock().map_err(err_str)?.list_listening_timestamps().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn resolve_track_album(state: State<'_, AppState>, mut track: Track) -> Result<Option<Track>, String> {
+    if track.album_id.as_ref().is_some_and(|id| !id.is_empty()) && track.album_name.as_ref().is_some_and(|name| !name.is_empty()) {
+        return Ok(Some(track));
+    }
+    if track.id.len() != 11 { return Ok(None); }
+    if let Some((name, id)) = state.db.lock().map_err(err_str)?.cached_track_album(&track.id).map_err(err_str)? {
+        track.album_name = Some(name);
+        track.album_id = Some(id);
+        return Ok(Some(track));
+    }
+    let cookie = read_ytm_cookie(&state);
+    if let Some(id) = track.album_id.clone().filter(|id| !id.is_empty()) {
+        if let Ok(page) = state.ytm.browse(&id, cookie.as_deref()).await {
+            if let Some(title) = page.title.filter(|title| !title.is_empty()) { track.album_name = Some(title); }
+        }
+    }
+    if track.album_id.is_none() || track.album_name.is_none() {
+        let query = format!("{} {}", track.title, track.artist);
+        let songs = state.ytm.search_songs(&query, cookie.as_deref()).await.unwrap_or_default();
+        let mut found = songs.into_iter().find(|found| found.id == track.id && found.album_id.is_some() && found.album_name.is_some());
+        if found.is_none() {
+            if let Ok(queue) = state.ytm.next_up(&track.id, None, cookie.as_deref()).await {
+                found = queue.into_iter().find(|found| found.id == track.id && found.album_id.is_some() && found.album_name.is_some());
+            }
+        }
+        if let Some(found) = found {
+            track.album_id = found.album_id;
+            track.album_name = found.album_name;
+        }
+    }
+    if track.album_id.is_some() && track.album_name.is_some() {
+        state.db.lock().map_err(err_str)?.upsert_song(&track).map_err(err_str)?;
+        Ok(Some(track))
+    } else { Ok(None) }
+}
+
+#[tauri::command]
 pub async fn hydrate_track_durations(
     state: State<'_, AppState>,
     ids: Vec<String>,
@@ -1745,6 +1862,11 @@ pub async fn fetch_comment_page(
 }
 
 #[tauri::command]
+pub async fn mutate_comment(state: State<'_, AppState>, kind: String, params: String, text: Option<String>) -> Result<CommentPage, String> {
+    state.core.mutate_comment(&kind, &params, text.as_deref()).await.map_err(err_str)
+}
+
+#[tauri::command]
 pub fn follow_artist(
     state: State<'_, AppState>,
     browse_id: String,
@@ -1940,4 +2062,19 @@ pub async fn fetch_audiobook(
 #[tauri::command]
 pub fn audiobook_chapter_url(state: State<'_, AppState>, chapter_id: String) -> Option<String> {
     state.core.audiobook_chapter_url(&chapter_id)
+}
+
+#[tauri::command]
+pub fn room_sign(private_key: Vec<u8>, tags: Vec<Vec<String>>, content: String, created_at: u64) -> Result<sonora_core::connect::NostrEvent, String> {
+    sonora_core::together::sign_room_event(&private_key, tags, content, created_at)
+}
+
+#[tauri::command]
+pub fn room_shared_secret(private_key: Vec<u8>, public_key: Vec<u8>) -> Result<Vec<u8>, String> {
+    sonora_core::together::room_shared_secret(&private_key, &public_key)
+}
+
+#[tauri::command]
+pub fn room_verify(event: sonora_core::connect::NostrEvent) -> bool {
+    event.kind == 21420 && event.verify().is_ok()
 }

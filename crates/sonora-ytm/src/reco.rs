@@ -668,6 +668,8 @@ pub fn sequence_up_next(
 
 /// Port of `DailyMixes.build`: generates personalized local Daily Mixes from history without extra API calls.
 pub fn build_daily_mixes(plays_newest_first: &[PlaySignal<'_>], now_ms: i64) -> Vec<GeneratedMix> {
+    let qualified: Vec<PlaySignal<'_>> = plays_newest_first.iter().filter(|p| p.heard_ms.is_none_or(|ms| ms >= 30_000)).map(|p| PlaySignal { track: p.track, played_at_ms: p.played_at_ms, heard_ms: p.heard_ms }).collect();
+    let plays_newest_first = qualified.as_slice();
     if plays_newest_first.len() < 6 {
         return Vec::new();
     }
@@ -716,7 +718,8 @@ pub fn build_daily_mixes(plays_newest_first: &[PlaySignal<'_>], now_ms: i64) -> 
         .into_iter()
         .map(|(k, (disp, ts))| (k, disp, ts))
         .collect();
-    top_artists.sort_by_key(|(_, _, ts)| std::cmp::Reverse(ts.len()));
+    top_artists.sort_by(|a, b| b.2.len().cmp(&a.2.len()).then_with(|| a.0.cmp(&b.0)));
+    let mut assigned = HashSet::new();
 
     for (i, (ak, artist_name, own_tracks)) in top_artists.into_iter().take(3).enumerate() {
         let mut around_tracks = Vec::new();
@@ -730,7 +733,7 @@ pub fn build_daily_mixes(plays_newest_first: &[PlaySignal<'_>], now_ms: i64) -> 
             }
         }
         let own = weighted_unique_tracks(&own_tracks);
-        let around = weighted_unique_tracks(&around_tracks);
+        let around: Vec<Track> = weighted_unique_tracks(&around_tracks).into_iter().filter(|t| !assigned.contains(&t.id)).collect();
         let mut combined = Vec::new();
         let mut oi = own.into_iter();
         let mut ai = around.into_iter();
@@ -764,13 +767,14 @@ pub fn build_daily_mixes(plays_newest_first: &[PlaySignal<'_>], now_ms: i64) -> 
         }
         let distinct = distinct_song_identities(combined, &[]);
         if distinct.len() >= 6 {
+            assigned.extend(distinct.iter().map(|t| t.id.clone()));
             let sub = if co_artists.is_empty() {
                 artist_name
             } else {
                 format!("{artist_name}, {}", co_artists.join(", "))
             };
             mixes.push(GeneratedMix {
-                id: format!("daily-artist-{i}"),
+                id: format!("daily-artist-{ak}"),
                 title: format!("Daily Mix {}", i + 1),
                 subtitle: sub,
                 tracks: distinct.into_iter().take(30).collect(),
@@ -848,7 +852,7 @@ fn weighted_unique_tracks(tracks: &[Track]) -> Vec<Track> {
             .or_insert_with(|| (1, t.clone()));
     }
     let mut vec: Vec<(usize, Track)> = counts.into_values().collect();
-    vec.sort_by_key(|(c, _)| std::cmp::Reverse(*c));
+    vec.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
     vec.into_iter().map(|(_, t)| t).collect()
 }
 
@@ -864,7 +868,7 @@ fn repeat_sorted_tracks(tracks: &[Track], min_count: usize) -> Vec<Track> {
         .into_values()
         .filter(|(c, _)| *c >= min_count)
         .collect();
-    vec.sort_by_key(|(c, _)| std::cmp::Reverse(*c));
+    vec.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
     distinct_song_identities(vec.into_iter().map(|(_, t)| t).collect(), &[])
 }
 
@@ -929,6 +933,17 @@ mod tests {
         let dedup = distinct_song_identities(vec![mv, studio], &[]);
         assert_eq!(dedup.len(), 1);
         assert_eq!(dedup[0].id, "vidATV");
+    }
+
+    #[test]
+    fn daily_mixes_are_stable_and_exclude_early_skips() {
+        let tracks: Vec<Track> = (0..8).map(|i| mk(&format!("id{i}"), &format!("Song {i}"), "Artist", 180_000, "u")).collect();
+        let history: Vec<PlaySignal<'_>> = tracks.iter().enumerate().map(|(i, track)| PlaySignal { track, played_at_ms: 1_000_000 + i as i64 * 180_000, heard_ms: Some(if i == 7 { 5_000 } else { 160_000 }) }).collect();
+        let first = build_daily_mixes(&history, 3_000_000);
+        let second = build_daily_mixes(&history, 3_000_000);
+        assert!(!first.is_empty());
+        assert_eq!(first.iter().map(|mix| (&mix.id, &mix.tracks)).collect::<Vec<_>>(), second.iter().map(|mix| (&mix.id, &mix.tracks)).collect::<Vec<_>>());
+        assert!(first.iter().flat_map(|mix| &mix.tracks).all(|track| track.id != "id7"));
     }
 
     #[test]

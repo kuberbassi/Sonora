@@ -301,7 +301,7 @@ export const GlideSelect: React.FC<{
         }}
         onKeyDown={onTriggerKey}
       >
-        <span className="glide-select__label" key={value} data-empty={selected < 0 ? "" : undefined}>
+        <span className="glide-select__label" title={selected >= 0 ? options[selected].label : placeholder} key={value} data-empty={selected < 0 ? "" : undefined}>
           {selected >= 0 ? options[selected].label : placeholder}
         </span>
         <span className="glide-select__chevron" aria-hidden="true">
@@ -336,7 +336,7 @@ export const GlideSelect: React.FC<{
                 data-index={i}
                 className="glide-select__option"
               >
-                <span className="glide-select__name">{it.label}</span>
+                <span className="glide-select__name" title={it.label}>{it.label}</span>
                 {showTags && it.tag ? <span className="glide-select__tag">{it.tag}</span> : null}
                 <span className="glide-select__check" data-on={i === selected ? "" : undefined} aria-hidden="true">
                   <Check size={13} />

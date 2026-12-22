@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Duration;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const COVER_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_CACHE_ENTRIES: usize = 256;
@@ -18,6 +19,29 @@ fn normalize_key(s: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+/// The same artist key used by Android's ArtistGenres cache.
+pub fn artist_genre_key(name: &str) -> String {
+    name.nfkd().filter(|c| !is_combining_mark(*c) && c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn pick_artist_genre(response: &Value, artist: &str) -> Option<String> {
+    let wanted = artist_genre_key(artist);
+    response.get("results")?.as_array()?.iter().find_map(|row| {
+        let name = row.get("artistName")?.as_str()?;
+        if artist_genre_key(name) != wanted { return None; }
+        let genre = row.get("primaryGenreName")?.as_str()?.trim();
+        match genre {
+            "" | "Music" => None,
+            "Hip-Hop/Rap" => Some("Hip-Hop".into()),
+            "R&B/Soul" => Some("R&B".into()),
+            "Singer/Songwriter" => Some("Singer-songwriter".into()),
+            "Devotional & Spiritual" => Some("Devotional".into()),
+            "Soundtrack" => Some("Film & Soundtrack".into()),
+            _ => Some(genre.into()),
+        }
+    })
 }
 
 fn clean_title_for_match(s: &str) -> String {
@@ -91,6 +115,18 @@ fn find_header_node(v: &Value) -> Option<&Value> {
 }
 
 impl crate::YtmClient {
+    pub async fn resolve_artist_genre(&self, artist: &str) -> crate::YtmResult<Option<String>> {
+        if artist_genre_key(artist).is_empty() { return Ok(None); }
+        let response = self.http.get("https://itunes.apple.com/search")
+            .query(&[("term", artist), ("media", "music"), ("entity", "musicArtist"), ("limit", "10")])
+            .timeout(COVER_TIMEOUT).header("User-Agent", USER_AGENT)
+            .send().await?.error_for_status()?.json::<Value>().await?;
+        if !response.get("results").is_some_and(Value::is_array) {
+            return Err(crate::YtmError::Parse("Missing artist search results".into()));
+        }
+        Ok(pick_artist_genre(&response, artist))
+    }
+
     /// Port of mobile `AppleArtistArtRepository`: verifies via shared song/album title and extracts
     /// Apple Music's crisp widescreen hero portrait for the artist page.
     pub async fn fetch_apple_artist_hero(
@@ -322,6 +358,16 @@ pub(crate) fn select_verified_itunes_artwork(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artist_genre_requires_an_exact_normalized_name() {
+        let response = serde_json::json!({"results": [
+            {"artistName":"Beyonce Cover Band", "primaryGenreName":"Rock"},
+            {"artistName":"Beyoncé", "primaryGenreName":"R&B/Soul"}
+        ]});
+        assert_eq!(pick_artist_genre(&response, "Beyonce").as_deref(), Some("R&B"));
+        assert_eq!(pick_artist_genre(&response, "Bey"), None);
+    }
 
     #[test]
     fn extracts_apple_artist_hero_from_server_data() {

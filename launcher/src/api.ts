@@ -47,6 +47,7 @@ export const api = {
   searchRssPodcasts: (query: string) => invoke<PodcastShow[]>("search_rss_podcasts", { query }),
   openCommentThread: (videoId: string) => invoke<CommentThread>("open_comment_thread", { videoId }),
   fetchCommentPage: (continuationToken: string) => invoke<CommentPage>("fetch_comment_page", { continuationToken }),
+  mutateComment: (kind: "post" | "reply" | "action", params: string, text?: string) => invoke<CommentPage>("mutate_comment", { kind, params, text: text ?? null }),
   followArtist: (browseId: string, name: string, thumbnailUrl?: string | null, knownReleaseIds?: string[] | null) =>
     invoke<FollowedArtist[]>("follow_artist", { browseId, name, thumbnailUrl: thumbnailUrl ?? null, knownReleaseIds: knownReleaseIds ?? null }),
   unfollowArtist: (browseId: string) => invoke<FollowedArtist[]>("unfollow_artist", { browseId }),
@@ -92,6 +93,8 @@ export const api = {
     invoke<BrowsePage>("fetch_ytm_charts", { country: country ?? null }),
   fetchMixQueue: (playlistId: string) => invoke<Track[]>("fetch_mix_queue", { playlistId }),
   searchSuggestions: (query: string) => invoke<string[]>("search_suggestions", { query }),
+  listListeningTimestamps: () => invoke<number[]>("list_listening_timestamps"),
+  resolveTrackAlbum: (track: Track) => invoke<Track | null>("resolve_track_album", { track }),
   hydrateTrackDurations: (ids: string[]) =>
     invoke<Record<string, string>>("hydrate_track_durations", { ids }),
   updateTrackDuration: (id: string, durationSec: number) =>
@@ -173,12 +176,31 @@ export const api = {
       link: SpotifySyncLink;
       matched_tracks: Track[];
       unmatched_count: number;
+      source_count: number;
     }>("sync_spotify_playlist", { sourceUrl, autoSync }),
   removeSpotifySync: (id: string) => invoke<SpotifySyncLink[]>("remove_spotify_sync", { id }),
   downloadTrack: (track: Track) => invoke<DownloadedTrack[]>("download_track", { track }),
   listDownloads: () => invoke<DownloadedTrack[]>("list_downloads"),
   removeDownload: (id: string) => invoke<DownloadedTrack[]>("remove_download", { id }),
-  getReplayStats: (days: number) => invoke<ReplayStats>("get_replay_stats", { days }),
+  getReplayStats: (days: number) => {
+    const date = new Date();
+    date.setHours(0, 0, 0, 0);
+    if (days === 7) date.setDate(date.getDate() - (date.getDay() + 6) % 7);
+    else if (days === 30) date.setDate(1);
+    else if (days === 365) date.setMonth(0, 1);
+    else if (days === 0) return invoke<ReplayStats>("get_replay_stats", { days, sinceMs: 0 });
+    else return invoke<ReplayStats>("get_replay_stats", { days });
+    return invoke<ReplayStats>("get_replay_stats", { days, sinceMs: date.getTime() });
+  },
+  getWrappedStats: (period: "year" | "month" | "all") => {
+    const now = new Date();
+    const sinceMs = period === "all" ? 0 : period === "year" ? new Date(now.getFullYear(), 0, 1).getTime() : now.getTime() - 30 * 86_400_000;
+    return invoke<ReplayStats>("get_replay_stats", { days: 0, sinceMs, estimateMissing: true });
+  },
+  getArtistGenre: (artist: string) => invoke<string | null>("get_artist_genre", { artist }),
+  getSmartSongFacts: () => invoke<import("./types").SmartSongFact[]>("get_smart_song_facts"),
+  getSmartPlaylists: () => invoke<import("./types").SmartPlaylist[]>("get_smart_playlists"),
+  saveSmartPlaylists: (playlists: import("./types").SmartPlaylist[]) => invoke<void>("save_smart_playlists", { playlists }),
   getIntegrationsStatus: () => invoke<IntegrationsStatus>("get_integrations_status"),
   unlinkConnectHistory: () => invoke<void>("unlink_connect_history"),
   connectGetView: () => invoke<ConnectSessionView | null>("connect_get_view"),

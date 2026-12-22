@@ -1,31 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Mic2 } from "lucide-react";
 import type { SonoraAudioEngine } from "../audio/AudioEngine";
-import type { LyricWord, LyricsBundle } from "../types";
-
-/** Estimates word spans weighted by syllable length when provider supplies line-level timestamps only. */
-function interpolateLineWords(text: string, startMs: number, endMs: number): LyricWord[] {
-  const tokens = text.trim().split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return [];
-  const totalDur = Math.min(Math.max(endMs - startMs, 900), Math.max(1800, tokens.length * 620));
-  const weights = tokens.map(
-    (w) => Math.max(1.5, w.replace(/[^a-zA-Z0-9]/g, "").length || 2) + 1.2
-  );
-  const sumW = weights.reduce((a, b) => a + b, 0);
-
-  let cursor = startMs;
-  return tokens.map((tok, i) => {
-    const share = (weights[i] / sumW) * totalDur;
-    const wStart = Math.round(cursor);
-    cursor += share;
-    const wEnd = i === tokens.length - 1 ? Math.round(startMs + totalDur) : Math.round(cursor);
-    return {
-      text: tok,
-      start_ms: wStart,
-      end_ms: Math.max(wStart + 60, wEnd),
-    };
-  });
-}
+import type { LyricsBundle } from "../types";
+import { EmptyState } from "./PageChrome";
 
 const InterludeDots: React.FC<{ progress01: number }> = ({ progress01 }) => {
   const dots = [0, 1, 2];
@@ -52,6 +29,7 @@ export const BeautifulLyrics: React.FC<{
   loading: boolean;
   engine: SonoraAudioEngine | null;
   nativeActive?: boolean;
+  playbackRate?: number;
   playing: boolean;
   fallbackMs: number;
   compact?: boolean;
@@ -63,6 +41,7 @@ export const BeautifulLyrics: React.FC<{
   loading,
   engine,
   nativeActive = false,
+  playbackRate = 1,
   playing,
   fallbackMs,
   compact = false,
@@ -82,45 +61,50 @@ export const BeautifulLyrics: React.FC<{
   };
   const effectiveMs = Math.max(0, clockMs + activeOffsetMs);
   const activeRef = useRef<HTMLElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const manualScrollUntilRef = useRef<number>(0);
 
   useEffect(() => {
     anchorMsRef.current = fallbackMs;
     anchorWallRef.current = performance.now();
     setClockMs(fallbackMs);
-  }, [fallbackMs]);
+  }, [fallbackMs, playing, playbackRate]);
 
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
-    const tick = () => {
+    let lastFrame = 0;
+    const tick = (now: number) => {
+      raf = window.requestAnimationFrame(tick);
+      if (now - lastFrame < 32) return;
+      lastFrame = now;
       if (nativeActive) {
         // Interpolate smoothly from the latest WASAPI position poll instead of reading the idle WebAudio element (0ms).
         const elapsed = performance.now() - anchorWallRef.current;
-        setClockMs(anchorMsRef.current + Math.max(0, elapsed));
+        setClockMs(anchorMsRef.current + Math.max(0, elapsed) * playbackRate);
       } else if (engine) {
         setClockMs(engine.getPreciseTimeMs());
       } else {
         const elapsed = performance.now() - anchorWallRef.current;
-        setClockMs(anchorMsRef.current + Math.max(0, elapsed));
+        setClockMs(anchorMsRef.current + Math.max(0, elapsed) * playbackRate);
       }
-      raf = window.requestAnimationFrame(tick);
     };
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [playing, engine, nativeActive]);
+  }, [playing, engine, nativeActive, playbackRate]);
 
-  const synced = lyrics?.synced_lines ?? [];
+  const synced = useMemo(() => [...(lyrics?.synced_lines ?? [])].sort((a, b) => a.start_ms - b.start_ms), [lyrics]);
 
   const preparedLines = useMemo(
     () =>
       synced.map((line, i) => {
-        const nextStart = synced[i + 1]?.start_ms ?? line.end_ms;
-        const effectiveEnd = Math.max(line.start_ms + 300, Math.min(line.end_ms, nextStart));
+        const nextStart = synced[i + 1]?.start_ms;
+        const end = line.end_ms > line.start_ms ? line.end_ms : nextStart ?? line.start_ms;
+        const effectiveEnd = Math.min(end, nextStart ?? end);
         const words =
           line.word_synced && line.words && line.words.length > 0
             ? line.words
-            : interpolateLineWords(line.text || "", line.start_ms, effectiveEnd);
+            : [];
         const gapAfterMs = i + 1 < synced.length ? synced[i + 1].start_ms - effectiveEnd : 0;
         return { line, effectiveEnd, words, gapAfterMs };
       }),
@@ -129,7 +113,7 @@ export const BeautifulLyrics: React.FC<{
 
   let activeIdx = -1;
   for (let i = 0; i < synced.length; i++) {
-    if (effectiveMs + 50 >= synced[i].start_ms) {
+    if (effectiveMs >= synced[i].start_ms) {
       activeIdx = i;
     } else {
       break;
@@ -139,28 +123,41 @@ export const BeautifulLyrics: React.FC<{
   const introGap =
     preparedLines.length > 0 &&
     preparedLines[0].line.start_ms > 4500 &&
-    clockMs < preparedLines[0].line.start_ms - 350;
+    effectiveMs < preparedLines[0].line.start_ms;
+
+  const activeLine = preparedLines[activeIdx];
+  const inInterlude = Boolean(activeLine && activeLine.gapAfterMs > 4500 &&
+    effectiveMs > activeLine.effectiveEnd && effectiveMs < synced[activeIdx + 1]?.start_ms);
 
   useEffect(() => {
-    if (!activeRef.current) return;
-    if (Date.now() < manualScrollUntilRef.current) return;
-    activeRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [activeIdx, introGap]);
+    manualScrollUntilRef.current = 0;
+  }, [lyrics]);
+
+  useEffect(() => {
+    const scrollToActive = () => {
+      const line = activeRef.current;
+      const scroll = scrollRef.current;
+      if (!line || !scroll || Date.now() < manualScrollUntilRef.current) return;
+      const top = line.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+      const target = scroll.scrollTop + top - (scroll.clientHeight - line.clientHeight) * 0.43;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.dataset.reduceMotion === "true";
+      scroll.scrollTo({ top: target, behavior: reduced ? "auto" : "smooth" });
+    };
+    scrollToActive();
+    const observer = new ResizeObserver(scrollToActive);
+    if (scrollRef.current) observer.observe(scrollRef.current);
+    return () => observer.disconnect();
+  }, [activeIdx, introGap, inInterlude, lyrics, loading]);
 
   if (loading) {
     return (
-      <div className="empty-state">
-        <p>Loading synced lyrics</p>
-      </div>
+      <EmptyState compact={compact} icon={<Mic2 size={24}/>} title="Finding lyrics" description="Looking for synced lyrics."/>
     );
   }
 
   if (lyrics?.instrumental) {
     return (
-      <div className="empty-state">
-        <Mic2 size={20} />
-        <p>Instrumental track</p>
-      </div>
+      <EmptyState compact={compact} icon={<Mic2 size={24}/>} title="Instrumental track" description="Enjoy the music."/>
     );
   }
 
@@ -178,15 +175,14 @@ export const BeautifulLyrics: React.FC<{
       );
     }
     return (
-      <div className="empty-state">
-        <Mic2 size={20} />
-        <p>No lyrics available for this track</p>
-      </div>
+      <EmptyState compact={compact} icon={<Mic2 size={24}/>} title="Lyrics unavailable" description={lyrics ? "Lyrics haven't been published for this track." : "Play a track to see its lyrics here."}/>
     );
   }
 
   return (
+    <div className={`lyrics-view${compact ? " is-compact" : ""}`}>
     <div
+      ref={scrollRef}
       className={compact ? "inspector-body lyrics-scroll" : "full-lyrics-scroll"}
       onWheel={() => {
         manualScrollUntilRef.current = Date.now() + 4000;
@@ -206,10 +202,7 @@ export const BeautifulLyrics: React.FC<{
         )}
 
         {preparedLines.map(({ line, effectiveEnd, words, gapAfterMs }, idx) => {
-          const inGapAfter =
-            gapAfterMs > 4500 &&
-            effectiveMs > effectiveEnd + 250 &&
-            effectiveMs < preparedLines[idx + 1].line.start_ms - 250;
+          const inGapAfter = idx === activeIdx && inInterlude;
           const isActive = idx === activeIdx && !inGapAfter;
           const isPast = idx < activeIdx || (idx === activeIdx && inGapAfter);
           const anchor = activeIdx >= 0 ? activeIdx : 0;
@@ -234,7 +227,7 @@ export const BeautifulLyrics: React.FC<{
                 className={`${baseClass}${isActive ? " active" : isPast ? " past" : ""}${depthClass}`}
                 onClick={() => {
                   manualScrollUntilRef.current = 0;
-                  onSeekMs(line.start_ms);
+                  onSeekMs(Math.max(0, line.start_ms - activeOffsetMs));
                 }}
               >
                 {isActive && words.length > 0 ? (
@@ -265,7 +258,7 @@ export const BeautifulLyrics: React.FC<{
                     })}
                   </span>
                 ) : (
-                  line.text || "· · ·"
+                  line.text || "\u00b7 \u00b7 \u00b7"
                 )}
               </button>
 
@@ -287,6 +280,7 @@ export const BeautifulLyrics: React.FC<{
           );
         })}
       </div>
+    </div>
       {lyrics?.source && (
         <div className="lyrics-source-caption">
           <span>Synced via {lyrics.source}</span>
@@ -295,7 +289,7 @@ export const BeautifulLyrics: React.FC<{
               type="button"
               className="lyrics-sync-btn"
               onClick={() => setOffset(activeOffsetMs - 100)}
-              title="Lyrics earlier (-100ms)"
+              title="Delay lyrics by 100 ms"
             >
               -0.1s
             </button>
@@ -313,7 +307,7 @@ export const BeautifulLyrics: React.FC<{
               type="button"
               className="lyrics-sync-btn"
               onClick={() => setOffset(activeOffsetMs + 100)}
-              title="Lyrics later (+100ms)"
+              title="Advance lyrics by 100 ms"
             >
               +0.1s
             </button>

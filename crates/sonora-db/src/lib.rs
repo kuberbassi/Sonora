@@ -126,6 +126,10 @@ pub struct SpotifySyncLink {
     pub owner_name: Option<String>,
     #[serde(default)]
     pub revision: Option<String>,
+    #[serde(default)]
+    pub source_count: Option<i64>,
+    #[serde(default)]
+    pub unmatched_tracks: Vec<String>,
 }
 
 /// Persistent SQLite store binary-compatible with `~/.sonora/library.db`.
@@ -260,6 +264,7 @@ impl SonoraDb {
         Self::ensure_columns(&conn, "songs", &["is_video"], "INTEGER DEFAULT 0")?;
         Self::ensure_columns(&conn, "plays", &["heard"], "INTEGER")?;
         Self::ensure_columns(&conn, "plays", &["origin_device"], "TEXT")?;
+        Self::ensure_columns(&conn, "plays", &["from_account"], "INTEGER DEFAULT 0")?;
         Self::ensure_columns(
             &conn,
             "playlists",
@@ -275,9 +280,10 @@ impl SonoraDb {
         Self::ensure_columns(
             &conn,
             "spotify_sync_links",
-            &["cover_url", "folder_name", "owner_name", "revision"],
+            &["cover_url", "folder_name", "owner_name", "revision", "unmatched_tracks"],
             "TEXT",
         )?;
+        Self::ensure_columns(&conn, "spotify_sync_links", &["source_count"], "INTEGER")?;
 
         Ok(Self { conn })
     }
@@ -470,7 +476,7 @@ impl SonoraDb {
         Self::upsert_song_on(conn, track)?;
         let changed = conn.execute(
             "UPDATE plays SET heard = CASE WHEN ?3 IS NULL THEN heard
-                ELSE MAX(COALESCE(heard, 0), ?3) END WHERE id = ?1 AND at = ?2 AND origin_device IS NULL",
+                ELSE MAX(COALESCE(heard, 0), ?3) END, from_account = 0 WHERE id = ?1 AND at = ?2 AND origin_device IS NULL",
             params![track.id, at_ms, heard_ms.map(|ms| ms.max(0))],
         )?;
         if changed == 0 {
@@ -511,7 +517,7 @@ impl SonoraDb {
                 .optional()?;
             if exists.is_none() {
                 tx.execute(
-                    "INSERT INTO plays(id, at, heard) VALUES (?1, ?2, NULL)",
+                    "INSERT INTO plays(id, at, heard, from_account) VALUES (?1, ?2, NULL, 1)",
                     params![track.id, at_ms],
                 )?;
                 inserted += 1;
@@ -560,6 +566,29 @@ impl SonoraDb {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Measured listening time by song for an acoustic listening profile.
+    pub fn replay_sound_weights(&self, since_ms: i64) -> DbResult<Vec<(String, f64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, SUM(MAX(heard, 0)) / 180000.0
+             FROM plays WHERE at >= ?1 AND heard > 0 GROUP BY id",
+        )?;
+        let rows = stmt.query_map([since_ms], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_listening_timestamps(&self) -> DbResult<Vec<i64>> {
+        let mut stmt = self.conn.prepare("SELECT at FROM plays ORDER BY at DESC")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn cached_track_album(&self, id: &str) -> DbResult<Option<(String, String)>> {
+        Ok(self.conn.query_row(
+            "SELECT album, album_id FROM songs WHERE id = ?1 AND album IS NOT NULL AND album != '' AND album_id IS NOT NULL AND album_id != ''",
+            [id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+    }
+
     pub fn play_identities_since(&self, since_ms: i64) -> DbResult<Vec<(String, i64)>> {
         let mut stmt = self.conn.prepare("SELECT id, at FROM plays WHERE at >= ?1")?;
         let rows = stmt.query_map([since_ms], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -572,7 +601,7 @@ impl SonoraDb {
             "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
                     p.at, p.heard, COALESCE(s.is_video, 0)
              FROM plays p JOIN songs s ON p.id = s.id
-             WHERE p.origin_device IS NULL AND p.heard IS NOT NULL AND p.at >= ?1
+             WHERE p.origin_device IS NULL AND COALESCE(p.from_account, 0) = 0 AND p.heard IS NOT NULL AND p.at >= ?1
              ORDER BY p.at DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![since_ms, limit as i64], |row| Ok(PlayEntry {
@@ -596,6 +625,8 @@ impl SonoraDb {
                 tx.execute("INSERT INTO plays(id, at, heard, origin_device) VALUES (?1, ?2, ?3, ?4)",
                     params![entry.track.id, entry.played_at_ms, entry.heard_ms, device])?;
             }
+            // A dated account-history approximation should not count again when the linked device supplies the actual listen.
+            tx.execute("DELETE FROM plays WHERE id = ?1 AND from_account = 1 AND ABS(at - ?2) < 86400000", params![entry.track.id, entry.played_at_ms])?;
         }
         tx.commit()?;
         Ok(())
@@ -885,9 +916,9 @@ impl SonoraDb {
         self.conn.execute(
             "INSERT INTO spotify_sync_links(
                 id, source_url, title, local_playlist_id, auto_sync, last_synced_at_ms, track_count,
-                cover_url, folder_name, owner_name, revision
+                cover_url, folder_name, owner_name, revision, source_count, unmatched_tracks
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(id) DO UPDATE SET
                source_url = excluded.source_url,
                title = excluded.title,
@@ -898,7 +929,9 @@ impl SonoraDb {
                cover_url = COALESCE(excluded.cover_url, spotify_sync_links.cover_url),
                folder_name = excluded.folder_name,
                owner_name = COALESCE(excluded.owner_name, spotify_sync_links.owner_name),
-               revision = COALESCE(excluded.revision, spotify_sync_links.revision)",
+               revision = COALESCE(excluded.revision, spotify_sync_links.revision),
+               source_count = excluded.source_count,
+               unmatched_tracks = excluded.unmatched_tracks",
             params![
                 link.id,
                 link.source_url,
@@ -911,6 +944,8 @@ impl SonoraDb {
                 link.folder_name,
                 link.owner_name,
                 link.revision,
+                link.source_count,
+                link.unmatched_tracks.iter().map(|name| name.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n"),
             ],
         )?;
         Ok(())
@@ -919,7 +954,7 @@ impl SonoraDb {
     pub fn list_spotify_syncs(&self) -> DbResult<Vec<SpotifySyncLink>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, source_url, title, local_playlist_id, auto_sync, last_synced_at_ms, track_count,
-                    cover_url, folder_name, owner_name, revision
+                    cover_url, folder_name, owner_name, revision, source_count, unmatched_tracks
              FROM spotify_sync_links
              ORDER BY folder_name IS NULL, folder_name ASC, title ASC",
         )?;
@@ -936,6 +971,8 @@ impl SonoraDb {
                 folder_name: row.get(8)?,
                 owner_name: row.get(9)?,
                 revision: row.get(10)?,
+                source_count: row.get(11)?,
+                unmatched_tracks: row.get::<_, Option<String>>(12)?.map(|value| value.lines().map(str::to_string).collect()).unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1508,53 +1545,125 @@ impl SonoraDb {
     }
 
     pub fn replay_stats(&self, since_ms: i64) -> DbResult<ReplayStats> {
-        let (total_plays_i, unique_tracks_i, total_heard_ms): (i64, i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COUNT(DISTINCT id), COALESCE(SUM(COALESCE(heard, 180000)), 0)
+        self.replay_stats_with_estimates(since_ms, false)
+    }
+
+    /// Replay reports measured time. Wrapped estimates otherwise untimed listens using the same fallback as Android.
+    pub fn replay_stats_with_estimates(&self, since_ms: i64, estimate_missing: bool) -> DbResult<ReplayStats> {
+        let estimated_duration = |length: Option<&str>| -> i64 {
+            if estimate_missing { length.and_then(sonora_model::parse_duration_ms).map(|ms| ms as i64).unwrap_or(180_000) } else { 0 }
+        };
+        let (total_plays_i, unique_tracks_i): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COUNT(DISTINCT id)
              FROM plays WHERE at >= ?1",
             params![since_ms],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
 
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.title, s.artist, s.cover, s.length, s.album, s.album_id, s.artist_id,
-                    COUNT(*) AS cnt, COALESCE(SUM(COALESCE(p.heard, 180000)), 0) AS heard_sum
+                    COUNT(*) AS cnt, COALESCE(SUM(MAX(COALESCE(p.heard, 0), 0)), 0) AS heard_sum,
+                    SUM(CASE WHEN COALESCE(p.heard, 0) <= 0 THEN 1 ELSE 0 END) AS untimed
              FROM plays p JOIN songs s ON p.id = s.id
              WHERE p.at >= ?1
              GROUP BY p.id
-             ORDER BY cnt DESC, heard_sum DESC
-             LIMIT 25",
+             ORDER BY cnt DESC, heard_sum DESC",
         )?;
-        let top_tracks: Vec<ReplayTrackCount> = stmt
+        let mut top_tracks: Vec<ReplayTrackCount> = stmt
             .query_map(params![since_ms], |row| {
+                let track = row_to_track(row)?;
+                let heard: i64 = row.get(9)?;
+                let untimed: i64 = row.get(10)?;
+                let total_heard_ms = heard + untimed * estimated_duration(track.duration_text.as_deref());
                 Ok(ReplayTrackCount {
-                    track: row_to_track(row)?,
+                    track,
                     play_count: row.get::<_, i64>(8)?.max(0) as usize,
-                    total_heard_ms: row.get(9)?,
+                    total_heard_ms,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        top_tracks.sort_by(|a,b| b.play_count.cmp(&a.play_count).then_with(|| b.total_heard_ms.cmp(&a.total_heard_ms)).then_with(|| a.track.id.cmp(&b.track.id)));
+        top_tracks.truncate(25);
 
+        let mut habits = sonora_model::ReplayListeningHabits::default();
+        let primary_name = |raw: &str| raw.split(',').next().unwrap_or_default().split(" & ").next().unwrap_or_default().trim().to_string();
+        let mut first_artist_seen = HashMap::<String, i64>::new();
+        let mut first_artist_stmt = self.conn.prepare("SELECT s.artist, MIN(p.at) FROM plays p JOIN songs s ON p.id = s.id GROUP BY s.artist")?;
+        for row in first_artist_stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))? {
+            let (artist, at) = row?;
+            let key = primary_name(&artist).to_lowercase();
+            if !key.is_empty() { first_artist_seen.entry(key).and_modify(|old| *old = (*old).min(at)).or_insert(at); }
+        }
+        habits.known_artists = first_artist_seen.len();
+        if first_artist_seen.values().any(|at| *at < since_ms) {
+            habits.new_artists = Some(first_artist_seen.values().filter(|at| **at >= since_ms).count());
+        }
+        habits.first_listens = self.conn.query_row(
+            "SELECT COUNT(*) FROM (SELECT MIN(at) AS first_at FROM plays GROUP BY id) WHERE first_at >= ?1",
+            [since_ms], |row| row.get(0),
+        )?;
+        habits.repeat_plays = self.conn.query_row(
+            "SELECT COALESCE(SUM(play_count), 0) FROM (
+                SELECT COUNT(*) AS play_count FROM plays WHERE at >= ?1 GROUP BY id HAVING COUNT(*) >= 5
+            )",
+            [since_ms], |row| row.get(0),
+        )?;
         let mut hour_buckets = vec![0u32; 24];
+        let mut total_heard_ms = 0i64;
+        let mut hour_heard_ms = vec![0i64; 24];
+        let mut weekday_heard_ms = vec![0i64; 7];
+        let mut daily_heard_ms = std::collections::BTreeMap::new();
         let mut active_days = 0usize;
         let mut longest_streak_days = 0usize;
         let mut cur_streak = 0usize;
         let mut prev_day: Option<i64> = None;
         let mut time_stmt = self.conn.prepare(
             "SELECT CAST(strftime('%H', at / 1000, 'unixepoch', 'localtime') AS INTEGER),
-                    CAST(julianday(date(at / 1000, 'unixepoch', 'localtime')) AS INTEGER)
-             FROM plays
-             WHERE at >= ?1
-             ORDER BY at ASC",
+                    CAST(julianday(date(p.at / 1000, 'unixepoch', 'localtime')) AS INTEGER),
+                    p.at, p.heard, s.length,
+                    CAST(strftime('%w', p.at / 1000, 'unixepoch', 'localtime') AS INTEGER),
+                    date(p.at / 1000, 'unixepoch', 'localtime')
+             FROM plays p LEFT JOIN songs s ON p.id = s.id
+             WHERE p.at >= ?1
+             ORDER BY p.at ASC",
         )?;
         let time_rows = time_stmt.query_map(params![since_ms], |row| {
-            Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+            Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?,
+                row.get::<_, i64>(2)?, row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<String>>(4)?, row.get::<_, Option<i64>>(5)?, row.get::<_, Option<String>>(6)?))
         })?;
+        let mut last_session_end: Option<i64> = None;
         for r in time_rows {
-            let (hr_opt, day_opt) = r?;
+            let (hr_opt, day_opt, at, heard, length, weekday, date) = r?;
+            let estimated_ms = heard.filter(|ms| *ms > 0).unwrap_or_else(|| estimated_duration(length.as_deref()));
+            total_heard_ms += estimated_ms;
+            if let Some(weekday) = weekday.filter(|day| (0..7).contains(day)) {
+                weekday_heard_ms[((weekday + 6) % 7) as usize] += estimated_ms;
+            }
+            if let Some(date) = date {
+                *daily_heard_ms.entry(date).or_insert(0) += estimated_ms;
+            }
+            if matches!(weekday, Some(0 | 6)) { habits.weekend_plays += 1; }
+            if last_session_end.is_none_or(|end| at.saturating_sub(end) >= 30 * 60_000) {
+                habits.sessions += 1;
+            }
+            let heard_ms = heard.unwrap_or(0).max(0);
+            habits.measured_listening_ms += heard_ms;
+            last_session_end = Some(last_session_end.unwrap_or(at).max(at.saturating_add(heard_ms)));
+            if heard_ms > 0 {
+                habits.timed_plays += 1;
+                if heard_ms < 30_000 { habits.skipped_plays += 1; }
+                if let Some(duration) = length.as_deref().and_then(sonora_model::parse_duration_ms) {
+                    if duration > 0 && (heard_ms as u64 >= duration * 8 / 10 || heard_ms as u64 >= duration.saturating_sub(15_000)) {
+                        habits.finished_plays += 1;
+                    }
+                }
+            }
             if let Some(hr) = hr_opt
                 && (0..24).contains(&hr)
             {
                 hour_buckets[hr as usize] += 1;
+                hour_heard_ms[hr as usize] += estimated_ms;
             }
             if let Some(day) = day_opt {
                 match prev_day {
@@ -1579,13 +1688,16 @@ impl SonoraDb {
         }
 
         let mut agg_stmt = self.conn.prepare(
-            "SELECT s.artist, s.artist_id, s.cover, s.album, s.album_id, COUNT(*) AS cnt
+            "SELECT s.artist, s.artist_id, s.cover, s.album, s.album_id, COUNT(*) AS cnt,
+                    COALESCE(SUM(MAX(COALESCE(p.heard, 0), 0)), 0),
+                    SUM(CASE WHEN COALESCE(p.heard, 0) <= 0 THEN 1 ELSE 0 END), s.length
              FROM plays p JOIN songs s ON p.id = s.id
              WHERE p.at >= ?1
              GROUP BY p.id",
         )?;
-        let mut artist_counts: HashMap<String, (Option<String>, usize, Option<String>)> = HashMap::new();
-        let mut album_counts: HashMap<String, (Option<String>, String, Option<String>, usize)> = HashMap::new();
+        let mut primary_artist_counts: HashMap<String, usize> = HashMap::new();
+        let mut artist_counts: HashMap<String, (Option<String>, usize, Option<String>, i64)> = HashMap::new();
+        let mut album_counts: HashMap<String, (Option<String>, String, Option<String>, usize, i64)> = HashMap::new();
         let agg_rows = agg_stmt.query_map(params![since_ms], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1594,15 +1706,22 @@ impl SonoraDb {
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, i64>(5)?.max(0) as usize,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, Option<String>>(8)?,
             ))
         })?;
         for r in agg_rows {
-            let (artist_raw, artist_id, cover, album_opt, album_id, cnt) = r?;
-            for artist in sonora_model::split_artists(&artist_raw) {
+            let (artist_raw, artist_id, cover, album_opt, album_id, cnt, heard_sum, untimed, length) = r?;
+            let heard_sum = heard_sum + untimed * estimated_duration(length.as_deref());
+            let artist = primary_name(&artist_raw);
+            if !artist.is_empty() {
+                *primary_artist_counts.entry(artist.to_lowercase()).or_default() += cnt;
                 let entry = artist_counts
-                    .entry(artist.to_string())
-                    .or_insert_with(|| (artist_id.clone(), 0, cover.clone()));
+                    .entry(artist)
+                    .or_insert_with(|| (artist_id.clone(), 0, cover.clone(), 0));
                 entry.1 += cnt;
+                entry.3 += heard_sum;
                 if entry.0.is_none() {
                     entry.0 = artist_id.clone();
                 }
@@ -1613,8 +1732,9 @@ impl SonoraDb {
             if let Some(alb) = album_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 let entry = album_counts
                     .entry(alb)
-                    .or_insert_with(|| (album_id.clone(), artist_raw.clone(), cover.clone(), 0));
+                    .or_insert_with(|| (album_id.clone(), artist_raw.clone(), cover.clone(), 0, 0));
                 entry.3 += cnt;
+                entry.4 += heard_sum;
                 if entry.0.is_none() {
                     entry.0 = album_id.clone();
                 }
@@ -1623,31 +1743,37 @@ impl SonoraDb {
                 }
             }
         }
+        let mut primary_counts: Vec<_> = primary_artist_counts.into_values().collect();
+        primary_counts.sort_unstable_by(|a, b| b.cmp(a));
+        habits.top_artist_plays = primary_counts.into_iter().take(5).sum();
         let unique_artists = artist_counts.len();
         let mut top_artists: Vec<ReplayArtistCount> = artist_counts
             .into_iter()
-            .map(|(artist, (artist_id, play_count, thumbnail_url))| ReplayArtistCount {
+            .map(|(artist, (artist_id, play_count, thumbnail_url, total_heard_ms))| ReplayArtistCount {
                 artist,
                 artist_id,
                 play_count,
                 thumbnail_url,
+                total_heard_ms,
             })
             .collect();
-        top_artists.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| a.artist.cmp(&b.artist)));
-        top_artists.truncate(12);
+        top_artists.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| b.total_heard_ms.cmp(&a.total_heard_ms)).then_with(|| a.artist.cmp(&b.artist)));
+        top_artists.truncate(25);
 
+        let unique_albums = album_counts.len();
         let mut top_albums: Vec<sonora_model::ReplayAlbumCount> = album_counts
             .into_iter()
-            .map(|(title, (album_id, artist, thumbnail_url, play_count))| sonora_model::ReplayAlbumCount {
+            .map(|(title, (album_id, artist, thumbnail_url, play_count, total_heard_ms))| sonora_model::ReplayAlbumCount {
                 title,
                 album_id,
                 artist,
                 thumbnail_url,
                 play_count,
+                total_heard_ms,
             })
             .collect();
-        top_albums.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| a.title.cmp(&b.title)));
-        top_albums.truncate(12);
+        top_albums.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| b.total_heard_ms.cmp(&a.total_heard_ms)).then_with(|| a.title.cmp(&b.title)));
+        top_albums.truncate(25);
 
         Ok(ReplayStats {
             total_plays: total_plays_i.max(0) as usize,
@@ -1657,9 +1783,15 @@ impl SonoraDb {
             longest_streak_days,
             total_heard_ms,
             hour_buckets,
+            hour_heard_ms,
+            weekday_heard_ms,
+            daily_heard_ms,
+            unique_albums,
             top_tracks,
             top_artists,
             top_albums,
+            habits,
+            engine: None,
         })
     }
 
@@ -2033,6 +2165,19 @@ mod tests {
     }
 
     #[test]
+    fn linked_history_replaces_account_echo_with_measured_play() {
+        let mut db = SonoraDb::open_in_memory().unwrap();
+        let track = sample_track("echo", "A song");
+        db.merge_remote_plays(&[(track.clone(), 1000)], 0).unwrap();
+        db.merge_device_plays("phone", &[PlayEntry { track, played_at_ms: 3000, heard_ms: Some(93_000) }]).unwrap();
+        let stats = db.replay_stats(0).unwrap();
+        assert_eq!(stats.total_plays, 1);
+        assert_eq!(stats.total_heard_ms, 93_000);
+        assert_eq!(stats.active_days, 1);
+        assert!(db.list_local_play_history(0, 10).unwrap().is_empty());
+    }
+
+    #[test]
     fn android_library_projection_preserves_native_rows_and_playlist_order() {
         let mut db = SonoraDb::open_in_memory().unwrap();
         let a = sample_track("songA", "A");
@@ -2097,11 +2242,25 @@ mod tests {
         let stats = db.replay_stats(0).unwrap();
         assert_eq!(stats.total_plays, 2);
         assert_eq!(stats.unique_tracks, 2);
-        assert_eq!(stats.unique_artists, 2);
+        assert_eq!(stats.unique_artists, 1);
+        assert_eq!(stats.unique_albums, 1);
+        assert_eq!(stats.hour_heard_ms.iter().sum::<i64>(), stats.total_heard_ms);
+        assert_eq!(stats.weekday_heard_ms.iter().sum::<i64>(), stats.total_heard_ms);
+        assert_eq!(stats.daily_heard_ms.values().sum::<i64>(), stats.total_heard_ms);
+        assert_eq!(stats.top_artists[0].artist, "Unknown Brain");
+        assert_eq!(stats.top_artists[0].total_heard_ms, stats.total_heard_ms);
         assert_eq!(stats.active_days, 1);
         assert_eq!(stats.longest_streak_days, 1);
         assert_eq!(stats.hour_buckets.len(), 24);
         assert_eq!(stats.hour_buckets.iter().sum::<u32>(), 2);
+        assert_eq!(stats.habits.first_listens, 2);
+        assert_eq!(stats.habits.timed_plays, 1);
+        assert_eq!(stats.habits.measured_listening_ms, 95_000);
+        assert_eq!(stats.total_heard_ms, 95_000);
+        let wrapped = db.replay_stats_with_estimates(0, true).unwrap();
+        assert_eq!(wrapped.total_heard_ms, 280_000);
+        assert_eq!(wrapped.hour_heard_ms.iter().sum::<i64>(), wrapped.total_heard_ms);
+        assert_eq!(stats.habits.sessions, 1);
         assert_eq!(stats.top_albums.first().map(|a| a.title.as_str()), Some("NCS"));
 
         db.create_playlist("pl1", "Gym").unwrap();
@@ -2127,6 +2286,8 @@ mod tests {
             folder_name: None,
             owner_name: None,
             revision: None,
+            source_count: Some(52),
+            unmatched_tracks: vec!["Missing track - Artist".into()],
         })
         .unwrap();
         assert_eq!(db.list_spotify_syncs().unwrap().len(), 1);

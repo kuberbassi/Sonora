@@ -68,6 +68,7 @@ export const SettingsView: React.FC<{
   hardwareSampleRateHz: number | null;
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
   onRefreshIntegrations: () => Promise<void>;
+  onRefreshLibrary: () => Promise<void>;
   onNotify: (msg: string) => void;
   connectView?: ConnectSessionView | null;
   syncStatus?: SyncStatus | null;
@@ -89,6 +90,7 @@ export const SettingsView: React.FC<{
   hardwareSampleRateHz,
   onUpdateConfig,
   onRefreshIntegrations,
+  onRefreshLibrary,
   onNotify,
   connectView = null,
   syncStatus = null,
@@ -301,13 +303,15 @@ export const SettingsView: React.FC<{
                         } catch (e) {
                           onNotify(String(e));
                         } finally {
+                          await onRefreshLibrary().catch(()=>{});
                           setBusy(false);
                         }
                       }}
                     >
                       <RefreshCw size={13} className={busy ? "spin" : ""} />
-                      <span>{busy ? "Syncing" : "Sync now"}</span>
+                      <span>Sync</span>
                     </button>
+                    <button type="button" className="pill-btn" disabled={busy} onClick={() => api.openSpotifyLogin().catch((e)=>onNotify(String(e)))}>Reconnect</button>
                     <button
                       type="button"
                       className="pill-btn"

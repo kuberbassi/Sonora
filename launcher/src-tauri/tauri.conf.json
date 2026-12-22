@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' https: http: data: blob: 'unsafe-inline'; media-src 'self' * data: blob:; img-src 'self' * data: blob:; connect-src 'self' ipc: http://ipc.localhost https: http://127.0.0.1:* ws://127.0.0.1:*"
+      "csp": "default-src 'self' https: http: data: blob: 'unsafe-inline'; media-src 'self' * data: blob:; img-src 'self' * data: blob:; connect-src 'self' ipc: http://ipc.localhost https: http://127.0.0.1:* ws://127.0.0.1:* wss://relay.primal.net wss://relay.snort.social wss://relay.damus.io wss://nos.lol wss://nostr.mom wss://relay.nostr.net wss://nostr-pub.wellorder.net wss://offchain.pub"
     }
   },
   "bundle": {

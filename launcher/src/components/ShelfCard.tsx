@@ -16,6 +16,14 @@ const EDITORIAL_MIX_THEMES = [
   "linear-gradient(145deg, rgba(44, 56, 86, 0.88) 0%, rgba(14, 18, 28, 0.94) 100%)",
 ];
 
+export const EditorialMixArtwork: React.FC<{ title: string; coverUrl?: string | null; collageUrls?: string[]; paletteIndex: number; className?: string }> = ({ title, coverUrl, collageUrls, paletteIndex, className = "" }) => (
+  <div className={`shelf-art editorial-mix-tile ${className}`} style={{ background: EDITORIAL_MIX_THEMES[Math.abs(paletteIndex) % EDITORIAL_MIX_THEMES.length] }}>
+    <div className="editorial-mix-artwork">{(collageUrls?.length ? collageUrls : coverUrl ? [coverUrl] : []).slice(0, 4).map((url, index) => <CoverArt key={`${url}-${index}`} src={url} title={title} className="editorial-mix-photo" sizePx={480} />)}</div>
+    <div className="editorial-mix-scrim" />
+    <div className="editorial-mix-content"><span className="editorial-mix-badge">Sonora</span><span className="editorial-mix-label">{title}</span></div>
+  </div>
+);
+
 export interface ShelfCardProps {
   title: string;
   subtitle?: string | null;
@@ -83,7 +91,7 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
         }
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
           onOpen();
         }
@@ -91,24 +99,7 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
     >
       <div className="shelf-art-wrap">
         {editorialMix ? (
-          <div
-            className="shelf-art editorial-mix-tile"
-            style={{
-              background:
-                EDITORIAL_MIX_THEMES[
-                  Math.abs(editorialMix.paletteIndex) % EDITORIAL_MIX_THEMES.length
-                ],
-            }}
-          >
-            {coverUrl && (
-              <img src={coverUrl} alt="" loading="lazy" className="editorial-mix-bg" />
-            )}
-            <div className="editorial-mix-scrim" />
-            <div className="editorial-mix-content">
-              <span className="editorial-mix-badge">{editorialMix.badge || "Sonora Mix"}</span>
-              <span className="editorial-mix-label">{title}</span>
-            </div>
-          </div>
+          <EditorialMixArtwork title={title} coverUrl={coverUrl} collageUrls={collageUrls} paletteIndex={editorialMix.paletteIndex} />
         ) : (
           <CoverArt
             src={coverUrl}
@@ -153,8 +144,8 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
           </button>
         )}
       </div>
-      <div className="shelf-title">{title}</div>
-      {subtitle !== undefined && <div className="shelf-sub">{subtitle ?? ""}</div>}
+      <div className="shelf-title" title={title}>{title}</div>
+      {subtitle !== undefined && <div className="shelf-sub" title={subtitle ?? undefined}>{subtitle ?? ""}</div>}
       {children}
     </div>
   );

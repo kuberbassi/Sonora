@@ -6,6 +6,7 @@ import type { LyricsBundle, PlayEntry, Track } from "../types";
 import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CommentsTab } from "./CommentsTab";
 import { CoverArt } from "./CoverArt";
+import { EmptyState } from "./PageChrome";
 import { FuseButton } from "./FuseButton";
 import { HoldButton } from "./HoldButton";
 import { RubberSegment } from "./RubberSegment";
@@ -38,6 +39,7 @@ export const InspectorPane: React.FC<{
   playing: boolean;
   engine: SonoraAudioEngine | null;
   nativeAudioActive?: boolean;
+  playbackRate?: number;
   positionMs: number;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
@@ -65,6 +67,7 @@ export const InspectorPane: React.FC<{
   playing,
   engine,
   nativeAudioActive = false,
+  playbackRate = 1,
   positionMs,
   lyrics,
   lyricsLoading,
@@ -145,9 +148,7 @@ export const InspectorPane: React.FC<{
           </div>
 
           {!activeTrack && upcomingTracks.length === 0 ? (
-            <div className="empty-state">
-              <p>Queue is empty. Double-click a song to begin.</p>
-            </div>
+            <EmptyState compact icon={<ListPlus size={24}/>} title="Nothing in your queue" description="Play a song to start listening, or add tracks to your queue."/>
           ) : (
             <div className="queue-list">
               {activeTrack && (
@@ -273,10 +274,7 @@ export const InspectorPane: React.FC<{
       {tab === "history" && (
         <div className="inspector-body">
           {recent.length === 0 ? (
-            <div className="empty-state">
-              <Clock size={18} />
-              <p>Recently played songs appear here.</p>
-            </div>
+            <EmptyState compact icon={<Clock size={24}/>} title="No recent listening" description="Songs you play appear here."/>
           ) : (
             <div className="queue-list">
               <div className="inspector-section-kicker">Recently played · {recent.length}</div>
@@ -333,6 +331,7 @@ export const InspectorPane: React.FC<{
           loading={lyricsLoading}
           engine={engine}
           nativeActive={nativeAudioActive}
+          playbackRate={playbackRate}
           playing={playing}
           fallbackMs={positionMs}
           syncOffsetMs={syncOffsetMs}

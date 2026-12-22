@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
 const SPOTIFY_WEB: &str = "https://open.spotify.com";
+const SPOTIFY_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 const SPOTIFY_CDN: &str = "https://open.spotifycdn.com/cdn/build/web-player/";
 const SPOTIFY_PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 const SPOTIFY_CLIENT_TOKEN: &str = "https://clienttoken.spotify.com/v1/clienttoken";
@@ -347,7 +348,7 @@ impl YtmClient {
             .http
             .get(format!("{SPOTIFY_WEB}/"))
             .timeout(Duration::from_secs(8))
-            .header("User-Agent", crate::USER_AGENT)
+            .header("User-Agent", SPOTIFY_USER_AGENT)
             .send()
             .await
         {
@@ -357,7 +358,7 @@ impl YtmClient {
 
         let (client_version, _html_server_time_s) = extract_app_server_config(&html_text);
         let client_version =
-            client_version.unwrap_or_else(|| "1.3.15.719.g439b41489abc".to_string());
+            client_version.unwrap_or_else(|| "1.2.77.0".to_string());
         let mut hashes = known_hashes();
         let mut secret_ver = KNOWN_TOTP_VERSION;
         let mut secret_codes: Vec<i32> = KNOWN_TOTP_CODES.to_vec();
@@ -368,9 +369,10 @@ impl YtmClient {
                 .http
                 .get(&bundle_url)
                 .timeout(Duration::from_secs(12))
-                .header("User-Agent", crate::USER_AGENT)
+                .header("User-Agent", SPOTIFY_USER_AGENT)
                 .send()
                 .await
+                .and_then(reqwest::Response::error_for_status)
             {
                 if let Ok(bundle) = resp.text().await {
                     if let Some((ver, codes)) = extract_newest_totp_secret(&bundle) {
@@ -385,7 +387,7 @@ impl YtmClient {
                             .http
                             .get(&url)
                             .timeout(Duration::from_secs(8))
-                            .header("User-Agent", crate::USER_AGENT)
+                            .header("User-Agent", SPOTIFY_USER_AGENT)
                             .send()
                             .await
                         {
@@ -482,11 +484,11 @@ impl YtmClient {
                 .get(token_url)
                 .timeout(Duration::from_secs(10))
                 .header("Cookie", format!("sp_dc={clean_dc}"))
-                .header("User-Agent", crate::USER_AGENT)
+                .header("User-Agent", SPOTIFY_USER_AGENT)
                 .header("Accept", "application/json")
                 .header("Referer", format!("{SPOTIFY_WEB}/"))
                 .send()
-                .await?;
+                .await.map_err(|error| YtmError::Parse(format!("Spotify web token request failed: {}", error.without_url())))?;
 
             let status = token_resp.status();
             if status.as_u16() == 401 {
@@ -506,8 +508,14 @@ impl YtmClient {
                 ));
             }
             if let Some(err_msg) = body.pointer("/error/message").and_then(Value::as_str) {
-                if !attempt && err_msg.to_lowercase().contains("totp") {
-                    continue;
+                if !attempt { continue; }
+                if err_msg.eq_ignore_ascii_case("Unauthorized request") {
+                    let message = if !active_bundle.complete {
+                        "Spotify's current web-player token information could not be read. Retry Sync when the service is reachable."
+                    } else {
+                        "Spotify declined the authorization request. Retry Sync or reconnect if the session has expired."
+                    };
+                    return Err(YtmError::Parse(message.into()));
                 }
                 return Err(YtmError::Parse(format!(
                     "Spotify account API unavailable ({err_msg})"
@@ -582,7 +590,7 @@ impl YtmClient {
             .timeout(Duration::from_secs(6))
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
-            .header("User-Agent", crate::USER_AGENT)
+            .header("User-Agent", SPOTIFY_USER_AGENT)
             .body(ct_payload.to_string())
             .send()
             .await
@@ -634,7 +642,7 @@ impl YtmClient {
                 .header("App-Platform", "WebPlayer")
                 .header("Origin", SPOTIFY_WEB)
                 .header("Referer", format!("{SPOTIFY_WEB}/"))
-                .header("User-Agent", crate::USER_AGENT)
+                .header("User-Agent", SPOTIFY_USER_AGENT)
                 .body(body.to_string());
             if let Some(ref ct) = sess.client_token {
                 req = req.header("Client-Token", ct);
@@ -707,7 +715,7 @@ impl YtmClient {
             .get("https://api.spotify.com/v1/me")
             .timeout(Duration::from_secs(6))
             .header("Authorization", format!("Bearer {}", sess.access_token))
-            .header("User-Agent", crate::USER_AGENT)
+            .header("User-Agent", SPOTIFY_USER_AGENT)
             .send()
             .await
         else {
@@ -755,9 +763,12 @@ impl YtmClient {
         let mut folder_queue: VecDeque<(Option<String>, Option<String>, usize)> = VecDeque::new();
         let mut visited_folders: HashSet<String> = HashSet::new();
         folder_queue.push_back((None, None, 0));
+        let mut hierarchy_complete = true;
+        let mut request_error = None;
 
         while let Some((folder_uri, folder_label, depth)) = folder_queue.pop_front() {
             let mut offset = 0usize;
+            let mut folder_complete = false;
             while offset < MAX_LIBRARY_ITEMS {
                 let vars = json!({
                     "filters": ["Playlists"],
@@ -771,8 +782,10 @@ impl YtmClient {
                     "folderUri": folder_uri,
                     "includeFoldersWhenFlattening": true
                 });
-                let Ok(root) = self.spotify_pathfinder(sp_dc, "libraryV3", vars).await else {
-                    break;
+                let root = match self.spotify_pathfinder(sp_dc, "libraryV3", vars).await {
+                    Ok(root) if root.pointer("/data/me/libraryV3/items").is_some_and(Value::is_array) => root,
+                    Ok(_) => break,
+                    Err(error) => { request_error = Some(error); break; }
                 };
                 let (playlists, subfolders, raw_len, total_count) =
                     parse_library_v3_page(&root, folder_label.as_deref(), me_id.as_deref(), me_name.as_deref());
@@ -782,6 +795,7 @@ impl YtmClient {
                     }
                     by_id.insert(pl.id.clone(), pl);
                 }
+                if depth >= 5 && !subfolders.is_empty() { hierarchy_complete = false; }
                 if depth < 5 {
                     for (sub_uri, sub_name) in subfolders {
                         if visited_folders.insert(sub_uri.clone()) {
@@ -794,14 +808,17 @@ impl YtmClient {
                     }
                 }
                 offset += raw_len;
-                if raw_len == 0 || offset >= total_count {
+                if raw_len == 0 || (total_count > 0 && offset >= total_count) {
+                    folder_complete = offset >= total_count;
                     break;
                 }
             }
+            hierarchy_complete &= folder_complete;
         }
 
         // Step 2: Paginated flat query (`flatten: true`) safety net so created or nested playlists are never missed
         let mut offset = 0usize;
+        let mut flat_complete = false;
         while offset < MAX_LIBRARY_ITEMS {
             let vars = json!({
                 "filters": ["Playlists"],
@@ -815,8 +832,10 @@ impl YtmClient {
                 "folderUri": Value::Null,
                 "includeFoldersWhenFlattening": false
             });
-            let Ok(root) = self.spotify_pathfinder(sp_dc, "libraryV3", vars).await else {
-                break;
+            let root = match self.spotify_pathfinder(sp_dc, "libraryV3", vars).await {
+                Ok(root) if root.pointer("/data/me/libraryV3/items").is_some_and(Value::is_array) => root,
+                Ok(_) => break,
+                Err(error) => { request_error = Some(error); break; }
             };
             let (playlists, _, raw_len, total_count) =
                 parse_library_v3_page(&root, None, me_id.as_deref(), me_name.as_deref());
@@ -831,14 +850,14 @@ impl YtmClient {
                 by_id.insert(pl.id.clone(), pl);
             }
             offset += raw_len;
-            if raw_len == 0 || offset >= total_count {
+            if raw_len == 0 || (total_count > 0 && offset >= total_count) {
+                flat_complete = offset >= total_count;
                 break;
             }
         }
 
-        if by_id.len() == 1 {
-            // Confirm Pathfinder Liked Songs actually returns something or session isn't empty
-            let _ = self.open_spotify_session(sp_dc).await?;
+        if !hierarchy_complete && !flat_complete {
+            return Err(request_error.unwrap_or_else(|| YtmError::Parse("Spotify could not read the full library. Existing playlists were kept.".into())));
         }
 
         let mut entries: Vec<SpotifyLibraryEntry> =
@@ -929,7 +948,7 @@ impl YtmClient {
             .get(&meta_url)
             .timeout(Duration::from_secs(10))
             .header("Authorization", format!("Bearer {}", session.access_token))
-            .header("User-Agent", crate::USER_AGENT)
+            .header("User-Agent", SPOTIFY_USER_AGENT)
             .send()
             .await
             .ok()?;
@@ -970,6 +989,7 @@ impl YtmClient {
             .and_then(Value::as_u64)
             .unwrap_or(0) as usize;
         let mut offset = 0usize;
+        let mut complete = false;
         let mut next_url = Some(format!(
             "https://api.spotify.com/v1/playlists/{playlist_id}/tracks?offset=0&limit=100"
         ));
@@ -984,7 +1004,7 @@ impl YtmClient {
                     .get(&url)
                     .timeout(Duration::from_secs(15))
                     .header("Authorization", format!("Bearer {}", session.access_token))
-                    .header("User-Agent", crate::USER_AGENT)
+                    .header("User-Agent", SPOTIFY_USER_AGENT)
                     .send()
                     .await;
                 match res {
@@ -1021,6 +1041,7 @@ impl YtmClient {
             };
             let raw_len = items.len();
             if raw_len == 0 {
+                complete = offset >= expected_total;
                 break;
             }
             for entry in items {
@@ -1045,9 +1066,10 @@ impl YtmClient {
                         None
                     }
                 });
+            if next_url.is_none() && (expected_total == 0 || offset >= expected_total) { complete = true; }
         }
 
-        if tracks.is_empty() {
+        if !complete || (expected_total > 0 && offset < expected_total) {
             return None;
         }
         Some(SpotifyPlaylist {
@@ -1055,6 +1077,7 @@ impl YtmClient {
             title,
             cover_url,
             tracks,
+            source_count: Some(offset),
             owner_name,
             folder_name: None,
             revision_id,
@@ -1068,12 +1091,13 @@ impl YtmClient {
         playlist_id: &str,
     ) -> YtmResult<SpotifyPlaylist> {
         if playlist_id == "liked" {
-            let tracks = self.fetch_spotify_liked_tracks(sp_dc).await?;
+            let (tracks, source_count) = self.fetch_spotify_liked_tracks(sp_dc).await?;
             return Ok(SpotifyPlaylist {
                 id: "liked".to_string(),
                 title: "Spotify Liked Songs".to_string(),
                 cover_url: Some(LIKED_COVER.to_string()),
                 tracks,
+                source_count: Some(source_count),
                 owner_name: None,
                 folder_name: None,
                 revision_id: None,
@@ -1082,13 +1106,15 @@ impl YtmClient {
         }
 
         let mut all_tracks = Vec::new();
-        let mut seen_uris: HashSet<String> = HashSet::new();
         let mut offset = 0usize;
         let mut title = "Spotify Playlist".to_string();
         let mut cover_url = None;
         let mut owner_name = None;
         let mut revision_id = None;
         let mut expected_total = 0usize;
+        let mut complete = false;
+        let mut first_revision = None;
+        let mut page_error = None;
 
         while offset < MAX_PLAYLIST_TRACKS {
             let vars = json!({
@@ -1111,13 +1137,13 @@ impl YtmClient {
                         tokio::time::sleep(Duration::from_millis(450 * (attempt as u64 + 1))).await;
                     }
                     Ok(v) => {
-                        root_opt = Some(v);
+                        page_error = Some(YtmError::Parse(v.pointer("/errors/0/message").and_then(Value::as_str).unwrap_or("Spotify response had no playlist items").to_string()));
                         break;
                     }
                     Err(_) if attempt < 3 => {
                         tokio::time::sleep(Duration::from_millis(450 * (attempt as u64 + 1))).await;
                     }
-                    Err(_) => break,
+                    Err(error) => { page_error = Some(error); break; },
                 }
             }
             let Some(root) = root_opt else {
@@ -1126,7 +1152,12 @@ impl YtmClient {
             let Some(pl) = root.pointer("/data/playlistV2") else {
                 break;
             };
+            let page_revision = pl.get("revisionId").and_then(Value::as_str).map(ToString::to_string);
+            if offset > 0 && page_revision.is_some() && first_revision.is_some() && page_revision != first_revision {
+                return Err(YtmError::Parse("Spotify playlist changed while syncing. Try Sync again.".into()));
+            }
             if offset == 0 {
+                first_revision = page_revision;
                 if let Some(n) = pl.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     title = n.to_string();
                 }
@@ -1157,6 +1188,7 @@ impl YtmClient {
             };
             let raw_len = arr.len();
             if raw_len == 0 {
+                complete = offset >= expected_total;
                 break;
             }
             for entry in arr {
@@ -1166,62 +1198,37 @@ impl YtmClient {
                 let Some(data) = data_opt else {
                     continue;
                 };
-                if let Some(track) = parse_pathfinder_track(data, data.get("uri").or_else(|| entry.pointer("/itemV2/data/_uri"))) {
-                    seen_uris.insert(track.uri.clone());
+                if let Some(track) = parse_pathfinder_track(data, data.get("uri").or_else(|| data.get("_uri")).or_else(|| entry.pointer("/itemV2/_uri"))) {
                     all_tracks.push(track);
                 }
             }
             offset += raw_len;
             // Continue paging past 100 tracks whenever a full page was returned or offset < expected_total
             if expected_total > 0 {
-                if offset >= expected_total {
-                    break;
+                if offset == expected_total {
+                    // Probe the next page when Spotify reports exactly one page or a capped count.
+                    if offset < 99 || offset > 100 { complete = true; break; }
                 }
-            } else if raw_len < 100 {
-                break;
             }
         }
 
-        // Backfill or enrich with Spotify Web API when Pathfinder returned empty, stopped early,
-        // missed playlist cover art, or fits in a single enriched Web API call (with ISRCs/albums).
-        if all_tracks.is_empty()
-            || (expected_total > all_tracks.len() + 2)
-            || cover_url.is_none()
-            || all_tracks.len() <= 200
-        {
-            if let Some(mut web_pl) = self.fetch_spotify_web_api_playlist(sp_dc, playlist_id).await {
-                if cover_url.is_none() {
-                    cover_url = web_pl.cover_url.take();
-                }
-                if owner_name.is_none() {
-                    owner_name = web_pl.owner_name.take();
-                }
-                if web_pl.tracks.len() > all_tracks.len() {
-                    all_tracks = web_pl.tracks;
-                } else if !web_pl.tracks.is_empty() && all_tracks.len() <= 200 && web_pl.tracks.len() == all_tracks.len() {
-                    // Enrich ISRC/album metadata when counts match
-                    all_tracks = web_pl.tracks;
-                } else if !web_pl.tracks.is_empty() {
-                    // Merge any tracks from Web API that Pathfinder missed
-                    for wt in web_pl.tracks {
-                        if seen_uris.insert(wt.uri.clone()) {
-                            all_tracks.push(wt);
-                        }
+        // A successful fetch must account for every source row, including unavailable/local items.
+        // Never persist a partial page as a completed mirror or mark its revision current.
+        let path_complete = complete && (expected_total == 0 || offset >= expected_total);
+        if !path_complete || all_tracks.len() < expected_total || cover_url.is_none() {
+            if let Some(mut web) = self.fetch_spotify_web_api_playlist(sp_dc, playlist_id).await {
+                if cover_url.is_none() { cover_url = web.cover_url.take(); }
+                if owner_name.is_none() { owner_name = web.owner_name.take(); }
+                if !path_complete || web.tracks.len() > all_tracks.len() {
+                    if web.tracks.len() >= all_tracks.len() && web.source_count.unwrap_or(0) >= offset.max(expected_total) {
+                        return Ok(SpotifyPlaylist { id: playlist_id.to_string(), title: if title == "Spotify Playlist" { web.title } else { title }, cover_url, tracks: web.tracks, source_count: web.source_count, owner_name, folder_name: None, revision_id: revision_id.or(web.revision_id), is_owned: false });
                     }
                 }
-                if revision_id.is_none() {
-                    revision_id = web_pl.revision_id;
-                }
-                if title == "Spotify Playlist" && !web_pl.title.is_empty() {
-                    title = web_pl.title;
-                }
             }
         }
-
-        if all_tracks.is_empty() {
-            return Err(YtmError::Parse(
-                "Could not read Spotify playlist tracks. Reconnect Spotify and try again.".into(),
-            ));
+        if !path_complete {
+            if offset == 0 { if let Some(error) = page_error { return Err(error); } }
+            return Err(YtmError::Parse(format!("Spotify playlist download incomplete ({offset} of {} source items). Your existing playlist was kept. Sync again after reconnecting Spotify.", expected_total.max(offset + 1))));
         }
 
         if revision_id.is_none() {
@@ -1234,6 +1241,7 @@ impl YtmClient {
             title,
             cover_url,
             tracks: all_tracks,
+            source_count: Some(offset),
             owner_name,
             folder_name: None,
             revision_id,
@@ -1268,37 +1276,16 @@ impl YtmClient {
         };
 
         if resolved_ref.kind == SpotifyLinkKind::Playlist {
+            let mut signed_error = None;
             if let Some(dc) = sp_dc.filter(|s| !s.trim().is_empty()) {
-                if let Ok(mut pl) = self
-                    .fetch_spotify_pathfinder_playlist(dc, &resolved_ref.id)
-                    .await
-                {
-                    if !pl.tracks.is_empty() {
-                        return Ok(pl);
-                    }
-                    // Preserve metadata if embed returns extra rows
-                    if let Ok(embed_pl) = self.fetch_spotify_embed_with_retry("playlist", &resolved_ref.id).await {
-                        if !embed_pl.tracks.is_empty() {
-                            pl.tracks = embed_pl.tracks;
-                            if pl.cover_url.is_none() {
-                                pl.cover_url = embed_pl.cover_url;
-                            }
-                            return Ok(pl);
-                        }
-                    }
-                    return Ok(pl);
+                match self.fetch_spotify_pathfinder_playlist(dc, &resolved_ref.id).await {
+                    Ok(playlist) => return Ok(playlist),
+                    Err(error) => signed_error = Some(error),
                 }
             }
-        }
-
-        // Anonymous Web Player client fallback for public playlists >100 tracks when user is not logged in
-        // (Spotify's `/embed/playlist/` HTML caps `trackList` at 100 tracks!).
-        if resolved_ref.kind == SpotifyLinkKind::Playlist && sp_dc.filter(|s| !s.trim().is_empty()).is_none() {
-            if let Some(anon_pl) = self.fetch_spotify_anonymous_playlist(&resolved_ref.id).await {
-                if anon_pl.tracks.len() > 100 {
-                    return Ok(anon_pl);
-                }
-            }
+            if let Some(playlist) = self.fetch_spotify_anonymous_playlist(&resolved_ref.id).await { return Ok(playlist); }
+            if let Some(error) = signed_error { return Err(error); }
+            return Err(YtmError::Parse("Connect Spotify to sync the complete playlist. The public preview may stop at 100 songs.".into()));
         }
 
         let kind_str = match resolved_ref.kind {
@@ -1337,7 +1324,7 @@ impl YtmClient {
             .http
             .get(token_url)
             .timeout(Duration::from_secs(8))
-            .header("User-Agent", crate::USER_AGENT)
+            .header("User-Agent", SPOTIFY_USER_AGENT)
             .header("Accept", "application/json")
             .header("Referer", format!("{SPOTIFY_WEB}/"))
             .send()
@@ -1358,6 +1345,7 @@ impl YtmClient {
         let mut owner_name = None;
         let mut revision_id = None;
         let mut expected_total = 0usize;
+        let mut complete = false;
 
         while offset < MAX_PLAYLIST_TRACKS {
             let payload = json!({
@@ -1385,7 +1373,7 @@ impl YtmClient {
                 .header("App-Platform", "WebPlayer")
                 .header("Origin", SPOTIFY_WEB)
                 .header("Referer", format!("{SPOTIFY_WEB}/"))
-                .header("User-Agent", crate::USER_AGENT)
+                .header("User-Agent", SPOTIFY_USER_AGENT)
                 .body(payload.to_string());
             if let Some(ref ct) = client_token {
                 req = req.header("Client-Token", ct);
@@ -1424,6 +1412,7 @@ impl YtmClient {
             };
             let raw_len = arr.len();
             if raw_len == 0 {
+                complete = offset >= expected_total;
                 break;
             }
             for entry in arr {
@@ -1439,19 +1428,19 @@ impl YtmClient {
             }
             offset += raw_len;
             if expected_total > 0 {
-                if offset >= expected_total {
+                if offset == expected_total && offset != 100 && offset != 99 {
+                    complete = true;
                     break;
                 }
-            } else if raw_len < 100 {
-                break;
             }
         }
 
-        (!all_tracks.is_empty()).then_some(SpotifyPlaylist {
+        (complete && offset >= expected_total).then_some(SpotifyPlaylist {
             id: playlist_id.to_string(),
             title,
             cover_url,
             tracks: all_tracks,
+            source_count: Some(offset),
             owner_name,
             folder_name: None,
             revision_id,
@@ -1464,7 +1453,7 @@ impl YtmClient {
             .http
             .get(short_url)
             .timeout(Duration::from_secs(8))
-            .header("User-Agent", crate::USER_AGENT)
+            .header("User-Agent", SPOTIFY_USER_AGENT)
             .send()
             .await
             .ok()?;
@@ -1488,7 +1477,7 @@ impl YtmClient {
                 .get(&embed_url)
                 .timeout(Duration::from_secs(12))
                 .header("Accept", "text/html,application/xhtml+xml")
-                .header("User-Agent", crate::USER_AGENT)
+                .header("User-Agent", SPOTIFY_USER_AGENT)
                 .send()
                 .await;
             match resp {
@@ -1535,6 +1524,7 @@ impl YtmClient {
                     title: entry.title.clone(),
                     cover_url: entry.cover_url.clone(),
                     tracks: Vec::new(),
+                    source_count: None,
                     owner_name: entry.owner_name.clone(),
                     folder_name: entry.folder_name.clone(),
                     revision_id: None,
@@ -1631,10 +1621,12 @@ impl YtmClient {
         Ok(mixes)
     }
 
-    async fn fetch_spotify_liked_tracks(&self, sp_dc: &str) -> YtmResult<Vec<SpotifyTrackItem>> {
+    async fn fetch_spotify_liked_tracks(&self, sp_dc: &str) -> YtmResult<(Vec<SpotifyTrackItem>, usize)> {
         let mut out = Vec::new();
         let mut offset = 0usize;
         let mut expected_total = 0usize;
+        let mut complete = false;
+        let mut request_error = None;
         while offset < MAX_PLAYLIST_TRACKS {
             let mut root_opt = None;
             for attempt in 0..3u32 {
@@ -1653,7 +1645,7 @@ impl YtmClient {
                     Err(_) if attempt < 2 => {
                         tokio::time::sleep(Duration::from_millis(350 * (attempt as u64 + 1))).await;
                     }
-                    Err(_) => break,
+                    Err(error) => { request_error = Some(error); break; },
                 }
             }
             let Some(root) = root_opt else {
@@ -1685,20 +1677,23 @@ impl YtmClient {
                 }
             }
             offset += raw_len;
-            if raw_len == 0 || (expected_total > 0 && offset >= expected_total) {
+            if raw_len == 0 || (expected_total > 0 && offset == expected_total && offset != 99 && offset != 100) {
+                complete = offset >= expected_total;
                 break;
             }
         }
 
-        if (out.is_empty() || expected_total > out.len() + 2)
-            && out.len() < MAX_PLAYLIST_TRACKS
+        if (!complete || offset > out.len()) && offset < MAX_PLAYLIST_TRACKS
         {
             if let Ok(session) = self.open_spotify_session(sp_dc).await {
                 let mut web_tracks = Vec::new();
+                let mut web_count = 0usize;
+                let mut web_total = 0usize;
+                let mut web_complete = false;
                 let mut next_url =
                     Some("https://api.spotify.com/v1/me/tracks?offset=0&limit=50".to_string());
                 while let Some(url) = next_url.take() {
-                    if web_tracks.len() >= MAX_PLAYLIST_TRACKS {
+                    if web_count >= MAX_PLAYLIST_TRACKS {
                         break;
                     }
                     let Ok(resp) = self
@@ -1706,7 +1701,7 @@ impl YtmClient {
                         .get(&url)
                         .timeout(Duration::from_secs(12))
                         .header("Authorization", format!("Bearer {}", session.access_token))
-                        .header("User-Agent", crate::USER_AGENT)
+                        .header("User-Agent", SPOTIFY_USER_AGENT)
                         .send()
                         .await
                     else {
@@ -1721,6 +1716,8 @@ impl YtmClient {
                     let Some(items) = page.get("items").and_then(Value::as_array) else {
                         break;
                     };
+                    web_count += items.len();
+                    web_total = web_total.max(page.get("total").and_then(Value::as_u64).unwrap_or(0) as usize);
                     for entry in items {
                         if let Some(track) = entry.get("track").and_then(parse_web_api_track) {
                             web_tracks.push(track);
@@ -1730,13 +1727,19 @@ impl YtmClient {
                         .get("next")
                         .and_then(Value::as_str)
                         .map(ToString::to_string);
+                    web_complete = next_url.is_none() && web_count >= web_total;
                 }
-                if web_tracks.len() >= out.len() {
+                if web_complete && web_count >= offset.max(expected_total) && web_tracks.len() >= out.len() {
                     out = web_tracks;
+                    offset = web_count;
+                    complete = true;
                 }
             }
         }
-        Ok(out)
+        if !complete {
+            return Err(request_error.unwrap_or_else(|| YtmError::Parse(format!("Spotify Liked Songs read incomplete ({offset} of {} items). Existing songs were kept.", expected_total.max(offset + 1)))));
+        }
+        Ok((out, offset))
     }
 
     /// Concurrently matches Spotify tracks onto YouTube Music using SaveWave's multi-stage
@@ -1746,7 +1749,7 @@ impl YtmClient {
         items: &[SpotifyTrackItem],
         cached: &HashMap<String, Track>,
         exact_length: bool,
-    ) -> (Vec<Track>, Vec<(String, Track)>, usize) {
+    ) -> (Vec<Track>, Vec<(String, Track)>, Vec<usize>) {
         let sem = Arc::new(Semaphore::new(6));
         let mut set = tokio::task::JoinSet::new();
 
@@ -1795,20 +1798,23 @@ impl YtmClient {
 
         let mut matched = Vec::new();
         let mut newly_cached = Vec::new();
-        let mut unmatched = 0usize;
+        let mut successful = HashSet::new();
 
-        for (_, uri, maybe_track, was_fresh) in ordered {
+        for (index, uri, maybe_track, was_fresh) in ordered {
             match maybe_track {
                 Some(t) => {
                     if was_fresh && uri.starts_with("spotify:track:") {
                         newly_cached.push((uri, t.clone()));
                     }
                     matched.push(t);
+                    successful.insert(index);
                 }
-                None => unmatched += 1,
+                None => {}
             }
         }
 
+        // A failed worker still represents an unmatched source row.
+        let unmatched = (0..items.len()).filter(|index| !successful.contains(index)).collect();
         (matched, newly_cached, unmatched)
     }
 
@@ -1944,7 +1950,7 @@ impl YtmClient {
                         .header("App-Platform", "WebPlayer")
                         .header("Origin", SPOTIFY_WEB)
                         .header("Referer", format!("{SPOTIFY_WEB}/"))
-                        .header("User-Agent", crate::USER_AGENT);
+                        .header("User-Agent", SPOTIFY_USER_AGENT);
                     if let Some(ref ct) = sess.client_token {
                         req = req.header("Client-Token", ct);
                     }
@@ -2043,7 +2049,7 @@ impl YtmClient {
             .http
             .get(&url)
             .timeout(Duration::from_secs(7))
-            .header("User-Agent", crate::USER_AGENT)
+            .header("User-Agent", SPOTIFY_USER_AGENT)
             .send()
             .await
         else {
@@ -2600,25 +2606,37 @@ fn extract_app_server_config(html: &str) -> (Option<String>, Option<u64>) {
 }
 
 fn find_web_player_bundle_url(html: &str) -> Option<String> {
-    let idx = html.find(SPOTIFY_CDN)?;
-    let rest = &html[idx..];
-    let wp = rest.find("web-player.")?;
-    let tail = &rest[wp..];
-    let js_end = tail.find(".js")? + 3;
-    Some(format!("{SPOTIFY_CDN}{}", &tail[..js_end]))
+    let prefix = format!("{SPOTIFY_CDN}web-player.");
+    // A stylesheet with the same prefix often appears before the actual script.
+    // Match the hash and extension together rather than crossing HTML attributes.
+    html.match_indices(&prefix).find_map(|(start, _)| {
+        let after_prefix = &html[start + prefix.len()..];
+        let hash_len = after_prefix.bytes().take_while(u8::is_ascii_hexdigit).count();
+        if hash_len == 0 || !after_prefix[hash_len..].starts_with(".js") {
+            return None;
+        }
+        let end = start + prefix.len() + hash_len + 3;
+        let boundary = html.as_bytes().get(end);
+        if boundary.is_some_and(|b| !b.is_ascii_whitespace() && !matches!(b, b'"' | b'\'' | b'?' | b'>')) {
+            return None;
+        }
+        Some(html[start..end].to_string())
+    })
 }
 
 fn find_chunk_hash(bundle: &str, chunk_name: &str) -> Option<String> {
     let pat = format!(":\"{chunk_name}\"");
     let pos = bundle.find(&pat)?;
-    let prefix = &bundle[pos.saturating_sub(12)..pos];
+    let prefix = &bundle.as_bytes()[pos.saturating_sub(12)..pos];
     let chunk_id: String = prefix
-        .chars()
+        .iter()
         .rev()
         .take_while(|c| c.is_ascii_digit())
+        .copied()
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
+        .map(char::from)
         .collect();
     if chunk_id.is_empty() {
         return None;
@@ -2629,7 +2647,7 @@ fn find_chunk_hash(bundle: &str, chunk_name: &str) -> Option<String> {
         let abs = from + rel + needle.len();
         from = abs;
         if abs + 8 <= bundle.len() {
-            let h = &bundle[abs..abs + 8];
+            let Some(h) = bundle.get(abs..abs + 8) else { continue; };
             if h.chars().all(|c| c.is_ascii_hexdigit())
                 && bundle.as_bytes().get(abs + 8) == Some(&b'"')
             {
@@ -2646,7 +2664,9 @@ fn extract_newest_totp_secret(script: &str) -> Option<(i32, Vec<i32>)> {
     while let Some(pos) = script[search_from..].find("{secret:") {
         let abs = search_from + pos;
         search_from = abs + 8;
-        let slice = &script[abs..script.len().min(abs + 260)];
+        let mut end = script.len().min(abs + 260);
+        while !script.is_char_boundary(end) { end -= 1; }
+        let slice = &script[abs..end];
         let quote = slice.as_bytes().get(8).copied()?;
         if quote != b'\'' && quote != b'"' {
             continue;
@@ -2759,6 +2779,15 @@ fn primary_artist(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_javascript_bundle_after_stylesheet_and_preloads() {
+        let html = r#"<link rel="stylesheet" href="https://open.spotifycdn.com/cdn/build/web-player/web-player.389320c9.css"/>
+            <link rel="preload" href="https://open.spotifycdn.com/cdn/generated-locales/web-player/en.a8c0e62f.js"/>
+            <script src="https://open.spotifycdn.com/cdn/build/web-player/web-player.91595595.js"></script>"#;
+        assert_eq!(find_web_player_bundle_url(html).as_deref(), Some("https://open.spotifycdn.com/cdn/build/web-player/web-player.91595595.js"));
+        assert!(find_web_player_bundle_url(r#"<link href="https://open.spotifycdn.com/cdn/build/web-player/web-player.abc.css">"#).is_none());
+    }
 
     #[test]
     fn parses_library_v3_folders_and_created_playlists() {

@@ -745,13 +745,13 @@ impl SonoraCore {
                 heard_ms: p.heard_ms,
             })
             .collect();
-        let daily_mixes = build_daily_mixes(&signals, now_ms());
+        let mut daily_mixes = build_daily_mixes(&signals, now_ms());
         let (profile, session, model_state) =
             self.build_profile_snapshot(&history_entries, &liked_tracks, &liked_ids);
 
         let mut seed_tracks: Vec<Track> = Vec::new();
         let mut seed_artists = HashSet::new();
-        for mix in daily_mixes.iter().take(2) {
+        for mix in daily_mixes.iter().take(3) {
             if let Some(t) = mix.tracks.first() {
                 let ak = artist_key(&t.artist);
                 if seed_artists.insert(ak) {
@@ -782,18 +782,41 @@ impl SonoraCore {
         }
 
         let mut radios = Vec::new();
+        let mut seed_radios = HashMap::new();
         if !seed_tracks.is_empty() {
             let mut set = tokio::task::JoinSet::new();
             for st in seed_tracks.iter().take(3).cloned() {
                 let ytm = self.ytm.clone();
                 let ck = cookie.clone();
-                set.spawn(async move { ytm.next_up(&st.id, None, ck.as_deref()).await.ok() });
+                set.spawn(async move { (st.id.clone(), ytm.next_up(&st.id, None, ck.as_deref()).await.ok()) });
             }
             while let Some(res) = set.join_next().await {
-                if let Ok(Some(list)) = res {
+                if let Ok((seed, Some(list))) = res {
+                    seed_radios.insert(seed, list.clone());
                     radios.push(list);
                 }
             }
+        }
+        let familiar_ids: HashSet<String> = history_entries.iter().map(|p| p.track.id.clone()).collect();
+        let mut discoveries = HashSet::new();
+        for mix in daily_mixes.iter_mut().filter(|mix| mix.id.starts_with("daily-artist-")) {
+            let Some(seed) = mix.tracks.first() else { continue; };
+            let Some(related) = seed_radios.remove(&seed.id) else { continue; };
+            let candidates = related.into_iter().filter(|t| !familiar_ids.contains(&t.id) && !discoveries.contains(&t.id)).collect();
+            let fresh = distinct_song_identities(sequence_up_next(candidates, &mix.tracks, &profile, &session, &model_state), &mix.tracks);
+            let mut additions = fresh.into_iter().take(6);
+            let mut blended = Vec::new();
+            for (index, track) in mix.tracks.drain(..).enumerate() {
+                blended.push(track);
+                if index % 3 == 2 {
+                    if let Some(track) = additions.next() {
+                        discoveries.insert(track.id.clone());
+                        blended.push(track);
+                    }
+                }
+            }
+            blended.truncate(30);
+            mix.tracks = blended;
         }
 
         let taste_queries: Vec<String> = cfg
@@ -1271,8 +1294,50 @@ impl SonoraCore {
     }
 
     pub fn replay_stats(&self, since_ms: i64) -> CoreResult<ReplayStats> {
-        let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
-        Ok(db.replay_stats(since_ms)?)
+        self.replay_stats_with_estimates(since_ms, false)
+    }
+
+    pub fn replay_stats_with_estimates(&self, since_ms: i64, estimate_missing: bool) -> CoreResult<ReplayStats> {
+        let (mut stats, weights) = {
+            let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+            (db.replay_stats_with_estimates(since_ms, estimate_missing)?, db.replay_sound_weights(since_ms)?)
+        };
+        let model = self.taste_state.lock().map_err(|_| CoreError::LockPoisoned)?.clone();
+        let traits = self.snapshot_traits_map();
+        let measured = weights.iter()
+            .filter_map(|(id, weight)| traits.get(id).map(|track| (track, *weight)))
+            .collect::<Vec<_>>();
+        let sound = sonora_mix::SoundTaste::from_heard(&measured);
+        let percent = |value: f64| (value.clamp(0.0, 1.0) * 100.0).round() as u32;
+        let baseline = TasteModelState::default().normalized_weights();
+        let names = [
+            "Baseline", "Radio ranking", "Artist familiarity", "Artist completion",
+            "Previous skips", "Liked songs", "Video uploads", "Alternate versions",
+            "New songs", "Recent artist affinity", "Skipped artists",
+            "Completed artists", "Time of day", "Replay fatigue", "Song engagement", "Repeat listening",
+        ];
+        let mut shifts: Vec<_> = model.normalized_weights().iter().zip(baseline)
+            .zip(names).skip(1).filter_map(|((current, start), feature)| {
+                let change = ((current.abs() - start.abs()) / start.abs().max(0.01) * 100.0).round() as i32;
+                (change.abs() > 0).then(|| sonora_model::ReplayWeightShift {
+                    feature: feature.to_string(),
+                    change_percent: change,
+                })
+            }).collect();
+        shifts.sort_by_key(|shift| std::cmp::Reverse(shift.change_percent.abs()));
+        shifts.truncate(4);
+        stats.engine = Some(sonora_model::ReplayEngineInsight {
+            learned_plays: model.learned,
+            discovery_percent: percent(model.discovery_share()),
+            new_artist_completion_percent: percent(model.new_artist_rate),
+            known_artist_completion_percent: percent(model.known_artist_rate),
+            analyzed_songs: measured.len(),
+            weight_shifts: shifts,
+            sound_energy_percent: (sound.weight >= sonora_mix::traits::SOUND_TASTE_MIN_WEIGHT).then(|| percent(sound.energy_mean)),
+            sound_bpm: sound.bpm_mean.map(|bpm| bpm.round() as u32),
+            sound_minor_percent: sound.minor_share.map(percent),
+        });
+        Ok(stats)
     }
 
     // ---- Automix, Preload & Smart Downloads ----------------------------------------------
@@ -1689,6 +1754,11 @@ impl SonoraCore {
             .ytm
             .fetch_comment_page(trimmed, cookie.as_deref())
             .await?)
+    }
+
+    pub async fn mutate_comment(&self, kind: &str, params: &str, text: Option<&str>) -> CoreResult<CommentPage> {
+        let cookie = self.ytm_cookie()?.ok_or_else(|| CoreError::InvalidInput("Sign in to YouTube to change comments".into()))?;
+        Ok(self.ytm.mutate_comment(kind, params, text, &cookie).await?)
     }
 
     /// Import an Android follow list once after validating the entire payload.

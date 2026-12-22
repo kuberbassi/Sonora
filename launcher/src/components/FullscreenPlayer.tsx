@@ -23,6 +23,7 @@ import {
   TransportPrevGlyph,
 } from "./TransportGlyphs";
 import { api } from "../api";
+import { SonoraMark } from "../SonoraMark";
 import { ArtistLinks } from "../ArtistLinks";
 import { SonoraAudioEngine, formatDuration } from "../audio/AudioEngine";
 import type { AppConfig, LyricsBundle, StreamPlaybackInfo, Track } from "../types";
@@ -278,6 +279,7 @@ export const FullscreenPlayer: React.FC<{
               <ChevronDown size={18} />
             </button>
           </WarmTooltip>
+          <div className="fullscreen-brand"><SonoraMark size={24}/><span>Now playing</span></div>
         </div>
 
         <div className="player-sheet-topbar-center">
@@ -475,6 +477,7 @@ export const FullscreenPlayer: React.FC<{
               loading={lyricsLoading}
               engine={engine}
               nativeActive={nativeAudioActive}
+              playbackRate={config.playback_speed || 1}
               playing={playing}
               fallbackMs={currentSec * 1000}
               syncOffsetMs={syncOffsetMs}
@@ -826,6 +829,7 @@ export const FullscreenPlayer: React.FC<{
                   loading={lyricsLoading}
                   engine={engine}
                   nativeActive={nativeAudioActive}
+              playbackRate={config.playback_speed || 1}
                   playing={playing}
                   fallbackMs={currentSec * 1000}
                   syncOffsetMs={syncOffsetMs}

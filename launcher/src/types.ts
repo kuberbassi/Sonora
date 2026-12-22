@@ -46,6 +46,13 @@ export interface GeneratedMix {
   tracks: Track[];
 }
 
+export type SmartSource = "EVERYTHING" | "HISTORY" | "LIKED" | "DOWNLOADS";
+export type SmartSort = "MOST_PLAYED" | "RECENTLY_PLAYED" | "LONGEST_UNPLAYED" | "NEWEST" | "TITLE" | "ARTIST" | "SHUFFLE";
+export type SmartRule = { type: "plays"; atLeast: number; withinDays: number | null } | { type: "not_played" | "new"; days: number } | { type: "liked" | "downloaded" | "lossless" } | { type: "artist"; name: string };
+export interface SmartRules { from: SmartSource; match: "ALL" | "ANY"; conditions: SmartRule[]; sort: SmartSort; limit: number | null }
+export interface SmartPlaylist { id: string; name: string; rules: SmartRules; createdAt: number }
+export interface SmartSongFact { track: Track; played_at_ms: number[]; liked: boolean; downloaded_at_ms: number | null; lossless: boolean }
+
 export interface HomeRecommendationsBundle {
   daily_mixes: GeneratedMix[];
   taste_picks: Track[];
@@ -210,6 +217,7 @@ export interface ReplayArtistCount {
   artist_id?: string | null;
   play_count: number;
   thumbnail_url?: string | null;
+  total_heard_ms: number;
 }
 
 export interface ReplayAlbumCount {
@@ -218,6 +226,7 @@ export interface ReplayAlbumCount {
   artist: string;
   thumbnail_url?: string | null;
   play_count: number;
+  total_heard_ms: number;
 }
 
 export interface ReplayStats {
@@ -228,9 +237,37 @@ export interface ReplayStats {
   longest_streak_days: number;
   total_heard_ms: number;
   hour_buckets: number[];
+  hour_heard_ms: number[];
+  weekday_heard_ms: number[];
+  daily_heard_ms: Record<string, number>;
+  unique_albums: number;
   top_tracks: ReplayTrackCount[];
   top_artists: ReplayArtistCount[];
   top_albums: ReplayAlbumCount[];
+  habits: {
+    first_listens: number;
+    repeat_plays: number;
+    timed_plays: number;
+    finished_plays: number;
+    skipped_plays: number;
+    weekend_plays: number;
+    top_artist_plays: number;
+    sessions: number;
+    measured_listening_ms: number;
+    new_artists?: number | null;
+    known_artists: number;
+  };
+  engine?: {
+    learned_plays: number;
+    discovery_percent: number;
+    new_artist_completion_percent: number;
+    known_artist_completion_percent: number;
+    analyzed_songs: number;
+    weight_shifts: {feature: string; change_percent: number}[];
+    sound_energy_percent?: number | null;
+    sound_bpm?: number | null;
+    sound_minor_percent?: number | null;
+  } | null;
 }
 
 export interface StreamPlaybackInfo {
@@ -603,6 +640,8 @@ export interface SpotifySyncLink {
   folder_name?: string | null;
   owner_name?: string | null;
   revision?: string | null;
+  source_count?: number | null;
+  unmatched_tracks?: string[];
 }
 
 export interface BootstrapPayload {

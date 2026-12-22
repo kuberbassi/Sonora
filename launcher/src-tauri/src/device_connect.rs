@@ -9,9 +9,10 @@ use sonora_core::connect_session::{
     run_control_relay_loop,
 };
 use sonora_core::sync::{SyncReport, SyncStatus};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 
 pub const ENROLLMENT_KEY: &str = "connect_enrollment";
 
@@ -21,10 +22,12 @@ pub struct ConnectControlHandle {
     pub session: Arc<AsyncMutex<ConnectSessionCore>>,
     pub outbox: mpsc::Sender<ConnectMsg>,
     pub stop: watch::Sender<bool>,
+    transfer_acks: Arc<Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>,
 }
 
 struct TauriControlSink {
     app: AppHandle,
+    transfer_acks: Arc<Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>,
 }
 
 impl ControlEventSink for TauriControlSink {
@@ -41,6 +44,15 @@ impl ControlEventSink for TauriControlSink {
             "sonora://connect-transfer",
             serde_json::json!({ "transfer": transfer, "adjusted_pos_ms": adjusted_pos_ms }),
         );
+    }
+
+    fn on_ack(&self, ack: ConnectMsg) {
+        if let ConnectMsg::Ack { id, ok, reason, .. } = ack {
+            if let Some(sender) = self.transfer_acks.lock().ok().and_then(|mut pending| pending.remove(&id)) {
+                let result = if ok { Ok(()) } else { Err(reason.unwrap_or_else(|| "Device declined playback".into())) };
+                let _ = sender.send(result);
+            }
+        }
     }
 
     fn on_yield(&self) {
@@ -87,14 +99,16 @@ fn sync_control_handle(app: &AppHandle, state: &AppState, enrollment: Option<&En
     )));
     let (outbox_tx, outbox_rx) = mpsc::channel(64);
     let (stop_tx, stop_rx) = watch::channel(false);
+    let transfer_acks = Arc::new(Mutex::new(HashMap::new()));
     let handle = ConnectControlHandle {
         secret: e.secret.clone(),
         session: session.clone(),
         outbox: outbox_tx,
         stop: stop_tx,
+        transfer_acks: transfer_acks.clone(),
     };
     *slot = Some(handle);
-    let sink = Arc::new(TauriControlSink { app: app.clone() });
+    let sink = Arc::new(TauriControlSink { app: app.clone(), transfer_acks });
     let secret = e.secret.clone();
     tauri::async_runtime::spawn(async move {
         let _ = run_control_relay_loop(secret, session, outbox_rx, stop_rx, sink).await;
@@ -306,6 +320,9 @@ pub async fn connect_transfer_to(
     let Some(ctrl) = active_control(&state) else {
         return Err("Connect is not linked".into());
     };
+    if queue.get(index).is_none_or(|track| track.id.len() != 11) {
+        return Err("This track cannot be transferred to another device".into());
+    }
     let msg = ctrl
         .session
         .lock()
@@ -315,10 +332,19 @@ pub async fn connect_transfer_to(
         ConnectMsg::Transfer { id, .. } => id.clone(),
         _ => String::new(),
     };
-    ctrl.outbox
-        .try_send(msg)
-        .map_err(|_| "Connect relay outbox full".to_string())?;
-    Ok(id)
+    let (sender, receiver) = oneshot::channel();
+    ctrl.transfer_acks.lock().map_err(err_str)?.insert(id.clone(), sender);
+    if ctrl.outbox.try_send(msg).is_err() {
+        ctrl.transfer_acks.lock().map_err(err_str)?.remove(&id);
+        return Err("Connect relay outbox full".into());
+    }
+    let result = tokio::time::timeout(std::time::Duration::from_millis(sonora_core::connect_session::TRANSFER_TIMEOUT_MS as u64), receiver).await;
+    ctrl.transfer_acks.lock().map_err(err_str)?.remove(&id);
+    match result {
+        Ok(Ok(Ok(()))) => Ok(id),
+        Ok(Ok(Err(reason))) => Err(reason),
+        _ => Err("The target device did not confirm the transfer".into()),
+    }
 }
 
 #[tauri::command]
@@ -346,6 +372,7 @@ pub async fn trigger_device_sync(
         .await
         .map_err(err_str)?;
     let _ = app.emit("sonora://sync-updated", &report);
+    state.connect_changed.notify_one();
     Ok(report)
 }
 

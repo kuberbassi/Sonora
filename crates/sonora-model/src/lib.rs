@@ -200,6 +200,8 @@ pub struct ReplayArtistCount {
     pub artist_id: Option<String>,
     pub play_count: usize,
     pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub total_heard_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +211,44 @@ pub struct ReplayAlbumCount {
     pub artist: String,
     pub thumbnail_url: Option<String>,
     pub play_count: usize,
+    #[serde(default)]
+    pub total_heard_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayListeningHabits {
+    pub first_listens: usize,
+    pub repeat_plays: usize,
+    pub timed_plays: usize,
+    pub finished_plays: usize,
+    pub skipped_plays: usize,
+    pub weekend_plays: usize,
+    pub top_artist_plays: usize,
+    pub sessions: usize,
+    pub measured_listening_ms: i64,
+    #[serde(default)]
+    pub new_artists: Option<usize>,
+    #[serde(default)]
+    pub known_artists: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayWeightShift {
+    pub feature: String,
+    pub change_percent: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayEngineInsight {
+    pub learned_plays: u32,
+    pub discovery_percent: u32,
+    pub new_artist_completion_percent: u32,
+    pub known_artist_completion_percent: u32,
+    pub analyzed_songs: usize,
+    pub weight_shifts: Vec<ReplayWeightShift>,
+    pub sound_energy_percent: Option<u32>,
+    pub sound_bpm: Option<u32>,
+    pub sound_minor_percent: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,9 +260,21 @@ pub struct ReplayStats {
     pub longest_streak_days: usize,
     pub total_heard_ms: i64,
     pub hour_buckets: Vec<u32>,
+    #[serde(default)]
+    pub hour_heard_ms: Vec<i64>,
+    #[serde(default)]
+    pub weekday_heard_ms: Vec<i64>,
+    #[serde(default)]
+    pub daily_heard_ms: std::collections::BTreeMap<String, i64>,
+    #[serde(default)]
+    pub unique_albums: usize,
     pub top_tracks: Vec<ReplayTrackCount>,
     pub top_artists: Vec<ReplayArtistCount>,
     pub top_albums: Vec<ReplayAlbumCount>,
+    #[serde(default)]
+    pub habits: ReplayListeningHabits,
+    #[serde(default)]
+    pub engine: Option<ReplayEngineInsight>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

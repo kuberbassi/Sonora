@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -8,19 +8,25 @@ import {
   FolderPlus,
   HardDrive,
   Layers,
+  Pause,
   Play,
   Radio as RadioIcon,
   RefreshCw,
   Search,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { EmptyState, PageHeader } from "./PageChrome";
+import { WrappedMusic } from "../audio/WrappedMusic";
 import type {
   BrowsePage,
   DownloadedTrack,
   LocalLibraryBundle,
   MoodGenreItem,
   RadioStation,
+  ReplayArtistCount,
   ReplayStats,
   SearchBundle,
   ShelfItem,
@@ -33,6 +39,101 @@ import { ShelfSection } from "./ShelfSection";
 import { TrackRow } from "./TrackRow";
 import { TransportPlayGlyph, WaveformBars } from "./TransportGlyphs";
 
+const replayArtistCache = new Map<string, ShelfItem>();
+
+function useReplayArtists(stats: ReplayStats | null) {
+  const [items, setItems] = useState<Record<string, ShelfItem>>({});
+  const names = JSON.stringify(stats?.top_artists.map((artist) => artist.artist) ?? []);
+  useEffect(() => {
+    let canceled = false;
+    const load = async () => {
+      for (const name of JSON.parse(names) as string[]) {
+        if (canceled) break;
+        const item = replayArtistCache.get(name) ?? await api.resolveArtist(name).catch(() => null);
+        if (!item?.browse_id) continue;
+        replayArtistCache.set(name, item);
+        if (!canceled) setItems((previous) => ({ ...previous, [name]: item }));
+      }
+    };
+    void load();
+    return () => { canceled = true; };
+  }, [names]);
+  return items;
+}
+
+function playReplayArtist(artist: ReplayArtistCount, items: Record<string, ShelfItem>, play: (item: ShelfItem) => void) {
+  const item = items[artist.artist];
+  if (item) { play(item); return; }
+  void api.resolveArtist(artist.artist).then((resolved) => {
+    if (resolved?.browse_id) play(resolved);
+    else if (artist.artist_id) play({ title: artist.artist, subtitle: "Artist", browse_id: artist.artist_id, thumbnail_url: artist.thumbnail_url, is_artist: true, is_explicit: false });
+  }).catch(() => {
+    if (artist.artist_id) play({ title: artist.artist, subtitle: "Artist", browse_id: artist.artist_id, thumbnail_url: artist.thumbnail_url, is_artist: true, is_explicit: false });
+  });
+}
+
+function ListeningDayBars({ stats }: { stats: ReplayStats }) {
+  const days = stats.weekday_heard_ms ?? [];
+  const max = Math.max(1, ...days);
+  return <div className="replay-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day, i) => <div key={day} className="portrait-meter"><div><span>{day}</span><strong>{Math.round((days[i] ?? 0) / 60_000)} min</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{ width: `${(days[i] ?? 0) / max * 100}%` }}/></div></div>)}</div>;
+}
+
+function WrappedCalendar({ stats, period }: { stats: ReplayStats; period: "year" | "month" | "all" }) {
+  const biggest = Object.entries(stats.daily_heard_ms).sort((a,b) => b[1] - a[1])[0];
+  const end = new Date();
+  if (period === "all" && biggest) {
+    const most = new Date(`${biggest[0]}T00:00:00`);
+    const earliest = new Date(end.getFullYear(), end.getMonth() - 11, 1);
+    if (most < earliest) end.setTime(most.getTime());
+  }
+  const start = new Date(end.getFullYear(), period === "year" ? 0 : end.getMonth() - 11, 1);
+  const totalDays = Object.values(stats.daily_heard_ms);
+  const max = Math.max(1, ...totalDays);
+  const months = Array.from({ length: 12 }, (_, i) => new Date(start.getFullYear(), start.getMonth() + i, 1));
+  return <div className="wrapped-calendar" aria-label="Daily listening calendar">{months.map((month) => {
+    const year = month.getFullYear();
+    const index = month.getMonth();
+    const monthDays = new Date(year, index + 1, 0).getDate();
+    return <div key={`${year}-${index}`} className="wrapped-calendar-month"><span>{month.toLocaleDateString(undefined, { month: "short" })}</span>{Array.from({ length: 31 }, (_, i) => {
+      const day = i + 1;
+      const date = `${year}-${String(index + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      const heard = stats.daily_heard_ms[date] ?? 0;
+      return <span key={date} title={day <= monthDays ? `${date}: ${Math.round(heard / 60_000)} min` : undefined} className={`wrapped-calendar-day${day > monthDays ? " is-empty" : ""}`} style={heard ? { opacity: 0.35 + 0.65 * heard / max, background: "var(--offwhite)" } : undefined}/>;
+    })}</div>;
+  })}</div>;
+}
+
+function useWrappedGenres(stats: ReplayStats | null) {
+  const [genres, setGenres] = useState<Record<string, string | null>>({});
+  const names = JSON.stringify(stats?.top_artists.slice(0, 25).map((artist) => artist.artist) ?? []);
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      for (const name of JSON.parse(names) as string[]) {
+        if (!active) break;
+        try {
+          const genre = await api.getArtistGenre(name);
+          if (active) setGenres((old) => ({...old, [name]: genre}));
+        } catch { break; }
+      }
+    };
+    void load();
+    return () => { active = false; };
+  }, [names]);
+  const totals = new Map<string, number>();
+  for (const artist of stats?.top_artists ?? []) {
+    const genre = genres[artist.artist];
+    if (genre) totals.set(genre, (totals.get(genre) ?? 0) + artist.total_heard_ms);
+  }
+  return [...totals].sort((a,b) => b[1] - a[1]).slice(0,5);
+}
+
+function RadioArtwork({src}: {src?:string|null}) {
+  const [failed,setFailed] = useState(false);
+  useEffect(()=>setFailed(false),[src]);
+  return src && !failed ? <img className="station-art" src={src} alt="" loading="lazy" onError={()=>setFailed(true)}/> : <div className="station-art placeholder"><RadioIcon size={22}/></div>;
+}
+
 export const RadioView: React.FC<{
   stations: RadioStation[];
   loading: boolean;
@@ -44,10 +145,6 @@ export const RadioView: React.FC<{
 
   return (
     <div className="view-enter">
-      <div className="hero-header">
-        <h1 className="hero-title">Live radio</h1>
-      </div>
-
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -67,7 +164,7 @@ export const RadioView: React.FC<{
         </button>
       </form>
 
-      <div className="station-grid">
+      {!stations.length ? <EmptyState icon={<RadioIcon size={26}/>} title={loading ? "Finding radio stations" : "No stations found"} description={loading ? "Loading available broadcasts." : "Try a station name, genre or country."}/> : <div className="station-grid">
         {stations.map((s) => {
           const active = activeStationUrl === s.stream_url;
           return (
@@ -78,13 +175,7 @@ export const RadioView: React.FC<{
               onClick={() => onPlayStation(s)}
             >
               <div className="station-art-wrap">
-                {s.favicon ? (
-                  <img className="station-art" src={s.favicon} alt="" />
-                ) : (
-                  <div className="station-art placeholder">
-                    <RadioIcon size={22} />
-                  </div>
-                )}
+                <RadioArtwork src={s.favicon}/>
               </div>
               <div className="station-meta">
                 <div className="shelf-title">{s.name}</div>
@@ -98,7 +189,7 @@ export const RadioView: React.FC<{
             </button>
           );
         })}
-      </div>
+      </div>}
     </div>
   );
 };
@@ -242,56 +333,169 @@ function exportWrappedPosterPng(stats: ReplayStats, daysLabel: string, archetype
 }
 
 export const ReplayView: React.FC<{
+  mode: "replay" | "wrapped" | "profile";
+  navigation: React.ReactNode;
+  onOpenWrapped: () => void;
+  historyLinked: boolean;
+  historyLastContact: number | null;
   stats: ReplayStats | null;
   days: number;
   likedIds: Set<string>;
   currentSongId: string | null;
+  playbackBusy: boolean;
+  onTogglePlayback: () => void;
   compact: boolean;
   onChangeDays: (d: number) => void;
   onPlayList: (tracks: Track[], idx: number) => void;
   onToggleLike: (track: Track) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
   onOpenAlbum?: (title: string, id: string) => void;
+  onPlayCollection: (item: ShelfItem) => void;
   onContextMenu?: (e: React.MouseEvent, track: Track) => void;
 }> = ({
-  stats,
+  mode,
+  navigation,
+  onOpenWrapped,
+  historyLinked,
+  historyLastContact,
+  stats: replayStats,
   days,
   likedIds,
   currentSongId,
+  playbackBusy,
+  onTogglePlayback,
   compact,
   onChangeDays,
   onPlayList,
   onToggleLike,
   onOpenArtist,
   onOpenAlbum,
+  onPlayCollection,
   onContextMenu,
 }) => {
+  const listening = mode === "profile";
+  const wrapped = mode === "wrapped";
+  const [wrappedPeriod, setWrappedPeriod] = useState<"year" | "month" | "all">("year");
+  const [wrappedStats, setWrappedStats] = useState<ReplayStats | null>(null);
+  const [wrappedError, setWrappedError] = useState(false);
   const [storyOpen, setStoryOpen] = useState(false);
+  const [storySnapshot, setStorySnapshot] = useState<ReplayStats | null>(null);
+  const liveStats = wrapped ? wrappedStats : replayStats;
+  const stats = storyOpen && storySnapshot ? storySnapshot : liveStats;
+  useEffect(() => {
+    if (!wrapped) return;
+    let active = true;
+    setWrappedError(false);
+    api.getWrappedStats(wrappedPeriod).then((value) => { if (active) setWrappedStats(value); }).catch(() => { if (active) setWrappedError(true); });
+    return () => { active = false; };
+  }, [wrapped, wrappedPeriod, replayStats]);
+  const [portrait, setPortrait] = useState<ReplayStats | null>(null);
+  const [portraitError, setPortraitError] = useState(false);
+  useEffect(() => {
+    if (!listening) return;
+    let active = true;
+    setPortraitError(false);
+    api.getReplayStats(90).then((value) => { if (active) setPortrait(value); }).catch(() => { if (active) setPortraitError(true); });
+    return () => { active = false; };
+  }, [listening, replayStats]);
   const [slideIdx, setSlideIdx] = useState(0);
+  const [showAllReplaySongs, setShowAllReplaySongs] = useState(false);
+  const [storyPaused, setStoryPaused] = useState(false);
+  const [storyProgress, setStoryProgress] = useState(0);
+  const [storyGenres, setStoryGenres] = useState<[string, number][]>([]);
+  const [storyMusicEnabled, setStoryMusicEnabled] = useState(() => localStorage.getItem("sonora:wrapped-music") !== "off");
+  const [musicUnavailable, setMusicUnavailable] = useState(false);
+  const musicRef = useRef<WrappedMusic | null>(null);
+  const resumeTrack = useRef<string | null>(null);
+  const playbackRef = useRef({ currentSongId, playbackBusy, onTogglePlayback });
+  playbackRef.current = { currentSongId, playbackBusy, onTogglePlayback };
+  const genreStats = useWrappedGenres(wrapped ? liveStats : null);
+
+  useEffect(() => {
+    if (!wrapped || !storyOpen) return;
+    const update = () => musicRef.current?.setAudible(storyMusicEnabled && !playbackBusy && !document.hidden);
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, [wrapped, storyOpen, storyMusicEnabled, playbackBusy]);
+  useEffect(() => {
+    if (!storyOpen) return;
+    return () => {
+      musicRef.current?.close(); musicRef.current = null;
+      const previous = resumeTrack.current;
+      resumeTrack.current = null;
+      const playback = playbackRef.current;
+      if (previous && previous === playback.currentSongId && !playback.playbackBusy) playback.onTogglePlayback();
+    };
+  }, [storyOpen]);
+  useEffect(() => {
+    if (resumeTrack.current && resumeTrack.current !== currentSongId) resumeTrack.current = null;
+  }, [currentSongId]);
+
+  const startStory = () => {
+    setStoryGenres(genreStats);
+    setStorySnapshot(liveStats);
+    setSlideIdx(0); setStoryPaused(false); setStoryOpen(true);
+    if (wrapped) {
+      setMusicUnavailable(false);
+      try {
+        musicRef.current?.close();
+        musicRef.current = new WrappedMusic();
+        if (storyMusicEnabled && !playbackBusy) musicRef.current.setAudible(true);
+      } catch { setMusicUnavailable(true); }
+    }
+  };
 
   const totalMinutes = stats ? Math.round(stats.total_heard_ms / 60_000) : 0;
   const totalHours = (totalMinutes / 60).toFixed(1);
   const tracksOnly = stats?.top_tracks.map((x) => x.track) ?? [];
   const topTrack = stats?.top_tracks[0] ?? null;
+  const artistItems = useReplayArtists(listening ? portrait : stats);
   const topArtist = stats?.top_artists[0] ?? null;
-  const hourBuckets = stats?.hour_buckets?.length === 24 ? stats.hour_buckets : new Array(24).fill(0);
+  const topArtistPhoto = topArtist ? artistItems[topArtist.artist]?.thumbnail_url : null;
+  const hourBuckets = stats?.hour_heard_ms?.length === 24 ? stats.hour_heard_ms : new Array(24).fill(0);
   const maxHour = Math.max(1, ...hourBuckets);
   const persona = describeListeningPersona(hourBuckets);
-  const daysLabel = days === 7 ? "7 days" : days === 30 ? "30 days" : days === 365 ? "Year" : "All time";
-  const maxTrackPlays = Math.max(1, ...(stats?.top_tracks.slice(0, 5).map((t) => t.play_count) ?? [1]));
+  const daysLabel = wrapped ? (wrappedPeriod === "year" ? String(new Date().getFullYear()) : wrappedPeriod === "month" ? "Last 30 days" : "All time") : days === 7 ? "This week" : days === 30 ? new Date().toLocaleDateString(undefined,{month:"long",year:"numeric"}) : days === 365 ? String(new Date().getFullYear()) : "All time";
   const heroArt = upgradeThumbUrl(
-    topArtist?.thumbnail_url ?? tracksOnly[0]?.thumbnail_url,
+    topArtistPhoto ?? topArtist?.thumbnail_url ?? tracksOnly[0]?.thumbnail_url,
     720
   );
-  const storySlidesCount = 5;
+  const biggestDay = Object.entries(stats?.daily_heard_ms ?? {}).sort((a, b) => b[1] - a[1])[0];
+  const storySlides = ["intro", "minutes", ...(biggestDay && Object.keys(stats?.daily_heard_ms ?? {}).length >= 2 ? ["day"] : []), "clock", ...(wrapped && storyGenres.length >= 3 ? ["genres"] : []), ...(topArtist ? ["artist"] : []), ...(stats && stats.top_artists.length >= 3 ? ["artists"] : []), ...(topTrack ? ["song"] : []), ...(stats && stats.top_tracks.length >= 3 ? ["songs"] : []), ...(stats && stats.top_albums.length >= 3 ? ["albums"] : []), "summary"];
+  const storySlidesCount = storySlides.length;
+  const currentSlide = storySlides[slideIdx];
+  useEffect(() => {
+    if (storyOpen && wrapped && ["intro", "minutes", "day", "clock"].includes(currentSlide) && storyGenres.length < 3 && genreStats.length >= 3) {
+      setStoryGenres(genreStats);
+    }
+  }, [storyOpen, wrapped, currentSlide, storyGenres.length, genreStats]);
+
+  useEffect(() => { setStoryProgress(0); }, [slideIdx, storyOpen]);
+  useEffect(() => {
+    if (!storyOpen || storyPaused || slideIdx >= storySlidesCount - 1) return;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) setStoryProgress((progress) => Math.min(1, progress + 0.1 / 10));
+    }, 100);
+    return () => window.clearInterval(interval);
+  }, [storyOpen, storyPaused, slideIdx, storySlidesCount]);
+  useEffect(() => {
+    if (storyOpen && storyProgress >= 1 && slideIdx < storySlidesCount - 1) {
+      setStoryProgress(0);
+      setSlideIdx((i) => i + 1);
+    }
+  }, [storyOpen, storyProgress, slideIdx, storySlidesCount]);
 
   useEffect(() => {
     if (!storyOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setStoryOpen(false);
-      else if (e.key === "ArrowRight" || e.key === " ") {
+      else if (e.key === "ArrowRight") {
         e.preventDefault();
         setSlideIdx((i) => Math.min(storySlidesCount - 1, i + 1));
+      } else if (e.key === " " && !(e.target instanceof HTMLButtonElement)) {
+        e.preventDefault();
+        setStoryPaused((value) => !value);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         setSlideIdx((i) => Math.max(0, i - 1));
@@ -299,271 +503,38 @@ export const ReplayView: React.FC<{
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [storyOpen]);
+  }, [storyOpen, storySlidesCount]);
 
   return (
-    <div className="view-enter">
-      <div className="hero-header">
-        <h1 className="hero-title">Sonora Wrapped</h1>
-        <RubberSegment
-          size="sm"
-          equalSlots={false}
-          aria-label="Wrapped period"
-          value={String(days)}
-          onChange={(d) => onChangeDays(Number(d))}
-          items={[
-            { value: "7", label: "7 days" },
-            { value: "30", label: "30 days" },
-            { value: "365", label: "Year" },
-            { value: "0", label: "All time" },
-          ]}
-        />
-      </div>
-
-      {/* Wrapped Spotlight Hero Card */}
-      <div className="wrapped-hero">
-        {heroArt && <img className="wrapped-hero-blur" src={heroArt} alt="" aria-hidden="true" />}
-        <div className="wrapped-hero-scrim" />
-        <div className="wrapped-hero-inner">
-          <div className="wrapped-spotlight-left">
-            <span className="detail-kind">Listening signature · {persona.archetype}</span>
-            <h2 className="wrapped-headline">
-              {topArtist ? `${topArtist.artist} leads your rotation` : "Start playing to build your Wrapped"}
-            </h2>
-            <p className="settings-desc" style={{ maxWidth: 480 }}>
-              {stats && stats.total_plays > 0
-                ? `${stats.total_plays} streams across ${stats.unique_tracks} unique songs (${totalHours} hours tuned in). ${persona.subtitle}`
-                : "Play tracks and sync your YouTube Music history to unlock your full listening story."}
-            </p>
-            {stats && stats.total_plays > 0 && (
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  onClick={() => {
-                    setSlideIdx(0);
-                    setStoryOpen(true);
-                  }}
-                >
-                  <Layers size={14} />
-                  <span>Play Wrapped story</span>
-                </button>
-                {tracksOnly.length > 0 && (
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    onClick={() => onPlayList(tracksOnly, 0)}
-                  >
-                    <Play size={14} fill="currentColor" />
-                    <span>Play mix</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={() => exportWrappedPosterPng(stats, daysLabel, persona.archetype)}
-                >
-                  <Download size={14} />
-                  <span>Save poster</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {topArtist && (
-            <button
-              type="button"
-              className="wrapped-artist-pill"
-              onClick={() => onOpenArtist(topArtist.artist, topArtist.artist_id)}
-            >
-              <CoverArt
-                src={topArtist.thumbnail_url ?? tracksOnly[0]?.thumbnail_url}
-                title={topArtist.artist}
-                className="wrapped-artist-avatar"
-                round
-                artistFallback
-                sizePx={320}
-              />
-              <div style={{ textAlign: "left" }}>
-                <div className="detail-kind">#1 Top Artist</div>
-                <div className="shelf-title" style={{ fontSize: 16 }}>
-                  {topArtist.artist}
-                </div>
-                <div className="shelf-sub">{topArtist.play_count} plays</div>
-              </div>
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="stat-grid stat-grid-4">
-        <div className="stat-card">
-          <div className="stat-label">Total streams</div>
-          <div className="stat-value">{stats?.total_plays ?? 0}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Minutes tuned in</div>
-          <div className="stat-value">{totalMinutes}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Unique songs &amp; artists</div>
-          <div className="stat-value">
-            {stats?.unique_tracks ?? 0}
-            <span className="stat-sub-inline"> / {stats?.unique_artists ?? stats?.top_artists.length ?? 0} artists</span>
-          </div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Best streak</div>
-          <div className="stat-value">
-            {stats?.longest_streak_days ?? 0}d
-            <span className="stat-sub-inline"> · {stats?.active_days ?? 0} active days</span>
-          </div>
-        </div>
-      </div>
-
-      {stats && stats.total_plays > 0 && (
-        <section className="section-block">
-          <div className="wrapped-clock-card">
-            <div className="wrapped-clock-head">
-              <div>
-                <h2 className="section-heading" style={{ marginBottom: 2 }}>Listening rhythm</h2>
-                <p className="settings-desc">
-                  Peak activity around {persona.peakLabel} ({persona.archetype})
-                </p>
-              </div>
-              <span className="quality-pill">
-                <Clock size={12} />
-                <span>{persona.peakLabel} peak</span>
-              </span>
-            </div>
-            <div className="wrapped-clock-bars" aria-label="Hourly listening distribution">
-              {hourBuckets.map((count, hr) => {
-                const hPct = count > 0 ? Math.max(12, Math.round((count / maxHour) * 100)) : 4;
-                const peak = hr === persona.peakHour && count > 0;
-                return (
-                  <div
-                    key={hr}
-                    className={`wrapped-clock-col${peak ? " peak" : ""}`}
-                    title={`${formatHourLabel(hr)}: ${count} plays`}
-                  >
-                    <div className="wrapped-clock-fill" style={{ height: `${hPct}%` }} />
-                    {hr % 6 === 0 && <span className="wrapped-clock-tick">{formatHourLabel(hr)}</span>}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-      )}
-
-      {stats && stats.top_tracks.length > 0 && (
-        <section className="section-block">
-          <h2 className="section-heading">Top 5 podium</h2>
-          <div className="wrapped-podium">
-            {stats.top_tracks.slice(0, 5).map((entry, idx) => {
-              const pct = Math.max(12, Math.round((entry.play_count / maxTrackPlays) * 100));
-              return (
-                <button
-                  key={`${entry.track.id}-podium-${idx}`}
-                  type="button"
-                  className="podium-row"
-                  onClick={() => onPlayList(tracksOnly, idx)}
-                >
-                  <span className="podium-rank">{idx + 1}</span>
-                  <CoverArt
-                    src={entry.track.thumbnail_url}
-                    title={entry.track.title}
-                    className="track-art"
-                    sizePx={180}
-                  />
-                  <div className="podium-meta">
-                    <div className="podium-top">
-                      <span className="track-title">{entry.track.title}</span>
-                      <span className="track-dur">{entry.play_count} plays</span>
-                    </div>
-                    <div className="podium-bar-track">
-                      <div className="podium-bar-fill" style={{ width: `${pct}%` }} />
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {stats && stats.top_artists.length > 0 && (
-        <section className="section-block">
-          <h2 className="section-heading">Top artists</h2>
-          <div className="shelf-grid">
-            {stats.top_artists.map((a) => (
-              <ShelfCard
-                key={a.artist}
-                title={a.artist}
-                subtitle={`${a.play_count} plays`}
-                coverUrl={a.thumbnail_url}
-                round
-                artistFallback
-                sizePx={360}
-                onOpen={() => onOpenArtist(a.artist, a.artist_id)}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {stats && stats.top_albums && stats.top_albums.length > 0 && (
-        <section className="section-block">
-          <h2 className="section-heading">Top albums</h2>
-          <div className="shelf-grid">
-            {stats.top_albums.map((alb) => (
-              <ShelfCard
-                key={`${alb.album_id ?? alb.title}-${alb.artist}`}
-                title={alb.title}
-                subtitle={`${alb.artist} · ${alb.play_count} plays`}
-                coverUrl={alb.thumbnail_url}
-                sizePx={360}
-                onOpen={() => {
-                  if (alb.album_id && onOpenAlbum) onOpenAlbum(alb.title, alb.album_id);
-                  else onOpenArtist(alb.artist);
-                }}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {stats && stats.top_tracks.length > 0 && (
-        <section className="section-block">
-          <h2 className="section-heading">Most played songs</h2>
-          <div className="track-list">
-            {stats.top_tracks.map((entry, idx) => (
-              <TrackRow
-                key={entry.track.id}
-                index={idx}
-                track={entry.track}
-                active={currentSongId === entry.track.id}
-                liked={likedIds.has(entry.track.id)}
-                compact={compact}
-                showAlbum
-                onPlay={() => onPlayList(tracksOnly, idx)}
-                onToggleLike={() => onToggleLike(entry.track)}
-                onOpenArtist={onOpenArtist}
-                onOpenAlbum={onOpenAlbum}
-                onContextMenu={onContextMenu}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
+    <div className={`listening-view ${wrapped ? "wrapped-page" : listening ? "profile-page" : "replay-page"}`}>
+      <PageHeader title={listening ? "Your listening" : wrapped ? "Wrapped" : "Replay"} tabs={navigation} description={historyLinked ? (historyLastContact ? `Connected device history \u00b7 Last sync ${new Date(historyLastContact).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})}` : "Connected device history \u00b7 Waiting for sync") : "Stored listening history"}/>
+      {listening ? <ListeningPortrait stats={portrait} failed={portraitError} onOpenArtist={onOpenArtist} artistItems={artistItems} onPlayCollection={onPlayCollection}/> : <>
+        {wrapped ? <>
+          <div className="listening-period"><RubberSegment<"year" | "month" | "all"> size="sm" equalSlots={false} aria-label="Wrapped period" value={wrappedPeriod} onChange={(period) => { if(period !== wrappedPeriod){setStoryOpen(false);setSlideIdx(0);setWrappedStats(null);setWrappedPeriod(period);} }} items={[{value:"year",label:"This year"},{value:"month",label:"Last 30 days"},{value:"all",label:"All time"}]}/></div>
+          {!stats ? <EmptyState icon={<Layers size={28}/>} title={wrappedError ? "Wrapped unavailable" : "Gathering your listening story"} description={wrappedError ? "Choose a different period to retry." : "Bringing your listening history together."}/> : stats.total_plays === 0 ? <EmptyState icon={<Layers size={28}/>} title="Your story starts with music" description="Listen to a few songs, or choose a longer period."/> : !storyOpen && <section className="wrapped-cover-stage">
+            <div className="wrapped-cover-wall" aria-hidden="true">{stats.top_tracks.slice(0,24).map(entry=><CoverArt key={entry.track.id} src={entry.track.thumbnail_url} title={entry.track.title} sizePx={240}/>)}</div>
+            <div className="wrapped-cover-shade"/>
+            <div className="wrapped-cover-content"><span className="detail-kind">Sonora Wrapped</span><h2>{wrappedPeriod === "year" ? daysLabel : wrappedPeriod === "month" ? "30 days" : "All time"}</h2><p>{wrappedPeriod === "year" ? "Your year in music" : "Your time in music"}, told as a story.</p><button type="button" className="pill-btn primary" onClick={startStory}><Play size={17} fill="currentColor"/> Play your story</button><button type="button" className="pill-btn wrapped-poster-button" onClick={()=>exportWrappedPosterPng(stats,daysLabel,persona.archetype)}><Download size={14}/> Save poster</button></div>
+          </section>}
+        </> : <>
+          <div className="listening-period"><p>{daysLabel}</p><RubberSegment size="sm" equalSlots={false} aria-label="Replay period" value={String(days)} onChange={d=>{setShowAllReplaySongs(false);onChangeDays(Number(d));}} items={[{value:"7",label:"Weekly"},{value:"30",label:"Monthly"},{value:"365",label:"Yearly"},{value:"0",label:"Lifetime"}]}/></div>
+          {!stats ? <EmptyState icon={<Clock size={25}/>} title="Loading Replay" description="Calculating your listening history."/> : stats.total_plays === 0 ? <EmptyState icon={<Clock size={28}/>} title="A quiet period" description="Your listening will appear here as you play music." action={days!==0?<button type="button" className="pill-btn" onClick={()=>onChangeDays(0)}>View lifetime</button>:undefined}/> : <>
+            <section className="replay-headline"><div className="replay-primary-number"><span className="detail-kind">Time listened</span><strong>{totalMinutes.toLocaleString()}</strong><span>minutes · {totalHours} hours</span></div><div className="replay-figures">{[[stats.total_plays,"Plays"],[stats.unique_tracks,"Songs"],[stats.unique_artists,"Artists"],[stats.unique_albums,"Albums"]].map(([value,label])=><div key={label}><strong>{Number(value).toLocaleString()}</strong><span>{label}</span></div>)}</div></section>
+            <section className="replay-play-card"><div className="replay-play-art">{stats.top_tracks.slice(0,4).map(entry=><CoverArt key={entry.track.id} src={entry.track.thumbnail_url} title={entry.track.title} sizePx={240}/>)}</div><div className="replay-play-info"><h2>Play your Replay</h2><p>{daysLabel} in music</p><div className="replay-play-actions"><button type="button" className="pill-btn primary" onClick={startStory}><Layers size={15}/> Watch Replay</button><button type="button" className="pill-btn" onClick={()=>onPlayList(tracksOnly,0)}><Play size={15} fill="currentColor"/> Play mix</button></div></div></section>
+            {stats.top_tracks.length > 0 && <section className="section-block"><div className="section-head"><div><h2 className="section-heading">Top songs</h2><p className="section-sub">{stats.unique_tracks} songs played</p></div>{stats.top_tracks.length>5&&<button className="pill-btn" type="button" onClick={()=>setShowAllReplaySongs(value=>!value)}>{showAllReplaySongs?"Show fewer":`Show all ${stats.top_tracks.length}`}</button>}</div><div className="track-list">{stats.top_tracks.slice(0,showAllReplaySongs?undefined:5).map((entry,idx)=><TrackRow key={entry.track.id} index={idx} track={entry.track} active={currentSongId===entry.track.id} liked={likedIds.has(entry.track.id)} compact={compact} showAlbum playCount={`${entry.play_count} plays · ${Math.round(entry.total_heard_ms/60000)} min`} onPlay={()=>onPlayList(tracksOnly,idx)} onToggleLike={()=>onToggleLike(entry.track)} onOpenArtist={onOpenArtist} onOpenAlbum={onOpenAlbum} onContextMenu={onContextMenu}/>)}</div></section>}
+            {stats.top_artists.length > 0 && <ShelfSection title="Top artists" subtitle={`${stats.unique_artists} artists played`}>{stats.top_artists.slice(0,12).map(a=><ShelfCard key={a.artist} title={a.artist} subtitle={`${a.play_count} plays · ${Math.round(a.total_heard_ms/60000)} min`} coverUrl={artistItems[a.artist]?.thumbnail_url??a.thumbnail_url} round artistFallback sizePx={360} onOpen={()=>onOpenArtist(a.artist,artistItems[a.artist]?.browse_id??a.artist_id)} onPlay={()=>playReplayArtist(a,artistItems,onPlayCollection)}/>)}</ShelfSection>}
+            {stats.top_albums.length > 0 && <ShelfSection title="Top albums" subtitle={`${stats.unique_albums} albums played`}>{stats.top_albums.slice(0,10).map(alb=><ShelfCard key={`${alb.album_id??alb.title}-${alb.artist}`} title={alb.title} subtitle={`${alb.artist} · ${alb.play_count} plays`} coverUrl={alb.thumbnail_url} sizePx={360} onOpen={()=>{if(alb.album_id&&onOpenAlbum)onOpenAlbum(alb.title,alb.album_id);else onOpenArtist(alb.artist);}} onPlay={alb.album_id?()=>onPlayCollection({title:alb.title,subtitle:alb.artist,browse_id:alb.album_id,thumbnail_url:alb.thumbnail_url,is_explicit:false}):undefined}/>)}</ShelfSection>}
+            {stats.total_plays>=5&&<section className="section-block"><h2 className="section-heading">When you listen</h2><div className="portrait-panels replay-charts"><div className="together-card"><h2>By hour</h2><p className="settings-desc">Most around {persona.peakLabel}</p><div className="wrapped-clock-bars">{hourBuckets.map((ms,hour)=><div key={hour} className={`wrapped-clock-col${ms===maxHour?" peak":""}`} title={`${formatHourLabel(hour)}: ${Math.round(ms/60000)} min`}><div className="wrapped-clock-fill" style={{height:`${Math.max(4,ms/maxHour*100)}%`}}/>{hour%6===0&&<span className="wrapped-clock-tick">{hour===0?"12a":hour===6?"6a":hour===12?"12p":"6p"}</span>}</div>)}</div></div><div className="together-card"><h2>By day</h2><ListeningDayBars stats={stats}/></div></div><div className="replay-facts"><div className="stat-card"><span className="stat-label">Biggest day</span><div className="stat-value">{Math.round((biggestDay?.[1]??0)/60000)} min</div>{biggestDay&&<p className="settings-desc">{new Date(`${biggestDay[0]}T00:00:00`).toLocaleDateString(undefined,{month:"long",day:"numeric"})}</p>}</div><div className="stat-card"><span className="stat-label">Days listening</span><div className="stat-value">{stats.active_days}</div><p className="settings-desc">{stats.longest_streak_days} day longest streak</p></div></div></section>}
+            <button className="replay-wrapped-banner" type="button" onClick={onOpenWrapped}><div className="replay-wrapped-art" aria-hidden="true">{stats.top_tracks.slice(0,4).map(entry=><CoverArt key={entry.track.id} src={entry.track.thumbnail_url} title={entry.track.title} sizePx={180}/>)}</div><div><span className="detail-kind">Sonora Wrapped</span><h2>Your {new Date().getFullYear()} Wrapped</h2><p>Your year in music, told as a story.</p></div><ChevronRight size={24}/></button>
+          </>}
+        </>}
       {storyOpen && stats && (
         <div
-          className="wrapped-story-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Sonora Wrapped story"
-          onClick={() => setStoryOpen(false)}
+          className={wrapped ? "wrapped-story-stage" : "wrapped-story-backdrop"}
+          role={wrapped ? "region" : "dialog"}
+          aria-modal={wrapped ? undefined : true}
+          aria-label={wrapped ? "Sonora Wrapped story" : "Sonora Replay story"}
+          onClick={wrapped ? undefined : () => setStoryOpen(false)}
         >
           <div className="wrapped-story-card" onClick={(e) => e.stopPropagation()}>
             {heroArt && <img className="wrapped-hero-blur" src={heroArt} alt="" aria-hidden="true" />}
@@ -575,12 +546,25 @@ export const ReplayView: React.FC<{
                   <button
                     key={i}
                     type="button"
-                    className={`wrapped-story-bar${i <= slideIdx ? " active" : ""}`}
+                    className="wrapped-story-bar"
                     aria-label={`Slide ${i + 1}`}
                     onClick={() => setSlideIdx(i)}
-                  />
+                  ><span style={{ width: `${i < slideIdx || (i === slideIdx && i === storySlidesCount - 1) ? 100 : i === slideIdx ? storyProgress * 100 : 0}%` }}/></button>
                 ))}
               </div>
+              {wrapped && !musicUnavailable && <button type="button" className="detail-circle-btn" aria-label={playbackBusy ? "Pause your track and use story music" : storyMusicEnabled ? "Mute story music" : "Enable story music"} title={playbackBusy ? "Use story music" : storyMusicEnabled ? "Mute story music" : "Enable story music"} onClick={() => {
+                if (playbackBusy) {
+                  resumeTrack.current = currentSongId;
+                  onTogglePlayback();
+                  setStoryMusicEnabled(true);
+                  localStorage.setItem("sonora:wrapped-music", "on");
+                } else {
+                  const enabled = !storyMusicEnabled;
+                  setStoryMusicEnabled(enabled);
+                  localStorage.setItem("sonora:wrapped-music", enabled ? "on" : "off");
+                }
+              }}>{storyMusicEnabled && !playbackBusy ? <Volume2 size={16}/> : <VolumeX size={16}/>}</button>}
+              <button type="button" className="detail-circle-btn" aria-label={storyPaused ? "Resume story" : "Pause story"} onClick={() => setStoryPaused((value) => !value)}>{storyPaused ? <Play size={16}/> : <Pause size={16}/>}</button>
               <button
                 type="button"
                 className="detail-circle-btn"
@@ -591,10 +575,19 @@ export const ReplayView: React.FC<{
               </button>
             </div>
 
-            <div className="wrapped-story-body">
-              {slideIdx === 0 && (
+            <div className="wrapped-story-body" key={currentSlide}>
+              {currentSlide === "intro" && (
                 <div className="wrapped-story-slide">
-                  <span className="detail-kind">Sonora Wrapped · {daysLabel}</span>
+                  <span className="detail-kind">Sonora {wrapped ? "Wrapped" : "Replay"} · {daysLabel}</span>
+                  <div className="wrapped-story-cover-wall">{stats.top_tracks.slice(0, 12).map((entry) => <CoverArt key={entry.track.id} src={entry.track.thumbnail_url} title={entry.track.title} sizePx={240}/>)}</div>
+                  <h2 className="wrapped-story-title">Your listening, in music</h2>
+                  <p className="wrapped-story-sub">A story of the songs, artists and albums you came back to.</p>
+                </div>
+              )}
+
+              {currentSlide === "minutes" && (
+                <div className="wrapped-story-slide">
+                  <span className="detail-kind">Sonora {wrapped ? "Wrapped" : "Replay"} · {daysLabel}</span>
                   <h2 className="wrapped-story-title">{stats.total_plays} streams that shaped your rotation</h2>
                   <p className="wrapped-story-sub">
                     {totalHours} hours across {stats.unique_tracks} tracks and {stats.active_days} active days.
@@ -616,7 +609,14 @@ export const ReplayView: React.FC<{
                 </div>
               )}
 
-              {slideIdx === 1 && (
+              {currentSlide === "day" && biggestDay && <div className="wrapped-story-slide">
+                <span className="detail-kind">Your biggest listening day</span>
+                <h2 className="wrapped-story-title">{new Date(`${biggestDay[0]}T00:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric" })}</h2>
+                <div className="wrapped-story-minutes">{Math.round(biggestDay[1] / 60_000)} <small>minutes</small></div>
+                <WrappedCalendar stats={stats} period={wrappedPeriod}/>
+              </div>}
+
+              {currentSlide === "clock" && (
                 <div className="wrapped-story-slide">
                   <span className="detail-kind">Sound signature</span>
                   <h2 className="wrapped-story-title">{persona.archetype}</h2>
@@ -637,7 +637,13 @@ export const ReplayView: React.FC<{
                 </div>
               )}
 
-              {slideIdx === 2 && topTrack && (
+              {currentSlide === "genres" && <div className="wrapped-story-slide">
+                <span className="detail-kind">Your sound</span>
+                <h2 className="wrapped-story-title">The genres you returned to</h2>
+                <div className="wrapped-genre-list">{storyGenres.map(([genre, duration]) => <div className="portrait-meter" key={genre}><div><span>{genre}</span><strong>{Math.round(duration / 60_000)} min</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${100 * duration / Math.max(1, storyGenres[0][1])}%`}}/></div></div>)}</div>
+              </div>}
+
+              {currentSlide === "song" && topTrack && (
                 <div className="wrapped-story-slide">
                   <span className="detail-kind">#1 Anthem · {topTrack.play_count} plays</span>
                   <CoverArt
@@ -661,12 +667,12 @@ export const ReplayView: React.FC<{
                 </div>
               )}
 
-              {slideIdx === 3 && (
+              {currentSlide === "artist" && (
                 <div className="wrapped-story-slide">
                   <span className="detail-kind">Your top artist</span>
                   {topArtist && (
                     <CoverArt
-                      src={topArtist.thumbnail_url ?? tracksOnly[0]?.thumbnail_url}
+                      src={topArtistPhoto ?? topArtist.thumbnail_url}
                       title={topArtist.artist}
                       className="wrapped-story-art round"
                       round
@@ -675,22 +681,26 @@ export const ReplayView: React.FC<{
                     />
                   )}
                   <h2 className="wrapped-story-title">{topArtist?.artist ?? "Your Favorites"}</h2>
-                  <div className="wrapped-story-list">
-                    {stats.top_artists.slice(0, 4).map((a, i) => (
-                      <div key={a.artist} className="wrapped-story-line">
-                        <span>0{i + 1}</span>
-                        <strong>{a.artist}</strong>
-                        <em>{a.play_count}</em>
-                      </div>
-                    ))}
-                  </div>
+                  {topArtist && <p className="wrapped-story-sub">{topArtist.play_count} plays · {Math.round(topArtist.total_heard_ms / 60_000)} minutes</p>}
                 </div>
               )}
 
-              {slideIdx === 4 && (
+              {currentSlide === "artists" && <div className="wrapped-story-slide">
+                <h2 className="wrapped-story-title">Your top artists</h2>
+                <div className="wrapped-story-list">{stats.top_artists.slice(0, 5).map((a, i) => <div key={a.artist} className="wrapped-story-line"><span>{i + 1}</span><CoverArt src={artistItems[a.artist]?.thumbnail_url ?? a.thumbnail_url} title={a.artist} sizePx={128} round artistFallback/><strong>{a.artist}</strong><em>{a.play_count}</em></div>)}</div>
+              </div>}
+              {currentSlide === "songs" && <div className="wrapped-story-slide">
+                <h2 className="wrapped-story-title">More songs you kept playing</h2>
+                <div className="wrapped-story-list">{stats.top_tracks.slice(1, 5).map((entry, i) => <div key={entry.track.id} className="wrapped-story-line"><span>{i + 2}</span><CoverArt src={entry.track.thumbnail_url} title={entry.track.title} sizePx={128}/><strong>{entry.track.title}</strong><em>{entry.play_count}</em></div>)}</div>
+              </div>}
+              {currentSlide === "albums" && <div className="wrapped-story-slide">
+                <h2 className="wrapped-story-title">Your top albums</h2>
+                <div className="wrapped-story-list">{stats.top_albums.slice(0, 5).map((entry, i) => <div key={`${entry.title}-${i}`} className="wrapped-story-line"><span>{i + 1}</span><CoverArt src={entry.thumbnail_url} title={entry.title} sizePx={128}/><strong>{entry.title}</strong><em>{entry.play_count}</em></div>)}</div>
+              </div>}
+              {currentSlide === "summary" && (
                 <div className="wrapped-story-slide">
                   <span className="detail-kind">Summary · {daysLabel}</span>
-                  <h2 className="wrapped-story-title">Keep your Wrapped poster</h2>
+                  <h2 className="wrapped-story-title">Keep your {wrapped ? "Wrapped" : "Replay"} poster</h2>
                   <div className="wrapped-story-list">
                     {stats.top_tracks.slice(0, 5).map((entry, i) => (
                       <div key={entry.track.id} className="wrapped-story-line">
@@ -710,15 +720,16 @@ export const ReplayView: React.FC<{
                       <span>Download poster PNG</span>
                     </button>
                     {tracksOnly.length > 0 && (
-                      <button
+                      <><button
                         type="button"
                         className="pill-btn"
                         onClick={() => onPlayList(tracksOnly, 0)}
                       >
                         <Play size={14} fill="currentColor" />
-                        <span>Play Wrapped mix</span>
-                      </button>
+                        <span>Play {wrapped ? "Wrapped" : "Replay"} mix</span>
+                      </button><button type="button" className="pill-btn" onClick={() => { const shuffled = [...tracksOnly]; for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]; } onPlayList(shuffled, 0); }}>Shuffle mix</button></>
                     )}
+                    <button type="button" className="pill-btn" onClick={() => { setStoryPaused(false); setSlideIdx(0); }}>Watch again</button>
                   </div>
                 </div>
               )}
@@ -755,6 +766,7 @@ export const ReplayView: React.FC<{
           </div>
         </div>
       )}
+      </>}
     </div>
   );
 };
@@ -830,16 +842,9 @@ export const DownloadsView: React.FC<{
 
   return (
     <div className="view-enter">
-      <div className="hero-header">
-        <div>
-          <h1 className="hero-title">Offline &amp; Local</h1>
-          <p className="settings-desc" style={{ marginTop: 4 }}>
-            {section === "downloads"
+      <PageHeader title="Offline & Local" description={section === "downloads"
               ? `${downloads.length} offline downloads · ${dlMb.toFixed(1)} MB stored`
-              : `${localLibrary.tracks.length} local library tracks across ${localLibrary.folders.length} folders · ${(localMb / 1024 >= 1 ? `${(localMb / 1024).toFixed(2)} GB` : `${localMb.toFixed(1)} MB`)}`}
-          </p>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              : `${localLibrary.tracks.length} local library tracks across ${localLibrary.folders.length} folders · ${(localMb / 1024 >= 1 ? `${(localMb / 1024).toFixed(2)} GB` : `${localMb.toFixed(1)} MB`)}`} tabs={
           <RubberSegment<"downloads" | "local">
             size="sm"
             aria-label="Offline source"
@@ -850,6 +855,7 @@ export const DownloadsView: React.FC<{
               { value: "local", label: `Local folders (${localLibrary.tracks.length})` },
             ]}
           />
+        } actions={<>
           {section === "local" && (
             <>
               <button
@@ -885,15 +891,11 @@ export const DownloadsView: React.FC<{
               <span>Play all</span>
             </button>
           )}
-        </div>
-      </div>
+        </>}/>
 
       {section === "downloads" ? (
         downloads.length === 0 ? (
-          <div className="empty-state">
-            <Disc3 size={22} />
-            <p>Downloaded songs play offline even without internet.</p>
-          </div>
+          <EmptyState icon={<Disc3 size={29}/>} title="Music for offline listening" description="Download songs or playlists to take your music anywhere."/>
         ) : (
           <div className="track-list">
             {downloads.map((d, idx) => (
@@ -944,10 +946,7 @@ export const DownloadsView: React.FC<{
           )}
 
           {localLibrary.tracks.length === 0 ? (
-            <div className="empty-state">
-              <HardDrive size={22} />
-              <p>Add any local FLAC, ALAC, WAV, AIFF, or MP3 album folder. Pure-Rust Symphonia reads tags and plays lossless directly offline.</p>
-            </div>
+            <EmptyState icon={<HardDrive size={29}/>} title="Your local music library" description="Add a music folder to browse and play your local FLAC, ALAC, WAV, AIFF and MP3 files." action={<button type="button" className="pill-btn primary" disabled={scanning} onClick={handleAddFolder}><FolderPlus size={15}/> Add folder</button>}/>
           ) : (
             <div className="track-list">
               {localLibrary.tracks.map((lt, idx) => (
@@ -1028,6 +1027,7 @@ export const SearchView: React.FC<{
   onDownload: (track: Track) => void;
   onOpenArtist: (name: string, id?: string | null) => void;
   onOpenBrowse: (title: string, browseId: string, params?: string | null) => void;
+  onOpenTrackAlbum: (track: Track) => void;
   onOpenShelfItem?: (item: ShelfItem) => void;
   onPlayShelfItem?: (item: ShelfItem) => void;
   onContextMenu?: (e: React.MouseEvent, track: Track) => void;
@@ -1052,6 +1052,7 @@ export const SearchView: React.FC<{
   onDownload,
   onOpenArtist,
   onOpenBrowse,
+  onOpenTrackAlbum,
   onOpenShelfItem,
   onPlayShelfItem,
   onContextMenu,
@@ -1161,6 +1162,7 @@ export const SearchView: React.FC<{
         <Search size={17} className="search-command-icon" />
         <input
           className="search-command-input"
+          spellCheck={false}
           value={query}
           onFocus={() => setShowSuggestions(true)}
           onBlur={() => window.setTimeout(() => setShowSuggestions(false), 160)}
@@ -1274,6 +1276,7 @@ export const SearchView: React.FC<{
                     liked={likedIds.has(t.id)}
                     downloaded={downloadedIds.has(t.id)}
                     compact={compact}
+                    onOpen={() => onOpenTrackAlbum(t)}
                     onPlay={() => onPlayList(discoverPicks, idx)}
                     onToggleLike={() => onToggleLike(t)}
                     onOpenArtist={onOpenArtist}
@@ -1361,7 +1364,7 @@ export const SearchView: React.FC<{
                   role="button"
                   tabIndex={0}
                   className="search-top-result-card"
-                  onClick={() => onPlayList([bundle.top_track!], 0)}
+                  onClick={() => onOpenTrackAlbum(bundle.top_track!)}
                   onContextMenu={(e) => {
                     if (onContextMenu) {
                       e.preventDefault();
@@ -1454,7 +1457,8 @@ export const SearchView: React.FC<{
                     liked={likedIds.has(t.id)}
                     downloaded={downloadedIds.has(t.id)}
                     compact={compact}
-                    onPlay={() => onPlayList(bundle.songs, idx)}
+                    onOpen={() => onOpenTrackAlbum(bundle.songs[idx])}
+                onPlay={() => onPlayList(bundle.songs, idx)}
                     onToggleLike={() => onToggleLike(t)}
                     onOpenArtist={onOpenArtist}
                     onOpenAlbum={(title, id) => onOpenBrowse(title, id)}
@@ -1482,6 +1486,7 @@ export const SearchView: React.FC<{
                 downloaded={downloadedIds.has(t.id)}
                 compact={compact}
                 showAlbum
+                onOpen={() => onOpenTrackAlbum(bundle.songs[idx])}
                 onPlay={() => onPlayList(bundle.songs, idx)}
                 onToggleLike={() => onToggleLike(t)}
                 onOpenArtist={onOpenArtist}
@@ -1510,7 +1515,8 @@ export const SearchView: React.FC<{
                   downloaded={downloadedIds.has(t.id)}
                   compact={compact}
                   showAlbum
-                  onPlay={() => onPlayList(bundle.songs, idx)}
+                  onOpen={() => onOpenTrackAlbum(bundle.songs[idx])}
+                onPlay={() => onPlayList(bundle.songs, idx)}
                   onToggleLike={() => onToggleLike(t)}
                   onOpenArtist={onOpenArtist}
                   onOpenAlbum={(title, id) => onOpenBrowse(title, id)}
@@ -1599,6 +1605,7 @@ export const SearchView: React.FC<{
                 downloaded={downloadedIds.has(t.id)}
                 compact={compact}
                 showAlbum
+                onOpen={() => onOpenTrackAlbum(bundle.videos![idx])}
                 onPlay={() => onPlayList(bundle.videos!, idx)}
                 onToggleLike={() => onToggleLike(t)}
                 onOpenArtist={onOpenArtist}
@@ -1613,3 +1620,68 @@ export const SearchView: React.FC<{
     </div>
   );
 };
+
+function ListeningPortrait({stats, failed, onOpenArtist, artistItems, onPlayCollection}: {
+  stats: ReplayStats | null; failed: boolean; onOpenArtist: (name: string, id?: string | null) => void;
+  artistItems: Record<string, ShelfItem>; onPlayCollection: (item: ShelfItem) => void;
+}) {
+  if (failed) return <div className="release-empty"><h3>Couldn't load listening history</h3><p>Open Your listening again to retry.</p></div>;
+  if (!stats) return <div className="release-empty">Loading your listening profile...</div>;
+  const total = stats.total_plays;
+  const h = stats.habits;
+  const ratio = (count: number, all: number) => all ? count / all : 0;
+  const habits = [
+    { name: "First-time songs", value: ratio(h.first_listens, total) },
+    { name: "Songs played five or more times", value: ratio(h.repeat_plays,total) },
+    { name: "Top five artists", value: ratio(h.top_artist_plays,total) },
+    { name: "Weekend listening", value: ratio(h.weekend_plays,total) },
+    ...(h.timed_plays ? [{ name:"Finished songs", value:ratio(h.finished_plays,h.timed_plays) },{ name:"Skipped in first 30 seconds", value:ratio(h.skipped_plays,h.timed_plays) }] : []),
+  ];
+  const parts = ["Night","Morning","Afternoon","Evening"].map((label,i)=>({label, value:ratio(stats.hour_buckets.slice(i*6,i*6+6).reduce((a,b)=>a+b,0),total)}));
+  const traits: {name:string; strength:number; description:string}[] = [];
+  const trait = (name:string,value:number|undefined,threshold:number,description:string,under=false) => {
+    if(total < 30 || value === undefined || (under ? value > threshold : value < threshold)) return;
+    traits.push({name,strength:(under ? threshold-value : value-threshold)/threshold,description});
+  };
+  const pct = (value:number) => `${Math.round(value*100)}%`;
+  const peakPart = [...parts].sort((a,b)=>b.value-a.value)[0];
+  trait(peakPart.label === "Night" ? "Night owl" : `${peakPart.label} listener`,peakPart.value,.4,`${pct(peakPart.value)} of your plays are in the ${peakPart.label.toLowerCase()}.`);
+  trait("Explorer",habits[0].value,.45,`${pct(habits[0].value)} of plays are first listens.`);
+  trait("Comfort listener",habits[0].value,.15,`${pct(habits[0].value)} of plays are first listens.`,true);
+  trait("Devoted",habits[2].value,.5,`${pct(habits[2].value)} of plays go to your top five artists.`);
+  trait("All over the map",ratio(stats.unique_artists,total),.4,`${stats.unique_artists} artists across ${total} plays.`);
+  trait("On repeat",habits[1].value,.35,`${pct(habits[1].value)} of plays go to songs you've played at least five times.`);
+  trait("Quick to skip",h.timed_plays ? ratio(h.skipped_plays,h.timed_plays) : undefined,.35,`${pct(ratio(h.skipped_plays,h.timed_plays))} skipped in the first 30 seconds.`);
+  trait("Hears songs out",h.timed_plays ? ratio(h.finished_plays,h.timed_plays) : undefined,.7,`${pct(ratio(h.finished_plays,h.timed_plays))} heard to the end.`);
+  trait("Weekend listener",habits[3].value,.45,`${pct(habits[3].value)} of plays fall on weekends.`);
+  const energy = stats.engine?.sound_energy_percent;
+  const minor = stats.engine?.sound_minor_percent;
+  trait("Loud and busy",energy == null ? undefined : energy/100,.62,"The songs you let play are high in energy.");
+  trait("Quiet and sparse",energy == null ? undefined : energy/100,.38,"The songs you let play are low in energy.",true);
+  trait("Minor keys",energy == null || minor == null ? undefined : minor/100,.6,`${minor ?? 0}% of what you play is in a minor key.`);
+  traits.sort((a,b)=>b.strength-a.strength);
+  const maxHour = Math.max(1,...stats.hour_buckets);
+  return <div className="listening-portrait">
+    <section className="portrait-hero"><div className="detail-kind">Last 90 days</div><h2>{traits[0]?.name || "Your listening portrait"}</h2><p>{total < 30 ? `Your profile develops after 30 plays. ${total} so far.` : traits[0]?.description ?? "Built from the listening history available on your devices."}</p><div className="portrait-traits">{traits.map((entry)=><span className="quality-pill" key={entry.name} title={entry.description}>{entry.name}</span>)}</div></section>
+    <div className="stat-grid stat-grid-4">{[
+      [String(total),"Plays"],[String(stats.unique_tracks),"Songs"],[String(stats.unique_artists),"Artists"],[`${stats.active_days} / 90`,"Days with music"],
+      [String(h.sessions),"Listening sessions"],[`${h.sessions ? Math.round(h.measured_listening_ms/h.sessions/60000) : 0} min`,"Average measured session"],[`${(h.measured_listening_ms/3_600_000).toFixed(1)} h`,"Measured listening"],[`${h.sessions ? (total/h.sessions).toFixed(1) : "0"}`,"Songs per session"], ...(h.new_artists == null ? [] : [[String(h.new_artists),"New artists"]]),[`${stats.longest_streak_days} days`,"Longest streak"]
+    ].map(([value,label])=><div key={label} className="stat-card"><div className="stat-label">{label}</div><div className="stat-value">{value}</div></div>)}</div>
+    <div className="portrait-panels"><section className="together-card"><h2>Listening habits</h2>{habits.map((item)=><div key={item.name} className="portrait-meter"><div><span>{item.name}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${item.value*100}%`}}/></div></div>)}</section><section className="together-card"><h2>When you listen</h2><div className="wrapped-clock-bars">{stats.hour_buckets.map((plays,hour)=><div className="wrapped-clock-col" key={hour} title={`${formatHourLabel(hour)}: ${plays} plays`}><div className="wrapped-clock-fill" style={{height:`${Math.max(4,plays/maxHour*100)}%`}}/>{hour%6===0&&<span className="wrapped-clock-label">{hour===0?"12a":hour===6?"6a":hour===12?"12p":"6p"}</span>}</div>)}</div>{parts.map((item)=><div key={item.label} className="portrait-meter"><div><span>{item.label}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${item.value*100}%`}}/></div></div>)}</section></div>
+    {stats.engine && <div className="portrait-panels">
+      <section className="together-card"><h2>Recommendation engine</h2><p className="settings-desc">How Sonora learns from what you play, finish and skip on this device.</p>
+        <div className="portrait-engine-number"><strong>{stats.engine.learned_plays}</strong><span>Listening outcomes learned</span></div>
+        <div className="portrait-shift"><span>Artists in your history</span><strong>{h.known_artists}</strong></div>
+        <div className="portrait-meter"><div><span>Discovery in AutoPlay</span><strong>{stats.engine.discovery_percent}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${stats.engine.discovery_percent}%`}}/></div></div>
+        {stats.engine.learned_plays > 0 && <p className="settings-desc">New artist completion {stats.engine.new_artist_completion_percent}% · Familiar artist completion {stats.engine.known_artist_completion_percent}%</p>}
+        {stats.engine.weight_shifts.map((shift)=><div className="portrait-shift" key={shift.feature}><span>{shift.feature}</span><strong>{shift.change_percent > 0 ? "+" : ""}{shift.change_percent}%</strong></div>)}
+      </section>
+      <section className="together-card"><h2>Your sound</h2><p className="settings-desc">{stats.engine.analyzed_songs} songs with acoustic measurements in this period.</p>
+        {stats.engine.sound_energy_percent != null ? <div className="portrait-meter"><div><span>Energy</span><strong>{stats.engine.sound_energy_percent}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${stats.engine.sound_energy_percent}%`}}/></div></div> : <p className="settings-desc">Your sound profile fills in as Sonora gathers enough analyzed listening data.</p>}
+        {stats.engine.sound_bpm != null && <div className="portrait-shift"><span>Typical tempo</span><strong>{stats.engine.sound_bpm} BPM</strong></div>}
+        {stats.engine.sound_minor_percent != null && <div className="portrait-shift"><span>Minor keys</span><strong>{stats.engine.sound_minor_percent}%</strong></div>}
+      </section>
+    </div>}
+    <ShelfSection title="Your top artists">{stats.top_artists.slice(0,5).map((artist)=><ShelfCard key={artist.artist} title={artist.artist} subtitle={`${artist.play_count} plays`} coverUrl={artistItems[artist.artist]?.thumbnail_url ?? artist.thumbnail_url} round artistFallback onOpen={()=>onOpenArtist(artist.artist,artistItems[artist.artist]?.browse_id ?? artist.artist_id)} onPlay={()=>playReplayArtist(artist,artistItems,onPlayCollection)}/>)}</ShelfSection>
+  </div>;
+}

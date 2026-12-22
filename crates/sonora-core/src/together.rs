@@ -474,3 +474,67 @@ mod tests {
         assert!(k2.open_event(&ev).is_err());
     }
 }
+
+/// Sign an Android-compatible room event with an ephemeral session key.
+pub fn sign_room_event(
+    private_key: &[u8],
+    tags: Vec<Vec<String>>,
+    content: String,
+    created_at: u64,
+) -> Result<NostrEvent, String> {
+    let signing = k256::schnorr::SigningKey::from_bytes(private_key)
+        .map_err(|_| "Invalid room identity".to_string())?;
+    let mut event = NostrEvent {
+        id: String::new(),
+        pubkey: hex(&signing.verifying_key().to_bytes()),
+        created_at,
+        kind: 21420,
+        tags,
+        content,
+        sig: String::new(),
+    };
+    if event.content.len() > MAX_EVENT_BYTES {
+        return Err("Room message exceeds size limit".into());
+    }
+    event.sign(&signing).map_err(|e| e.to_string())?;
+    Ok(event)
+}
+
+/// Derive the x-only secp256k1 shared secret used for room admission.
+pub fn room_shared_secret(private_key: &[u8], public_key: &[u8]) -> Result<Vec<u8>, String> {
+    use k256::elliptic_curve::sec1::ToEncodedPoint;
+    let secret = k256::SecretKey::from_slice(private_key)
+        .map_err(|_| "Invalid room identity".to_string())?;
+    if public_key.len() != 32 {
+        return Err("Invalid room public key".into());
+    }
+    let mut encoded = vec![2];
+    encoded.extend_from_slice(public_key);
+    let public = k256::PublicKey::from_sec1_bytes(&encoded)
+        .map_err(|_| "Invalid room public key".to_string())?;
+    let shared = k256::ProjectivePoint::from(*public.as_affine()) * *secret.to_nonzero_scalar().as_ref();
+    let point = k256::AffinePoint::from(shared).to_encoded_point(true);
+    Ok(point.as_bytes()[1..].to_vec())
+}
+
+#[cfg(test)]
+mod desktop_room_crypto_tests {
+    use super::*;
+
+    #[test]
+    fn android_room_events_are_signed_and_admission_keys_agree() {
+        let alice = [1u8; 32];
+        let bob = [2u8; 32];
+        let tags = vec![vec!["t".to_string(), "room-tag".to_string()]];
+        let a = sign_room_event(&alice, tags.clone(), "sealed".into(), 100).unwrap();
+        let b = sign_room_event(&bob, tags, "sealed".into(), 101).unwrap();
+        assert_eq!(a.kind, 21420);
+        assert!(a.verify().is_ok());
+        let a_key = k256::schnorr::SigningKey::from_bytes(&alice).unwrap().verifying_key().to_bytes();
+        let b_key = k256::schnorr::SigningKey::from_bytes(&bob).unwrap().verifying_key().to_bytes();
+        assert_eq!(room_shared_secret(&alice, &b_key).unwrap(), room_shared_secret(&bob, &a_key).unwrap());
+        let mut tampered = b;
+        tampered.content = "modified".into();
+        assert!(tampered.verify().is_err());
+    }
+}

@@ -6,6 +6,7 @@ import type {
   AudiobookItem,
   AudiobookPage,
   FollowedArtist,
+  ShelfItem,
   PodcastShow,
   PodcastShowPage,
   SubsonicAlbum,
@@ -14,6 +15,7 @@ import type {
   Track,
 } from "../types";
 import { CoverArt } from "./CoverArt";
+import { EmptyState, PageHeader } from "./PageChrome";
 import { ShelfCard } from "./ShelfCard";
 import { TrackRow } from "./TrackRow";
 
@@ -25,10 +27,12 @@ export const PodcastsView: React.FC<{
   const [shows, setShows] = useState<PodcastShow[]>([]);
   const [activeShow, setActiveShow] = useState<PodcastShowPage | null>(null);
   const [loading, setLoading] = useState(false);
+  const [searched, setSearched] = useState(false);
 
   const runSearch = async (q: string) => {
     const clean = q.trim();
     if (!clean) return;
+    setSearched(true);
     setLoading(true);
     setActiveShow(null);
     try {
@@ -63,9 +67,6 @@ export const PodcastsView: React.FC<{
 
   return (
     <div className="view-enter">
-      <div className="hero-header">
-        <h1 className="hero-title">Podcasts</h1>
-      </div>
 
       <form
         className="inline-form"
@@ -115,21 +116,14 @@ export const PodcastsView: React.FC<{
                 key={t.id}
                 track={t}
                 index={idx}
-                active={false}
                 liked={false}
                 onPlay={() => onPlayList(list, idx)}
-                onToggleLike={() => {}}
-                onOpenArtist={() => {}}
-                onContextMenu={() => {}}
               />
             ))}
           </div>
         </div>
       ) : shows.length === 0 ? (
-        <div className="inspector-empty" style={{ padding: "40px 0" }}>
-          <Headphones size={24} />
-          <p>Search any podcast feed to browse and stream episodes directly.</p>
-        </div>
+        <EmptyState icon={<Headphones size={28}/>} title={loading ? "Finding podcasts" : searched ? "No podcasts found" : "Find your next listen"} description={searched ? "Search by show or creator, or paste a feed address." : "Search for a show or RSS feed to browse and stream episodes."} action={!searched&&!loading?<>{["Music","Science","News","Technology"].map(term=><button key={term} type="button" className="pill-btn" onClick={()=>{setQuery(term);void runSearch(term);}}>{term}</button>)}</>:undefined}/>
       ) : (
         <div className="shelf-grid">
           {shows.map((s) => (
@@ -150,114 +144,51 @@ export const PodcastsView: React.FC<{
 };
 
 export const ReleasesView: React.FC<{
+  navigation: React.ReactNode;
+  followed: FollowedArtist[];
+  onFollowedChange: (artists: FollowedArtist[]) => void;
+  subscriptions: ShelfItem[];
   onOpenArtist: (name: string, id?: string | null) => void;
+  onPlayArtist: (item: ShelfItem) => void;
   onOpenBrowse: (title: string, browseId: string, params?: string | null, playlistId?: string | null, cover?: string | null, artist?: string | null) => void;
   onNotify: (msg: string) => void;
-}> = ({ onOpenArtist, onOpenBrowse, onNotify }) => {
-  const [followed, setFollowed] = useState<FollowedArtist[]>([]);
+}> = ({ navigation, followed, onFollowedChange, subscriptions, onOpenArtist, onPlayArtist, onOpenBrowse, onNotify }) => {
   const [alerts, setAlerts] = useState<ArtistReleaseAlert[]>([]);
   const [checking, setChecking] = useState(false);
-
-  const load = async () => {
-    try {
-      setFollowed(await api.listFollowedArtists());
-    } catch (e) {
-      onNotify(String(e));
-    }
-  };
-
+  const [query, setQuery] = useState("");
+  const [latest, setLatest] = useState<ArtistReleaseAlert[]>([]);
+  const candidates = subscriptions.filter((a) => a.browse_id && !followed.some((f) => f.browse_id === a.browse_id));
+  const filtered = followed.filter((a) => a.name.toLowerCase().includes(query.toLowerCase()));
   useEffect(() => {
-    load();
-  }, []);
-
-  const checkNew = async () => {
+    let canceled = false;
+    Promise.allSettled(followed.slice(0, 12).map(async (artist) => {
+      const page = await api.browseYtm(artist.browse_id);
+      const releases = page.sections.filter((section) => /album|single|release/i.test(section.title)).flatMap((section) => section.items);
+      return releases.filter((item) => item.browse_id).slice(0, 2).map((item) => ({ artist_browse_id: artist.browse_id, artist_name: artist.name, item }));
+    })).then((results) => {
+      if (!canceled) setLatest(results.flatMap((r) => r.status === "fulfilled" ? r.value : []));
+    });
+    return () => { canceled = true; };
+  }, [followed]);
+  const refresh = async () => {
     setChecking(true);
     try {
       const found = await api.checkFollowedReleases();
       setAlerts(found);
-      onNotify(
-        found.length === 0 ? "No new releases found" : `Found ${found.length} new releases`
-      );
-      await load();
-    } catch (e) {
-      onNotify(`Release check failed: ${String(e)}`);
-    } finally {
-      setChecking(false);
-    }
+      onFollowedChange(await api.listFollowedArtists());
+      onNotify(found.length ? `Found ${found.length} new releases` : "You are up to date");
+    } catch (e) { onNotify(String(e)); }
+    finally { setChecking(false); }
   };
-
+  const visible = alerts.length ? alerts : latest;
   return (
-    <div className="view-enter">
-      <div className="hero-header">
-        <h1 className="hero-title">Followed releases</h1>
-        <button type="button" className="pill-btn primary" disabled={checking} onClick={checkNew}>
-          <RefreshCw size={14} className={checking ? "spin" : ""} />
-          <span>{checking ? "Checking" : "Check new releases"}</span>
-        </button>
-      </div>
-
-      {alerts.length > 0 && (
-        <section style={{ marginBottom: 24 }}>
-          <h2 className="section-heading">New releases</h2>
-          <div className="shelf-grid">
-            {alerts.map((a, idx) => (
-              <ShelfCard
-                key={`${a.artist_browse_id}-${idx}`}
-                title={a.item.title}
-                subtitle={`${a.artist_name}${a.item.subtitle ? ` · ${a.item.subtitle}` : ""}`}
-                coverUrl={a.item.thumbnail_url}
-                sizePx={480}
-                onOpen={() => {
-                  if (a.item.browse_id) {
-                    onOpenBrowse(a.item.title, a.item.browse_id, a.item.params, a.item.playlist_id, a.item.thumbnail_url, a.artist_name);
-                  }
-                }}
-                onPlay={() => {
-                  if (a.item.browse_id) {
-                    onOpenBrowse(a.item.title, a.item.browse_id, a.item.params, a.item.playlist_id, a.item.thumbnail_url, a.artist_name);
-                  }
-                }}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      <h2 className="section-heading">Followed artists ({followed.length})</h2>
-      {followed.length === 0 ? (
-        <div className="inspector-empty" style={{ padding: "36px 0" }}>
-          <Bell size={24} />
-          <p>Follow artists from their profile pages to track new albums and singles here.</p>
-        </div>
-      ) : (
-        <div className="shelf-grid">
-          {followed.map((a) => (
-            <div key={a.browse_id} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <ShelfCard
-                title={a.name}
-                subtitle={`${a.known_release_ids.length} tracked releases`}
-                coverUrl={a.thumbnail_url}
-                round
-                sizePx={480}
-                onOpen={() => onOpenArtist(a.name, a.browse_id)}
-                onPlay={() => onOpenArtist(a.name, a.browse_id)}
-              />
-              <button
-                type="button"
-                className="pill-btn"
-                style={{ alignSelf: "flex-start", height: 28, fontSize: 12 }}
-                onClick={async () => {
-                  setFollowed(await api.unfollowArtist(a.browse_id));
-                  onNotify(`Unfollowed ${a.name}`);
-                }}
-              >
-                <Trash2 size={12} />
-                <span>Unfollow</span>
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+    <div className="view-enter releases-page">
+      <PageHeader title="Release radar" description="New music from the artists you follow." tabs={navigation} actions={<button className="pill-btn primary" disabled={checking} onClick={refresh}><RefreshCw size={16} className={checking ? "spin" : ""}/> Sync</button>}/>
+      {!!visible.length && <section className="section-block"><h2 className="section-heading">{alerts.length ? "New releases" : "Latest releases"}</h2><div className="shelf-grid">{visible.map((release, index) => <ShelfCard key={`${release.artist_browse_id}-${release.item.browse_id}-${index}`} title={release.item.title} subtitle={`${release.artist_name} · ${release.item.subtitle || "Release"}`} coverUrl={release.item.thumbnail_url} onOpen={() => { if (release.item.browse_id) onOpenBrowse(release.item.title, release.item.browse_id, release.item.params, release.item.playlist_id, release.item.thumbnail_url, release.artist_name); }} />)}</div></section>}
+      <section className="section-block"><div className="section-head"><h2 className="section-heading">Your artists <small>{followed.length}</small></h2><input className="field-input artist-library-search" placeholder="Find in your artists" value={query} onChange={(e) => setQuery(e.target.value)} /></div>
+        {followed.length === 0 ? <div className="release-empty"><Bell size={30} /><h3>Follow your favorite artists</h3><p>New albums and singles will appear here.</p></div> : <div className="followed-artists-grid">{filtered.map((artist) => <ShelfCard key={artist.browse_id} title={artist.name} subtitle="Artist" coverUrl={artist.thumbnail_url} round artistFallback onOpen={() => onOpenArtist(artist.name, artist.browse_id)} onPlay={() => onPlayArtist({title:artist.name, subtitle:"Artist", browse_id:artist.browse_id, thumbnail_url:artist.thumbnail_url, is_artist:true,is_explicit:false})} cornerTools={<button className="shelf-nav-btn" title="Unfollow" aria-label={`Unfollow ${artist.name}`} onClick={async () => { try { onFollowedChange(await api.unfollowArtist(artist.browse_id)); } catch (error) { onNotify(String(error)); } }}><Trash2 size={14} /></button>} />)}</div>}
+      </section>
+      {!!candidates.length && <section className="section-block"><h2 className="section-heading">From your YouTube Music library</h2><div className="followed-artists-grid">{candidates.map((artist) => <ShelfCard key={artist.browse_id} title={artist.title} subtitle="Artist" coverUrl={artist.thumbnail_url} round artistFallback onOpen={() => onOpenArtist(artist.title, artist.browse_id)} onPlay={()=>onPlayArtist(artist)}><button className="pill-btn" onClick={async (e) => { e.stopPropagation(); try { onFollowedChange(await api.followArtist(artist.browse_id!, artist.title, artist.thumbnail_url)); } catch (error) { onNotify(String(error)); } }}>Follow</button></ShelfCard>)}</div></section>}
     </div>
   );
 };
@@ -311,9 +242,6 @@ export const AudiobooksView: React.FC<{
 
   return (
     <div className="view-enter">
-      <div className="hero-header">
-        <h1 className="hero-title">Audiobooks</h1>
-      </div>
 
       <form
         className="inline-form"
@@ -364,21 +292,14 @@ export const AudiobooksView: React.FC<{
                 key={t.id}
                 track={t}
                 index={idx}
-                active={false}
                 liked={false}
                 onPlay={() => onPlayList(list, idx)}
-                onToggleLike={() => {}}
-                onOpenArtist={() => {}}
-                onContextMenu={() => {}}
               />
             ))}
           </div>
         </div>
       ) : books.length === 0 && !loading ? (
-        <div className="inspector-empty" style={{ padding: "36px 0" }}>
-          <BookOpen size={24} />
-          <p>No audiobooks found.</p>
-        </div>
+        <EmptyState icon={<BookOpen size={28}/>} title="No audiobooks found" description="Try searching for a different title or author."/>
       ) : (
         <div className="shelf-grid">
           {books.map((b) => (

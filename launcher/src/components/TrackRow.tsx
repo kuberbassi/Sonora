@@ -1,5 +1,6 @@
-import React, { useId, useSyncExternalStore } from "react";
-import { Trash2 } from "lucide-react";
+import React, { useId, useSyncExternalStore, useEffect, useRef, useState } from "react";
+import { CheckSquare, Square, Trash2 } from "lucide-react";
+import { api } from "../api";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration } from "../audio/AudioEngine";
 import type { Track } from "../types";
@@ -7,6 +8,20 @@ import { CoverArt } from "./CoverArt";
 import { PulseHeart } from "./PulseHeart";
 import { TransportPauseGlyph, TransportPlayGlyph, WaveformBars } from "./TransportGlyphs";
 import { WarmTooltip } from "./WarmTooltip";
+
+const albumLookups = new Map<string, Promise<Track | null>>();
+const albumQueues = Array.from({length:3}, () => Promise.resolve());
+let albumQueueIndex = 0;
+function lookupAlbum(track: Track) {
+  const cached = albumLookups.get(track.id);
+  if (cached) return cached;
+  const index = albumQueueIndex++ % albumQueues.length;
+  const next = albumQueues[index].then(() => api.resolveTrackAlbum(track)).catch(() => null);
+  albumLookups.set(track.id, next);
+  albumQueues[index] = next.then((resolved) => { if (!resolved?.album_id) albumLookups.delete(track.id); });
+  if (albumLookups.size > 800) albumLookups.delete(albumLookups.keys().next().value!);
+  return next;
+}
 
 let globalSelectedRowId: string | null = null;
 const selectionListeners = new Set<() => void>();
@@ -76,10 +91,11 @@ interface TrackRowProps {
   showAlbum?: boolean;
   playCount?: string | null;
   onSelect?: () => void;
+  onOpen?: () => void;
   onPlay: () => void;
   onTogglePlay?: () => void;
-  onToggleLike: () => void;
-  onOpenArtist: (name: string, id?: string | null) => void;
+  onToggleLike?: () => void;
+  onOpenArtist?: (name: string, id?: string | null) => void;
   onOpenAlbum?: (title: string, id: string) => void;
   onDownload?: () => void;
   onAddToPlaylist?: () => void;
@@ -98,6 +114,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   showAlbum,
   playCount,
   onSelect,
+  onOpen,
   onPlay,
   onTogglePlay,
   onToggleLike,
@@ -107,6 +124,28 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   onContextMenu,
 }) => {
   const rowUid = useId();
+  const rowRef = useRef<HTMLDivElement>(null);
+  const pendingOpen = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelPendingOpen = () => {
+    if (pendingOpen.current !== null) clearTimeout(pendingOpen.current);
+    pendingOpen.current = null;
+  };
+  useEffect(() => cancelPendingOpen, [track.id]);
+  const [resolvedAlbum, setResolvedAlbum] = useState<Track | null>(null);
+  useEffect(() => {
+    setResolvedAlbum(null);
+    if (!showAlbum || (track.album_name && track.album_id) || !/^[A-Za-z0-9_-]{11}$/.test(track.id) || !rowRef.current) return;
+    let canceled = false;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      lookupAlbum(track).then((resolved) => { if (!canceled) setResolvedAlbum(resolved); });
+    });
+    observer.observe(rowRef.current);
+    return () => { canceled = true; observer.disconnect(); };
+  }, [track.id, track.album_name, track.album_id, showAlbum]);
+  const album = track.album_name || resolvedAlbum?.album_name;
+  const albumId = track.album_id || resolvedAlbum?.album_id;
   const globalSel = useSyncExternalStore(
     subscribeSelection,
     () => globalSelectedRowId,
@@ -120,10 +159,11 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
   const isCurrent = Boolean(active ?? (mirror.songId && mirror.songId === track.id));
   const isNowPlaying = isCurrent && Boolean(isPlayingProp ?? mirror.playing);
-  const isRowSelected = !isCurrent && (Boolean(selected) || globalSel === rowUid);
+  const isRowSelected = onSelect ? Boolean(selected) : !isCurrent && (Boolean(selected) || globalSel === rowUid);
   const hasIndexCol = typeof index === "number";
 
   const handlePrimaryPlayToggle = () => {
+    cancelPendingOpen();
     setGlobalSelectedRow(rowUid);
     if (isCurrent && (onTogglePlay || mirror.togglePlay)) {
       (onTogglePlay ?? mirror.togglePlay)!();
@@ -151,25 +191,38 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
   return (
     <div
+      ref={rowRef}
       className={rowClasses}
       tabIndex={0}
-      aria-selected={isRowSelected || isCurrent}
-      onClick={() => {
+      aria-selected={onSelect ? isRowSelected : isRowSelected || isCurrent}
+      onClick={(e) => {
         setGlobalSelectedRow(rowUid);
-        onSelect?.();
+        cancelPendingOpen();
+        if (onSelect && e.detail <= 1) onSelect();
+        else if (e.detail === 1 && onOpen) {
+          pendingOpen.current = setTimeout(() => {
+            pendingOpen.current = null;
+            onOpen();
+          }, 500);
+        }
       }}
-      onDoubleClick={() => {
+      onDoubleClick={(e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest("button, a, .track-row-actions, .track-album-col") || (onOpenArtist && target.closest(".track-artist"))) return;
+        cancelPendingOpen();
+        if (onSelect) return;
         setGlobalSelectedRow(rowUid);
         onPlay();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") {
+        if (e.target === e.currentTarget && (e.key === "Enter" || (onSelect && e.key === " "))) {
           e.preventDefault();
-          handlePrimaryPlayToggle();
+          if (onSelect) onSelect(); else handlePrimaryPlayToggle();
         }
       }}
       onContextMenu={(e) => {
         if (!onContextMenu) return;
+        cancelPendingOpen();
         e.preventDefault();
         setGlobalSelectedRow(rowUid);
         onContextMenu(e, track, onRemove);
@@ -179,13 +232,14 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         <button
           type="button"
           className="track-num"
-          aria-label={isNowPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
+          aria-label={onSelect ? `${selected ? "Deselect" : "Select"} ${track.title}` : isNowPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
+          aria-pressed={onSelect ? Boolean(selected) : undefined}
           onClick={(e) => {
             e.stopPropagation();
-            handlePrimaryPlayToggle();
+            if (onSelect) onSelect(); else handlePrimaryPlayToggle();
           }}
         >
-          {isCurrent ? (
+          {onSelect ? (selected ? <CheckSquare size={17} /> : <Square size={17} />) : isCurrent ? (
             <>
               <span className="num-eq">
                 <WaveformBars playing={isNowPlaying} size="sm" />
@@ -249,33 +303,34 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           <span className="track-title">{track.title}</span>
           {track.is_explicit && <span className="explicit-tag">E</span>}
         </div>
-        <div className="track-artist" onClick={(e) => e.stopPropagation()}>
-          <ArtistLinks
+        <div className="track-artist" onClick={onOpenArtist ? (e) => e.stopPropagation() : undefined}>
+          {onOpenArtist ? <ArtistLinks
             artist={track.artist}
             artistId={track.artist_id}
             onOpenArtist={onOpenArtist}
-          />
+          /> : track.artist}
         </div>
       </div>
 
       {showAlbum && (
         <div className="track-album-col" onClick={(e) => e.stopPropagation()}>
-          {track.album_name && track.album_id && onOpenAlbum ? (
+          {album && albumId && onOpenAlbum ? (
             <button
               type="button"
               className="track-album-btn"
-              onClick={() => onOpenAlbum(track.album_name!, track.album_id!)}
+              onClick={() => onOpenAlbum(album!, albumId!)}
+              title={album}
             >
-              {track.album_name}
+              {album}
             </button>
           ) : (
-            <span className="track-album-text">{track.album_name ?? ""}</span>
+            <span className="track-album-text" title={album ?? "Unknown album"}>{album ?? "Unknown album"}</span>
           )}
         </div>
       )}
 
       <div className="track-row-actions" onClick={(e) => e.stopPropagation()}>
-        <WarmTooltip label={liked ? "Remove from Liked songs" : "Save to Liked songs"}>
+        {onToggleLike && <WarmTooltip label={liked ? "Remove from Liked songs" : "Save to Liked songs"}>
           <PulseHeart
             liked={Boolean(liked)}
             onToggle={onToggleLike}
@@ -283,7 +338,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             compactInline
             label={liked ? "Unlike" : "Like"}
           />
-        </WarmTooltip>
+        </WarmTooltip>}
         {onRemove && (
           <WarmTooltip label="Remove">
             <button

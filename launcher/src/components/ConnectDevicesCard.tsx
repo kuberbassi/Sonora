@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import { Check, Laptop, RefreshCw, Smartphone } from "lucide-react";
 import { api } from "../api";
 import type { ConnectCTrack, ConnectRemoteDevice, ConnectSessionView, SyncStatus } from "../types";
-import { CoverArt } from "./CoverArt";
 import { WaveformBars } from "./TransportGlyphs";
 
 export const ConnectDevicesCard: React.FC<{
@@ -14,8 +13,8 @@ export const ConnectDevicesCard: React.FC<{
   playing: boolean;
   activeTargetId?: string | null;
   compactPopover?: boolean;
-  onSelectLocalTarget?: (pullFromDevice?: ConnectRemoteDevice | null) => void;
-  onSelectRemoteTarget?: (dev: ConnectRemoteDevice) => void;
+  onSelectLocalTarget?: (pullFromDevice?: ConnectRemoteDevice | null) => void | Promise<void>;
+  onSelectRemoteTarget?: (dev: ConnectRemoteDevice) => void | Promise<void>;
   onPullFromDevice?: (dev: ConnectRemoteDevice) => void;
   onTransferredAway?: () => void;
   onRefresh: () => Promise<void>;
@@ -38,6 +37,7 @@ export const ConnectDevicesCard: React.FC<{
 }) => {
   const [syncing, setSyncing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [switchingDevice, setSwitchingDevice] = useState<string | null>(null);
 
   useEffect(() => {
     onRefresh().catch(() => {});
@@ -70,19 +70,17 @@ export const ConnectDevicesCard: React.FC<{
     return `Updated ${new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   };
 
-  const localTrack =
-    currentIndex >= 0 && currentIndex < currentQueue.length ? currentQueue[currentIndex] : null;
   const activeRemoteDevice =
     connectView?.devices.find((d) => d.id === activeTargetId) ??
-    connectView?.devices.find((d) => Boolean((d.state as { playing?: boolean } | null)?.playing)) ??
     null;
 
   const localSelected = !activeTargetId;
 
-  const handleChooseLocal = () => {
-    if (localSelected) return;
+  const handleChooseLocal = async () => {
+    if (localSelected || switchingDevice) return;
     if (onSelectLocalTarget) {
-      onSelectLocalTarget(activeRemoteDevice);
+      setSwitchingDevice("local");
+      try { await onSelectLocalTarget(activeRemoteDevice); } finally { setSwitchingDevice(null); }
       return;
     }
     if (activeRemoteDevice && onPullFromDevice) {
@@ -90,15 +88,16 @@ export const ConnectDevicesCard: React.FC<{
     }
   };
 
-  const handleChooseRemote = (dev: ConnectRemoteDevice) => {
-    if (activeTargetId === dev.id) return;
+  const handleChooseRemote = async (dev: ConnectRemoteDevice) => {
+    if (activeTargetId === dev.id || switchingDevice) return;
     const st = (dev.state ?? {}) as {
       playing?: boolean;
       track?: { id?: string; title?: string } | null;
     };
     const devHasOwnMusic = Boolean(st.playing && st.track?.id);
     if (onSelectRemoteTarget) {
-      onSelectRemoteTarget(dev);
+      setSwitchingDevice(dev.id);
+      try { await onSelectRemoteTarget(dev); } finally { setSwitchingDevice(null); }
       return;
     }
     if (!devHasOwnMusic && currentQueue.length > 0) {
@@ -137,7 +136,7 @@ export const ConnectDevicesCard: React.FC<{
             onClick={handleSyncNow}
           >
             <RefreshCw size={14} className={syncing ? "spin" : ""} />
-            <span>{syncing ? "Syncing" : "Sync library"}</span>
+            <span>Sync</span>
           </button>
         </div>
       )}
@@ -166,30 +165,14 @@ export const ConnectDevicesCard: React.FC<{
             type="button"
             className={`connect-picker-row${localSelected ? " is-selected" : ""}`}
             onClick={handleChooseLocal}
+            disabled={Boolean(switchingDevice)}
           >
-            {localTrack?.thumb && localSelected ? (
-              <CoverArt
-                src={localTrack.thumb}
-                title={localTrack.title}
-                className="connect-device-thumb"
-                sizePx={140}
-              />
-            ) : (
-              <div className="connect-device-icon-tile">
-                <Laptop size={17} />
-              </div>
-            )}
+            <div className="connect-device-icon-tile"><Laptop size={22} /></div>
             <div className="connect-device-meta">
               <div className="connect-device-name-row">
                 <span className="connect-device-name">This computer</span>
               </div>
-              <div className="connect-device-track">
-                {localSelected
-                  ? playing && localTrack
-                    ? `${localTrack.title}${localTrack.artist ? ` · ${localTrack.artist}` : ""}`
-                    : "Listening on this computer"
-                  : "Switch audio back here"}
-              </div>
+              <div className="connect-device-track">{switchingDevice === "local" ? "Switching" : localSelected ? "Current output" : "Available"}</div>
             </div>
             <div className="connect-picker-right">
               {localSelected && playing ? (
@@ -223,11 +206,7 @@ export const ConnectDevicesCard: React.FC<{
             track?: { title?: string; artist?: string; thumb?: string | null } | null;
           };
           const devPlaying = Boolean(st.playing);
-          const subtitle = st.track?.title
-            ? `${st.track.title}${st.track.artist ? ` · ${st.track.artist}` : ""}`
-            : isSelected
-              ? "Controlling from this computer"
-              : "Available";
+          const subtitle = switchingDevice === dev.id ? "Switching" : isSelected ? "Current output" : "Available";
 
           return (
             <button
@@ -235,19 +214,9 @@ export const ConnectDevicesCard: React.FC<{
               type="button"
               className={`connect-picker-row${isSelected ? " is-selected" : ""}`}
               onClick={() => handleChooseRemote(dev)}
+              disabled={Boolean(switchingDevice)}
             >
-              {st.track?.thumb ? (
-                <CoverArt
-                  src={st.track.thumb}
-                  title={st.track.title || dev.name}
-                  className="connect-device-thumb"
-                  sizePx={140}
-                />
-              ) : (
-                <div className="connect-device-icon-tile">
-                  {dev.form === "phone" ? <Smartphone size={17} /> : <Laptop size={17} />}
-                </div>
-              )}
+              <div className="connect-device-icon-tile">{dev.form === "phone" ? <Smartphone size={22} /> : <Laptop size={22} />}</div>
               <div className="connect-device-meta">
                 <div className="connect-device-name-row">
                   <span className="connect-device-name">{dev.name}</span>
@@ -255,7 +224,7 @@ export const ConnectDevicesCard: React.FC<{
                 <div className="connect-device-track">{subtitle}</div>
               </div>
               <div className="connect-picker-right">
-                {(isSelected || devPlaying) && devPlaying ? (
+                {isSelected && devPlaying ? (
                   <WaveformBars playing size="sm" />
                 ) : isSelected ? (
                   <span className="connect-check-pill">

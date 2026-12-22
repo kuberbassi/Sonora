@@ -107,6 +107,8 @@ pub struct SpotifyPlaylist {
     pub cover_url: Option<String>,
     pub tracks: Vec<SpotifyTrackItem>,
     #[serde(default)]
+    pub source_count: Option<usize>,
+    #[serde(default)]
     pub owner_name: Option<String>,
     #[serde(default)]
     pub folder_name: Option<String>,
@@ -264,6 +266,7 @@ pub fn parse_spotify_embed_html(html: &str) -> YtmResult<SpotifyPlaylist> {
         title,
         cover_url,
         tracks,
+        source_count: None,
         owner_name: None,
         folder_name: None,
         revision_id: None,
