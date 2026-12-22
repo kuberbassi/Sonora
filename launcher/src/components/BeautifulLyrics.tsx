@@ -9,6 +9,12 @@ import { EmptyState } from "./PageChrome";
 const lyricLanguages = "ar,en,fr,es,de,it,pt,ru,tr,fa,ur,hi,bn,pa,ta,te,ml,kn,mr,gu,ne,si,my,km,lo,th,vi,id,ms,tl,zh-CN,zh-TW,ja,ko,nl,sv,no,da,fi,pl,cs,sk,hu,ro,bg,hr,sr,sl,uk,be,el,he,am,sw,ha,yo,ig,so,af,ca,eu,gl,is,ga,lt,lv,et,mk,sq,az,ka,hy,kk,uz,mn,yi,la,eo".split(",");
 const languageNames = new Intl.DisplayNames(["en"], {type:"language"});
 const translationOptions = [{value:"",label:"Original lyrics"}, ...lyricLanguages.map(code => ({value:code,label:languageNames.of(code) || code})).sort((a,b)=>a.label.localeCompare(b.label))];
+export function LyricsTranslationPicker({ target, onChange }: { target: string; onChange: (value: string) => void }) {
+  return <div className="lyrics-language-picker"><Languages size={16}/><GlideSelect ariaLabel="Translate lyrics" value={target} options={translationOptions} onChange={value => {
+    onChange(value);
+    try { localStorage.setItem("sonora:lyrics-translation", value); } catch {}
+  }}/></div>;
+}
 const translations = new Map<string, Promise<(string | null)[]>>();
 function getTranslation(lines: string[], target: string) {
   const key = JSON.stringify([target, lines]);
@@ -69,8 +75,9 @@ export const BeautifulLyrics: React.FC<{
   playing: boolean;
   fallbackMs: number;
   compact?: boolean;
+  translationTarget?: string;
   onSeekMs: (ms: number) => void;
-}> = ({ lyrics, loading, clockReady, engine, nativeActive = false, playbackRate = 1, playing, fallbackMs, compact = false, onSeekMs }) => {
+}> = ({ lyrics, loading, clockReady, engine, nativeActive = false, playbackRate = 1, playing, fallbackMs, compact = false, translationTarget, onSeekMs }) => {
   const [clockMs, setClockMs] = useState(fallbackMs);
   const [following, setFollowing] = useState(true);
   const anchor = useRef({ ms: fallbackMs, wall: performance.now(), advancing: false });
@@ -85,7 +92,8 @@ export const BeautifulLyrics: React.FC<{
   }, [fallbackMs, playing, playbackRate, clockReady]);
 
   const synced = useMemo(() => [...(lyrics?.synced_lines ?? [])].sort((a,b) => a.start_ms - b.start_ms), [lyrics]);
-  const [target, setTarget] = useState(() => localStorage.getItem("sonora:lyrics-translation") || "");
+  const [localTarget, setTarget] = useState(() => localStorage.getItem("sonora:lyrics-translation") || "");
+  const target = translationTarget ?? localTarget;
   const [translated, setTranslated] = useState<(string | null)[]>([]);
   const [translationStatus, setTranslationStatus] = useState<"idle" | "loading" | "error">("idle");
   const sourceLines = useMemo(() => synced.length ? synced.map(line=>line.text) : (lyrics?.plain_lyrics?.split("\n") ?? []), [synced, lyrics?.plain_lyrics]);
@@ -99,9 +107,8 @@ export const BeautifulLyrics: React.FC<{
     }).catch(()=>{ if (current) setTranslationStatus("error"); });
     return () => { current = false; };
   }, [sourceLines, target]);
-  const translationControl = <div className="lyrics-translation-control">
-    <Languages size={16}/>
-    <GlideSelect ariaLabel="Translate lyrics" value={target} options={translationOptions} onChange={value=>{setTarget(value); try { localStorage.setItem("sonora:lyrics-translation",value); } catch {}}}/>
+  const translationControl = (translationTarget === undefined || translationStatus !== "idle") && <div className="lyrics-translation-control">
+    {translationTarget === undefined && <LyricsTranslationPicker target={target} onChange={setTarget}/>}
     {translationStatus !== "idle" && <span role="status">{translationStatus === "loading" ? "Translating" : "Unavailable"}</span>}
   </div>;
   const prepared = useMemo(() => synced.map((line, i) => {

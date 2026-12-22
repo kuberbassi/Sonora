@@ -28,7 +28,7 @@ import { SonoraMark } from "../SonoraMark";
 import { ArtistLinks } from "../ArtistLinks";
 import { SonoraAudioEngine, formatDuration } from "../audio/AudioEngine";
 import type { AppConfig, LyricsBundle, StreamPlaybackInfo, Track } from "../types";
-import { BeautifulLyrics } from "./BeautifulLyrics";
+import { BeautifulLyrics, LyricsTranslationPicker } from "./BeautifulLyrics";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
 import { ElasticSlider } from "./ElasticSlider";
 import { FuseButton } from "./FuseButton";
@@ -124,6 +124,7 @@ export const FullscreenPlayer: React.FC<{
   const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
   const displaySec = scrubPreviewSec ?? currentSec;
   const [lyricsEnabled, setLyricsEnabled] = useState(true);
+  const [translationTarget, setTranslationTarget] = useState(() => localStorage.getItem("sonora:lyrics-translation") || "");
   const [mediaMode, setMediaMode] = useState<"audio" | "video">("audio");
   const [videoInfo, setVideoInfo] = useState<StreamPlaybackInfo | null>(null);
   const [videoLoading, setVideoLoading] = useState(false);
@@ -272,7 +273,7 @@ export const FullscreenPlayer: React.FC<{
   const showcase = !showingVideo && rightTab === "lyrics" && (!lyricsEnabled || (!hasLyrics && !lyricsLoading));
   const cinema = !showingVideo && rightTab === "cinema";
   const lyricPlayer = <BeautifulLyrics lyrics={lyrics} loading={lyricsLoading} clockReady={clockReady} engine={engine} nativeActive={nativeAudioActive}
-    playing={playing} playbackRate={config.playback_speed || 1} fallbackMs={currentSec * 1000} onSeekMs={(ms) => onSeekSec(ms / 1000)} />;
+    playing={playing} playbackRate={config.playback_speed || 1} fallbackMs={currentSec * 1000} translationTarget={translationTarget} onSeekMs={(ms) => onSeekSec(ms / 1000)} />;
   const artistLinks = <ArtistLinks artist={song.artist} artistId={song.artist_id} onOpenArtist={(name, id) => { onClose(); onOpenArtist(name, id); }} />;
   const trackActions = <div className="stage-track-actions">
     <WarmTooltip label={liked ? "Remove from Liked" : "Save to Liked"}><PulseHeart liked={liked} onToggle={onToggleLike} size={20} compactInline label={liked ? "Unlike" : "Like"} /></WarmTooltip>
@@ -298,6 +299,7 @@ export const FullscreenPlayer: React.FC<{
           <RubberSegment<"lyrics" | "queue" | "cinema"> size="sm" aria-label="Fullscreen mode" value={rightTab} onChange={(next) => { setMediaMode("audio"); setRightTab(next);  }} items={[{ value: "lyrics", label: "Now playing" }, { value: "queue", label: "Up next" }, ...(hasLyrics || lyricsLoading ? [{ value: "cinema" as const, label: "Cinema" }] : [])]}/>
         </div>
         <div className="player-sheet-topbar-right">
+          {!showingVideo && hasLyrics && (cinema || (rightTab === "lyrics" && lyricsEnabled)) && <LyricsTranslationPicker target={translationTarget} onChange={setTranslationTarget}/>}
           {rightTab === "lyrics" && !showingVideo && hasLyrics && <WarmTooltip label={lyricsEnabled ? "Hide lyrics" : "Show lyrics"} placement="bottom"><button type="button" className={`glass-circle-btn${lyricsEnabled ? " active" : ""}`} aria-label={lyricsEnabled ? "Hide lyrics" : "Show lyrics"} aria-pressed={lyricsEnabled} onClick={() => setLyricsEnabled(v => !v)}><Mic2 size={19}/></button></WarmTooltip>}
           {rightTab === "lyrics" && hasVideoChoice && <RubberSegment<"audio" | "video"> size="sm" aria-label="Media source" value={mediaMode} onChange={setMediaMode} items={[{value:"audio",label:"Audio",icon:<Music size={14}/>},{value:"video",label:"Video",icon:<Film size={14}/>}]} />}
         </div>
@@ -308,7 +310,11 @@ export const FullscreenPlayer: React.FC<{
         </div> : cinema ? <div className="cinema-lyric-stage">{lyricPlayer}</div> : <>
           <div className="immersive-cover-stage">
             <CoverArt src={song.thumbnail_url} videoId={song.id} fallbackArtist={song.artist} title={song.title} className="player-sheet-cover" sizePx={900}/>
-            <div className="immersive-track-details"><div className="immersive-track-title" title={song.title}>{song.title}</div><div className="immersive-track-artist">{artistLinks}</div>{trackActions}</div>
+            <div className="immersive-track-details">
+              {showcase && <span className="tv-eyebrow">Now playing</span>}
+              <div className="immersive-track-title" title={song.title}>{song.title}</div><div className="immersive-track-artist">{artistLinks}</div>{trackActions}
+              {showcase && upcomingTracks[0] && <div className="tv-next"><span>Up next</span><button type="button" onClick={() => onSelectQueueIndex(upcomingTracks[0].index)} title="Play next track"><CoverArt src={upcomingTracks[0].track.thumbnail_url} title={upcomingTracks[0].track.title} sizePx={180}/><div><strong>{upcomingTracks[0].track.title}</strong><span>{upcomingTracks[0].track.artist}</span></div><TransportPlayGlyph size={20}/></button></div>}
+            </div>
           </div>
           {!showcase && <div className={`immersive-content${rightTab === "queue" ? " immersive-queue" : " immersive-lyrics"}`}>
             {rightTab === "lyrics" ? lyricPlayer : <div className="full-queue-shell">
@@ -327,7 +333,9 @@ export const FullscreenPlayer: React.FC<{
       </div>
       <footer className="immersive-transport">
         {(cinema || showingVideo) && <div className="immersive-transport-track"><strong>{song.title}</strong><span>{song.artist}</span></div>}
-        <div className="dock-center">
+        <div className="immersive-transport-quality">
+          {qualitySummary && <WarmTooltip label={qualitySummary}><button className="icon-btn" type="button" onClick={onOpenSignalPath} aria-label="Inspect audio signal path"><LosslessWaveMark size={19}/></button></WarmTooltip>}
+        </div>
           <div className="dock-transport">
             <WarmTooltip label="Shuffle"><button type="button" className={`icon-btn${shuffled ? " lit" : ""}`} aria-label="Shuffle" aria-pressed={shuffled} onClick={onToggleShuffle}><Shuffle size={19}/></button></WarmTooltip>
             <WarmTooltip label="Previous"><button type="button" className="icon-btn" aria-label="Previous" onClick={()=>onStepQueue(-1)}><TransportPrevGlyph size={22}/></button></WarmTooltip>
@@ -335,13 +343,10 @@ export const FullscreenPlayer: React.FC<{
             <WarmTooltip label="Next"><button type="button" className="icon-btn" aria-label="Next" onClick={()=>onStepQueue(1)}><TransportNextGlyph size={22}/></button></WarmTooltip>
             <WarmTooltip label={`Repeat: ${repeatMode}`}><button type="button" className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`} aria-pressed={repeatMode !== "off"} aria-label={`Repeat: ${repeatMode}`} onClick={onCycleRepeat}>{repeatMode === "one" ? <Repeat1 size={19}/> : <Repeat size={19}/>}</button></WarmTooltip>
           </div>
-          <div className="fullscreen-dock-progress"><span className="scrub-time">{formatDuration(displaySec)}</span><ElasticSlider ariaLabel="Playback position" formatValueBubble={formatDuration} min={0} max={durationSec || 1} step={.25} value={Math.min(currentSec,durationSec || 1)} disabled={durationSec <= 0} playing={playing} commitOnRelease onPreviewChange={setScrubPreviewSec} onChange={onSeekSec}/><span className="scrub-time">{formatDuration(durationSec)}</span></div>
-        </div>
         <div className="immersive-transport-volume">
-          {qualitySummary && <WarmTooltip label={qualitySummary}><button className="icon-btn" type="button" onClick={onOpenSignalPath} aria-label="Inspect audio signal path"><LosslessWaveMark size={19}/></button></WarmTooltip>}
           <div className="volume-wrap"><WarmTooltip label={volume === 0 ? "Unmute" : "Mute"}><button type="button" className="icon-btn" aria-label={volume === 0 ? "Unmute" : "Mute"} onClick={onToggleMute}>{volume === 0 ? <VolumeX size={19}/> : <Volume2 size={19}/>}</button></WarmTooltip><ElasticSlider ariaLabel="Volume" min={0} max={100} step={.5} wheelControl value={volume} formatValueBubble={v=>`${Number(v.toFixed(1))}%`} onChange={onVolumeChange}/></div>
-          {cinema && <button className="icon-btn" type="button" onClick={()=>setRightTab("lyrics")} aria-label="Return to now playing"><Mic2 size={18}/></button>}
         </div>
+        <div className="fullscreen-dock-progress"><span className="scrub-time">{formatDuration(displaySec)}</span><ElasticSlider ariaLabel="Playback position" formatValueBubble={formatDuration} min={0} max={durationSec || 1} step={.25} value={Math.min(currentSec,durationSec || 1)} disabled={durationSec <= 0} playing={playing} commitOnRelease onPreviewChange={setScrubPreviewSec} onChange={onSeekSec}/><span className="scrub-time">{durationSec > 0 ? formatDuration(durationSec) : "Live"}</span></div>
       </footer>
     </motion.div>
   );

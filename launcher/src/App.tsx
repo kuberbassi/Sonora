@@ -3086,6 +3086,22 @@ export const App: React.FC = () => {
       const covers = Array.from(new Set(mix.tracks.map(track=>track.thumbnail_url).filter((url):url is string=>Boolean(url)))).slice(0,4);
       return {summary:{...previous.summary, name:mix.title, description:mix.subtitle, track_count:mix.tracks.length, cover_url:covers[0] ?? null, collage_urls:covers}, tracks:mix.tracks};
     });
+    setRecentContexts(previous => {
+      let changed = false;
+      const updated = previous.map(context => {
+        const mix = dailyMixes.find(item => context.id === `mix:${item.id}` || context.playlistId === item.id);
+        if (!mix?.tracks.length) return context;
+        const cover = mix.tracks.find(track => track.thumbnail_url)?.thumbnail_url ?? null;
+        const subtitle = `${mix.tracks.length} songs`;
+        if (context.cover === cover && context.title === mix.title && context.subtitle === subtitle) return context;
+        changed = true;
+        return {...context, cover, title: mix.title, subtitle};
+      });
+      if (changed) {
+        try { localStorage.setItem(RECENT_CONTEXTS_STORAGE_KEY, JSON.stringify(updated)); } catch {}
+      }
+      return changed ? updated : previous;
+    });
   }, [dailyMixes]);
 
   const resolveGeneratedMix = useCallback(async (id: string) => {
@@ -4322,6 +4338,9 @@ export const App: React.FC = () => {
 
                           if (item.kind === "collection") {
                             const ctx = item.ctx;
+                            const mixIndex = dailyMixes.findIndex(mix => ctx.id === `mix:${mix.id}` || ctx.playlistId === mix.id);
+                            const liveMix = dailyMixes[mixIndex];
+                            const mixCovers = liveMix ? Array.from(new Set(liveMix.tracks.map(track => track.thumbnail_url).filter((url): url is string => Boolean(url)))).slice(0,4) : [];
                             const isCtxActive = effectiveContextId === ctx.id;
                             const isCtxPlaying = isCtxActive && effectivePlaying;
                             const isSel = !isCtxActive && selectedDialKey === item.key;
@@ -4385,12 +4404,12 @@ export const App: React.FC = () => {
                                   }
                                 }}
                               >
-                                <CoverArt
+                                {liveMix ? <EditorialMixArtwork title={liveMix.title} coverUrl={mixCovers[0]} collageUrls={mixCovers} paletteIndex={mixIndex} className="speed-dial-cover"/> : <CoverArt
                                   src={ctx.cover}
                                   title={ctx.title}
                                   className="speed-dial-cover"
                                   sizePx={360}
-                                />
+                                />}
                                 <div className="speed-dial-scrim" />
                                 {isCtxActive && (
                                   <span className="speed-dial-live-pill">
@@ -4415,8 +4434,8 @@ export const App: React.FC = () => {
                                   )}
                                 </button>
                                 <div className="speed-dial-caption">
-                                  <div className="speed-dial-title">{ctx.title}</div>
-                                  <div className="speed-dial-sub">{ctx.subtitle}</div>
+                                  <div className="speed-dial-title">{liveMix?.title ?? ctx.title}</div>
+                                  <div className="speed-dial-sub">{liveMix ? `${liveMix.tracks.length} songs` : ctx.subtitle}</div>
                                 </div>
                               </div>
                             );
