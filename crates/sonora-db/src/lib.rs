@@ -154,6 +154,7 @@ impl SonoraDb {
     }
 
     fn init(conn: Connection) -> DbResult<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS songs(
@@ -284,6 +285,10 @@ impl SonoraDb {
             "TEXT",
         )?;
         Self::ensure_columns(&conn, "spotify_sync_links", &["source_count"], "INTEGER")?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS plays_by_record ON plays(id, at DESC, origin_device);
+             CREATE INDEX IF NOT EXISTS playlist_songs_by_track ON playlist_songs(playlist, id);"
+        )?;
 
         Ok(Self { conn })
     }
@@ -626,7 +631,7 @@ impl SonoraDb {
                     params![entry.track.id, entry.played_at_ms, entry.heard_ms, device])?;
             }
             // A dated account-history approximation should not count again when the linked device supplies the actual listen.
-            tx.execute("DELETE FROM plays WHERE id = ?1 AND from_account = 1 AND ABS(at - ?2) < 86400000", params![entry.track.id, entry.played_at_ms])?;
+            tx.execute("DELETE FROM plays WHERE id = ?1 AND from_account = 1 AND at > ?2 - 86400000 AND at < ?2 + 86400000", params![entry.track.id, entry.played_at_ms])?;
         }
         tx.commit()?;
         Ok(())
@@ -636,7 +641,7 @@ impl SonoraDb {
         self.conn.execute(
             "UPDATE plays SET heard = ?2
              WHERE rowid = (
-                 SELECT rowid FROM plays WHERE id = ?1 ORDER BY at DESC LIMIT 1
+                 SELECT rowid FROM plays WHERE id = ?1 AND origin_device IS NULL AND from_account = 0 ORDER BY at DESC LIMIT 1
              )",
             params![video_id, heard_ms],
         )?;

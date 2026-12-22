@@ -136,6 +136,7 @@ export const api = {
       title: title ?? null,
       artist: artist ?? null,
     }),
+  translateLyrics: (lines: string[], target: string) => invoke<(string | null)[]>("translate_lyrics", { lines, target }),
   fetchLyrics: (
     videoId: string,
     title: string,
@@ -308,6 +309,7 @@ export const api = {
         video_id: args.videoId ?? null,
       },
     }),
+  updateMediaPosition: (positionMs: number, durationMs: number) => invoke<void>("update_media_position", { positionMs, durationMs }),
   updatePlaybackMetadata: (args: {
     title?: string | null;
     artist?: string | null;

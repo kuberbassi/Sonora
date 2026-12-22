@@ -138,9 +138,10 @@ export const RadioView: React.FC<{
   stations: RadioStation[];
   loading: boolean;
   activeStationUrl: string | null;
+  countryCode?: string;
   onSearch: (q: string) => void;
   onPlayStation: (s: RadioStation) => void;
-}> = ({ stations, loading, activeStationUrl, onSearch, onPlayStation }) => {
+}> = ({ stations, loading, activeStationUrl, countryCode, onSearch, onPlayStation }) => {
   const [query, setQuery] = useState("");
 
   return (
@@ -164,6 +165,9 @@ export const RadioView: React.FC<{
         </button>
       </form>
 
+      <div className="station-filters">
+        {[{label:"Your region",value:""},{label:"Worldwide",value:"worldwide"}, ...(countryCode === "IN" ? ["Delhi", "Red FM", "Radio City", "Radio Mirchi", "Big FM"].map(name=>({label:name,value:name})) : ["Pop", "Jazz", "News"].map(name=>({label:name,value:name})))].map(filter => <button key={filter.label} type="button" className={`pill-btn${query === filter.value ? " primary" : ""}`} disabled={loading} onClick={()=>{setQuery(filter.value);onSearch(filter.value);}}>{filter.label}</button>)}
+      </div>
       {!stations.length ? <EmptyState icon={<RadioIcon size={26}/>} title={loading ? "Finding radio stations" : "No stations found"} description={loading ? "Loading available broadcasts." : "Try a station name, genre or country."}/> : <div className="station-grid">
         {stations.map((s) => {
           const active = activeStationUrl === s.stream_url;
@@ -462,9 +466,12 @@ export const ReplayView: React.FC<{
     720
   );
   const biggestDay = Object.entries(stats?.daily_heard_ms ?? {}).sort((a, b) => b[1] - a[1])[0];
-  const storySlides = ["intro", "minutes", ...(biggestDay && Object.keys(stats?.daily_heard_ms ?? {}).length >= 2 ? ["day"] : []), "clock", ...(wrapped && storyGenres.length >= 3 ? ["genres"] : []), ...(topArtist ? ["artist"] : []), ...(stats && stats.top_artists.length >= 3 ? ["artists"] : []), ...(topTrack ? ["song"] : []), ...(stats && stats.top_tracks.length >= 3 ? ["songs"] : []), ...(stats && stats.top_albums.length >= 3 ? ["albums"] : []), "summary"];
+  const storySlides = ["intro", ...(totalMinutes > 0 ? ["minutes"] : []), ...(biggestDay && biggestDay[1] > 0 && Object.keys(stats?.daily_heard_ms ?? {}).length >= 2 ? ["day"] : []), ...(totalMinutes > 0 ? ["clock"] : []), ...(wrapped && storyGenres.length >= 3 ? ["genres"] : []), ...(topArtist ? ["artist"] : []), ...(stats && stats.top_artists.length >= 3 ? ["artists"] : []), ...(topTrack ? ["song"] : []), ...(stats && stats.top_tracks.length >= 3 ? ["songs"] : []), ...(stats && stats.top_albums.length >= 3 ? ["albums"] : []), "summary"];
   const storySlidesCount = storySlides.length;
   const currentSlide = storySlides[slideIdx];
+  const storyHues: Record<string, number> = { intro:300, minutes:345, day:145, clock:175, genres:15, artist:160, artists:115, song:235, songs:320, albums:180, summary:290 };
+  const slideArtwork = currentSlide === "song" || currentSlide === "songs" ? topTrack?.track.thumbnail_url :
+    currentSlide === "albums" ? stats?.top_albums[0]?.thumbnail_url : heroArt;
   useEffect(() => {
     if (storyOpen && wrapped && ["intro", "minutes", "day", "clock"].includes(currentSlide) && storyGenres.length < 3 && genreStats.length >= 3) {
       setStoryGenres(genreStats);
@@ -474,11 +481,16 @@ export const ReplayView: React.FC<{
   useEffect(() => { setStoryProgress(0); }, [slideIdx, storyOpen]);
   useEffect(() => {
     if (!storyOpen || storyPaused || slideIdx >= storySlidesCount - 1) return;
+    const durations: Record<string, number> = { intro: 6500, minutes: 6500, day: 7000, clock: 7000, genres: 6500, artist: 9000, artists: 7000, song: 9500, songs: 7000, albums: 7000 };
+    const duration = durations[currentSlide] ?? 7000;
+    let last = performance.now();
     const interval = window.setInterval(() => {
-      if (!document.hidden) setStoryProgress((progress) => Math.min(1, progress + 0.1 / 10));
-    }, 100);
+      const now = performance.now();
+      if (!document.hidden) setStoryProgress(progress => Math.min(1, progress + Math.min(now - last, 250) / duration));
+      last = now;
+    }, 50);
     return () => window.clearInterval(interval);
-  }, [storyOpen, storyPaused, slideIdx, storySlidesCount]);
+  }, [storyOpen, storyPaused, slideIdx, storySlidesCount, currentSlide]);
   useEffect(() => {
     if (storyOpen && storyProgress >= 1 && slideIdx < storySlidesCount - 1) {
       setStoryProgress(0);
@@ -524,7 +536,7 @@ export const ReplayView: React.FC<{
             {stats.top_tracks.length > 0 && <section className="section-block"><div className="section-head"><div><h2 className="section-heading">Top songs</h2><p className="section-sub">{stats.unique_tracks} songs played</p></div>{stats.top_tracks.length>5&&<button className="pill-btn" type="button" onClick={()=>setShowAllReplaySongs(value=>!value)}>{showAllReplaySongs?"Show fewer":`Show all ${stats.top_tracks.length}`}</button>}</div><div className="track-list">{stats.top_tracks.slice(0,showAllReplaySongs?undefined:5).map((entry,idx)=><TrackRow key={entry.track.id} index={idx} track={entry.track} active={currentSongId===entry.track.id} liked={likedIds.has(entry.track.id)} compact={compact} showAlbum playCount={`${entry.play_count} plays · ${Math.round(entry.total_heard_ms/60000)} min`} onPlay={()=>onPlayList(tracksOnly,idx)} onToggleLike={()=>onToggleLike(entry.track)} onOpenArtist={onOpenArtist} onOpenAlbum={onOpenAlbum} onContextMenu={onContextMenu}/>)}</div></section>}
             {stats.top_artists.length > 0 && <ShelfSection title="Top artists" subtitle={`${stats.unique_artists} artists played`}>{stats.top_artists.slice(0,12).map(a=><ShelfCard key={a.artist} title={a.artist} subtitle={`${a.play_count} plays · ${Math.round(a.total_heard_ms/60000)} min`} coverUrl={artistItems[a.artist]?.thumbnail_url??a.thumbnail_url} round artistFallback sizePx={360} onOpen={()=>onOpenArtist(a.artist,artistItems[a.artist]?.browse_id??a.artist_id)} onPlay={()=>playReplayArtist(a,artistItems,onPlayCollection)}/>)}</ShelfSection>}
             {stats.top_albums.length > 0 && <ShelfSection title="Top albums" subtitle={`${stats.unique_albums} albums played`}>{stats.top_albums.slice(0,10).map(alb=><ShelfCard key={`${alb.album_id??alb.title}-${alb.artist}`} title={alb.title} subtitle={`${alb.artist} · ${alb.play_count} plays`} coverUrl={alb.thumbnail_url} sizePx={360} onOpen={()=>{if(alb.album_id&&onOpenAlbum)onOpenAlbum(alb.title,alb.album_id);else onOpenArtist(alb.artist);}} onPlay={alb.album_id?()=>onPlayCollection({title:alb.title,subtitle:alb.artist,browse_id:alb.album_id,thumbnail_url:alb.thumbnail_url,is_explicit:false}):undefined}/>)}</ShelfSection>}
-            {stats.total_plays>=5&&<section className="section-block"><h2 className="section-heading">When you listen</h2><div className="portrait-panels replay-charts"><div className="together-card"><h2>By hour</h2><p className="settings-desc">Most around {persona.peakLabel}</p><div className="wrapped-clock-bars">{hourBuckets.map((ms,hour)=><div key={hour} className={`wrapped-clock-col${ms===maxHour?" peak":""}`} title={`${formatHourLabel(hour)}: ${Math.round(ms/60000)} min`}><div className="wrapped-clock-fill" style={{height:`${Math.max(4,ms/maxHour*100)}%`}}/>{hour%6===0&&<span className="wrapped-clock-tick">{hour===0?"12a":hour===6?"6a":hour===12?"12p":"6p"}</span>}</div>)}</div></div><div className="together-card"><h2>By day</h2><ListeningDayBars stats={stats}/></div></div><div className="replay-facts"><div className="stat-card"><span className="stat-label">Biggest day</span><div className="stat-value">{Math.round((biggestDay?.[1]??0)/60000)} min</div>{biggestDay&&<p className="settings-desc">{new Date(`${biggestDay[0]}T00:00:00`).toLocaleDateString(undefined,{month:"long",day:"numeric"})}</p>}</div><div className="stat-card"><span className="stat-label">Days listening</span><div className="stat-value">{stats.active_days}</div><p className="settings-desc">{stats.longest_streak_days} day longest streak</p></div></div></section>}
+            {stats.total_plays>=5&&<section className="section-block"><h2 className="section-heading">When you listen</h2><div className="portrait-panels replay-charts"><div className="together-card"><h2>By hour</h2><p className="settings-desc">Most around {persona.peakLabel}</p><div className="wrapped-clock-bars">{hourBuckets.map((ms,hour)=><div key={hour} className={`wrapped-clock-col${ms===maxHour?" peak":""}`} title={`${formatHourLabel(hour)}: ${Math.round(ms/60000)} min`}><div className="wrapped-clock-fill" style={{height:`${Math.max(0,ms/maxHour*100)}%`}}/>{hour%6===0&&<span className="wrapped-clock-tick">{hour===0?"12a":hour===6?"6a":hour===12?"12p":"6p"}</span>}</div>)}</div></div><div className="together-card"><h2>By day</h2><ListeningDayBars stats={stats}/></div></div><div className="replay-facts"><div className="stat-card"><span className="stat-label">Biggest day</span><div className="stat-value">{Math.round((biggestDay?.[1]??0)/60000)} min</div>{biggestDay&&<p className="settings-desc">{new Date(`${biggestDay[0]}T00:00:00`).toLocaleDateString(undefined,{month:"long",day:"numeric"})}</p>}</div><div className="stat-card"><span className="stat-label">Days listening</span><div className="stat-value">{stats.active_days}</div><p className="settings-desc">{stats.longest_streak_days} day longest streak</p></div></div></section>}
             <button className="replay-wrapped-banner" type="button" onClick={onOpenWrapped}><div className="replay-wrapped-art" aria-hidden="true">{stats.top_tracks.slice(0,4).map(entry=><CoverArt key={entry.track.id} src={entry.track.thumbnail_url} title={entry.track.title} sizePx={180}/>)}</div><div><span className="detail-kind">Sonora Wrapped</span><h2>Your {new Date().getFullYear()} Wrapped</h2><p>Your year in music, told as a story.</p></div><ChevronRight size={24}/></button>
           </>}
         </>}
@@ -536,8 +548,8 @@ export const ReplayView: React.FC<{
           aria-label={wrapped ? "Sonora Wrapped story" : "Sonora Replay story"}
           onClick={wrapped ? undefined : () => setStoryOpen(false)}
         >
-          <div className="wrapped-story-card" onClick={(e) => e.stopPropagation()}>
-            {heroArt && <img className="wrapped-hero-blur" src={heroArt} alt="" aria-hidden="true" />}
+          <div className="wrapped-story-card" style={{"--story-hue":storyHues[currentSlide] ?? 290} as React.CSSProperties} onClick={(e) => e.stopPropagation()}>
+            {slideArtwork && <img key={slideArtwork} className="wrapped-hero-blur" src={slideArtwork} alt="" aria-hidden="true" />}
             <div className="wrapped-story-scrim" />
 
             <div className="wrapped-story-top">
@@ -1667,7 +1679,7 @@ function ListeningPortrait({stats, failed, onOpenArtist, artistItems, onPlayColl
       [String(total),"Plays"],[String(stats.unique_tracks),"Songs"],[String(stats.unique_artists),"Artists"],[`${stats.active_days} / 90`,"Days with music"],
       [String(h.sessions),"Listening sessions"],[`${h.sessions ? Math.round(h.measured_listening_ms/h.sessions/60000) : 0} min`,"Average measured session"],[`${(h.measured_listening_ms/3_600_000).toFixed(1)} h`,"Measured listening"],[`${h.sessions ? (total/h.sessions).toFixed(1) : "0"}`,"Songs per session"], ...(h.new_artists == null ? [] : [[String(h.new_artists),"New artists"]]),[`${stats.longest_streak_days} days`,"Longest streak"]
     ].map(([value,label])=><div key={label} className="stat-card"><div className="stat-label">{label}</div><div className="stat-value">{value}</div></div>)}</div>
-    <div className="portrait-panels"><section className="together-card"><h2>Listening habits</h2>{habits.map((item)=><div key={item.name} className="portrait-meter"><div><span>{item.name}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${item.value*100}%`}}/></div></div>)}</section><section className="together-card"><h2>When you listen</h2><div className="wrapped-clock-bars">{stats.hour_buckets.map((plays,hour)=><div className="wrapped-clock-col" key={hour} title={`${formatHourLabel(hour)}: ${plays} plays`}><div className="wrapped-clock-fill" style={{height:`${Math.max(4,plays/maxHour*100)}%`}}/>{hour%6===0&&<span className="wrapped-clock-label">{hour===0?"12a":hour===6?"6a":hour===12?"12p":"6p"}</span>}</div>)}</div>{parts.map((item)=><div key={item.label} className="portrait-meter"><div><span>{item.label}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${item.value*100}%`}}/></div></div>)}</section></div>
+    <div className="portrait-panels"><section className="together-card"><h2>Listening habits</h2>{habits.map((item)=><div key={item.name} className="portrait-meter"><div><span>{item.name}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${item.value*100}%`}}/></div></div>)}</section><section className="together-card"><h2>When you listen</h2><div className="wrapped-clock-bars">{stats.hour_buckets.map((plays,hour)=><div className="wrapped-clock-col" key={hour} title={`${formatHourLabel(hour)}: ${plays} plays`}><div className="wrapped-clock-fill" style={{height:`${Math.max(0,plays/maxHour*100)}%`}}/>{hour%6===0&&<span className="wrapped-clock-label">{hour===0?"12a":hour===6?"6a":hour===12?"12p":"6p"}</span>}</div>)}</div>{parts.map((item)=><div key={item.label} className="portrait-meter"><div><span>{item.label}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${item.value*100}%`}}/></div></div>)}</section></div>
     {stats.engine && <div className="portrait-panels">
       <section className="together-card"><h2>Recommendation engine</h2><p className="settings-desc">How Sonora learns from what you play, finish and skip on this device.</p>
         <div className="portrait-engine-number"><strong>{stats.engine.learned_plays}</strong><span>Listening outcomes learned</span></div>

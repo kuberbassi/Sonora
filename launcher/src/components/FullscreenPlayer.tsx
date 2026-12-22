@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import {
   ChevronDown,
   Download,
   Film,
-  Infinity as InfinityIcon,
   ListPlus,
   Mic2,
   Music,
@@ -21,6 +21,7 @@ import {
   TransportPauseGlyph,
   TransportPlayGlyph,
   TransportPrevGlyph,
+  WaveformBars,
 } from "./TransportGlyphs";
 import { api } from "../api";
 import { SonoraMark } from "../SonoraMark";
@@ -53,8 +54,7 @@ export const FullscreenPlayer: React.FC<{
   onOpenSignalPath?: () => void;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
-  syncOffsetMs?: number;
-  onSyncOffsetChange?: (ms: number) => void;
+  clockReady: boolean;
   queue: Track[];
   queueIndex: number;
   autoPlayRadio?: boolean;
@@ -94,8 +94,7 @@ export const FullscreenPlayer: React.FC<{
   onOpenSignalPath,
   lyrics,
   lyricsLoading,
-  syncOffsetMs,
-  onSyncOffsetChange,
+  clockReady,
   queue,
   queueIndex,
   autoPlayRadio = true,
@@ -118,6 +117,9 @@ export const FullscreenPlayer: React.FC<{
   onSaveQueuePlaylist,
   onOpenArtist,
 }) => {
+  const reduceMotion = useReducedMotion();
+  const [selectedQueueRow, setSelectedQueueRow] = useState<string | null>(null);
+  useEffect(() => setSelectedQueueRow(null), [queue]);
   const [rightTab, setRightTab] = useState<"lyrics" | "queue" | "cinema">("lyrics");
   const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
   const displaySec = scrubPreviewSec ?? currentSec;
@@ -167,7 +169,7 @@ export const FullscreenPlayer: React.FC<{
     const vid = videoRef.current;
     if (!vid || mediaMode !== "video" || !videoInfo) return;
     vid.playbackRate = config.playback_speed || 1.0;
-    const targetSec = engine ? engine.getPreciseTimeMs() / 1000 : currentSec;
+    const targetSec = nativeAudioActive ? currentSec : engine ? engine.getPreciseTimeMs() / 1000 : currentSec;
     if (Math.abs((vid.currentTime || 0) - targetSec) > 0.45 && Number.isFinite(targetSec)) {
       try {
         vid.currentTime = targetSec;
@@ -180,7 +182,7 @@ export const FullscreenPlayer: React.FC<{
     } else {
       vid.pause();
     }
-  }, [mediaMode, videoInfo, playing, currentSec, config.playback_speed, engine]);
+  }, [mediaMode, videoInfo, playing, currentSec, config.playback_speed, engine, nativeAudioActive]);
 
   const rateHz = streamInfo?.sample_rate_hz ?? engine?.getSampleRateHz();
   const qualitySummary = streamInfo
@@ -214,10 +216,13 @@ export const FullscreenPlayer: React.FC<{
   const renderQueueRow = (t: Track, idx: number, isActive: boolean) => (
     <div
       key={`${t.id}-fs-${idx}`}
-      className={`queue-row full${isActive ? " active" : ""}`}
-      onClick={() => onSelectQueueIndex(idx)}
+      tabIndex={0}
+      className={`queue-row full${isActive ? " active" : ""}${selectedQueueRow === `${idx}:${t.id}` ? " is-selected" : ""}`}
+      onClick={() => setSelectedQueueRow(`${idx}:${t.id}`)}
+      onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("button, a")) onSelectQueueIndex(idx); }}
+      onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === "Enter") { e.preventDefault(); onSelectQueueIndex(idx); } }}
     >
-      <span className="track-idx">{isActive ? "▶" : idx + 1}</span>
+      <span className="track-idx">{isActive ? <WaveformBars playing={playing} size="sm"/> : idx + 1}</span>
       <CoverArt
         src={t.thumbnail_url}
         videoId={t.id}
@@ -243,7 +248,7 @@ export const FullscreenPlayer: React.FC<{
         {t.duration_text ||
           (t.duration_ms ? formatDuration(Math.round(t.duration_ms / 1000)) : "")}
       </span>
-      {onRemoveQueueIndex && (
+      {onRemoveQueueIndex && !isActive && (
         <button
           type="button"
           className="icon-btn"
@@ -259,663 +264,85 @@ export const FullscreenPlayer: React.FC<{
     </div>
   );
 
+  const hasLyrics = Boolean(lyrics && !lyrics.instrumental && (lyrics.synced_lines.length || lyrics.plain_lyrics?.trim()));
+  useEffect(() => {
+    if (!lyricsLoading && !hasLyrics && rightTab === "cinema") setRightTab("lyrics");
+  }, [hasLyrics, lyricsLoading, rightTab]);
+  const showingVideo = rightTab === "lyrics" && hasVideoChoice && mediaMode === "video";
+  const showcase = !showingVideo && rightTab === "lyrics" && (!lyricsEnabled || (!hasLyrics && !lyricsLoading));
+  const cinema = !showingVideo && rightTab === "cinema";
+  const lyricPlayer = <BeautifulLyrics lyrics={lyrics} loading={lyricsLoading} clockReady={clockReady} engine={engine} nativeActive={nativeAudioActive}
+    playing={playing} playbackRate={config.playback_speed || 1} fallbackMs={currentSec * 1000} onSeekMs={(ms) => onSeekSec(ms / 1000)} />;
+  const artistLinks = <ArtistLinks artist={song.artist} artistId={song.artist_id} onOpenArtist={(name, id) => { onClose(); onOpenArtist(name, id); }} />;
+  const trackActions = <div className="stage-track-actions">
+    <WarmTooltip label={liked ? "Remove from Liked" : "Save to Liked"}><PulseHeart liked={liked} onToggle={onToggleLike} size={20} compactInline label={liked ? "Unlike" : "Like"} /></WarmTooltip>
+    <WarmTooltip label="Add to playlist"><button type="button" className="glass-circle-btn" onClick={onAddToPlaylist} aria-label="Add to playlist"><ListPlus size={19}/></button></WarmTooltip>
+    <WarmTooltip label={downloaded ? "Downloaded" : "Download offline"}><button type="button" className={`glass-circle-btn${downloaded ? " active" : ""}`} onClick={onDownload} aria-label="Download offline"><Download size={19}/></button></WarmTooltip>
+    {streamInfo && <button type="button" className={`audio-tier-tag${streamInfo.lossless ? " is-lossless" : ""}`} onClick={onOpenSignalPath} aria-label="Inspect audio signal path">{streamInfo.lossless && <LosslessWaveMark size={12}/>} {streamInfo.lossless ? "Lossless" : streamInfo.offline ? "Offline" : "Hi-Res"}</button>}
+  </div>;
+
   return (
-    <div className="player-sheet">
+    <motion.div className={`player-sheet immersive-player${showcase ? " is-tv" : ""}${cinema ? " is-cinema" : ""}`}
+      initial={reduceMotion ? false : { opacity: 0, scale: .98 }} animate={{ opacity: 1, scale: 1 }} exit={reduceMotion ? { opacity: 1 } : { opacity: 0, scale: .98 }}
+      transition={{ duration: reduceMotion ? 0 : .26, ease: [.22, 1, .36, 1] }}>
       <div className="player-sheet-backdrop" aria-hidden="true">
-        {heroArt && <img className="backdrop-orb orb-a" src={heroArt} alt="" />}
-        <div className="metal-stage-arc" />
+        {heroArt && <img key={heroArt} className="backdrop-orb orb-a" src={heroArt} alt="" />}
         <div className="backdrop-scrim" />
       </div>
-
       <div className="player-sheet-topbar">
         <div className="player-sheet-topbar-left">
-          <WarmTooltip label="Collapse player" placement="bottom">
-            <button
-              type="button"
-              className="glass-circle-btn"
-              onClick={onClose}
-              aria-label="Collapse player"
-            >
-              <ChevronDown size={18} />
-            </button>
-          </WarmTooltip>
-          <div className="fullscreen-brand"><SonoraMark size={24}/><span>Now playing</span></div>
+          <WarmTooltip label="Collapse player" placement="bottom"><button type="button" className="glass-circle-btn" onClick={onClose} aria-label="Collapse player"><ChevronDown size={20}/></button></WarmTooltip>
+          <div className="fullscreen-brand"><SonoraMark size={24}/><span>Sonora</span></div>
         </div>
-
         <div className="player-sheet-topbar-center">
-          <RubberSegment<"lyrics" | "queue" | "cinema">
-            size="sm"
-            aria-label="Fullscreen mode"
-            value={rightTab}
-            onChange={(next) => {
-              setMediaMode("audio");
-              setRightTab(next);
-            }}
-            items={[
-              { value: "lyrics", label: "Lyrics" },
-              { value: "queue", label: "Up next" },
-              { value: "cinema", label: "Cinema" },
-            ]}
-          />
+          <RubberSegment<"lyrics" | "queue" | "cinema"> size="sm" aria-label="Fullscreen mode" value={rightTab} onChange={(next) => { setMediaMode("audio"); setRightTab(next);  }} items={[{ value: "lyrics", label: "Now playing" }, { value: "queue", label: "Up next" }, ...(hasLyrics || lyricsLoading ? [{ value: "cinema" as const, label: "Cinema" }] : [])]}/>
         </div>
-
         <div className="player-sheet-topbar-right">
-          {rightTab === "lyrics" && !(hasVideoChoice && mediaMode === "video") && (
-            <WarmTooltip label={lyricsEnabled ? "Turn off lyrics overlay" : "Show lyrics"} placement="bottom">
-              <button
-                type="button"
-                className={`pill-btn glass-toggle${lyricsEnabled ? " lit" : ""}`}
-                aria-pressed={lyricsEnabled}
-                onClick={() => setLyricsEnabled((v) => !v)}
-              >
-                <Mic2 size={14} />
-                <span>{lyricsEnabled ? "Lyrics On" : "Lyrics Off"}</span>
-              </button>
-            </WarmTooltip>
-          )}
-          {hasVideoChoice && (
-            <RubberSegment<"audio" | "video">
-              size="sm"
-              aria-label="Media source"
-              value={mediaMode}
-              onChange={setMediaMode}
-              items={[
-                { value: "audio", label: "Audio", icon: <Music size={12} /> },
-                { value: "video", label: "Video", icon: <Film size={12} /> },
-              ]}
-            />
-          )}
+          {rightTab === "lyrics" && !showingVideo && hasLyrics && <WarmTooltip label={lyricsEnabled ? "Hide lyrics" : "Show lyrics"} placement="bottom"><button type="button" className={`glass-circle-btn${lyricsEnabled ? " active" : ""}`} aria-label={lyricsEnabled ? "Hide lyrics" : "Show lyrics"} aria-pressed={lyricsEnabled} onClick={() => setLyricsEnabled(v => !v)}><Mic2 size={19}/></button></WarmTooltip>}
+          {rightTab === "lyrics" && hasVideoChoice && <RubberSegment<"audio" | "video"> size="sm" aria-label="Media source" value={mediaMode} onChange={setMediaMode} items={[{value:"audio",label:"Audio",icon:<Music size={14}/>},{value:"video",label:"Video",icon:<Film size={14}/>}]} />}
         </div>
       </div>
-
-      {hasVideoChoice && mediaMode === "video" ? (
-        <div className="fullscreen-video-stage">
-          <div className="fullscreen-video-frame">
-            {videoLoading ? (
-              <div className="fullscreen-video-empty">
-                <div className="loader-ring" />
-                <span>Loading music video...</span>
-              </div>
-            ) : videoInfo ? (
-              <video
-                ref={videoRef}
-                className="fullscreen-video-el"
-                src={videoInfo.stream_url}
-                muted
-                playsInline
-                autoPlay={playing}
-                preload="auto"
-                onLoadedMetadata={() => {
-                  const vid = videoRef.current;
-                  if (!vid) return;
-                  const targetSec = engine ? engine.getPreciseTimeMs() / 1000 : currentSec;
-                  if (Number.isFinite(targetSec) && targetSec > 0) {
-                    try {
-                      vid.currentTime = targetSec;
-                    } catch {
-                      // ignore seek before ready
-                    }
-                  }
-                  vid.playbackRate = config.playback_speed || 1.0;
-                  if (playing) vid.play().catch(() => {});
-                }}
-              />
-            ) : (
-              <div className="fullscreen-video-empty">
-                <span>
-                  {videoError
-                    ? "Video stream unavailable for this track."
-                    : "No music video found for this track."}
-                </span>
-                <button
-                  type="button"
-                  className="pill-btn primary"
-                  onClick={() => setMediaMode("audio")}
-                >
-                  Switch back to Audio
-                </button>
-              </div>
-            )}
+      <div className={`immersive-stage${showingVideo ? " video-stage" : cinema ? " cinema-layout" : showcase ? " tv-layout" : " split-layout"}`}>
+        {showingVideo ? <div className="immersive-video">
+          {videoLoading ? <div className="fullscreen-video-empty"><div className="loader-ring"/><span>Loading music video</span></div> : videoInfo ? <video ref={videoRef} className="fullscreen-video-el" src={videoInfo.stream_url} muted playsInline autoPlay={playing} preload="metadata" onLoadedMetadata={() => { const video = videoRef.current; if (!video) return; video.currentTime = nativeAudioActive ? currentSec : engine ? engine.getPreciseTimeMs()/1000 : currentSec; video.playbackRate = config.playback_speed || 1; if (playing) void video.play().catch(() => {}); }} /> : <div className="fullscreen-video-empty"><span>{videoError ? "Video unavailable for this track" : "No music video found"}</span><button type="button" className="pill-btn primary" onClick={() => setMediaMode("audio")}>Switch to audio</button></div>}
+        </div> : cinema ? <div className="cinema-lyric-stage">{lyricPlayer}</div> : <>
+          <div className="immersive-cover-stage">
+            <CoverArt src={song.thumbnail_url} videoId={song.id} fallbackArtist={song.artist} title={song.title} className="player-sheet-cover" sizePx={900}/>
+            <div className="immersive-track-details"><div className="immersive-track-title" title={song.title}>{song.title}</div><div className="immersive-track-artist">{artistLinks}</div>{trackActions}</div>
           </div>
-
-          <div className="fullscreen-video-controls">
-            <div className="fullscreen-video-meta">
-              <CoverArt
-                src={song.thumbnail_url}
-                videoId={song.id}
-                fallbackArtist={song.artist}
-                title={song.title}
-                className="dock-cover"
-                sizePx={200}
-              />
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div className="dock-title">{song.title}</div>
-                <div className="dock-artist">
-                  <ArtistLinks
-                    artist={song.artist}
-                    artistId={song.artist_id}
-                    onOpenArtist={(n, id) => {
-                      onClose();
-                      onOpenArtist(n, id);
-                    }}
-                  />
-                </div>
+          {!showcase && <div className={`immersive-content${rightTab === "queue" ? " immersive-queue" : " immersive-lyrics"}`}>
+            {rightTab === "lyrics" ? lyricPlayer : <div className="full-queue-shell">
+              <div className="full-queue-header"><div className="full-queue-title">Up next</div><div className="queue-actions-bar">
+                {onToggleAutoPlay && <SquishSwitch checked={autoPlayRadio} onChange={onToggleAutoPlay} label="AutoPlay" width={40} height={22} ariaLabel="AutoPlay similar music"/>}
+                {queue.length > 0 && onSaveQueuePlaylist && <FuseButton size="sm" radius={10} label="Save" doneLabel="Saved" icon={<ListPlus size={15}/>} undoWindow={2000} onCommit={onSaveQueuePlaylist}/>}
+                {queue.length > 0 && onClearQueue && <HoldButton size="sm" radius={10} holdTime={550} doneLabel="Cleared" icon={<Trash2 size={15}/>} onHold={onClearQueue}>Clear</HoldButton>}
+              </div></div>
+              <div className="full-queue-scroll"><div className="full-queue-section-label">Now playing</div>{renderQueueRow(nowPlayingTrack, Math.max(0, queueIndex), true)}
+                {upcomingTracks.length > 0 && <><div className="full-queue-section-label">Next up &middot; {upcomingTracks.length}</div>{upcomingTracks.map(({track,index})=>renderQueueRow(track,index,false))}</>}
+                {earlierTracks.length > 0 && <><div className="full-queue-section-label">Earlier &middot; {earlierTracks.length}</div>{earlierTracks.map(({track,index})=>renderQueueRow(track,index,false))}</>}
               </div>
-              {videoInfo && <span className="quality-pill">{videoInfo.source_label}</span>}
-            </div>
-
-            <div className="scrub-wrap" style={{ flex: 1, maxWidth: 460 }}>
-              <ElasticSlider
-                ariaLabel="Playback position"
-                min={0}
-                max={durationSec > 0 ? durationSec : 1}
-                step={0.25}
-                value={Math.min(currentSec, durationSec || 1)}
-                disabled={durationSec <= 0}
-                playing={playing}
-                commitOnRelease
-                onPreviewChange={setScrubPreviewSec}
-                onChange={onSeekSec}
-              />
-              <div className="scrub-times">
-                <span>{formatDuration(displaySec)}</span>
-                {qualitySummary && (
-                  <button
-                    type="button"
-                    className="scrub-quality-inline scrub-quality-btn"
-                    style={{ cursor: onOpenSignalPath ? "pointer" : "default" }}
-                    onClick={onOpenSignalPath}
-                  >
-                    {qualitySummary}
-                  </button>
-                )}
-                <span>{formatDuration(durationSec)}</span>
-              </div>
-            </div>
-
-            <div className="pane-controls">
-              <button
-                type="button"
-                className={`icon-btn${shuffled ? " lit" : ""}`}
-                aria-pressed={shuffled}
-                onClick={onToggleShuffle}
-                aria-label="Shuffle"
-              >
-                <Shuffle size={16} />
-              </button>
-              <button type="button" className="icon-btn" onClick={() => onStepQueue(-1)} aria-label="Previous">
-                <TransportPrevGlyph size={19} />
-              </button>
-              <button type="button" className="play-btn-bare" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}>
-                {playing ? (
-                  <TransportPauseGlyph size={21} />
-                ) : (
-                  <TransportPlayGlyph size={21} />
-                )}
-              </button>
-              <button type="button" className="icon-btn" onClick={() => onStepQueue(1)} aria-label="Next">
-                <TransportNextGlyph size={19} />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-                aria-pressed={repeatMode !== "off"}
-                onClick={onCycleRepeat}
-                aria-label={`Repeat: ${repeatMode}`}
-              >
-                {repeatMode === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
-              </button>
-              <PulseHeart liked={liked} onToggle={onToggleLike} size={17} compactInline label={liked ? "Unlike" : "Like"} />
-            </div>
+            </div>}
+          </div>}
+        </>}
+      </div>
+      <footer className="immersive-transport">
+        {(cinema || showingVideo) && <div className="immersive-transport-track"><strong>{song.title}</strong><span>{song.artist}</span></div>}
+        <div className="dock-center">
+          <div className="dock-transport">
+            <WarmTooltip label="Shuffle"><button type="button" className={`icon-btn${shuffled ? " lit" : ""}`} aria-label="Shuffle" aria-pressed={shuffled} onClick={onToggleShuffle}><Shuffle size={19}/></button></WarmTooltip>
+            <WarmTooltip label="Previous"><button type="button" className="icon-btn" aria-label="Previous" onClick={()=>onStepQueue(-1)}><TransportPrevGlyph size={22}/></button></WarmTooltip>
+            <WarmTooltip label={playing ? "Pause" : "Play"}><button type="button" className="play-btn-md" aria-label={playing ? "Pause" : "Play"} onClick={onTogglePlay}>{playing ? <TransportPauseGlyph size={22}/> : <TransportPlayGlyph size={22}/>}</button></WarmTooltip>
+            <WarmTooltip label="Next"><button type="button" className="icon-btn" aria-label="Next" onClick={()=>onStepQueue(1)}><TransportNextGlyph size={22}/></button></WarmTooltip>
+            <WarmTooltip label={`Repeat: ${repeatMode}`}><button type="button" className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`} aria-pressed={repeatMode !== "off"} aria-label={`Repeat: ${repeatMode}`} onClick={onCycleRepeat}>{repeatMode === "one" ? <Repeat1 size={19}/> : <Repeat size={19}/>}</button></WarmTooltip>
           </div>
+          <div className="fullscreen-dock-progress"><span className="scrub-time">{formatDuration(displaySec)}</span><ElasticSlider ariaLabel="Playback position" formatValueBubble={formatDuration} min={0} max={durationSec || 1} step={.25} value={Math.min(currentSec,durationSec || 1)} disabled={durationSec <= 0} playing={playing} commitOnRelease onPreviewChange={setScrubPreviewSec} onChange={onSeekSec}/><span className="scrub-time">{formatDuration(durationSec)}</span></div>
         </div>
-      ) : rightTab === "cinema" ? (
-        <div className="cinema-stage">
-          <div className="cinema-lyrics-wrap">
-            <BeautifulLyrics
-              lyrics={lyrics}
-              loading={lyricsLoading}
-              engine={engine}
-              nativeActive={nativeAudioActive}
-              playbackRate={config.playback_speed || 1}
-              playing={playing}
-              fallbackMs={currentSec * 1000}
-              syncOffsetMs={syncOffsetMs}
-              onSyncOffsetChange={onSyncOffsetChange}
-              onSeekMs={(ms) => onSeekSec(ms / 1000)}
-            />
-          </div>
-          <div className="cinema-mini-bar">
-            <div className="cinema-scrub-tier">
-              <div className="scrub-wrap">
-                <ElasticSlider
-                  ariaLabel="Playback position"
-                  min={0}
-                  max={durationSec > 0 ? durationSec : 1}
-                  step={0.25}
-                  value={Math.min(currentSec, durationSec || 1)}
-                  disabled={durationSec <= 0}
-                  playing={playing}
-                  commitOnRelease
-                  onPreviewChange={setScrubPreviewSec}
-                  onChange={onSeekSec}
-                />
-                <div className="scrub-times">
-                  <span>{formatDuration(displaySec)}</span>
-                  {qualitySummary && (
-                    <button
-                      type="button"
-                      className="scrub-quality-inline scrub-quality-btn"
-                      style={{ cursor: onOpenSignalPath ? "pointer" : "default" }}
-                      onClick={onOpenSignalPath}
-                    >
-                      {qualitySummary}
-                    </button>
-                  )}
-                  <span>{formatDuration(durationSec)}</span>
-                </div>
-              </div>
-            </div>
-            <div className="cinema-bottom-tier">
-              <div className="cinema-song-cell">
-                <CoverArt
-                  src={song.thumbnail_url}
-                  videoId={song.id}
-                  fallbackArtist={song.artist}
-                  title={song.title}
-                  className="dock-cover"
-                  sizePx={240}
-                />
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className="dock-title">{song.title}</div>
-                  <div className="dock-artist">
-                    <ArtistLinks
-                      artist={song.artist}
-                      artistId={song.artist_id}
-                      onOpenArtist={(n, id) => {
-                        onClose();
-                        onOpenArtist(n, id);
-                      }}
-                    />
-                  </div>
-                </div>
-                <PulseHeart liked={liked} onToggle={onToggleLike} size={17} compactInline label={liked ? "Unlike" : "Like"} />
-              </div>
-              <div className="pane-controls">
-                <button
-                  type="button"
-                  className={`icon-btn${shuffled ? " lit" : ""}`}
-                  aria-pressed={shuffled}
-                  onClick={onToggleShuffle}
-                  aria-label="Shuffle"
-                >
-                  <Shuffle size={16} />
-                </button>
-                <button type="button" className="icon-btn" onClick={() => onStepQueue(-1)} aria-label="Previous">
-                  <TransportPrevGlyph size={19} />
-                </button>
-                <button type="button" className="play-btn-bare" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}>
-                  {playing ? (
-                    <TransportPauseGlyph size={21} />
-                  ) : (
-                    <TransportPlayGlyph size={21} />
-                  )}
-                </button>
-                <button type="button" className="icon-btn" onClick={() => onStepQueue(1)} aria-label="Next">
-                  <TransportNextGlyph size={19} />
-                </button>
-                <button
-                  type="button"
-                  className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-                  aria-pressed={repeatMode !== "off"}
-                  onClick={onCycleRepeat}
-                  aria-label={`Repeat: ${repeatMode}`}
-                >
-                  {repeatMode === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
-                </button>
-              </div>
-              <div className="cinema-right-cell">
-                <div className="volume-wrap" style={{ width: 120 }}>
-                  <button
-                    type="button"
-                    className={`icon-btn${volume === 0 ? " lit" : ""}`}
-                    aria-pressed={volume === 0}
-                    onClick={onToggleMute}
-                    aria-label={volume === 0 ? "Unmute" : "Mute"}
-                  >
-                    {volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
-                  </button>
-                  <ElasticSlider
-                    ariaLabel="Volume"
-                    min={0}
-                    max={100}
-                    step={1}
-                    value={volume}
-                    onChange={onVolumeChange}
-                  />
-                </div>
-                {onToggleAutoPlay && (
-                  <button
-                    type="button"
-                    className={`icon-btn${autoPlayRadio ? " lit" : ""}`}
-                    aria-pressed={autoPlayRadio}
-                    onClick={onToggleAutoPlay}
-                    aria-label="AutoPlay"
-                  >
-                    <InfinityIcon size={16} />
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
+        <div className="immersive-transport-volume">
+          {qualitySummary && <WarmTooltip label={qualitySummary}><button className="icon-btn" type="button" onClick={onOpenSignalPath} aria-label="Inspect audio signal path"><LosslessWaveMark size={19}/></button></WarmTooltip>}
+          <div className="volume-wrap"><WarmTooltip label={volume === 0 ? "Unmute" : "Mute"}><button type="button" className="icon-btn" aria-label={volume === 0 ? "Unmute" : "Mute"} onClick={onToggleMute}>{volume === 0 ? <VolumeX size={19}/> : <Volume2 size={19}/>}</button></WarmTooltip><ElasticSlider ariaLabel="Volume" min={0} max={100} step={.5} wheelControl value={volume} formatValueBubble={v=>`${Number(v.toFixed(1))}%`} onChange={onVolumeChange}/></div>
+          {cinema && <button className="icon-btn" type="button" onClick={()=>setRightTab("lyrics")} aria-label="Return to now playing"><Mic2 size={18}/></button>}
         </div>
-      ) : (
-        <div className={`player-sheet-grid${rightTab === "lyrics" && !lyricsEnabled ? " is-showcase" : ""}`}>
-          <div className="player-sheet-left">
-            <CoverArt
-              src={song.thumbnail_url}
-              videoId={song.id}
-              fallbackArtist={song.artist}
-              title={song.title}
-              className="player-sheet-cover"
-              sizePx={800}
-            />
-
-            <div className="player-sheet-head-row">
-              <div className="player-sheet-meta">
-                <div className="player-sheet-title-line">
-                  <div className="player-sheet-title" title={song.title}>
-                    {song.title}
-                  </div>
-                  {streamInfo && (
-                    <button
-                      type="button"
-                      className={`audio-tier-tag${streamInfo.lossless ? " is-lossless" : ""}`}
-                      onClick={onOpenSignalPath}
-                      title="Inspect audio signal path"
-                    >
-                      {streamInfo.lossless && <LosslessWaveMark size={11} />}
-                      <span>
-                        {streamInfo.lossless
-                          ? "Lossless"
-                          : streamInfo.offline
-                            ? "Offline"
-                            : "Hi-Res"}
-                      </span>
-                    </button>
-                  )}
-                </div>
-                <div className="player-sheet-artist">
-                  <ArtistLinks
-                    artist={song.artist}
-                    artistId={song.artist_id}
-                    onOpenArtist={(n, id) => {
-                      onClose();
-                      onOpenArtist(n, id);
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="player-sheet-quick-actions">
-                <WarmTooltip label={liked ? "Remove from Liked" : "Save to Liked"}>
-                  <PulseHeart
-                    liked={liked}
-                    onToggle={onToggleLike}
-                    size={18}
-                    compactInline
-                    label={liked ? "Unlike" : "Like"}
-                  />
-                </WarmTooltip>
-                <WarmTooltip label={downloaded ? "Downloaded" : "Download offline"}>
-                  <button
-                    type="button"
-                    className={`icon-btn${downloaded ? " lit" : ""}`}
-                    aria-pressed={downloaded}
-                    onClick={onDownload}
-                    aria-label={downloaded ? "Downloaded" : "Download offline"}
-                  >
-                    <Download size={16} />
-                  </button>
-                </WarmTooltip>
-                <WarmTooltip label="Add to playlist">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={onAddToPlaylist}
-                    aria-label="Add to playlist"
-                  >
-                    <ListPlus size={16} />
-                  </button>
-                </WarmTooltip>
-              </div>
-            </div>
-
-            <div className="scrub-wrap">
-              <ElasticSlider
-                ariaLabel="Playback position"
-                min={0}
-                max={durationSec > 0 ? durationSec : 1}
-                step={0.25}
-                value={Math.min(currentSec, durationSec || 1)}
-                disabled={durationSec <= 0}
-                playing={playing}
-                commitOnRelease
-                onPreviewChange={setScrubPreviewSec}
-                onChange={onSeekSec}
-              />
-              <div className="scrub-times">
-                <span>{formatDuration(displaySec)}</span>
-                {qualitySummary && (
-                  <button
-                    type="button"
-                    className="scrub-quality-inline scrub-quality-btn"
-                    style={{ cursor: onOpenSignalPath ? "pointer" : "default" }}
-                    onClick={onOpenSignalPath}
-                  >
-                    {qualitySummary}
-                  </button>
-                )}
-                <span>{formatDuration(durationSec)}</span>
-              </div>
-            </div>
-
-            <div className="player-sheet-transport-centered">
-              <WarmTooltip label={shuffled ? "Disable shuffle" : "Shuffle"}>
-                <button
-                  type="button"
-                  className={`icon-btn${shuffled ? " lit" : ""}`}
-                  aria-pressed={shuffled}
-                  onClick={onToggleShuffle}
-                  aria-label="Shuffle"
-                >
-                  <Shuffle size={17} />
-                </button>
-              </WarmTooltip>
-              <WarmTooltip label="Previous">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => onStepQueue(-1)}
-                  aria-label="Previous"
-                >
-                  <TransportPrevGlyph size={24} />
-                </button>
-              </WarmTooltip>
-              <WarmTooltip label={playing ? "Pause" : "Play"}>
-                <button
-                  type="button"
-                  className="play-btn-lg"
-                  onClick={onTogglePlay}
-                  aria-label={playing ? "Pause" : "Play"}
-                >
-                  {playing ? (
-                    <TransportPauseGlyph size={25} />
-                  ) : (
-                    <TransportPlayGlyph size={25} />
-                  )}
-                </button>
-              </WarmTooltip>
-              <WarmTooltip label="Next">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => onStepQueue(1)}
-                  aria-label="Next"
-                >
-                  <TransportNextGlyph size={24} />
-                </button>
-              </WarmTooltip>
-              <WarmTooltip label={`Repeat: ${repeatMode}`}>
-                <button
-                  type="button"
-                  className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`}
-                  aria-pressed={repeatMode !== "off"}
-                  onClick={onCycleRepeat}
-                  aria-label={`Repeat: ${repeatMode}`}
-                >
-                  {repeatMode === "one" ? <Repeat1 size={17} /> : <Repeat size={17} />}
-                </button>
-              </WarmTooltip>
-            </div>
-
-            <div className="player-sheet-footer-row">
-              <div className="volume-wrap" style={{ width: 164 }}>
-                <WarmTooltip label={volume === 0 ? "Unmute" : "Mute"}>
-                  <button
-                    type="button"
-                    className={`icon-btn${volume === 0 ? " lit" : ""}`}
-                    aria-pressed={volume === 0}
-                    onClick={onToggleMute}
-                    aria-label={volume === 0 ? "Unmute" : "Mute"}
-                  >
-                    {volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
-                  </button>
-                </WarmTooltip>
-                <ElasticSlider
-                  ariaLabel="Volume"
-                  min={0}
-                  max={100}
-                  step={0.5}
-                  wheelControl
-                  formatValueBubble={(v) => `${Math.round(v)}%`}
-                  value={volume}
-                  onChange={onVolumeChange}
-                />
-              </div>
-
-              <div className="player-sheet-capsule">
-                {onToggleAutoPlay && (
-                  <WarmTooltip label={autoPlayRadio ? "AutoPlay on" : "AutoPlay off"}>
-                    <button
-                      type="button"
-                      className={`icon-btn${autoPlayRadio ? " lit" : ""}`}
-                      aria-pressed={autoPlayRadio}
-                      onClick={onToggleAutoPlay}
-                      aria-label="AutoPlay"
-                    >
-                      <InfinityIcon size={16} />
-                    </button>
-                  </WarmTooltip>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {!(rightTab === "lyrics" && !lyricsEnabled) && (
-            <div className="player-sheet-right">
-              {rightTab === "lyrics" && (
-                <BeautifulLyrics
-                  lyrics={lyrics}
-                  loading={lyricsLoading}
-                  engine={engine}
-                  nativeActive={nativeAudioActive}
-              playbackRate={config.playback_speed || 1}
-                  playing={playing}
-                  fallbackMs={currentSec * 1000}
-                  syncOffsetMs={syncOffsetMs}
-                  onSyncOffsetChange={onSyncOffsetChange}
-                  onSeekMs={(ms) => onSeekSec(ms / 1000)}
-                />
-              )}
-
-              {rightTab === "queue" && (
-                <div className="full-queue-shell">
-                  <div className="full-queue-header">
-                    <div className="full-queue-title">Queue</div>
-                    {queue.length > 0 && (
-                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                        {onSaveQueuePlaylist && (
-                          <FuseButton
-                            size="md"
-                            radius={10}
-                            label="Save"
-                            doneLabel="Saved"
-                            icon={<ListPlus size={14} />}
-                            undoWindow={2000}
-                            onCommit={onSaveQueuePlaylist}
-                          />
-                        )}
-                        {onClearQueue && (
-                          <HoldButton
-                            size="md"
-                            radius={10}
-                            holdTime={550}
-                            doneLabel="Cleared"
-                            icon={<Trash2 size={14} />}
-                            onHold={onClearQueue}
-                          >
-                            Clear
-                          </HoldButton>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="full-queue-scroll">
-                    <div className="full-queue-section-label">Now playing</div>
-                    {renderQueueRow(nowPlayingTrack, Math.max(0, queueIndex), true)}
-
-                    {onToggleAutoPlay && (
-                      <div className="full-queue-autoplay-card">
-                        <div className="full-queue-autoplay-left">
-                          <div className="full-queue-autoplay-icon">
-                            <InfinityIcon size={18} />
-                          </div>
-                          <div style={{ minWidth: 0 }}>
-                            <div className="settings-title">AutoPlay</div>
-                            <div className="settings-desc">Similar music, selected to play next</div>
-                          </div>
-                        </div>
-                        <SquishSwitch
-                          checked={autoPlayRadio}
-                          onChange={() => onToggleAutoPlay()}
-                          width={44}
-                          height={24}
-                          ariaLabel="AutoPlay similar music"
-                        />
-                      </div>
-                    )}
-
-                    {upcomingTracks.length > 0 && (
-                      <>
-                        <div className="full-queue-section-label">Next up · {upcomingTracks.length}</div>
-                        {upcomingTracks.map(({ track, index }) => renderQueueRow(track, index, false))}
-                      </>
-                    )}
-
-                    {earlierTracks.length > 0 && (
-                      <>
-                        <div className="full-queue-section-label">Earlier · {earlierTracks.length}</div>
-                        {earlierTracks.map(({ track, index }) => renderQueueRow(track, index, false))}
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+      </footer>
+    </motion.div>
   );
 };

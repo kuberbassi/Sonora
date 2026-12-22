@@ -3,9 +3,9 @@
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use windows::core::{HSTRING, Interface};
-use windows::Foundation::{TypedEventHandler, Uri};
+use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
 use windows::Media::{
-    MediaPlaybackStatus, MediaPlaybackType, SystemMediaTransportControls,
+    MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs, SystemMediaTransportControls, SystemMediaTransportControlsTimelineProperties,
     SystemMediaTransportControlsButton, SystemMediaTransportControlsButtonPressedEventArgs,
 };
 use windows::Storage::Streams::RandomAccessStreamReference;
@@ -68,6 +68,15 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
                 Ok(())
             });
             let _ = smtc.ButtonPressed(&handler);
+            let seek_app = app.clone();
+            let seek_handler = TypedEventHandler::<SystemMediaTransportControls, PlaybackPositionChangeRequestedEventArgs>::new(move |_, args| {
+                if let Some(args) = args.as_ref()
+                    && let Ok(position) = args.RequestedPlaybackPosition() {
+                    let _ = seek_app.emit("sonora://media-seek", position.Duration.max(0) / 10_000);
+                }
+                Ok(())
+            });
+            let _ = smtc.PlaybackPositionChangeRequested(&seek_handler);
             let _ = interop.cast::<windows::core::IUnknown>();
             Ok(smtc)
         }
@@ -127,4 +136,19 @@ pub fn update(
         }
     }
     let _ = updater.Update();
+}
+
+pub fn update_position(position_ms: i64, duration_ms: i64) {
+    let Ok(guard) = SMTC.lock() else { return; };
+    let Some(state) = guard.as_ref() else { return; };
+    let duration = duration_ms.max(0);
+    let position = position_ms.clamp(0, duration);
+    let ticks = |ms: i64| TimeSpan { Duration: ms.saturating_mul(10_000) };
+    let Ok(timeline) = SystemMediaTransportControlsTimelineProperties::new() else { return; };
+    let _ = timeline.SetStartTime(ticks(0));
+    let _ = timeline.SetEndTime(ticks(duration));
+    let _ = timeline.SetMinSeekTime(ticks(0));
+    let _ = timeline.SetMaxSeekTime(ticks(duration));
+    let _ = timeline.SetPosition(ticks(position));
+    let _ = state.smtc.UpdateTimelineProperties(&timeline);
 }

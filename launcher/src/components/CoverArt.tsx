@@ -1,9 +1,70 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Disc3, User } from "lucide-react";
 import { api } from "../api";
 
-const resolvedCoverCache = new Map<string, string>();
+// The verified artwork choice belongs to a recording, independent of requested image size.
+const resolvedCoverCache = new Map<string, string | null>();
+const coverRequests = new Map<string, Promise<string | null>>();
 const deadCoverUrls = new Set<string>();
+const MAX_CACHE = 1200;
+const MAX_LOOKUPS = 4;
+let activeLookups = 0;
+const pendingLookups: Array<() => void> = [];
+
+const visibleCoverCallbacks = new Map<Element, () => void>();
+let coverObserver: IntersectionObserver | null = null;
+function observeCover(node: HTMLElement, callback: () => void) {
+  coverObserver ??= new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      visibleCoverCallbacks.get(entry.target)?.();
+      visibleCoverCallbacks.delete(entry.target);
+      coverObserver?.unobserve(entry.target);
+    }
+  }, { rootMargin: "120px" });
+  visibleCoverCallbacks.set(node, callback);
+  coverObserver.observe(node);
+  return () => {
+    visibleCoverCallbacks.delete(node);
+    coverObserver?.unobserve(node);
+    if (visibleCoverCallbacks.size === 0) { coverObserver?.disconnect(); coverObserver = null; }
+  };
+}
+
+function rememberCover(key: string, url: string | null) {
+  resolvedCoverCache.delete(key);
+  resolvedCoverCache.set(key, url);
+  if (resolvedCoverCache.size > MAX_CACHE) resolvedCoverCache.delete(resolvedCoverCache.keys().next().value!);
+}
+
+function rememberFailed(url: string) {
+  deadCoverUrls.add(url);
+  if (deadCoverUrls.size > MAX_CACHE) deadCoverUrls.delete(deadCoverUrls.values().next().value!);
+}
+
+function resolveCover(key: string, title: string, artist: string): Promise<string | null> {
+  if (resolvedCoverCache.has(key)) return Promise.resolve(resolvedCoverCache.get(key) ?? null);
+  const existing = coverRequests.get(key);
+  if (existing) return existing;
+  const request = new Promise<string | null>((resolve) => {
+    const start = () => {
+      activeLookups++;
+      api.resolveFallbackCover(title, artist).then(url => {
+        const usable = url && !deadCoverUrls.has(url) ? url : null;
+        rememberCover(key, usable);
+        resolve(usable);
+      }).catch(() => resolve(null)).finally(() => {
+        activeLookups--;
+        coverRequests.delete(key);
+        pendingLookups.shift()?.();
+      });
+    };
+    if (activeLookups < MAX_LOOKUPS) start();
+    else pendingLookups.push(start);
+  });
+  coverRequests.set(key, request);
+  return request;
+}
 
 export function upgradeThumbUrl(raw?: string | null, px = 544): string | null {
   if (!raw || !raw.trim()) return null;
@@ -73,140 +134,61 @@ export const CoverArt: React.FC<{
   artistFallback = false,
   sizePx = 544,
 }) => {
-  const validCollage = (collageUrls ?? [])
-    .map((u) => upgradeThumbUrl(u, 320))
-    .filter((u): u is string => Boolean(u));
-
-  const cacheKey = `${src ?? ""}::${videoId ?? ""}::${sizePx}`;
-  const candidateInitial =
-    resolvedCoverCache.get(cacheKey) ?? upgradeThumbUrl(src, sizePx) ?? ytFallbackFromId(videoId);
-  const initialSrc =
-    candidateInitial && !deadCoverUrls.has(candidateInitial) ? candidateInitial : ytFallbackFromId(videoId);
-  const [activeSrc, setActiveSrc] = useState<string | null>(initialSrc);
-  const [loaded, setLoaded] = useState<boolean>(
-    Boolean(initialSrc && resolvedCoverCache.get(cacheKey) === initialSrc)
-  );
-  const [itunesTried, setItunesTried] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  const tryNextOrItunes = (current: string | null) => {
-    if (current) deadCoverUrls.add(current);
-    const rawTrimmed = src?.trim() || null;
-    if (rawTrimmed && current !== rawTrimmed && !deadCoverUrls.has(rawTrimmed)) {
-      setLoaded(false);
-      setActiveSrc(rawTrimmed);
-      return;
-    }
-    const yt = ytFallbackFromId(videoId);
-    if (yt && current !== yt && !deadCoverUrls.has(yt)) {
-      setLoaded(false);
-      setActiveSrc(yt);
-      return;
-    }
-    if (!itunesTried && title?.trim() && fallbackArtist?.trim() && !artistFallback) {
-      setItunesTried(true);
-      api
-        .resolveFallbackCover(title.trim(), fallbackArtist.trim())
-        .then((url) => {
-          if (url && !deadCoverUrls.has(url)) {
-            resolvedCoverCache.set(cacheKey, url);
-            setLoaded(false);
-            setActiveSrc(url);
-          } else {
-            setFailed(true);
-          }
-        })
-        .catch(() => setFailed(true));
-      return;
-    }
-    setFailed(true);
-  };
+  const raw = src?.trim() || null;
+  const fallback = ytFallbackFromId(videoId);
+  const lookupKey = videoId?.trim() || `${title?.trim()}::${fallbackArtist?.trim()}`;
+  const shouldResolve = !round && !artistFallback && (collageUrls?.length ?? 0) < 4 && Boolean(title?.trim() && fallbackArtist?.trim()) &&
+    (!raw || (Boolean(videoId) && raw.includes("i.ytimg.com/vi/")));
+  const [visible, setVisible] = useState(false);
+  const [resolved, setResolved] = useState<{ key: string; url: string | null } | null>(null);
+  const [failed, setFailed] = useState<{ key: string; urls: string[] }>({ key: lookupKey, urls: [] });
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const nodeRef = useRef<HTMLElement | null>(null);
+  const ref = (node: HTMLElement | null) => { nodeRef.current = node; };
 
   useEffect(() => {
-    let cancelled = false;
-    const cached = resolvedCoverCache.get(cacheKey);
-    const rawTrimmed = src?.trim() || null;
-    const upgraded = upgradeThumbUrl(rawTrimmed, sizePx);
-    const rawCand = cached ?? (upgraded && !deadCoverUrls.has(upgraded) ? upgraded : rawTrimmed) ?? ytFallbackFromId(videoId);
-    const next = rawCand && !deadCoverUrls.has(rawCand) ? rawCand : ytFallbackFromId(videoId);
-    setActiveSrc(next);
-    setLoaded(Boolean(next && cached === next));
-    setItunesTried(false);
-    setFailed(false);
+    const node = nodeRef.current;
+    if (!node || visible || !shouldResolve) return;
+    return observeCover(node, () => setVisible(true));
+  }, [visible, shouldResolve, lookupKey]);
 
-    // Replace raw YouTube video frames (`i.ytimg.com`) on songs only when we have a verified artist + title match,
-    // while strictly preserving YouTube Music's own `googleusercontent.com` catalogue art.
-    const isVideoFrame = Boolean(next && next.includes("i.ytimg.com/vi/"));
-    if ((!next || isVideoFrame) && title?.trim() && fallbackArtist?.trim() && !artistFallback && !round) {
-      setItunesTried(true);
-      api
-        .resolveFallbackCover(title.trim(), fallbackArtist.trim())
-        .then((url) => {
-          if (cancelled) return;
-          if (url && !deadCoverUrls.has(url)) {
-            resolvedCoverCache.set(cacheKey, url);
-            setActiveSrc(url);
-          } else if (!next) {
-            setFailed(true);
-          }
-        })
-        .catch(() => {
-          if (!cancelled && !next) setFailed(true);
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [cacheKey, src, videoId, title, fallbackArtist, artistFallback, round, sizePx]);
+  useEffect(() => {
+    if (!shouldResolve || !visible) return;
+    if (resolvedCoverCache.has(lookupKey)) { setResolved({ key: lookupKey, url: resolvedCoverCache.get(lookupKey) ?? null }); return; }
+    let current = true;
+    resolveCover(lookupKey, title!.trim(), fallbackArtist!.trim()).then(url => {
+      if (current) setResolved({ key: lookupKey, url });
+    });
+    return () => { current = false; };
+  }, [shouldResolve, visible, lookupKey, title, fallbackArtist]);
 
+  const resolvedAvailable = resolvedCoverCache.has(lookupKey) || resolved?.key === lookupKey;
+  const verified = shouldResolve ? resolvedCoverCache.get(lookupKey) ?? (resolved?.key === lookupKey ? resolved.url : null) : null;
+  const waiting = shouldResolve && !resolvedAvailable;
+  const rejected = failed.key === lookupKey ? failed.urls : [];
+  const sources = [upgradeThumbUrl(verified, sizePx), upgradeThumbUrl(raw, sizePx), raw, fallback];
+  const activeSrc = waiting ? null : sources.find((url): url is string => Boolean(url && !deadCoverUrls.has(url) && !rejected.includes(url))) ?? null;
   const cls = `${className}${round ? " round" : ""}`;
+  const validCollage = (collageUrls ?? []).map(url => upgradeThumbUrl(url, 320)).filter((url): url is string => Boolean(url));
 
-  // 2x2 Mix / Playlist Collage only when no dedicated playlist cover exists
-  if (!round && !src?.trim() && validCollage.length >= 4) {
-    return (
-      <div className={`${cls} cover-collage`} aria-hidden="true">
-        {validCollage.slice(0, 4).map((u, idx) => (
-          <img key={`${u}-${idx}`} src={u} alt="" loading="lazy" className="collage-tile" />
-        ))}
-      </div>
-    );
+  if (!round && !raw && validCollage.length >= 4) {
+    return <div className={`${cls} cover-collage`} aria-hidden="true">{validCollage.slice(0, 4).map((url, index) => <img key={`${url}-${index}`} src={url} alt="" loading="lazy" decoding="async" className="collage-tile" />)}</div>;
   }
 
-  if (activeSrc && !failed) {
-    return (
-      <img
-        className={`${cls} cover-reveal${loaded ? " is-loaded" : ""}`}
-        src={activeSrc}
-        alt=""
-        loading="lazy"
-        onLoad={(e) => {
-          const img = e.currentTarget;
-          // YouTube returns a 120x90 grey/black stub on HTTP 404 when a higher res variant doesn't exist
-          if (
-            activeSrc.includes("i.ytimg.com") &&
-            img.naturalWidth <= 120 &&
-            img.naturalHeight <= 90
-          ) {
-            tryNextOrItunes(activeSrc);
-            return;
-          }
-          resolvedCoverCache.set(cacheKey, activeSrc);
-          setLoaded(true);
-        }}
-        onError={() => tryNextOrItunes(activeSrc)}
-      />
-    );
+  if (activeSrc) {
+    const markFailed = () => {
+      rememberFailed(activeSrc);
+      setFailed(previous => ({ key: lookupKey, urls: [...(previous.key === lookupKey ? previous.urls : []), activeSrc] }));
+    };
+    return <img ref={ref} key={activeSrc} className={`${cls} cover-reveal${loadedSrc === activeSrc ? " is-loaded" : ""}`} src={activeSrc} alt="" loading="lazy" decoding="async"
+      onLoad={(event) => {
+        const image = event.currentTarget;
+        if (activeSrc.includes("i.ytimg.com") && image.naturalWidth <= 120 && image.naturalHeight <= 90) { markFailed(); return; }
+        setLoadedSrc(activeSrc);
+      }} onError={markFailed}/>;
   }
 
-  return (
-    <div className={`${cls} cover-monogram`} aria-hidden="true">
-      {artistFallback || round ? (
-        <User size={18} strokeWidth={1.6} />
-      ) : title ? (
-        <span>{monogramFromTitle(title)}</span>
-      ) : (
-        <Disc3 size={18} strokeWidth={1.6} />
-      )}
-    </div>
-  );
+  return <div ref={ref} className={`${cls} cover-monogram${waiting ? " is-loading-cover" : ""}`} aria-hidden="true">
+    {artistFallback || round ? <User size={18} strokeWidth={1.6}/> : title ? <span>{monogramFromTitle(title)}</span> : <Disc3 size={18} strokeWidth={1.6}/>}
+  </div>;
 };

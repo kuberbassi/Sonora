@@ -309,7 +309,7 @@ export const GlideSelect: React.FC<{
         </span>
       </button>
       {phase !== "closed" ? (
-        <div ref={menuRef} className="glide-select__menu" data-state="open" data-side={side} data-align={align}>
+        <div ref={menuRef} className="glide-select__menu" data-state={phase === "closing" ? "closed" : "open"} data-side={side} data-align={align}>
           <div
             id={`${id}-list`}
             role="listbox"

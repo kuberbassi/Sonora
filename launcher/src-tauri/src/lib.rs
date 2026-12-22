@@ -545,6 +545,14 @@ async fn update_playback_metadata(
     Ok(())
 }
 
+#[tauri::command]
+fn update_media_position(position_ms: i64, duration_ms: i64) {
+    #[cfg(windows)]
+    smtc::update_position(position_ms, duration_ms);
+    #[cfg(not(windows))]
+    let _ = (position_ms, duration_ms);
+}
+
 pub fn run() {
     let dir = data_dir();
     let downloads_dir = dir.join("downloads");
@@ -643,6 +651,8 @@ pub fn run() {
                             api.prevent_close();
                             let _ = window.hide();
                             std::thread::spawn(webview_opt::trim_process_tree);
+                        } else {
+                            window.app_handle().exit(0);
                         }
                     }
                     tauri::WindowEvent::Resized(_) => {
@@ -760,6 +770,7 @@ pub fn run() {
             sync_spotify_playlist,
             remove_spotify_sync,
             update_playback_metadata,
+            update_media_position,
             integrations::resolve_stream_info,
             integrations::open_ytm_login,
             integrations::sign_out_ytm,
@@ -769,6 +780,7 @@ pub fn run() {
             integrations::sync_due_spotify_playlists,
             integrations::search_all,
             integrations::fetch_lyrics,
+            integrations::translate_lyrics,
             integrations::fetch_sponsorblock,
             integrations::fetch_song_bio,
             integrations::fetch_radio_stations,

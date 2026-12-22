@@ -324,8 +324,8 @@ export const EqualizerPanel: React.FC<{
               {crossfadeSec > 0 ? `${crossfadeSec}s crossfade` : "Gapless"} · {(config.playback_speed || 1)}x speed
             </span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ width: 96 }}>
+          <div className="metal-crossfade-controls">
+            <div className="metal-crossfade-slider">
               <ElasticSlider
                 ariaLabel="Crossfade seconds"
                 min={0}

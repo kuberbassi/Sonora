@@ -2,21 +2,10 @@ import React, { useState } from "react";
 import { Check, ChevronRight, Plus, QrCode } from "lucide-react";
 import { api } from "../api";
 import { SonoraMark } from "../SonoraMark";
-import type { AppConfig, GlassStyle } from "../types";
+import type { AppConfig } from "../types";
 import { PhoneQrCard } from "./PhoneQrCard";
-import { RubberSegment } from "./RubberSegment";
-import { SquishSwitch } from "./SquishSwitch";
-
-const REGIONS: Array<{ code: string; label: string }> = [
-  { code: "US", label: "United States" },
-  { code: "IN", label: "India" },
-  { code: "GB", label: "United Kingdom" },
-  { code: "CA", label: "Canada" },
-  { code: "JP", label: "Japan" },
-  { code: "DE", label: "Germany" },
-  { code: "AU", label: "Australia" },
-  { code: "BR", label: "Brazil" },
-];
+import { GlideSelect } from "./GlideSelect";
+import { deviceRegion, regionOptions } from "../regions";
 
 const GENRES = [
   "Pop",
@@ -61,9 +50,7 @@ export const OnboardingView: React.FC<{
   onComplete: (patch: Partial<AppConfig>) => Promise<void> | void;
 }> = ({ config, ytmSignedIn, spotifyConnected, onComplete }) => {
   const [step, setStep] = useState<1 | 2>(1);
-  const [countryCode, setCountryCode] = useState(config.country_code || "US");
-  const [glassStyle, setGlassStyle] = useState<GlassStyle>(config.glass_style || "Liquid");
-  const [pureBlack, setPureBlack] = useState<boolean>(config.pure_black ?? false);
+  const [countryCode, setCountryCode] = useState(config.country_code || deviceRegion() || "US");
   const [genres, setGenres] = useState<string[]>(config.taste_genres ?? []);
   const [artists, setArtists] = useState<string[]>(config.taste_artists ?? []);
   const [artistInput, setArtistInput] = useState("");
@@ -87,8 +74,6 @@ export const OnboardingView: React.FC<{
     onComplete({
       onboarding_done: true,
       country_code: countryCode,
-      glass_style: glassStyle,
-      pure_black: pureBlack,
       taste_genres: genres,
       taste_artists: artists,
     });
@@ -104,7 +89,7 @@ export const OnboardingView: React.FC<{
               <h1 className="onboarding-title">Welcome to Sonora</h1>
               <div className="settings-desc">
                 {step === 1
-                  ? "Step 1 of 2: Region, desktop surface, and music tastes"
+                  ? "Step 1 of 2: Region and music tastes"
                   : "Step 2 of 2: Pick favorite artists & connect services"}
               </div>
             </div>
@@ -125,45 +110,7 @@ export const OnboardingView: React.FC<{
               <div className="settings-desc" style={{ marginBottom: 10 }}>
                 Controls charts and home discovery shelves cleanly without regional noise
               </div>
-              <div className="chip-row" style={{ marginBottom: 0 }}>
-                {REGIONS.map((r) => (
-                  <button
-                    key={r.code}
-                    type="button"
-                    className={`chip${countryCode === r.code ? " active" : ""}`}
-                    onClick={() => setCountryCode(r.code)}
-                  >
-                    {r.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="onboarding-section">
-              <div className="settings-title">Desktop material</div>
-              <div className="settings-desc" style={{ marginBottom: 10 }}>
-                Choose frosted Windows Acrylic, specular Glass, or solid dark surfaces
-              </div>
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-                <RubberSegment<GlassStyle>
-                  size="sm"
-                  aria-label="Desktop material"
-                  value={glassStyle}
-                  onChange={setGlassStyle}
-                  items={[
-                    { value: "Liquid", label: "Glass" },
-                    { value: "Frosted", label: "Acrylic" },
-                    { value: "Solid", label: "Solid" },
-                  ]}
-                />
-                <SquishSwitch
-                  checked={pureBlack}
-                  onChange={setPureBlack}
-                  label="AMOLED Black"
-                  width={42}
-                  height={22}
-                />
-              </div>
+              <GlideSelect ariaLabel="Music catalog region" value={countryCode} options={[...regionOptions,{value:"ZZ",label:"Global"}]} onChange={setCountryCode}/>
             </div>
 
             <div className="onboarding-section">

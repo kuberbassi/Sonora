@@ -505,13 +505,13 @@ pub async fn sync_spotify_account(
 
     let entries = state.ytm.fetch_spotify_library_index(&sp_dc).await.map_err(err_str)?;
 
-    let existing_by_id: HashMap<String, SpotifySyncLink> = {
+    let (existing_by_id, local_counts): (HashMap<String, SpotifySyncLink>, HashMap<String, usize>) = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        db.list_spotify_syncs()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|l| (l.id.clone(), l))
-            .collect()
+        let links = db.list_spotify_syncs().map_err(err_str)?
+            .into_iter().map(|link| (link.id.clone(), link)).collect();
+        let counts = db.list_playlists().map_err(err_str)?
+            .into_iter().map(|playlist| (playlist.id, playlist.track_count)).collect();
+        (links, counts)
     };
 
     let mut keep_ids = HashSet::new();
@@ -552,7 +552,11 @@ pub async fn sync_spotify_account(
             } else {
                 format!("v4:{rev}")
             };
-            if prev.revision.as_deref() == Some(v4_rev.as_str()) && prev.track_count > 0 {
+            if prev.revision.as_deref() == Some(v4_rev.as_str())
+                && prev.track_count > 0
+                && prev.unmatched_tracks.is_empty()
+                && local_counts.get(&prev.local_playlist_id).copied() == usize::try_from(prev.track_count).ok()
+            {
                 let updated = SpotifySyncLink {
                     title: entry.title.clone(),
                     cover_url: entry.cover_url.clone().or_else(|| prev.cover_url.clone()),
@@ -594,25 +598,28 @@ pub async fn sync_spotify_account(
             if sp.revision_id.is_none() {
                 sp.revision_id = remote_rev;
             }
-            if let Err(error) = match_and_persist_spotify_playlist(&state, &sp, &source_url, true).await { failures.push(error); }
+            if let Err(error) = match_and_persist_spotify_playlist(&state, &sp, &source_url, true).await { failures.push(format!("{}: {error}", sp.title)); }
             }
             Err(error) => failures.push(format!("{}: {error}", entry.title)),
         }
     }
 
+    for link in existing_by_id.values().filter(|link| !keep_ids.contains(&link.id)) {
+        match state.ytm.fetch_spotify_playlist_smart(&link.source_url, Some(&sp_dc)).await {
+            Ok(mut playlist) => {
+                playlist.folder_name = link.folder_name.clone();
+                if let Err(error) = match_and_persist_spotify_playlist(&state, &playlist, &link.source_url, link.auto_sync).await {
+                    failures.push(format!("{}: {error}", link.title));
+                }
+            }
+            Err(error) => failures.push(format!("{}: {error}", link.title)),
+        }
+    }
     if !failures.is_empty() {
         return Err(format!("Spotify sync completed with {} incomplete playlists. {}", failures.len(), failures[0]));
     }
-    {
-        let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
-        if !keep_ids.is_empty() {
-            let _ = db.prune_spotify_syncs(&keep_ids);
-        }
-        Ok((
-            db.list_playlists().map_err(err_str)?,
-            db.list_spotify_syncs().map_err(err_str)?,
-        ))
-    }
+    let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+    Ok((db.list_playlists().map_err(err_str)?, db.list_spotify_syncs().map_err(err_str)?))
 }
 
 #[tauri::command]
@@ -626,11 +633,12 @@ pub async fn sync_due_spotify_playlists(
             return Ok((db.list_playlists().map_err(err_str)?, db.list_spotify_syncs().map_err(err_str)?));
         }
     };
-    let (sp_dc, links) = {
+    let (sp_dc, links, local_counts) = {
         let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
         let dc = crate::secrets::get_secret(&db, "spotify_sp_dc");
         let l = db.list_spotify_syncs().map_err(err_str)?;
-        (dc, l)
+        let counts: HashMap<_, _> = db.list_playlists().map_err(err_str)?.into_iter().map(|p| (p.id, p.track_count)).collect();
+        (dc, l, counts)
     };
     let cutoff = now_ms() - 6 * 60 * 60 * 1000;
     for link in links {
@@ -645,7 +653,11 @@ pub async fn sync_due_spotify_playlists(
                     } else {
                         format!("v4:{rev}")
                     };
-                    if link.revision.as_deref() == Some(v4_rev.as_str()) && link.track_count > 0 {
+                    if link.revision.as_deref() == Some(v4_rev.as_str())
+                        && link.track_count > 0
+                        && link.unmatched_tracks.is_empty()
+                        && local_counts.get(&link.local_playlist_id).copied() == usize::try_from(link.track_count).ok()
+                    {
                         let updated = SpotifySyncLink {
                             last_synced_at_ms: now_ms(),
                             ..link
@@ -698,6 +710,11 @@ pub async fn fetch_lyrics(
         .fetch_lyrics_with_id(video_id.as_deref(), &title, &artist, album.as_deref(), duration_s)
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn translate_lyrics(state: State<'_, AppState>, lines: Vec<String>, target: String) -> Result<Vec<Option<String>>, String> {
+    state.ytm.translate_lyric_lines(&lines, &target).await.map_err(err_str)
 }
 
 #[tauri::command]

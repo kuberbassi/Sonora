@@ -6,6 +6,77 @@ use std::time::Duration;
 const LYRICS_TIMEOUT: Duration = Duration::from_secs(7);
 
 impl YtmClient {
+    pub async fn translate_lyric_lines(&self, lines: &[String], target: &str) -> YtmResult<Vec<Option<String>>> {
+        const TARGETS: &str = "ar,en,fr,es,de,it,pt,ru,tr,fa,ur,hi,bn,pa,ta,te,ml,kn,mr,gu,ne,si,my,km,lo,th,vi,id,ms,tl,zh-CN,zh-TW,ja,ko,nl,sv,no,da,fi,pl,cs,sk,hu,ro,bg,hr,sr,sl,uk,be,el,he,am,sw,ha,yo,ig,so,af,ca,eu,gl,is,ga,lt,lv,et,mk,sq,az,ka,hy,kk,uz,mn,yi,la,eo";
+        if !TARGETS.split(',').any(|code| code == target) || lines.len() > 500
+            || lines.iter().map(|line| line.len()).sum::<usize>() > 60_000
+        {
+            return Err(YtmError::Parse("Invalid lyric translation request".into()));
+        }
+        let mut result = vec![None; lines.len()];
+        let work = lines.iter().enumerate().filter(|(_, line)| !line.trim().is_empty()).collect::<Vec<_>>();
+        let deadline = std::time::Instant::now() + Duration::from_secs(35);
+        let mut fallback_cache = std::collections::HashMap::<String, Option<String>>::new();
+        let mut offset = 0;
+        while offset < work.len() {
+            let mut end = offset;
+            let mut length = 0;
+            while end < work.len() && (end == offset || length + work[end].1.chars().count() + 1 <= 900) {
+                length += work[end].1.chars().count() + 1;
+                end += 1;
+            }
+            let chunk = &work[offset..end];
+            let joined = chunk.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");
+            let Some(translated) = self.translate_lyric_text(&joined, target).await else {
+                return Err(YtmError::Parse("Lyrics translation is unavailable".into()));
+            };
+            let parts = translated.split('\n').collect::<Vec<_>>();
+            if parts.len() == chunk.len() {
+                for ((index, _), text) in chunk.iter().zip(parts) {
+                    result[*index] = (!text.trim().is_empty()).then(|| text.trim().to_owned());
+                }
+                offset = end;
+                continue;
+            }
+            // A provider may collapse newlines. Translate individual lines only in that case,
+            // so a response can never be attached to the wrong timestamp.
+            for (index, line) in chunk {
+                if std::time::Instant::now() >= deadline { return Ok(result); }
+                if let Some(cached) = fallback_cache.get(line.as_str()) {
+                    result[*index] = cached.clone();
+                } else {
+                    let translated = self.translate_lyric_text(line, target).await
+                        .filter(|text| !text.trim().is_empty());
+                    fallback_cache.insert((*line).clone(), translated.clone());
+                    result[*index] = translated;
+                }
+            }
+            offset = end;
+        }
+        if !work.is_empty() && result.iter().all(Option::is_none) {
+            return Err(YtmError::Parse("Lyrics translation is unavailable".into()));
+        }
+        Ok(result)
+    }
+
+    async fn translate_lyric_text(&self, text: &str, target: &str) -> Option<String> {
+        let response = self.http.get("https://translate.googleapis.com/translate_a/single")
+            .query(&[("client","gtx"), ("sl","auto"), ("tl",target), ("dt","t"), ("q",text)])
+            .timeout(Duration::from_secs(8)).send().await.ok()?.error_for_status().ok()?;
+        let json = response.json::<Value>().await.ok()?;
+        let parts = json.get(0)?.as_array()?;
+        let spaced = !matches!(target.split('-').next(), Some("zh" | "ja" | "th" | "lo" | "km" | "my" | "bo"));
+        let mut translated = String::new();
+        for text in parts.iter().filter_map(|part| part.get(0).and_then(Value::as_str)) {
+            if spaced && translated.chars().last().is_some_and(|c| !c.is_whitespace())
+                && text.chars().next().is_some_and(char::is_alphanumeric) {
+                translated.push(' ');
+            }
+            translated.push_str(text);
+        }
+        (!translated.is_empty()).then_some(translated)
+    }
+
     /// Races word-synced karaoke providers (BetterLyrics TTML, LyricsPlus, Portato QRC, SimpMusic RichSync)
     /// and line-synced fallback (LRCLIB) in parallel, returning the highest-fidelity timed result.
     pub async fn fetch_lyrics(

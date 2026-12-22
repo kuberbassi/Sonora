@@ -38,6 +38,7 @@ import type {
 import { ConnectDevicesCard } from "./ConnectDevicesCard";
 import { EqualizerPanel } from "./EqualizerPanel";
 import { GlideSelect } from "./GlideSelect";
+import { deviceRegion, regionOptions } from "../regions";
 import { PhoneQrCard } from "./PhoneQrCard";
 import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
@@ -68,7 +69,8 @@ export const SettingsView: React.FC<{
   hardwareSampleRateHz: number | null;
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
   onRefreshIntegrations: () => Promise<void>;
-  onRefreshLibrary: () => Promise<void>;
+  onSyncSpotify: () => Promise<void>;
+  spotifySyncTarget: string | null;
   onNotify: (msg: string) => void;
   connectView?: ConnectSessionView | null;
   syncStatus?: SyncStatus | null;
@@ -90,7 +92,8 @@ export const SettingsView: React.FC<{
   hardwareSampleRateHz,
   onUpdateConfig,
   onRefreshIntegrations,
-  onRefreshLibrary,
+  onSyncSpotify,
+  spotifySyncTarget,
   onNotify,
   connectView = null,
   syncStatus = null,
@@ -111,7 +114,6 @@ export const SettingsView: React.FC<{
   const [lbDraft, setLbDraft] = useState("");
   const [lfmToken, setLfmToken] = useState<string | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
-  const [busy, setBusy] = useState(false);
   const [channels, setChannels] = useState<ChannelOption[]>([]);
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
   const [wasapiDevices, setWasapiDevices] = useState<DeviceEndpointInfo[]>([]);
@@ -294,24 +296,13 @@ export const SettingsView: React.FC<{
                     <button
                       type="button"
                       className="pill-btn primary"
-                      disabled={busy}
-                      onClick={async () => {
-                        setBusy(true);
-                        try {
-                          const [, links] = await api.syncSpotifyAccount();
-                          onNotify(`Synced ${links.length} Spotify playlists`);
-                        } catch (e) {
-                          onNotify(String(e));
-                        } finally {
-                          await onRefreshLibrary().catch(()=>{});
-                          setBusy(false);
-                        }
-                      }}
+                      disabled={spotifySyncTarget !== null}
+                      onClick={onSyncSpotify}
                     >
-                      <RefreshCw size={13} className={busy ? "spin" : ""} />
+                      <RefreshCw size={13} className={spotifySyncTarget === "all" ? "spin" : ""} />
                       <span>Sync</span>
                     </button>
-                    <button type="button" className="pill-btn" disabled={busy} onClick={() => api.openSpotifyLogin().catch((e)=>onNotify(String(e)))}>Reconnect</button>
+                    <button type="button" className="pill-btn" disabled={spotifySyncTarget !== null} onClick={() => api.openSpotifyLogin().catch((e)=>onNotify(String(e)))}>Reconnect</button>
                     <button
                       type="button"
                       className="pill-btn"
@@ -929,15 +920,15 @@ export const SettingsView: React.FC<{
 
             <div className="settings-row">
               <div>
-                <div className="settings-title">Close to system tray</div>
+                <div className="settings-title">Keep in system tray</div>
                 <div className="settings-desc">
-                  Keep music playing in the background when closing the main window
+                  Keep Sonora running and music playing when the window closes. Turn off to quit when closed.
                 </div>
               </div>
               <SquishSwitch
                 checked={config.close_to_tray}
                 onChange={(next) => onUpdateConfig({ close_to_tray: next })}
-                ariaLabel="Close to system tray"
+                ariaLabel="Keep in system tray"
                 width={44}
                 height={24}
               />
@@ -963,20 +954,8 @@ export const SettingsView: React.FC<{
                 <div className="settings-desc">Country used for charts and discovery shelves</div>
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <RubberSegment
-                  size="sm"
-                  aria-label="Catalogue region"
-                  value={config.country_code || "US"}
-                  onChange={(code) => onUpdateConfig({ country_code: code })}
-                  items={[
-                    { value: "US", label: "US" },
-                    { value: "IN", label: "IN" },
-                    { value: "GB", label: "GB" },
-                    { value: "CA", label: "CA" },
-                    { value: "JP", label: "JP" },
-                    { value: "DE", label: "DE" },
-                  ]}
-                />
+                <GlideSelect ariaLabel="Catalogue region" align="right" value={config.country_code || "US"} options={[...regionOptions, {value: "ZZ", label: "Global"}]} onChange={code => onUpdateConfig({country_code:code})} />
+                {deviceRegion() !== null && deviceRegion() !== config.country_code && <button type="button" className="pill-btn" onClick={() => {const region = deviceRegion(); if (region) onUpdateConfig({country_code:region});}}>Use device region</button>}
                 <button
                   type="button"
                   className="pill-btn"

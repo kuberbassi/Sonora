@@ -49,6 +49,20 @@ pub fn parse_comment_thread_section(
     }
 }
 
+fn newest_comment_token<'a>(root: &'a Value, continuation_token: &str) -> Option<&'a str> {
+    find_first(root, &|node| node.get("sortFilterSubMenuRenderer").is_some())
+        .and_then(|node| node.pointer("/sortFilterSubMenuRenderer/subMenuItems"))
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().find(|item| {
+            let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+            (title.eq_ignore_ascii_case("Newest") || title.eq_ignore_ascii_case("Newest first"))
+                && item.get("selected").and_then(Value::as_bool) != Some(true)
+        }))
+        .and_then(|item| item.pointer("/serviceEndpoint/continuationCommand/token"))
+        .and_then(Value::as_str)
+        .filter(|token| *token != continuation_token)
+}
+
 /// Parses a `next` continuation response into ordered comments, next cursor token, and post params.
 pub fn parse_comment_page(root: &Value) -> CommentPage {
     let entities = extract_entities(root);
@@ -402,7 +416,17 @@ impl YtmClient {
             },
             "continuation": continuation_token,
         });
-        let raw = self.post_youtube_web("next", payload, cookie).await?;
+        let mut raw = self.post_youtube_web("next", payload.clone(), cookie).await?;
+        // The initial response can include a provider sort menu. Its continuation
+        // selects chronological order for the whole thread, including later pages.
+        let newest_token = newest_comment_token(&raw, continuation_token).map(str::to_owned);
+        if let Some(token) = newest_token {
+            let mut sorted_payload = payload;
+            sorted_payload["continuation"] = json!(token);
+            if let Ok(sorted) = self.post_youtube_web("next", sorted_payload, cookie).await {
+                raw = sorted;
+            }
+        }
         Ok(parse_comment_page(&raw))
     }
 
@@ -508,7 +532,11 @@ mod tests {
     #[test]
     fn parses_android_comment_fixtures_with_actions_and_replies() {
         let load = |text: &str| serde_json::from_str::<Value>(text).unwrap();
-        let page = parse_comment_page(&load(include_str!("../../../core/src/test/resources/comments/page.json")));
+        let initial = load(include_str!("../../../core/src/test/resources/comments/page.json"));
+        let newest = newest_comment_token(&initial, "initial").expect("newest sort option");
+        assert!(!newest.is_empty());
+        assert!(newest_comment_token(&initial, newest).is_none());
+        let page = parse_comment_page(&initial);
         assert_eq!(page.comments.len(), 5);
         assert_eq!(page.comments[0].author, "@jhaber..2026");
         assert_eq!(page.comments[0].likes.as_deref(), Some("429K"));

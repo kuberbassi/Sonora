@@ -1,319 +1,189 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Mic2 } from "lucide-react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Languages, Mic2 } from "lucide-react";
+import { api } from "../api";
+import { GlideSelect } from "./GlideSelect";
 import type { SonoraAudioEngine } from "../audio/AudioEngine";
-import type { LyricsBundle } from "../types";
+import type { LyricLine, LyricWord, LyricsBundle } from "../types";
 import { EmptyState } from "./PageChrome";
 
-const InterludeDots: React.FC<{ progress01: number }> = ({ progress01 }) => {
-  const dots = [0, 1, 2];
-  return (
-    <div className="interlude-row" aria-label="Instrumental interlude">
-      {dots.map((d) => {
-        const threshold = (d + 0.5) / 3;
-        const lit = progress01 >= threshold;
-        const local = Math.max(0, Math.min(1, (progress01 - d / 3) * 3));
-        return (
-          <span
-            key={d}
-            className={`interlude-dot${lit ? " lit" : ""}`}
-            style={{ opacity: 0.25 + local * 0.75, transform: `scale(${0.86 + local * 0.22})` }}
-          />
-        );
-      })}
-    </div>
-  );
-};
+const lyricLanguages = "ar,en,fr,es,de,it,pt,ru,tr,fa,ur,hi,bn,pa,ta,te,ml,kn,mr,gu,ne,si,my,km,lo,th,vi,id,ms,tl,zh-CN,zh-TW,ja,ko,nl,sv,no,da,fi,pl,cs,sk,hu,ro,bg,hr,sr,sl,uk,be,el,he,am,sw,ha,yo,ig,so,af,ca,eu,gl,is,ga,lt,lv,et,mk,sq,az,ka,hy,kk,uz,mn,yi,la,eo".split(",");
+const languageNames = new Intl.DisplayNames(["en"], {type:"language"});
+const translationOptions = [{value:"",label:"Original lyrics"}, ...lyricLanguages.map(code => ({value:code,label:languageNames.of(code) || code})).sort((a,b)=>a.label.localeCompare(b.label))];
+const translations = new Map<string, Promise<(string | null)[]>>();
+function getTranslation(lines: string[], target: string) {
+  const key = JSON.stringify([target, lines]);
+  const cached = translations.get(key);
+  if (cached) return cached;
+  const pending = api.translateLyrics(lines,target).catch(error => { translations.delete(key); throw error; });
+  translations.set(key,pending);
+  if (translations.size > 24) translations.delete(translations.keys().next().value!);
+  return pending;
+}
+
+const clamp01 = (value: number) => Math.max(0, Math.min(1, value));
+
+// Line-only lyrics still get a continuous letter sweep over the published line span.
+// Provider syllable timing takes precedence, and keeps the original spaces intact.
+function lineSegments(line: LyricLine, endMs: number): LyricWord[] {
+  if (line.word_synced && line.words.length) return line.words;
+  const tokens = line.text.match(/\s+|[^\s]+/gu) ?? [];
+  const weights = tokens.map(token => token.trim() ? Math.max(1, Array.from(token).length) : .25);
+  const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+  const span = Math.max(160, endMs - line.start_ms);
+  let cursor = line.start_ms;
+  return tokens.map((text, index) => {
+    const start = cursor;
+    cursor += weights[index] / total * span;
+    return { text, start_ms: start, end_ms: cursor };
+  });
+}
+
+const InterludeDots = ({ progress }: { progress: number }) => <div className="interlude-row" aria-label="Instrumental interlude">{[0, 1, 2].map(index => {
+  const fill = clamp01(progress * 3 - index);
+  return <span key={index} className="interlude-dot" style={{opacity: .23 + fill * .77, transform: `scale(${.86 + fill * .18})`}}/>;
+})}</div>;
+
+const LyricRow = memo(function LyricRow({ line, segments, active, distance, past, clockMs, compact, translation, onSeek }: {
+  line: LyricLine; segments: LyricWord[]; active: boolean; distance: number; past: boolean; clockMs: number; compact: boolean; translation?: string | null; onSeek: (ms: number) => void;
+}) {
+  const dist = Math.min(6, Math.abs(distance));
+  const depth = active ? 0 : dist;
+  return <button type="button" data-active={active ? "true" : undefined} className={`${compact ? "lyric-line" : "full-lyric-line"}${active ? " active" : ""}${past ? " past" : ""}`} dir="auto"
+    style={{ "--lyric-depth": depth, "--lyric-opacity": active ? 1 : Math.max(.25, .82 - .095 * dist - (past ? .08 : 0)) } as React.CSSProperties}
+    onClick={() => onSeek(line.start_ms)}>
+    {active && segments.length > 0 ? <span className="karaoke-line">{segments.map((segment, index) => {
+      const progress = clamp01((clockMs - segment.start_ms) / Math.max(40, segment.end_ms - segment.start_ms));
+      return <span key={index} className={`karaoke-word${progress > 0 && progress < 1 ? " singing" : progress >= 1 ? " sung" : ""}`} style={{"--fill":`${progress*100}%`} as React.CSSProperties}>{segment.text}</span>;
+    })}</span> : line.text || "\u00b7 \u00b7 \u00b7"}
+    {translation && <span className="lyric-translation" dir="auto">{translation}</span>}
+  </button>;
+});
 
 export const BeautifulLyrics: React.FC<{
   lyrics: LyricsBundle | null;
   loading: boolean;
+  clockReady: boolean;
   engine: SonoraAudioEngine | null;
   nativeActive?: boolean;
   playbackRate?: number;
   playing: boolean;
   fallbackMs: number;
   compact?: boolean;
-  syncOffsetMs?: number;
-  onSyncOffsetChange?: (ms: number) => void;
   onSeekMs: (ms: number) => void;
-}> = ({
-  lyrics,
-  loading,
-  engine,
-  nativeActive = false,
-  playbackRate = 1,
-  playing,
-  fallbackMs,
-  compact = false,
-  syncOffsetMs = 0,
-  onSyncOffsetChange,
-  onSeekMs,
-}) => {
+}> = ({ lyrics, loading, clockReady, engine, nativeActive = false, playbackRate = 1, playing, fallbackMs, compact = false, onSeekMs }) => {
   const [clockMs, setClockMs] = useState(fallbackMs);
-  const anchorMsRef = useRef(fallbackMs);
-  const anchorWallRef = useRef(performance.now());
-  const [localOffsetMs, setLocalOffsetMs] = useState(0);
-  const activeOffsetMs = onSyncOffsetChange ? syncOffsetMs : localOffsetMs;
-  const setOffset = (next: number) => {
-    const clamped = Math.max(-2000, Math.min(2000, next));
-    if (onSyncOffsetChange) onSyncOffsetChange(clamped);
-    else setLocalOffsetMs(clamped);
-  };
-  const effectiveMs = Math.max(0, clockMs + activeOffsetMs);
-  const activeRef = useRef<HTMLElement | null>(null);
+  const [following, setFollowing] = useState(true);
+  const anchor = useRef({ ms: fallbackMs, wall: performance.now(), advancing: false });
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const manualScrollUntilRef = useRef<number>(0);
+  const resumeTimer = useRef<number | undefined>(undefined);
+  const seekRef = useRef(onSeekMs);
+  seekRef.current = onSeekMs;
 
   useEffect(() => {
-    anchorMsRef.current = fallbackMs;
-    anchorWallRef.current = performance.now();
-    setClockMs(fallbackMs);
-  }, [fallbackMs, playing, playbackRate]);
+    anchor.current = { ms: fallbackMs, wall: performance.now(), advancing: clockReady && playing && fallbackMs > anchor.current.ms };
+    setClockMs(clockReady ? fallbackMs : 0);
+  }, [fallbackMs, playing, playbackRate, clockReady]);
+
+  const synced = useMemo(() => [...(lyrics?.synced_lines ?? [])].sort((a,b) => a.start_ms - b.start_ms), [lyrics]);
+  const [target, setTarget] = useState(() => localStorage.getItem("sonora:lyrics-translation") || "");
+  const [translated, setTranslated] = useState<(string | null)[]>([]);
+  const [translationStatus, setTranslationStatus] = useState<"idle" | "loading" | "error">("idle");
+  const sourceLines = useMemo(() => synced.length ? synced.map(line=>line.text) : (lyrics?.plain_lyrics?.split("\n") ?? []), [synced, lyrics?.plain_lyrics]);
+  useEffect(() => {
+    let current = true;
+    setTranslated([]);
+    if (!target || !sourceLines.length) { setTranslationStatus("idle"); return; }
+    setTranslationStatus("loading");
+    getTranslation(sourceLines,target).then(lines => {
+      if (current) { setTranslated(lines); setTranslationStatus("idle"); }
+    }).catch(()=>{ if (current) setTranslationStatus("error"); });
+    return () => { current = false; };
+  }, [sourceLines, target]);
+  const translationControl = <div className="lyrics-translation-control">
+    <Languages size={16}/>
+    <GlideSelect ariaLabel="Translate lyrics" value={target} options={translationOptions} onChange={value=>{setTarget(value); try { localStorage.setItem("sonora:lyrics-translation",value); } catch {}}}/>
+    {translationStatus !== "idle" && <span role="status">{translationStatus === "loading" ? "Translating" : "Unavailable"}</span>}
+  </div>;
+  const prepared = useMemo(() => synced.map((line, i) => {
+    const nextStart = synced[i + 1]?.start_ms;
+    const end = Math.min(line.end_ms > line.start_ms ? line.end_ms : nextStart ?? line.start_ms + 1200, nextStart ?? Infinity);
+    return { line, end, segments: lineSegments(line, end), gap: nextStart === undefined ? 0 : Math.max(0, nextStart - end) };
+  }), [synced]);
 
   useEffect(() => {
-    if (!playing) return;
-    let raf = 0;
-    let lastFrame = 0;
+    if (!clockReady || !playing || loading || prepared.length === 0) return;
+    let frame = 0;
+    let last = 0;
     const tick = (now: number) => {
-      raf = window.requestAnimationFrame(tick);
-      if (now - lastFrame < 32) return;
-      lastFrame = now;
-      if (nativeActive) {
-        // Interpolate smoothly from the latest WASAPI position poll instead of reading the idle WebAudio element (0ms).
-        const elapsed = performance.now() - anchorWallRef.current;
-        setClockMs(anchorMsRef.current + Math.max(0, elapsed) * playbackRate);
-      } else if (engine) {
-        setClockMs(engine.getPreciseTimeMs());
-      } else {
-        const elapsed = performance.now() - anchorWallRef.current;
-        setClockMs(anchorMsRef.current + Math.max(0, elapsed) * playbackRate);
-      }
+      frame = requestAnimationFrame(tick);
+      if (now - last < 12) return;
+      last = now;
+      const nativePosition = anchor.current.ms + (anchor.current.advancing ? Math.min(320, Math.max(0, now - anchor.current.wall)) * playbackRate : 0);
+      const position = nativeActive || !engine ? nativePosition : engine.getPreciseTimeMs();
+      if (Number.isFinite(position)) setClockMs(Math.max(0, position));
     };
-    raf = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(raf);
-  }, [playing, engine, nativeActive, playbackRate]);
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, loading, prepared, engine, nativeActive, playbackRate, clockReady]);
 
-  const synced = useMemo(() => [...(lyrics?.synced_lines ?? [])].sort((a, b) => a.start_ms - b.start_ms), [lyrics]);
+  let lo = 0, hi = synced.length;
+  while (lo < hi) { const middle = (lo + hi) >>> 1; if (synced[middle].start_ms <= clockMs) lo = middle + 1; else hi = middle; }
+  const activeIndex = lo - 1;
+  const activeLine = prepared[activeIndex];
+  const intro = activeIndex < 0 && prepared.length > 0 && prepared[0].line.start_ms > 4500;
+  const interlude = Boolean(activeLine && activeLine.gap > 4500 && clockMs > activeLine.end && clockMs < synced[activeIndex+1]?.start_ms);
 
-  const preparedLines = useMemo(
-    () =>
-      synced.map((line, i) => {
-        const nextStart = synced[i + 1]?.start_ms;
-        const end = line.end_ms > line.start_ms ? line.end_ms : nextStart ?? line.start_ms;
-        const effectiveEnd = Math.min(end, nextStart ?? end);
-        const words =
-          line.word_synced && line.words && line.words.length > 0
-            ? line.words
-            : [];
-        const gapAfterMs = i + 1 < synced.length ? synced[i + 1].start_ms - effectiveEnd : 0;
-        return { line, effectiveEnd, words, gapAfterMs };
-      }),
-    [synced]
-  );
-
-  let activeIdx = -1;
-  for (let i = 0; i < synced.length; i++) {
-    if (effectiveMs >= synced[i].start_ms) {
-      activeIdx = i;
-    } else {
-      break;
-    }
-  }
-
-  const introGap =
-    preparedLines.length > 0 &&
-    preparedLines[0].line.start_ms > 4500 &&
-    effectiveMs < preparedLines[0].line.start_ms;
-
-  const activeLine = preparedLines[activeIdx];
-  const inInterlude = Boolean(activeLine && activeLine.gapAfterMs > 4500 &&
-    effectiveMs > activeLine.effectiveEnd && effectiveMs < synced[activeIdx + 1]?.start_ms);
-
+  const seek = useCallback((ms: number) => {
+    window.clearTimeout(resumeTimer.current);
+    anchor.current = { ms, wall: performance.now(), advancing: false };
+    setClockMs(ms);
+    setFollowing(true);
+    seekRef.current(ms);
+  }, []);
+  const manualScroll = useCallback(() => {
+    setFollowing(false);
+    window.clearTimeout(resumeTimer.current);
+    resumeTimer.current = window.setTimeout(() => setFollowing(true), 3600);
+  }, []);
+  useEffect(() => { setFollowing(true); return () => window.clearTimeout(resumeTimer.current); }, [lyrics]);
   useEffect(() => {
-    manualScrollUntilRef.current = 0;
-  }, [lyrics]);
-
-  useEffect(() => {
-    const scrollToActive = () => {
-      const line = activeRef.current;
-      const scroll = scrollRef.current;
-      if (!line || !scroll || Date.now() < manualScrollUntilRef.current) return;
-      const top = line.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-      const target = scroll.scrollTop + top - (scroll.clientHeight - line.clientHeight) * 0.43;
+    if (!following) return;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const follow = () => {
+      const target = scroller.querySelector<HTMLElement>('[data-active="true"]');
+      if (!target) return;
+      const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      const y = scroller.scrollTop + top - (scroller.clientHeight - target.clientHeight) * .42;
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.dataset.reduceMotion === "true";
-      scroll.scrollTo({ top: target, behavior: reduced ? "auto" : "smooth" });
+      scroller.scrollTo({ top: y, behavior: reduced ? "auto" : "smooth" });
     };
-    scrollToActive();
-    const observer = new ResizeObserver(scrollToActive);
-    if (scrollRef.current) observer.observe(scrollRef.current);
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(scroller);
     return () => observer.disconnect();
-  }, [activeIdx, introGap, inInterlude, lyrics, loading]);
+  }, [following, activeIndex, intro, interlude, lyrics, loading]);
 
-  if (loading) {
-    return (
-      <EmptyState compact={compact} icon={<Mic2 size={24}/>} title="Finding lyrics" description="Looking for synced lyrics."/>
-    );
+  if (loading) return <EmptyState compact={compact} icon={<Mic2 size={24}/>} title="Finding lyrics" description="Looking for synced lyrics."/>;
+  if (lyrics?.instrumental) return <EmptyState compact={compact} icon={<Mic2 size={24}/>} title="Instrumental track" description="Enjoy the music."/>;
+  if (!prepared.length) {
+    if (lyrics?.plain_lyrics) return <div className="lyrics-view">{translationControl}<div className="lyrics-plain-shell">{sourceLines.map((line,index)=><div key={index} className="plain-lyric-line">{line}{translated[index] && <span className="lyric-translation" dir="auto">{translated[index]}</span>}</div>)}</div></div>;
+    return <EmptyState compact={compact} icon={<Mic2 size={24}/>} title="Lyrics unavailable" description={lyrics ? "Lyrics haven't been published for this track." : "Play a track to see its lyrics here."}/>;
   }
 
-  if (lyrics?.instrumental) {
-    return (
-      <EmptyState compact={compact} icon={<Mic2 size={24}/>} title="Instrumental track" description="Enjoy the music."/>
-    );
-  }
-
-  if (preparedLines.length === 0) {
-    if (lyrics?.plain_lyrics) {
-      return (
-        <div className={compact ? "inspector-body lyrics-scroll" : "full-lyrics-scroll"}>
-          <pre
-            className="lyrics-plain"
-            style={compact ? undefined : { fontSize: 18, lineHeight: 1.85 }}
-          >
-            {lyrics.plain_lyrics}
-          </pre>
-        </div>
-      );
-    }
-    return (
-      <EmptyState compact={compact} icon={<Mic2 size={24}/>} title="Lyrics unavailable" description={lyrics ? "Lyrics haven't been published for this track." : "Play a track to see its lyrics here."}/>
-    );
-  }
-
-  return (
-    <div className={`lyrics-view${compact ? " is-compact" : ""}`}>
-    <div
-      ref={scrollRef}
-      className={compact ? "inspector-body lyrics-scroll" : "full-lyrics-scroll"}
-      onWheel={() => {
-        manualScrollUntilRef.current = Date.now() + 4000;
-      }}
-    >
+  return <div className={`lyrics-view${compact ? " is-compact" : ""}${following ? " is-following" : " is-browsing"}`}>
+    {translationControl}
+    <div ref={scrollRef} className={compact ? "lyrics-scroll inspector-body" : "full-lyrics-scroll"} onWheel={manualScroll} onTouchMove={manualScroll}>
       <div className={compact ? "lyrics-lines" : "full-lyrics-lines"}>
-        {introGap && (
-          <div
-            ref={(el) => {
-              if (introGap) activeRef.current = el;
-            }}
-          >
-            <InterludeDots
-              progress01={Math.max(0, Math.min(1, effectiveMs / preparedLines[0].line.start_ms))}
-            />
-          </div>
-        )}
-
-        {preparedLines.map(({ line, effectiveEnd, words, gapAfterMs }, idx) => {
-          const inGapAfter = idx === activeIdx && inInterlude;
-          const isActive = idx === activeIdx && !inGapAfter;
-          const isPast = idx < activeIdx || (idx === activeIdx && inGapAfter);
-          const anchor = activeIdx >= 0 ? activeIdx : 0;
-          const dist = Math.abs(idx - anchor);
-          const depthClass =
-            dist <= 1
-              ? ""
-              : dist === 2
-              ? " depth-near"
-              : dist === 3
-              ? " depth-mid"
-              : " depth-far";
-          const baseClass = compact ? "lyric-line" : "full-lyric-line";
-
-          return (
-            <React.Fragment key={`${line.start_ms}-${idx}`}>
-              <button
-                ref={(el) => {
-                  if (isActive) activeRef.current = el;
-                }}
-                type="button"
-                className={`${baseClass}${isActive ? " active" : isPast ? " past" : ""}${depthClass}`}
-                onClick={() => {
-                  manualScrollUntilRef.current = 0;
-                  onSeekMs(Math.max(0, line.start_ms - activeOffsetMs));
-                }}
-              >
-                {isActive && words.length > 0 ? (
-                  <span className="karaoke-line">
-                    {words.map((w, wi) => {
-                      const dur = Math.max(40, w.end_ms - w.start_ms);
-                      const pct =
-                        effectiveMs <= w.start_ms
-                          ? 0
-                          : effectiveMs >= w.end_ms
-                          ? 100
-                          : Math.round(((effectiveMs - w.start_ms) / dur) * 100);
-                      const needsSpace =
-                        wi < words.length - 1 &&
-                        !w.text.endsWith(" ") &&
-                        !words[wi + 1].text.startsWith(" ");
-                      return (
-                        <React.Fragment key={`${w.start_ms}-${wi}`}>
-                          <span
-                            className={`karaoke-word${pct > 0 && pct < 100 ? " singing" : pct >= 100 ? " sung" : ""}`}
-                            style={{ "--fill": `${pct}%` } as React.CSSProperties}
-                          >
-                            {w.text}
-                          </span>
-                          {needsSpace ? " " : ""}
-                        </React.Fragment>
-                      );
-                    })}
-                  </span>
-                ) : (
-                  line.text || "\u00b7 \u00b7 \u00b7"
-                )}
-              </button>
-
-              {inGapAfter && (
-                <div
-                  ref={(el) => {
-                    if (inGapAfter) activeRef.current = el;
-                  }}
-                >
-                  <InterludeDots
-                    progress01={Math.max(
-                      0,
-                      Math.min(1, (effectiveMs - effectiveEnd) / Math.max(1, gapAfterMs))
-                    )}
-                  />
-                </div>
-              )}
-            </React.Fragment>
-          );
+        {intro && <div data-active="true"><InterludeDots progress={clamp01(clockMs / prepared[0].line.start_ms)}/></div>}
+        {prepared.map(({ line, end, segments, gap }, index) => {
+          const active = index === activeIndex && !interlude;
+          return <React.Fragment key={`${line.start_ms}-${index}`}><LyricRow line={line} segments={segments} active={active} distance={Math.max(-6, Math.min(6, index-Math.max(0,activeIndex)))} past={index<activeIndex || (index===activeIndex && interlude)} clockMs={active ? clockMs : 0} compact={compact} translation={translated[index]} onSeek={seek}/>
+            {index===activeIndex && interlude && <div data-active="true"><InterludeDots progress={clamp01((clockMs-end)/Math.max(1,gap))}/></div>}
+          </React.Fragment>;
         })}
       </div>
     </div>
-      {lyrics?.source && (
-        <div className="lyrics-source-caption">
-          <span>Synced via {lyrics.source}</span>
-          <span className="lyrics-sync-controls">
-            <button
-              type="button"
-              className="lyrics-sync-btn"
-              onClick={() => setOffset(activeOffsetMs - 100)}
-              title="Delay lyrics by 100 ms"
-            >
-              -0.1s
-            </button>
-            <button
-              type="button"
-              className="lyrics-sync-btn"
-              onClick={() => setOffset(0)}
-              title="Reset lyrics timing offset"
-            >
-              {activeOffsetMs === 0
-                ? "0.0s"
-                : `${activeOffsetMs > 0 ? "+" : ""}${(activeOffsetMs / 1000).toFixed(1)}s`}
-            </button>
-            <button
-              type="button"
-              className="lyrics-sync-btn"
-              onClick={() => setOffset(activeOffsetMs + 100)}
-              title="Advance lyrics by 100 ms"
-            >
-              +0.1s
-            </button>
-          </span>
-        </div>
-      )}
-    </div>
-  );
+    {!following && <button type="button" className="lyrics-follow-button" onClick={()=>{window.clearTimeout(resumeTimer.current);setFollowing(true);}}>Follow lyrics</button>}
+  </div>;
 };

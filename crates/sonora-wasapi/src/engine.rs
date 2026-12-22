@@ -1257,7 +1257,8 @@ fn run_decode_feed_loop<P: Producer<Item = f32> + Observer>(
                     resampler = next_r;
                 }
                 atomics.flush_ring.store(true, Ordering::Release);
-                let target_frames = (actual * u64::from(out_entry.sample_rate_hz)) / 1000;
+                let timeline_ms = if ms == 0 { 0 } else { actual };
+                let target_frames = (timeline_ms * u64::from(out_entry.sample_rate_hz)) / 1000;
                 track_base_frame.store(0, Ordering::Relaxed);
                 atomics.position_frames.store(target_frames, Ordering::Relaxed);
                 frames_pushed_total = target_frames;

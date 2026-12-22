@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Clock, ListPlus, Trash2, X } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration, type SonoraAudioEngine } from "../audio/AudioEngine";
@@ -43,8 +43,7 @@ export const InspectorPane: React.FC<{
   positionMs: number;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
-  syncOffsetMs?: number;
-  onSyncOffsetChange?: (ms: number) => void;
+  clockReady: boolean;
   autoPlayRadio: boolean;
   onToggleAutoPlay: () => void;
   onSelectIndex: (idx: number) => void;
@@ -71,8 +70,7 @@ export const InspectorPane: React.FC<{
   positionMs,
   lyrics,
   lyricsLoading,
-  syncOffsetMs,
-  onSyncOffsetChange,
+  clockReady,
   autoPlayRadio,
   onToggleAutoPlay,
   onSelectIndex,
@@ -85,6 +83,22 @@ export const InspectorPane: React.FC<{
   onOpenArtist,
   onContextMenu,
 }) => {
+  const [selectedRow, setSelectedRow] = useState<string | null>(null);
+  useEffect(() => setSelectedRow(null), [tab, queue, recent]);
+  const rowSelection = (key: string, play: () => void) => ({
+    tabIndex: 0,
+    "aria-selected": selectedRow === key,
+    onClick: () => setSelectedRow(key),
+    onDoubleClick: (event: React.MouseEvent) => {
+      if ((event.target as HTMLElement).closest("button, a")) return;
+      play();
+    },
+    onKeyDown: (event: React.KeyboardEvent) => {
+      if (event.target !== event.currentTarget) return;
+      if (event.key === "Enter") { event.preventDefault(); play(); }
+      if (event.key === " ") { event.preventDefault(); setSelectedRow(key); }
+    },
+  });
   const activeTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : currentSong;
   const upcomingTracks =
     queueIndex >= 0 && queueIndex + 1 < queue.length
@@ -107,7 +121,7 @@ export const InspectorPane: React.FC<{
           ]}
         />
         <button type="button" className="icon-btn" title="Close pane" onClick={onClose}>
-          <X size={16} />
+          <X size={18} />
         </button>
       </div>
 
@@ -129,7 +143,7 @@ export const InspectorPane: React.FC<{
                   radius={9}
                   label="Save"
                   doneLabel="Saved"
-                  icon={<ListPlus size={13} />}
+                  icon={<ListPlus size={15} />}
                   undoWindow={2200}
                   onCommit={() => onSaveQueuePlaylist()}
                 />
@@ -138,7 +152,7 @@ export const InspectorPane: React.FC<{
                   radius={9}
                   holdTime={550}
                   doneLabel="Cleared"
-                  icon={<Trash2 size={13} />}
+                  icon={<Trash2 size={15} />}
                   onHold={onClearQueue}
                 >
                   Clear
@@ -155,7 +169,8 @@ export const InspectorPane: React.FC<{
                 <>
                   <div className="inspector-section-kicker">Now playing</div>
                   <div
-                    className="queue-row active"
+                    className={`queue-row active${selectedRow === `queue:${queueIndex}:${activeTrack.id}` ? " is-selected" : ""}`}
+                    {...rowSelection(`queue:${queueIndex}:${activeTrack.id}`, () => { if (queueIndex >= 0) onSelectIndex(queueIndex); })}
                     onContextMenu={(e) => {
                       if (onContextMenu) {
                         e.preventDefault();
@@ -194,9 +209,8 @@ export const InspectorPane: React.FC<{
                   {upcomingTracks.map(({ track: t, index: i }) => (
                     <div
                       key={`${t.id}-q-${i}`}
-                      className="queue-row"
-                      onDoubleClick={() => onSelectIndex(i)}
-                      onClick={() => onSelectIndex(i)}
+                      className={`queue-row${selectedRow === `queue:${i}:${t.id}` ? " is-selected" : ""}`}
+                      {...rowSelection(`queue:${i}:${t.id}`, () => onSelectIndex(i))}
                       onContextMenu={(e) => {
                         if (onContextMenu) {
                           e.preventDefault();
@@ -234,7 +248,7 @@ export const InspectorPane: React.FC<{
                             title="Move up"
                             onClick={() => onMoveQueue(i, i - 1)}
                           >
-                            <ArrowUp size={13} />
+                            <ArrowUp size={15} />
                           </button>
                         )}
                         {i < queue.length - 1 && (
@@ -244,7 +258,7 @@ export const InspectorPane: React.FC<{
                             title="Move down"
                             onClick={() => onMoveQueue(i, i + 1)}
                           >
-                            <ArrowDown size={13} />
+                            <ArrowDown size={15} />
                           </button>
                         )}
                         <button
@@ -253,7 +267,7 @@ export const InspectorPane: React.FC<{
                           title="Remove from queue"
                           onClick={() => onRemoveQueue(i)}
                         >
-                          <X size={13} />
+                          <X size={15} />
                         </button>
                       </div>
                     </div>
@@ -285,8 +299,8 @@ export const InspectorPane: React.FC<{
                 return (
                   <div
                     key={`${t.id}-hist-${entry.played_at_ms}-${idx}`}
-                    className={`queue-row${isCurrent ? " active" : ""}`}
-                    onClick={() => onPlayHistoryIndex(idx)}
+                    className={`queue-row${isCurrent ? " active" : ""}${selectedRow === `history:${idx}:${t.id}` ? " is-selected" : ""}`}
+                    {...rowSelection(`history:${idx}:${t.id}`, () => onPlayHistoryIndex(idx))}
                     onContextMenu={(e) => {
                       if (onContextMenu) {
                         e.preventDefault();
@@ -327,6 +341,7 @@ export const InspectorPane: React.FC<{
 
       {tab === "lyrics" && (
         <BeautifulLyrics
+          clockReady={clockReady}
           lyrics={lyrics}
           loading={lyricsLoading}
           engine={engine}
@@ -334,8 +349,6 @@ export const InspectorPane: React.FC<{
           playbackRate={playbackRate}
           playing={playing}
           fallbackMs={positionMs}
-          syncOffsetMs={syncOffsetMs}
-          onSyncOffsetChange={onSyncOffsetChange}
           compact
           onSeekMs={onSeekMs}
         />

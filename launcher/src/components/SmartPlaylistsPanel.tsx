@@ -95,7 +95,7 @@ export function SmartPlaylistsPanel({ revision, onOpen, onPlay, onNotify }: {rev
   useEffect(() => {
     let active = true;
     Promise.all([api.getSmartPlaylists(),api.getSmartSongFacts()]).then(([saved,known]) => {
-      if (active) { setPlaylists(saved); setFacts(known); setError(""); }
+      if (active) { setPlaylists([...saved].sort((a,b) => b.createdAt-a.createdAt)); setFacts(known); setError(""); }
     }).catch(error => {if(active) setError(String(error));}).finally(() => {if(active) setLoading(false);});
     return () => {active = false;};
   },[revision]);
@@ -107,7 +107,7 @@ export function SmartPlaylistsPanel({ revision, onOpen, onPlay, onNotify }: {rev
   const persist = async (next:SmartPlaylist[]) => {
     if (saving) return;
     setSaving(true);
-    try {await api.saveSmartPlaylists(next); setPlaylists(next); setDraft(null);}
+    try {await api.saveSmartPlaylists(next); setPlaylists([...next].sort((a,b) => b.createdAt-a.createdAt)); setDraft(null);}
     catch (error) {onNotify(String(error));}
     finally {setSaving(false);}
   };
@@ -118,7 +118,7 @@ export function SmartPlaylistsPanel({ revision, onOpen, onPlay, onNotify }: {rev
       const playlist = playlists[i];
       return <ShelfCard key={mix.id} title={mix.title} subtitle={`${mix.tracks.length} songs · ${mix.subtitle}`} coverUrl={mix.tracks[0]?.thumbnail_url} collageUrls={[...new Set(mix.tracks.map(track => track.thumbnail_url).filter((url):url is string=>Boolean(url)))].slice(0,4)} onOpen={() => onOpen(mix)} onPlay={mix.tracks.length ? () => onPlay(mix) : undefined} cornerTools={<button type="button" className="shelf-corner-btn" aria-label={`Edit ${mix.title}`} onClick={(event)=>{event.stopPropagation();setDraft(playlist);}}><Pencil size={14}/></button>}/>;
     })}</div>}
-    <div className="smart-presets"><h3>Start from a preset</h3><div className="chip-row">{presets.map(preset => <button type="button" key={preset.name} className="pill-btn" disabled={loading} onClick={() => create(preset)}>{preset.name}</button>)}</div></div>
+    <div className="smart-presets"><h3>Start from a preset</h3><div className="smart-preset-grid">{presets.map(preset => <button type="button" key={preset.name} className="smart-preset-card" disabled={loading} onClick={() => create(preset)}><span className="smart-preset-icon"><Plus size={19}/></span><strong>{preset.name}</strong><span>Customize rules</span></button>)}</div></div>
     {draft && <div className="artwork-lightbox-backdrop" onClick={()=>{if(!saving)setDraft(null);}}><form className="playlist-edit-modal smart-editor" role="dialog" aria-modal="true" aria-label="Edit smart playlist" onClick={event=>event.stopPropagation()} onSubmit={event=>{event.preventDefault(); if(draft.name.trim()){ const saved={...draft,name:draft.name.trim()}; void persist(playlists.some(item=>item.id===draft.id)?playlists.map(item=>item.id===draft.id?saved:item):[...playlists,saved]); }}}>
       <h2>{playlists.some(item=>item.id===draft.id) ? "Edit smart playlist" : "New smart playlist"}</h2>
       <label>Name<input className="field-input" value={draft.name} onChange={event=>setDraft({...draft,name:event.target.value})} required/></label>

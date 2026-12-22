@@ -17,7 +17,32 @@ import type {
 import { CoverArt } from "./CoverArt";
 import { EmptyState, PageHeader } from "./PageChrome";
 import { ShelfCard } from "./ShelfCard";
+import { ShelfSection } from "./ShelfSection";
 import { TrackRow } from "./TrackRow";
+
+const podcastTopics = ["Music", "Science", "News", "Technology", "Storytelling"];
+let podcastDiscovery: { fetchedAt: number; shelves: { title: string; shows: PodcastShow[] }[] } | null = null;
+let podcastRequest: Promise<{ title: string; shows: PodcastShow[] }[]> | null = null;
+function discoverPodcasts() {
+  if (podcastDiscovery && Date.now() - podcastDiscovery.fetchedAt < 15 * 60_000) return Promise.resolve(podcastDiscovery.shelves);
+  if (podcastRequest) return podcastRequest;
+  podcastRequest = Promise.allSettled(podcastTopics.map(async (title) => ({ title, shows: (await api.searchRssPodcasts(title)).slice(0, 12) })))
+    .then(results => {
+      const seen = new Set<string>();
+      const shelves = results.flatMap(result => {
+        if (result.status !== "fulfilled") return [];
+        const shows = result.value.shows.filter(show => {
+          if (seen.has(show.browse_id)) return false;
+          seen.add(show.browse_id);
+          return true;
+        });
+        return shows.length ? [{ ...result.value, shows }] : [];
+      });
+      if (shelves.length) podcastDiscovery = { fetchedAt: Date.now(), shelves };
+      return shelves;
+    }).finally(() => { podcastRequest = null; });
+  return podcastRequest;
+}
 
 export const PodcastsView: React.FC<{
   onPlayList: (tracks: Track[], index: number) => void;
@@ -28,6 +53,14 @@ export const PodcastsView: React.FC<{
   const [activeShow, setActiveShow] = useState<PodcastShowPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+  const [discovery, setDiscovery] = useState(podcastDiscovery?.shelves ?? []);
+  const [discovering, setDiscovering] = useState(!podcastDiscovery);
+  useEffect(() => {
+    let active = true;
+    discoverPodcasts().then(shelves => { if (active) setDiscovery(shelves); })
+      .finally(() => { if (active) setDiscovering(false); });
+    return () => { active = false; };
+  }, []);
 
   const runSearch = async (q: string) => {
     const clean = q.trim();
@@ -44,10 +77,12 @@ export const PodcastsView: React.FC<{
     }
   };
 
-  const openShow = async (showId: string) => {
+  const openShow = async (showId: string, play = false) => {
     setLoading(true);
     try {
-      setActiveShow(await api.browsePodcastShow(showId));
+      const page = await api.browsePodcastShow(showId);
+      setActiveShow(page);
+      if (play && page.episodes.length) onPlayList(episodeTracks(page), 0);
     } catch (e) {
       onNotify(`Could not open show: ${String(e)}`);
     } finally {
@@ -85,6 +120,7 @@ export const PodcastsView: React.FC<{
           <Search size={14} />
           <span>{loading ? "Searching" : "Search"}</span>
         </button>
+        {searched && <button type="button" className="pill-btn" onClick={() => { setSearched(false); setQuery(""); setShows([]); setActiveShow(null); }}>Browse</button>}
       </form>
 
       {activeShow ? (
@@ -122,7 +158,14 @@ export const PodcastsView: React.FC<{
             ))}
           </div>
         </div>
-      ) : shows.length === 0 ? (
+      ) : !searched && discovery.length ? (
+        <div className="podcast-discovery">
+          {discovery.map(shelf => <ShelfSection key={shelf.title} title={shelf.title} action={<button type="button" className="pill-btn" onClick={() => {setQuery(shelf.title); void runSearch(shelf.title);}}>View all</button>}>
+            {shelf.shows.map(show => <ShelfCard key={show.browse_id} title={show.title} subtitle={show.author} coverUrl={show.thumbnail_url} onOpen={() => openShow(show.browse_id)} onPlay={() => openShow(show.browse_id, true)}/>)}
+          </ShelfSection>)}
+        </div>
+      ) : !searched && discovering ? <div className="shelf-grid discovery-skeleton" aria-label="Loading podcasts">{Array.from({length: 5}, (_, index) => <div key={index}/>)}</div>
+      : shows.length === 0 ? (
         <EmptyState icon={<Headphones size={28}/>} title={loading ? "Finding podcasts" : searched ? "No podcasts found" : "Find your next listen"} description={searched ? "Search by show or creator, or paste a feed address." : "Search for a show or RSS feed to browse and stream episodes."} action={!searched&&!loading?<>{["Music","Science","News","Technology"].map(term=><button key={term} type="button" className="pill-btn" onClick={()=>{setQuery(term);void runSearch(term);}}>{term}</button>)}</>:undefined}/>
       ) : (
         <div className="shelf-grid">
@@ -134,7 +177,7 @@ export const PodcastsView: React.FC<{
               coverUrl={s.thumbnail_url}
               sizePx={480}
               onOpen={() => openShow(s.browse_id)}
-              onPlay={() => openShow(s.browse_id)}
+              onPlay={() => openShow(s.browse_id, true)}
             />
           ))}
         </div>
@@ -157,24 +200,42 @@ export const ReleasesView: React.FC<{
   const [checking, setChecking] = useState(false);
   const [query, setQuery] = useState("");
   const [latest, setLatest] = useState<ArtistReleaseAlert[]>([]);
+  const [loadingReleases, setLoadingReleases] = useState(true);
+  const [releaseRevision, setReleaseRevision] = useState(0);
+  const artistSources = followed.length ? followed : subscriptions.filter(item => item.browse_id).map(item => ({ browse_id: item.browse_id!, name: item.title }));
+  const releaseKey = artistSources.slice(0, 18).map(artist => artist.browse_id).join("|");
   const candidates = subscriptions.filter((a) => a.browse_id && !followed.some((f) => f.browse_id === a.browse_id));
   const filtered = followed.filter((a) => a.name.toLowerCase().includes(query.toLowerCase()));
   useEffect(() => {
     let canceled = false;
-    Promise.allSettled(followed.slice(0, 12).map(async (artist) => {
+    if (!artistSources.length) { setLoadingReleases(false); return; }
+    setLoadingReleases(true);
+    Promise.allSettled(artistSources.slice(0, 18).map(async (artist) => {
       const page = await api.browseYtm(artist.browse_id);
       const releases = page.sections.filter((section) => /album|single|release/i.test(section.title)).flatMap((section) => section.items);
       return releases.filter((item) => item.browse_id).slice(0, 2).map((item) => ({ artist_browse_id: artist.browse_id, artist_name: artist.name, item }));
     })).then((results) => {
-      if (!canceled) setLatest(results.flatMap((r) => r.status === "fulfilled" ? r.value : []));
+      if (!canceled) {
+        const seen = new Set<string>();
+        const releases = results.flatMap(r => r.status === "fulfilled" ? r.value : []).filter(release => {
+          const id = release.item.browse_id!;
+          if (seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        });
+        const year = (release: ArtistReleaseAlert) => Number(release.item.subtitle?.match(/\b(?:19|20)\d{2}\b/)?.[0] ?? 0);
+        setLatest(releases.sort((a,b) => year(b) - year(a)));
+        setLoadingReleases(false);
+      }
     });
     return () => { canceled = true; };
-  }, [followed]);
+  }, [releaseKey, releaseRevision]);
   const refresh = async () => {
     setChecking(true);
     try {
       const found = await api.checkFollowedReleases();
       setAlerts(found);
+      setReleaseRevision(value => value + 1);
       onFollowedChange(await api.listFollowedArtists());
       onNotify(found.length ? `Found ${found.length} new releases` : "You are up to date");
     } catch (e) { onNotify(String(e)); }
@@ -184,6 +245,7 @@ export const ReleasesView: React.FC<{
   return (
     <div className="view-enter releases-page">
       <PageHeader title="Release radar" description="New music from the artists you follow." tabs={navigation} actions={<button className="pill-btn primary" disabled={checking} onClick={refresh}><RefreshCw size={16} className={checking ? "spin" : ""}/> Sync</button>}/>
+      {loadingReleases && !visible.length && <section className="section-block"><h2 className="section-heading">Latest releases</h2><div className="shelf-grid discovery-skeleton" aria-label="Loading releases">{Array.from({length: 5}, (_, index) => <div key={index}/>)}</div></section>}
       {!!visible.length && <section className="section-block"><h2 className="section-heading">{alerts.length ? "New releases" : "Latest releases"}</h2><div className="shelf-grid">{visible.map((release, index) => <ShelfCard key={`${release.artist_browse_id}-${release.item.browse_id}-${index}`} title={release.item.title} subtitle={`${release.artist_name} · ${release.item.subtitle || "Release"}`} coverUrl={release.item.thumbnail_url} onOpen={() => { if (release.item.browse_id) onOpenBrowse(release.item.title, release.item.browse_id, release.item.params, release.item.playlist_id, release.item.thumbnail_url, release.artist_name); }} />)}</div></section>}
       <section className="section-block"><div className="section-head"><h2 className="section-heading">Your artists <small>{followed.length}</small></h2><input className="field-input artist-library-search" placeholder="Find in your artists" value={query} onChange={(e) => setQuery(e.target.value)} /></div>
         {followed.length === 0 ? <div className="release-empty"><Bell size={30} /><h3>Follow your favorite artists</h3><p>New albums and singles will appear here.</p></div> : <div className="followed-artists-grid">{filtered.map((artist) => <ShelfCard key={artist.browse_id} title={artist.name} subtitle="Artist" coverUrl={artist.thumbnail_url} round artistFallback onOpen={() => onOpenArtist(artist.name, artist.browse_id)} onPlay={() => onPlayArtist({title:artist.name, subtitle:"Artist", browse_id:artist.browse_id, thumbnail_url:artist.thumbnail_url, is_artist:true,is_explicit:false})} cornerTools={<button className="shelf-nav-btn" title="Unfollow" aria-label={`Unfollow ${artist.name}`} onClick={async () => { try { onFollowedChange(await api.unfollowArtist(artist.browse_id)); } catch (error) { onNotify(String(error)); } }}><Trash2 size={14} /></button>} />)}</div>}
