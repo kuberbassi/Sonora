@@ -680,6 +680,47 @@ fn authoritative_owner(track: &TrackIdentity, candidate: &MatchCandidate) -> boo
         })
 }
 
+fn soundtrack_video_context(track: &TrackIdentity, candidate: &MatchCandidate) -> bool {
+    if candidate.result_type == "song"
+        || !track
+            .duration
+            .zip(candidate.duration)
+            .is_some_and(|(a, b)| a.abs_diff(b) <= 2)
+    {
+        return false;
+    }
+    let Some(album) = track.album.as_deref() else {
+        return false;
+    };
+    let normalized_album = normalize(album);
+    let album_tail = album
+        .rsplit_once(':')
+        .map(|(_, suffix)| normalize(suffix))
+        .unwrap_or_else(|| normalized_album.clone());
+    let context_words: Vec<_> = album_tail.split_whitespace().collect();
+    if context_words.len() < 2 || text_similarity(album, &track.title) >= 0.89 {
+        return false;
+    }
+    let candidate_norm = normalize(&candidate.title);
+    let candidate_words: Vec<_> = candidate_norm.split_whitespace().collect();
+    if !contains_phrase(&candidate_words, &context_words)
+        || ["gameplay", "teaser", "preview", "trailer", "reaction", "fc"]
+            .iter()
+            .any(|marker| candidate_words.contains(marker))
+    {
+        return false;
+    }
+    let title_tokens = tokens(&track.title);
+    let album_tokens = tokens(album);
+    !title_tokens.is_empty()
+        && title_tokens
+            .iter()
+            .any(|token| token.len() >= 4 && !album_tokens.contains(token))
+        && title_tokens
+            .iter()
+            .all(|token| candidate_words.contains(&token.as_str()))
+}
+
 pub fn evaluate_candidate(
     track: &TrackIdentity,
     candidate: &MatchCandidate,
@@ -737,6 +778,10 @@ pub fn evaluate_candidate(
         _ => None,
     };
     let measured_artist = artist_similarity(track, candidate);
+    let soundtrack_context = versions_compatible && soundtrack_video_context(track, candidate);
+    if soundtrack_context {
+        title = title.max(0.96);
+    }
     let cross_script_title = track.title.is_ascii() != candidate.title.is_ascii();
     if candidate.odesli_linked
         && candidate.result_type == "song"
@@ -755,7 +800,9 @@ pub fn evaluate_candidate(
             .is_some_and(|album| text_similarity(album, &track.title) < 0.90)
         && measured_artist >= 0.70;
 
-    let artist = if authoritative_owner(track, candidate)
+    let artist = if soundtrack_context {
+        measured_artist.max(0.86)
+    } else if authoritative_owner(track, candidate)
         && (measured_artist >= 0.65
             || (album.is_some_and(|a| a >= 0.94) && duration_diff.is_some_and(|d| d <= 3)))
     {
@@ -1665,6 +1712,42 @@ mod spotify_precision_tests {
         let wrong = song("Song (Acoustic)", "Original Singer", "Acoustic Covers", 130);
         assert!(confident_match(&expected, &[correct], false).is_some());
         assert!(!evaluate_candidate(&expected, &wrong, false).accepted);
+    }
+
+    #[test]
+    fn exact_soundtrack_context_recovers_original_upload_but_rejects_gameplay() {
+        let expected = source(
+            "Headache - Anniversary Mix",
+            "atsuover, Rageminer",
+            "Friday Night Funkin': HAZY RIVER",
+            108,
+        );
+        let mut upload = song(
+            "Headache (New/Anniversary Mix) - Hazy River OST",
+            "Yummer",
+            "",
+            110,
+        );
+        upload.result_type = "generic-video".into();
+        upload.album = None;
+        assert!(corroborated_match(&expected, &[upload.clone()], false).is_some());
+        upload.title = "Headache (Anniversary Mix) Hazy River FC".into();
+        assert!(corroborated_match(&expected, &[upload], false).is_none());
+        let expected = source(
+            "Hazy River (Title Music)",
+            "atsuover",
+            "Friday Night Funkin': HAZY RIVER",
+            57,
+        );
+        let mut upload = song(
+            "Friday night funkin hazy river OST - title music",
+            "Charisma Entertainer",
+            "",
+            58,
+        );
+        upload.result_type = "generic-video".into();
+        upload.album = None;
+        assert!(corroborated_match(&expected, &[upload], false).is_some());
     }
 
     #[test]
