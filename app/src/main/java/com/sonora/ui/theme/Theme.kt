@@ -293,8 +293,7 @@ internal const val SCHEME_FADE_MS = 600
 @Composable
 internal fun schemeFades(): Boolean {
     val ui = com.sonora.data.settings.AppSettings.ui.collectAsState().value
-    return ui.glassStyle != GlassStyle.MATTE &&
-        !ui.reduceAnimation && !ui.liteMode &&
+    return !ui.reduceAnimation && !ui.liteMode &&
         ui.performanceProfile != com.sonora.data.settings.PerformanceProfile.BATTERY_SAVER &&
         !com.sonora.ui.components.GlassPerformance.lite
 }

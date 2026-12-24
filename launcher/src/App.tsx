@@ -273,6 +273,25 @@ type PlaybackContextRef = {
   trackIds: string[];
 };
 
+function connectTrack(track: Track): ConnectCTrack {
+  return {id:track.id, title:track.title, artist:track.artist, thumb:track.thumbnail_url, length:track.duration_text, album:track.album_name};
+}
+
+function localTrack(track: ConnectCTrack): Track {
+  return {id:track.id, title:track.title, artist:track.artist ?? "", thumbnail_url:track.thumb, duration_text:track.length, album_name:track.album, is_explicit:false};
+}
+
+let nextQueueItemId = 1;
+function identifyQueueTracks(tracks: Track[], fresh = false): Track[] {
+  const used = new Set<number>();
+  return tracks.map(track => {
+    const known = track.queue_item_id;
+    const id = !fresh && known !== undefined && !used.has(known) ? known : nextQueueItemId++;
+    used.add(id);
+    return known === id ? track : {...track, queue_item_id:id};
+  });
+}
+
 const RECENT_CONTEXTS_STORAGE_KEY = "sonora_recent_contexts_v1";
 
 function loadStoredContexts(): PlaybackContextRef[] {
@@ -455,6 +474,8 @@ export const App: React.FC = () => {
   shuffledRef.current = shuffled;
   const sessionBackStackRef = useRef<Track[]>([]);
   const unshuffledUpcomingRef = useRef<Track[] | null>(null);
+  const playNextItemsRef = useRef<number[]>([]);
+  const playbackEpochRef = useRef(0);
   const [repeatMode, setRepeatMode] = useState<"off" | "all" | "one">("off");
   const [volume, setVolume] = useState(80);
   const preMuteVolumeRef = useRef<number>(80);
@@ -490,6 +511,11 @@ export const App: React.FC = () => {
   const [lyrics, setLyrics] = useState<LyricsBundle | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [audioReady, setAudioReady] = useState(false);
+  const audioReadyRef = useRef(false);
+  audioReadyRef.current = audioReady;
+  const pendingSeekRef = useRef<number | null>(null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [streamBuffering, setStreamBuffering] = useState(false);
   const [, setBio] = useState<SongBio | null>(null);
   const [skipSegments, setSkipSegments] = useState<SkipSegment[]>([]);
   const [tasteTracks, setTasteTracks] = useState<Track[]>([]);
@@ -576,6 +602,7 @@ export const App: React.FC = () => {
       track?: ConnectCTrack | null;
       queue?: ConnectCTrack[];
       playing?: boolean;
+      buffering?: boolean;
       pos?: number;
       volume?: number;
       shuffle?: boolean;
@@ -618,10 +645,17 @@ export const App: React.FC = () => {
     const remShuffle = opt?.shuffle ?? Boolean(st.shuffle);
     const remRepeat: "off" | "all" | "one" =
       opt?.repeat ?? (st.repeat === "one" ? "one" : st.repeat === "all" ? "all" : "off");
+    const upcoming = (opt?.queue ?? st.queue ?? []).map((entry): Track => ({
+      id: entry.id, title: entry.title, artist: entry.artist || "", album_name: entry.album ?? null,
+      thumbnail_url: entry.thumb ?? null, duration_text: entry.length ?? null,
+      duration_ms: entry.length ? (parseDurationTextSec(entry.length) ?? 0) * 1000 || null : null, is_explicit: false,
+    }));
     return {
       dev: remoteTargetDevice,
       track,
+      upcoming,
       playing: remPlaying,
+      buffering: Boolean(st.buffering),
       basePosSec,
       durSec,
       volPct,
@@ -638,11 +672,12 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [Boolean(remoteStateParsed), remoteStateParsed?.playing]);
 
-  const currentSong = remoteStateParsed ? remoteStateParsed.track ?? localSong : localSong;
+  const currentSong = remoteStateParsed ? remoteStateParsed.track : localSong;
   const currentLiked = currentSong ? likedIds.has(currentSong.id) : false;
   const effectivePlaying = remoteStateParsed ? remoteStateParsed.playing : playing;
+  const effectiveBuffering = Boolean(currentSong && effectivePlaying && (remoteStateParsed ? remoteStateParsed.buffering : !audioReady || streamBuffering) && !activeRadio);
   const effectiveDurationSec = remoteStateParsed
-    ? remoteStateParsed.durSec || durationSec
+    ? remoteStateParsed.durSec
     : durationSec;
   const effectiveCurrentSec = remoteStateParsed
     ? Math.min(
@@ -656,6 +691,8 @@ export const App: React.FC = () => {
   const effectiveVolume = remoteStateParsed ? remoteStateParsed.volPct : volume;
   const effectiveShuffled = remoteStateParsed ? remoteStateParsed.shuffle : shuffled;
   const effectiveRepeatMode = remoteStateParsed ? remoteStateParsed.repeat : repeatMode;
+  const effectiveQueue = useMemo(() => remoteStateParsed ? [...(remoteStateParsed.track ? [remoteStateParsed.track] : []), ...remoteStateParsed.upcoming] : queue, [remoteStateParsed, queue]);
+  const effectiveQueueIndex = remoteStateParsed ? (remoteStateParsed.track ? 0 : -1) : queueIndex;
 
   const [playlistActivity, setPlaylistActivity] = useState<Record<string, number>>(() => {
     try {
@@ -1320,6 +1357,13 @@ export const App: React.FC = () => {
   queueRef.current = queue;
   const queueIndexRef = useRef<number>(-1);
   queueIndexRef.current = queueIndex;
+  const replaceQueue = useCallback((tracks: Track[], index: number) => {
+    tracks = identifyQueueTracks(tracks);
+    queueRef.current = tracks;
+    queueIndexRef.current = index;
+    setQueue(tracks);
+    setQueueIndex(index);
+  }, []);
   const skipSegmentsRef = useRef<SkipSegment[]>([]);
   skipSegmentsRef.current = skipSegments;
   const lastSkipCheckRef = useRef<number>(0);
@@ -1332,7 +1376,7 @@ export const App: React.FC = () => {
           setCurrentSec(cur);
           return;
         }
-        if (!isScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
+        if (!isScrubbingRef.current && pendingSeekRef.current === null && Date.now() >= seekLockUntilRef.current) {
           setCurrentSec(cur);
         }
         if (dur > 0 && Number.isFinite(dur)) setDurationSec(dur);
@@ -1389,8 +1433,12 @@ export const App: React.FC = () => {
         stepQueueRef.current(1, true);
       },
       onPlayState: (isPlaying) => {
-        setPlaying(isPlaying);
+        if (audioReadyRef.current || activeRadioRef.current) {
+          playingRef.current = isPlaying;
+          setPlaying(isPlaying);
+        }
       },
+      onBuffering: setStreamBuffering,
       onError: async (msg) => {
         if (activeRadioRef.current) {
           setPlaying(false);
@@ -1398,17 +1446,37 @@ export const App: React.FC = () => {
           return;
         }
         const song = currentSongRef.current;
+        const epoch = playbackEpochRef.current;
         if (song && streamRetryRef.current !== song.id) {
           streamRetryRef.current = song.id;
+          const resumePosition = pendingSeekRef.current ?? currentSecRef.current;
+          audioReadyRef.current = false;
+          setAudioReady(false);
+          engine.stopImmediate();
           try {
             const fresh = await api.resolveStreamInfo(song.id, song.title, song.artist, true);
+            if (epoch !== playbackEpochRef.current || currentSongRef.current?.id !== song.id) return;
             setStreamInfo(fresh);
-            await engine.loadAndPlay(fresh.stream_url, config?.playback_speed || 1.0);
+            await engine.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
+            if (epoch !== playbackEpochRef.current) return;
+            engine.seek(pendingSeekRef.current ?? resumePosition);
+            pendingSeekRef.current = null;
+            if (!playingRef.current) engine.pause();
+            audioReadyRef.current = true;
+            setAudioReady(true);
             return;
           } catch {
             // fall through to toast
           }
         }
+        if (epoch !== playbackEpochRef.current) return;
+        engine.pause();
+        audioReadyRef.current = false;
+        setAudioReady(false);
+        setStreamBuffering(false);
+        setPlaybackError(msg);
+        playingRef.current = false;
+        setPlaying(false);
         showToast(msg);
       },
     });
@@ -1445,6 +1513,8 @@ export const App: React.FC = () => {
     const currentSong = localSong;
     if (!currentSong) return;
     let cancelled = false;
+    const epoch = playbackEpochRef.current;
+    const stale = () => cancelled || playbackEpochRef.current !== epoch;
     const isLocalTrack = currentSong.id.startsWith("local_");
     const isGaplessHandoff = gaplessHandoffIdRef.current === currentSong.id;
     gaplessHandoffIdRef.current = null;
@@ -1462,11 +1532,12 @@ export const App: React.FC = () => {
 
     if (!isGaplessHandoff) {
       setStreamInfo(null);
+      audioReadyRef.current = false;
       setAudioReady(false);
       const pendingInit =
         pendingTransferRef.current?.trackId === currentSong.id
           ? pendingTransferRef.current.seekSec
-          : 0;
+          : pendingSeekRef.current ?? 0;
       setCurrentSec(pendingInit);
       setDurationSec(optimisticDur);
       lastGaplessCountRef.current = 0;
@@ -1474,7 +1545,6 @@ export const App: React.FC = () => {
       if (nativeAudioActiveRef.current) {
         nativeAudioActiveRef.current = false;
         setNativeAudioActive(false);
-        api.audioControl("stop").catch(() => {});
       }
       scrobbledCurrentRef.current = null;
       ytmReportedRef.current = null;
@@ -1506,9 +1576,9 @@ export const App: React.FC = () => {
       const sequence = ++lyricRequest;
       setLyricsLoading(true);
       api.fetchLyrics(currentSong.id, currentSong.title, currentSong.artist, currentSong.album_name, duration ?? undefined)
-        .then(result => { if (!cancelled && sequence === lyricRequest) setLyrics(previous => result ?? previous); })
+        .then(result => { if (!stale() && sequence === lyricRequest) setLyrics(previous => result ?? previous); })
         .catch(() => {})
-        .finally(() => { if (!cancelled && sequence === lyricRequest) setLyricsLoading(false); });
+        .finally(() => { if (!stale() && sequence === lyricRequest) setLyricsLoading(false); });
     };
     if (isGaplessHandoff) {
       setAudioReady(true);
@@ -1529,7 +1599,7 @@ export const App: React.FC = () => {
       (async () => {
         try {
           const info = await api.resolveStreamInfo(currentSong.id, currentSong.title, currentSong.artist);
-          if (cancelled) return;
+          if (stale()) return;
           setStreamInfo(info);
           if (info.duration_sec && info.duration_sec > 0) {
             setDurationSec(info.duration_sec);
@@ -1554,14 +1624,12 @@ export const App: React.FC = () => {
                 loudnessDb: info.loudness_db ?? null,
                 volume: volume / 100,
               });
-              if (cancelled) {
-                api.audioControl("stop").catch(() => {});
-                return;
-              }
+              if (stale()) return;
               nativeAudioActiveRef.current = true;
               setNativeAudioActive(true);
               usedNative = true;
             } catch {
+              if (stale()) return;
               usedNative = false;
             }
           }
@@ -1570,7 +1638,23 @@ export const App: React.FC = () => {
             setNativeAudioActive(false);
             await engineRef.current?.loadAndPlay(info.stream_url, config?.playback_speed || 1.0);
           }
-          if (!cancelled) setAudioReady(true);
+          if (stale()) return;
+          const requestedSeek = pendingSeekRef.current;
+          pendingSeekRef.current = null;
+          if (requestedSeek !== null) {
+            if (usedNative) await api.audioControl("seek", requestedSeek * 1000);
+            else engineRef.current?.seek(requestedSeek);
+            currentSecRef.current = requestedSeek;
+            setCurrentSec(requestedSeek);
+          }
+          if (stale()) return;
+          if (!playingRef.current) {
+            if (usedNative) await api.audioControl("pause").catch(() => {});
+            else engineRef.current?.pause();
+          }
+          if (stale()) return;
+          audioReadyRef.current = true;
+          setAudioReady(true);
           if (pendingTransferRef.current?.trackId === currentSong.id) {
             const xfer = pendingTransferRef.current;
             pendingTransferRef.current = null;
@@ -1603,7 +1687,9 @@ export const App: React.FC = () => {
             .catch(() => {});
         } catch (e) {
           const msg = String(e);
-          if (cancelled || msg.includes("AbortError")) return;
+          if (stale() || msg.includes("AbortError")) return;
+          if (streamRetryRef.current === currentSong.id) return;
+          streamRetryRef.current = currentSong.id;
           try {
             const retryInfo = await api.resolveStreamInfo(
               currentSong.id,
@@ -1611,18 +1697,26 @@ export const App: React.FC = () => {
               currentSong.artist,
               true
             );
-            if (cancelled) return;
+            if (stale()) return;
             setStreamInfo(retryInfo);
             engineRef.current?.setTrackLoudnessDb(retryInfo.loudness_db ?? null);
             await engineRef.current?.loadAndPlay(retryInfo.stream_url, config?.playback_speed || 1.0);
-            if (!cancelled) setAudioReady(true);
+            if (stale()) return;
+            if (pendingSeekRef.current !== null) engineRef.current?.seek(pendingSeekRef.current);
+            pendingSeekRef.current = null;
+            if (!playingRef.current) engineRef.current?.pause();
+            audioReadyRef.current = true;
+            setAudioReady(true);
             api
               .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
               .catch(() => {});
           } catch (retryErr) {
             const retryMsg = String(retryErr);
-            if (!cancelled && !retryMsg.includes("AbortError")) {
+            if (!stale() && !retryMsg.includes("AbortError")) {
               setPlaying(false);
+              playingRef.current = false;
+              setPlaybackError(retryMsg);
+              setStreamBuffering(false);
               setAudioReady(false);
               showToast(`Playback failed: ${retryMsg}`);
             }
@@ -1637,7 +1731,7 @@ export const App: React.FC = () => {
       api
         .fetchSponsorblock(currentSong.id)
         .then((segs) => {
-          if (!cancelled) setSkipSegments(segs);
+          if (!stale()) setSkipSegments(segs);
         })
         .catch(() => {});
     }
@@ -1645,7 +1739,7 @@ export const App: React.FC = () => {
     api
       .fetchSongBio(currentSong.title, currentSong.artist)
       .then((b) => {
-        if (!cancelled) setBio(b);
+        if (!stale()) setBio(b);
       })
       .catch(() => {});
 
@@ -1700,7 +1794,7 @@ export const App: React.FC = () => {
             reportCompletedListen(target.nextIdx);
             const curSnap = queueRef.current;
             const finished = curSnap[0];
-            if (finished) {
+            if (finished && playHeardMsRef.current >= 1000) {
               sessionBackStackRef.current = [...sessionBackStackRef.current.slice(-49), finished];
             }
             const remaining =
@@ -1720,8 +1814,9 @@ export const App: React.FC = () => {
             playHeardMsRef.current = 0;
             lastHeardPosition.current = cur;
             lastTickWallMsRef.current = Date.now();
-            setQueue(remaining);
-            setQueueIndex(0);
+            playbackEpochRef.current += 1;
+            currentSongRef.current = nextTrack;
+            replaceQueue(remaining, 0);
             setPlaySeq((s) => s + 1);
             setCurrentSec(cur);
             if (st.duration_ms > 0) setDurationSec(dur);
@@ -1884,7 +1979,9 @@ export const App: React.FC = () => {
         return;
       }
       seekLockUntilRef.current = Date.now() + 850;
-      if (nativeAudioActiveRef.current) {
+      if (!audioReadyRef.current) {
+        pendingSeekRef.current = clamped;
+      } else if (nativeAudioActiveRef.current) {
         api.audioControl("seek", clamped * 1000).catch(() => {});
       } else {
         engineRef.current?.seek(clamped);
@@ -1981,6 +2078,21 @@ export const App: React.FC = () => {
         .catch(() => {});
       return;
     }
+    if (playbackError && currentSongRef.current && !activeRadioRef.current) {
+      setPlaybackError(null);
+      pendingSeekRef.current = currentSecRef.current;
+      playingRef.current = true;
+      audioReadyRef.current = false;
+      setPlaying(true);
+      setAudioReady(false);
+      setPlaySeq(sequence=>sequence+1);
+      return;
+    }
+    if (!audioReadyRef.current && !activeRadioRef.current && currentSongRef.current) {
+      playingRef.current = !playingRef.current;
+      setPlaying(playingRef.current);
+      return;
+    }
     if (nativeAudioActiveRef.current) {
       if (playing) {
         api.audioControl("pause").catch(() => {});
@@ -1998,7 +2110,7 @@ export const App: React.FC = () => {
     } else {
       eng.play().catch(() => {});
     }
-  }, [playing, remoteStateParsed, effectiveCurrentSec]);
+  }, [playing, remoteStateParsed, effectiveCurrentSec, playbackError]);
 
   useEffect(() => {
     setTrackRowPlaybackMirror(currentSong?.id ?? null, effectivePlaying, togglePlay);
@@ -2107,21 +2219,24 @@ export const App: React.FC = () => {
     const tail = curQ.slice(curIdx + 1);
     if (next) {
       unshuffledUpcomingRef.current = [...tail];
-      setQueue([active, ...fisherYates(tail)]);
-      setQueueIndex(0);
+      const priority = tail.filter(track => track.queue_item_id !== undefined && playNextItemsRef.current.includes(track.queue_item_id));
+      replaceQueue([active, ...priority, ...fisherYates(tail.filter(track => !priority.includes(track)))], 0);
     } else {
       const saved = unshuffledUpcomingRef.current;
       if (saved && saved.length > 0) {
-        const remainingIds = new Set(tail.map((t) => t.id));
-        const restored = saved.filter((t) => remainingIds.has(t.id) && t.id !== active.id);
-        const restoredIds = new Set(restored.map((t) => t.id));
-        const extras = tail.filter((t) => !restoredIds.has(t.id));
-        setQueue([active, ...restored, ...extras]);
-        setQueueIndex(0);
+        // Restore one remaining occurrence at a time, including duplicates.
+        const remaining = [...tail];
+        const priority = remaining.filter(track => track.queue_item_id !== undefined && playNextItemsRef.current.includes(track.queue_item_id));
+        const restored: Track[] = [];
+        for (const track of [...priority, ...saved]) {
+          const index = remaining.findIndex(candidate => candidate.queue_item_id === track.queue_item_id);
+          if (index >= 0) restored.push(...remaining.splice(index, 1));
+        }
+        replaceQueue([active, ...restored, ...remaining], 0);
       }
       unshuffledUpcomingRef.current = null;
     }
-  }, [remoteStateParsed]);
+  }, [remoteStateParsed, replaceQueue]);
 
   const cycleRepeat = useCallback(() => {
     if (remoteStateParsed) {
@@ -2200,6 +2315,7 @@ export const App: React.FC = () => {
         context?: PlaybackContextRef | null;
       }
     ) => {
+      list = identifyQueueTracks(list, !opts?.preserveShuffleOrder);
       const song = list[index];
       if (!song) return;
       if (!opts?.forceLocal && roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
@@ -2237,21 +2353,23 @@ export const App: React.FC = () => {
       if (!opts?.preserveAutoplayIds) {
         reportCompletedListen();
         autoplayIdsRef.current = new Set();
+        playNextItemsRef.current = [];
       }
 
-      if (opts?.prependToBackStack && opts.prependToBackStack.length > 0) {
+      if (opts?.prependToBackStack && opts.prependToBackStack.length > 0 && playHeardMsRef.current >= 1000) {
         sessionBackStackRef.current = [
           ...sessionBackStackRef.current,
-          ...opts.prependToBackStack,
+          opts.prependToBackStack[0],
         ].slice(-50);
-      } else if (opts?.pushPrevToHistory && currentSongRef.current) {
+      } else if (opts?.pushPrevToHistory && currentSongRef.current && playHeardMsRef.current >= 1000) {
         sessionBackStackRef.current = [
           ...sessionBackStackRef.current,
           currentSongRef.current,
         ].slice(-50);
       } else if (!opts?.preserveShuffleOrder) {
-        // Starting fresh from a list at `index`: allow stepping backward into prior list tracks via sessionBackStackRef
-        sessionBackStackRef.current = list.slice(0, index).slice(-50);
+        // A new context starts with no played history. Actual listens enter
+        // the back stack after a second of audible playback.
+        sessionBackStackRef.current = [];
       }
 
       const rawTail =
@@ -2276,17 +2394,27 @@ export const App: React.FC = () => {
       gaplessResolvingKeyRef.current = null;
       lastGaplessCountRef.current = 0;
       engineRef.current?.stopImmediate();
+      api.audioControl("stop").catch(() => {});
       if (nativeAudioActiveRef.current) {
         nativeAudioActiveRef.current = false;
         setNativeAudioActive(false);
-        api.audioControl("stop").catch(() => {});
       }
       recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
       const playedAt = recordedPlayAtRef.current;
-      setQueue([song, ...upcoming]);
-      setQueueIndex(0);
+      playbackEpochRef.current += 1;
+      playHeardMsRef.current = 0;
+      audioReadyRef.current = false;
+      setAudioReady(false);
+      setStreamBuffering(false);
+      setPlaybackError(null);
+      pendingSeekRef.current = null;
+      playingRef.current = true;
+      currentSongRef.current = song;
+      currentSecRef.current = 0;
+      replaceQueue([song, ...upcoming], 0);
       setPlaySeq((s) => s + 1);
       setCurrentSec(0);
+      setDurationSec(song.duration_ms ? song.duration_ms / 1000 : parseDurationTextSec(song.duration_text) ?? 0);
       setPlaying(true);
       try {
         const updatedRecent = await api.recordPlay(song, null, playedAt);
@@ -2297,6 +2425,7 @@ export const App: React.FC = () => {
     },
     [
       reportCompletedListen,
+      replaceQueue,
       rememberPlaybackContext,
       remoteTargetId,
       remoteStateParsed,
@@ -2308,8 +2437,11 @@ export const App: React.FC = () => {
   const playShuffled = useCallback(
     async (list: Track[], context?: PlaybackContextRef | null) => {
       if (list.length === 0) return;
-      const mixed = fisherYates(list);
-      unshuffledUpcomingRef.current = list.filter((t) => t.id !== mixed[0].id);
+      const identified = identifyQueueTracks(list,true);
+      const mixed = fisherYates(identified);
+      const original = [...identified];
+      original.splice(original.indexOf(mixed[0]), 1);
+      unshuffledUpcomingRef.current = original;
       shuffledRef.current = true;
       setShuffled(true);
       sessionBackStackRef.current = [];
@@ -2320,6 +2452,13 @@ export const App: React.FC = () => {
 
   const selectQueueIndex = useCallback(
     async (idx: number) => {
+      if (remoteStateParsed) {
+        if (idx === 0 && remoteStateParsed.track) { if (!effectivePlaying) togglePlay(); return; }
+        const track = effectiveQueue[idx];
+        if (!track) return;
+        await api.connectSendCommand({to:remoteStateParsed.dev.id, action:"jump", pos:idx - effectiveQueueIndex - 1, track:{id:track.id,title:track.title,artist:track.artist,thumb:track.thumbnail_url,length:track.duration_text,album:track.album_name}}).catch(error=>showToast(String(error)));
+        return;
+      }
       if (idx < 0 || idx >= queue.length) return;
       if (idx === queueIndex) {
         if (!effectivePlaying) togglePlay();
@@ -2334,7 +2473,7 @@ export const App: React.FC = () => {
         prependToBackStack: skipped,
       });
     },
-    [queue, queueIndex, repeatMode, effectivePlaying, togglePlay, playFromList]
+    [queue, queueIndex, repeatMode, effectivePlaying, togglePlay, playFromList, remoteStateParsed, effectiveQueue, effectiveQueueIndex, showToast]
   );
 
   const insertPlayNext = useCallback(
@@ -2345,16 +2484,28 @@ export const App: React.FC = () => {
         else showToast("This track cannot be shared in a room");
         return;
       }
+      if (remoteStateParsed) {
+        api.connectSendCommand({to:remoteStateParsed.dev.id, action:"playNext", tracks:[{id:track.id,title:track.title,artist:track.artist,thumb:track.thumbnail_url,length:track.duration_text,album:track.album_name}]}).catch(error=>showToast(String(error)));
+        return;
+      }
+      const queue = queueRef.current;
+      const queueIndex = queueIndexRef.current;
       if (queue.length === 0 || queueIndex < 0) {
         playFromList([track], 0);
         return;
       }
       const next = [...queue];
-      next.splice(queueIndex + 1, 0, track);
-      setQueue(next);
+      const upcoming = queue.slice(queueIndex + 1);
+      playNextItemsRef.current = playNextItemsRef.current.filter(id => upcoming.some(item=>item.queue_item_id===id));
+      const entry = identifyQueueTracks([track],true)[0];
+      let insertAt = queueIndex + 1;
+      while (playNextItemsRef.current.includes(next[insertAt]?.queue_item_id ?? -1)) insertAt += 1;
+      next.splice(insertAt, 0, entry);
+      playNextItemsRef.current.push(entry.queue_item_id!);
+      replaceQueue(next, queueIndex);
       showToast(`Playing "${track.title}" next`);
     },
-    [queue, queueIndex, playFromList, showToast]
+    [remoteStateParsed, replaceQueue, playFromList, showToast]
   );
 
   const appendToQueue = useCallback(
@@ -2365,15 +2516,78 @@ export const App: React.FC = () => {
         else showToast("This track cannot be shared in a room");
         return;
       }
+      if (remoteStateParsed) {
+        api.connectSendCommand({to:remoteStateParsed.dev.id, action:"addToQueue", tracks:[{id:track.id,title:track.title,artist:track.artist,thumb:track.thumbnail_url,length:track.duration_text,album:track.album_name}]}).catch(error=>showToast(String(error)));
+        return;
+      }
+      const queue = queueRef.current;
+      const queueIndex = queueIndexRef.current;
       if (queue.length === 0 || queueIndex < 0) {
         playFromList([track], 0);
         return;
       }
-      setQueue((q) => [...q, track]);
+      replaceQueue([...queue, ...identifyQueueTracks([track],true)], queueIndex);
       showToast(`Added "${track.title}" to queue`);
     },
-    [queue.length, queueIndex, playFromList, showToast]
+    [remoteStateParsed, replaceQueue, playFromList, showToast]
   );
+
+  const removeQueueItem = useCallback(async (index: number) => {
+    if (remoteStateParsed) {
+      const track = effectiveQueue[index];
+      if (!track || index <= effectiveQueueIndex) return;
+      await api.connectSendCommand({to:remoteStateParsed.dev.id, action:"remove", pos:index-effectiveQueueIndex-1, track:connectTrack(track)}).catch(error=>showToast(String(error)));
+      return;
+    }
+    const current = queueIndexRef.current;
+    if (index <= current || index >= queueRef.current.length) return;
+    replaceQueue(queueRef.current.filter((_,i)=>i!==index), current);
+  }, [remoteStateParsed,effectiveQueue,effectiveQueueIndex,replaceQueue,showToast]);
+
+  const moveQueueItem = useCallback(async (from: number, to: number) => {
+    if (remoteStateParsed) {
+      const track = effectiveQueue[from];
+      if (!track || from <= effectiveQueueIndex || to <= effectiveQueueIndex) return;
+      await api.connectSendCommand({to:remoteStateParsed.dev.id, action:"move", pos:from-effectiveQueueIndex-1, value:to-effectiveQueueIndex-1, track:connectTrack(track)}).catch(error=>showToast(String(error)));
+      return;
+    }
+    const current = queueIndexRef.current;
+    const tracks = [...queueRef.current];
+    if (from <= current || to <= current || from >= tracks.length || to >= tracks.length) return;
+    const [moved] = tracks.splice(from,1);
+    tracks.splice(to,0,moved);
+    replaceQueue(tracks,current);
+  }, [remoteStateParsed,effectiveQueue,effectiveQueueIndex,replaceQueue,showToast]);
+
+  const clearUpcoming = useCallback(async () => {
+    if (remoteStateParsed) {
+      try {
+        for (let index=effectiveQueue.length-1; index>effectiveQueueIndex; index--) {
+          await api.connectSendCommand({to:remoteStateParsed.dev.id, action:"remove",pos:index-effectiveQueueIndex-1,track:connectTrack(effectiveQueue[index])});
+        }
+      } catch (error) { showToast(String(error)); }
+      return;
+    }
+    const current = queueRef.current[queueIndexRef.current];
+    if (current) replaceQueue([current],0);
+    playNextItemsRef.current = [];
+    unshuffledUpcomingRef.current = null;
+  }, [remoteStateParsed,effectiveQueue,effectiveQueueIndex,replaceQueue,showToast]);
+
+  const saveQueuePlaylist = useCallback(async () => {
+    if (!effectiveQueue.length) return;
+    const name = `Queue \u00b7 ${new Date().toLocaleDateString()}`;
+    try {
+      const existing = new Set(playlists.map(playlist=>playlist.id));
+      const updated = await api.createPlaylist(name);
+      const created = updated.find(playlist=>!existing.has(playlist.id) && playlist.name===name);
+      if (!created) throw new Error("Couldn't identify the new playlist");
+      for (const track of effectiveQueue) await api.addTrackToPlaylist(created.id,track);
+      setPlaylists((await api.bootstrap()).playlists);
+      touchPlaylist(created.id);
+      showToast(`Saved "${name}"`);
+    } catch (error) { showToast(String(error)); }
+  }, [effectiveQueue,playlists,touchPlaylist,showToast]);
 
   const startRadioFor = useCallback(
     async (seed: Track) => {
@@ -2394,6 +2608,7 @@ export const App: React.FC = () => {
   const stepQueue = useCallback(
     async (delta: number, autoEnded = false) => {
       if (activeRadioRef.current) return;
+      if (autoEnded && !audioReadyRef.current) return;
       if (roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
         if (!autoEnded) roomRef.current.intercept({kind:delta >= 0 ? "next" : "previous"});
         return;
@@ -2417,6 +2632,9 @@ export const App: React.FC = () => {
           .catch(() => {});
         return;
       }
+      const queue = queueRef.current;
+      const queueIndex = queueIndexRef.current;
+      const currentSong = queue[queueIndex] ?? null;
       if (autoEnded && repeatMode === "one") {
         reportCompletedListen();
         scrobbledCurrentRef.current = null;
@@ -2474,18 +2692,8 @@ export const App: React.FC = () => {
           sessionBackStackRef.current = backStack.slice(0, -1);
           reportCompletedListen();
           const activeIdx = Math.max(0, queueIndex);
-          const restoredQueue = [prevTrack, ...queue.slice(activeIdx)];
+          const restoredQueue = [prevTrack, ...queue.slice(activeIdx).filter(track=>prevTrack.queue_item_id === undefined || track.queue_item_id !== prevTrack.queue_item_id)];
           await playFromList(restoredQueue, 0, {
-            preserveAutoplayIds: true,
-            preserveShuffleOrder: true,
-          });
-          return;
-        }
-        if (repeatMode === "all" && queue.length > 1) {
-          const lastTrack = queue[queue.length - 1];
-          const wrappedQueue = [lastTrack, ...queue.slice(0, queue.length - 1)];
-          reportCompletedListen();
-          await playFromList(wrappedQueue, 0, {
             preserveAutoplayIds: true,
             preserveShuffleOrder: true,
           });
@@ -2524,6 +2732,7 @@ export const App: React.FC = () => {
 
       if (config?.auto_play_radio && currentSong) {
         reportCompletedListen();
+        const epoch = playbackEpochRef.current;
         try {
           const seenIds = new Set([
             ...queue.map((t) => t.id),
@@ -2532,6 +2741,8 @@ export const App: React.FC = () => {
           const more = (await api.fetchRecommendedUpNext(currentSong, queue)).filter(
             (t) => !seenIds.has(t.id)
           );
+          if (epoch !== playbackEpochRef.current) return;
+          if (queueRef.current.length > queueIndexRef.current + 1) { stepQueueRef.current(1, autoEnded); return; }
           if (more.length > 0) {
             for (const m of more) autoplayIdsRef.current.add(m.id);
             const orderedMore = shuffled ? fisherYates(more) : more;
@@ -2544,7 +2755,7 @@ export const App: React.FC = () => {
             setPlaying(false);
           }
         } catch {
-          setPlaying(false);
+          if (epoch === playbackEpochRef.current) setPlaying(false);
         }
       } else {
         reportCompletedListen();
@@ -2686,12 +2897,15 @@ export const App: React.FC = () => {
       value?: number;
       index?: number | null;
       mode?: string | null;
-    }>("sonora://connect-command", (event) => {
+      track?: ConnectCTrack | null;
+      tracks?: ConnectCTrack[];
+    }>("sonora://connect-command", async (event) => {
       const cmd = event.payload;
       if (!cmd?.action) return;
       let ok = true;
       let reason: string | null = null;
       try {
+        if (remoteStateParsed) throw new Error("Playback is on another device");
         switch (cmd.action) {
           case "play":
             if (!playing) togglePlay();
@@ -2703,7 +2917,7 @@ export const App: React.FC = () => {
             togglePlay();
             break;
           case "next":
-            stepQueue(1);
+            void stepQueue(1);
             break;
           case "previous":
           case "prev":
@@ -2722,8 +2936,45 @@ export const App: React.FC = () => {
             }
             break;
           case "shuffle":
-            toggleShuffle();
+            if (shuffledRef.current !== (Number(cmd.value) > .5)) toggleShuffle();
             break;
+          case "repeat":
+            if (cmd.mode !== "off" && cmd.mode !== "all" && cmd.mode !== "one") throw new Error("Invalid repeat mode");
+            setRepeatMode(cmd.mode);
+            repeatModeRef.current = cmd.mode;
+            break;
+          case "autoplay":
+            await updateCfg({auto_play_radio:Number(cmd.value) > .5});
+            break;
+          case "playTrack":
+            if (!cmd.track || !/^[A-Za-z0-9_-]{11}$/.test(cmd.track.id)) throw new Error("Track unavailable");
+            await playFromList([localTrack(cmd.track)],0,{forceLocal:true});
+            break;
+          case "addToQueue":
+          case "playNext": {
+            const tracks = (cmd.tracks ?? []).filter(track=>/^[A-Za-z0-9_-]{11}$/.test(track.id));
+            if (!tracks.length) throw new Error("No playable tracks received");
+            for (const track of tracks) {
+              if (cmd.action === "playNext") insertPlayNext(localTrack(track));
+              else appendToQueue(localTrack(track));
+            }
+            break;
+          }
+          case "jump":
+          case "remove":
+          case "move": {
+            const index = queueIndexRef.current + 1 + Number(cmd.pos);
+            const track = queueRef.current[index];
+            if (!Number.isInteger(index) || index <= queueIndexRef.current || !track || track.id !== cmd.track?.id) throw new Error("Queue changed; try again");
+            if (cmd.action === "jump") await selectQueueIndex(index);
+            else if (cmd.action === "remove") await removeQueueItem(index);
+            else {
+              const destination = queueIndexRef.current + 1 + Number(cmd.value);
+              if (!Number.isInteger(destination) || destination <= queueIndexRef.current || destination >= queueRef.current.length) throw new Error("Queue changed; try again");
+              await moveQueueItem(index,destination);
+            }
+            break;
+          }
           default:
             ok = false;
             reason = `Unsupported action: ${cmd.action}`;
@@ -2790,7 +3041,7 @@ export const App: React.FC = () => {
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA");
+      const typing = target?.closest("input, textarea, select, [contenteditable=true], [role=textbox]");
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
 
@@ -2804,7 +3055,8 @@ export const App: React.FC = () => {
         setTimeout(() => searchInputRef.current?.focus(), 40);
         return;
       }
-      if (typing) return;
+      if (e.defaultPrevented || typing || target?.closest('[role="dialog"], [role="menu"], [role="listbox"]') || document.querySelector('[aria-modal="true"]')) return;
+      if ((e.code === "Space" || e.key.startsWith("Arrow")) && target?.closest('button, a, [role="slider"], [role="tab"], [role="switch"]')) return;
 
       if (e.code === "Space") {
         e.preventDefault();
@@ -2817,19 +3069,19 @@ export const App: React.FC = () => {
         stepQueue(-1);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        seekSecSynced(Math.min(durationSec || 9999, currentSec + 5));
+        if (effectiveDurationSec > 0) seekSecSynced(Math.min(effectiveDurationSec, effectiveCurrentSec + 5));
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        seekSecSynced(Math.max(0, currentSec - 5));
+        if (effectiveDurationSec > 0) seekSecSynced(Math.max(0, effectiveCurrentSec - 5));
       } else if (mod && e.key === "ArrowUp") {
         e.preventDefault();
-        const nextV = Math.min(100, volume + 5);
-        setVolume(nextV);
+        const nextV = Math.min(100, effectiveVolume + 5);
+        if (!remoteStateParsed) setVolume(nextV);
         applyVolume01(nextV / 100);
       } else if (mod && e.key === "ArrowDown") {
         e.preventDefault();
-        const nextV = Math.max(0, volume - 5);
-        setVolume(nextV);
+        const nextV = Math.max(0, effectiveVolume - 5);
+        if (!remoteStateParsed) setVolume(nextV);
         applyVolume01(nextV / 100);
       } else if (k === "m") {
         e.preventDefault();
@@ -2887,6 +3139,15 @@ export const App: React.FC = () => {
     playing,
     playFromList,
     applyVolume01,
+    effectiveCurrentSec,
+    effectiveDurationSec,
+    effectiveVolume,
+    remoteStateParsed,
+    appendToQueue,
+    insertPlayNext,
+    selectQueueIndex,
+    removeQueueItem,
+    moveQueueItem,
     showToast,
   ]);
 
@@ -3415,6 +3676,10 @@ export const App: React.FC = () => {
   ]);
 
   const playRadioStation = async (station: RadioStation) => {
+    playbackEpochRef.current += 1;
+    pendingSeekRef.current = null;
+    setPlaybackError(null);
+    api.audioControl("stop").catch(() => {});
     reportCompletedListen();
     activeRadioRef.current = station;
     playHeardMsRef.current = 0;
@@ -6653,8 +6918,8 @@ export const App: React.FC = () => {
             tab={inspectorTab}
             onTabChange={setInspectorTab}
             onClose={() => setInspectorOpen(false)}
-            queue={queue}
-            queueIndex={queueIndex}
+            queue={effectiveQueue}
+            queueIndex={effectiveQueueIndex}
             recent={recent}
             currentSong={currentSong}
             playing={effectivePlaying}
@@ -6675,44 +6940,10 @@ export const App: React.FC = () => {
                 { context: null }
               )
             }
-            onMoveQueue={(from, to) => {
-              const next = [...queue];
-              const [moved] = next.splice(from, 1);
-              next.splice(to, 0, moved);
-              let nextIdx = queueIndex;
-              if (queueIndex === from) nextIdx = to;
-              else if (from < queueIndex && to >= queueIndex) nextIdx -= 1;
-              else if (from > queueIndex && to <= queueIndex) nextIdx += 1;
-              setQueue(next);
-              setQueueIndex(nextIdx);
-            }}
-            onRemoveQueue={(idx) => {
-              const next = queue.filter((_, i) => i !== idx);
-              setQueue(next);
-              if (idx < queueIndex) setQueueIndex((q) => q - 1);
-              else if (idx === queueIndex && next.length === 0) {
-                setQueueIndex(-1);
-                engineRef.current?.pause();
-              }
-            }}
-            onClearQueue={() => {
-              if (!currentSong) return;
-              setQueue([currentSong]);
-              setQueueIndex(0);
-            }}
-            onSaveQueuePlaylist={async () => {
-              if (queue.length === 0) return;
-              const name = `Queue · ${new Date().toLocaleDateString()}`;
-              const pls = await api.createPlaylist(name);
-              const created = pls[pls.length - 1];
-              if (created) {
-                for (const t of queue) {
-                  await api.addTrackToPlaylist(created.id, t);
-                }
-                setPlaylists(await api.bootstrap().then((b) => b.playlists));
-                showToast(`Saved "${name}"`);
-              }
-            }}
+            onMoveQueue={moveQueueItem}
+            onRemoveQueue={removeQueueItem}
+            onClearQueue={clearUpcoming}
+            onSaveQueuePlaylist={saveQueuePlaylist}
             onSeekMs={(ms) => seekSecSynced(ms / 1000)}
             onOpenArtist={openArtist}
             onContextMenu={openTrackMenu}
@@ -6875,14 +7106,14 @@ export const App: React.FC = () => {
                 <TransportPrevGlyph size={22} />
               </button>
             </WarmTooltip>
-            <WarmTooltip label={effectivePlaying ? "Pause" : "Play"}>
+            <WarmTooltip label={effectiveBuffering ? "Buffering, pause" : playbackError && !remoteStateParsed ? "Retry playback" : effectivePlaying ? "Pause" : "Play"}>
               <button
                 type="button"
-                className="dock-transport-play-btn"
+                className={`dock-transport-play-btn${effectiveBuffering ? " transport-buffering" : ""}`}
                 onClick={togglePlay}
-                aria-label={effectivePlaying ? "Pause" : "Play"}
+                aria-label={effectiveBuffering ? "Pause buffering track" : playbackError && !remoteStateParsed ? "Retry playback" : effectivePlaying ? "Pause" : "Play"}
               >
-                {effectivePlaying ? (
+                {playbackError && !remoteStateParsed ? <RefreshCw size={23}/> : effectivePlaying ? (
                   <TransportPauseGlyph size={26} />
                 ) : (
                   <TransportPlayGlyph size={26} />
@@ -7055,6 +7286,8 @@ export const App: React.FC = () => {
         <FullscreenPlayer key="fullscreen-player"
           song={currentSong}
           playing={effectivePlaying}
+          buffering={effectiveBuffering}
+          playbackFailed={Boolean(playbackError && !remoteStateParsed)}
           liked={currentLiked}
           downloaded={downloadedIds.has(currentSong.id)}
           shuffled={effectiveShuffled}
@@ -7069,8 +7302,8 @@ export const App: React.FC = () => {
           lyrics={lyrics}
           lyricsLoading={lyricsLoading}
           clockReady={Boolean(remoteStateParsed) || audioReady}
-          queue={queue}
-          queueIndex={queueIndex}
+          queue={effectiveQueue}
+          queueIndex={effectiveQueueIndex}
           autoPlayRadio={config.auto_play_radio ?? true}
           onToggleAutoPlay={() => updateCfg({ auto_play_radio: !(config.auto_play_radio ?? true) })}
           config={config}
@@ -7089,33 +7322,9 @@ export const App: React.FC = () => {
           }}
           onToggleMute={toggleMute}
           onSelectQueueIndex={(idx) => void selectQueueIndex(idx)}
-          onRemoveQueueIndex={(idx) => {
-            const next = queue.filter((_, i) => i !== idx);
-            setQueue(next);
-            if (idx < queueIndex) setQueueIndex((q) => q - 1);
-            else if (idx === queueIndex && next.length === 0) {
-              setQueueIndex(-1);
-              engineRef.current?.pause();
-            }
-          }}
-          onClearQueue={() => {
-            if (!currentSong) return;
-            setQueue([currentSong]);
-            setQueueIndex(0);
-          }}
-          onSaveQueuePlaylist={async () => {
-            if (queue.length === 0) return;
-            const name = `Queue · ${new Date().toLocaleDateString()}`;
-            const pls = await api.createPlaylist(name);
-            const created = pls[pls.length - 1];
-            if (created) {
-              for (const t of queue) {
-                await api.addTrackToPlaylist(created.id, t);
-              }
-              setPlaylists(await api.bootstrap().then((b) => b.playlists));
-              showToast(`Saved "${name}"`);
-            }
-          }}
+          onRemoveQueueIndex={removeQueueItem}
+          onClearQueue={clearUpcoming}
+          onSaveQueuePlaylist={saveQueuePlaylist}
           onOpenArtist={openArtist}
         />
       )}

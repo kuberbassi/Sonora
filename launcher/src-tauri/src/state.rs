@@ -32,6 +32,8 @@ pub struct AppState {
     pub worker_pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
     pub worker_seq: Arc<AtomicU64>,
     pub audio_engine: Mutex<WasapiEngine>,
+    pub audio_epoch: AtomicU64,
+    pub audio_queue_epoch: AtomicU64,
     pub spotify_sync_lock: tokio::sync::Mutex<()>,
 }
 

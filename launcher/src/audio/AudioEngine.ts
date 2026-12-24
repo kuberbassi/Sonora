@@ -45,6 +45,8 @@ export class SonoraAudioEngine {
   private crossfadeMs = 0;
   private fadeTimer: number | null = null;
   private loadGen = 0;
+  private bufferingTimer: number | null = null;
+  private clearBuffering: () => void = () => {};
 
   private gainFromLinear(vol01: number): number {
     const v = Math.max(0, Math.min(1, vol01));
@@ -68,6 +70,7 @@ export class SonoraAudioEngine {
     onTimeUpdate: (currentSec: number, durationSec: number) => void;
     onEnded: () => void;
     onPlayState: (playing: boolean) => void;
+    onBuffering?: (buffering: boolean) => void;
     onError: (msg: string) => void;
   }) {
     this.primaryAudio = new Audio();
@@ -76,6 +79,12 @@ export class SonoraAudioEngine {
 
     this.directAudio = new Audio();
     this.directAudio.preload = "auto";
+
+    this.clearBuffering = () => {
+      if (this.bufferingTimer !== null) window.clearTimeout(this.bufferingTimer);
+      this.bufferingTimer = null;
+      callbacks.onBuffering?.(false);
+    };
 
     const attachEvents = (el: HTMLAudioElement, isDirect: boolean) => {
       el.addEventListener("timeupdate", () => {
@@ -88,6 +97,7 @@ export class SonoraAudioEngine {
       });
       el.addEventListener("ended", () => {
         if (this.usingDirect !== isDirect || this.switching) return;
+        this.clearBuffering();
         callbacks.onEnded();
       });
       el.addEventListener("play", () => {
@@ -96,8 +106,24 @@ export class SonoraAudioEngine {
       });
       el.addEventListener("pause", () => {
         if (this.usingDirect !== isDirect || this.switching) return;
+        this.clearBuffering();
         callbacks.onPlayState(false);
       });
+      const waiting = () => {
+        if (this.usingDirect !== isDirect || this.switching || el.paused || el.readyState >= 3) return;
+        callbacks.onBuffering?.(true);
+        if (this.bufferingTimer !== null) return;
+        const generation = this.loadGen;
+        this.bufferingTimer = window.setTimeout(() => {
+          this.bufferingTimer = null;
+          if (generation === this.loadGen && this.activeAudio === el && !el.paused && el.readyState < 3) {
+            callbacks.onError("Audio stopped buffering; retrying the stream");
+          }
+        }, 15000);
+      };
+      el.addEventListener("waiting", waiting);
+      el.addEventListener("stalled", waiting);
+      el.addEventListener("playing", () => { if (this.activeAudio === el) this.clearBuffering(); });
       el.addEventListener("error", () => {
         if (this.usingDirect !== isDirect || this.switching) return;
         if (!isDirect && this.retryingDirect) return;
@@ -288,6 +314,7 @@ export class SonoraAudioEngine {
 
   /** Synchronously halts any active audio element in 0ms before resolving the next track. */
   stopImmediate() {
+    this.clearBuffering();
     this.loadGen++;
     this.clearFade();
     this.switching = true;
@@ -306,6 +333,7 @@ export class SonoraAudioEngine {
   }
 
   async loadAndPlay(url: string, speed = 1.0) {
+    this.clearBuffering();
     const gen = ++this.loadGen;
     this.clearFade();
     this.speedValue = speed;
@@ -539,6 +567,7 @@ export class SonoraAudioEngine {
   }
 
   destroy() {
+    this.clearBuffering();
     this.clearFade();
     this.primaryAudio.pause();
     this.primaryAudio.removeAttribute("src");

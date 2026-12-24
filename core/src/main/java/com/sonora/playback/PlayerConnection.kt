@@ -880,10 +880,10 @@ class PlayerConnection(private val context: Context) {
         }
     }
 
-    /** Queues [song] right after the current track. */
+    /** Queues [song] after existing immediate manual entries. */
     fun playNext(song: Song) = queueByHand(song, next = true)
 
-    /** Queues [song] after the other songs queued by hand, ahead of the rest of the list and autoplay. */
+    /** Queues [song] at the end of the current queue. */
     fun addToQueue(song: Song) = queueByHand(song, next = false)
 
     private fun queueByHand(song: Song, next: Boolean) {

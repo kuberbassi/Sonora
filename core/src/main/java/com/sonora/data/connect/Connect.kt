@@ -709,7 +709,7 @@ internal class ConnectionConnectPlayer(private val source: () -> PlayerConnectio
     }
     override fun addToQueue(ts: List<CTrack>) = ts.forEach { c.addToQueue(it.toSong()) }
     // Each goes right after the song playing, so the last one first keeps their order.
-    override fun playNext(ts: List<CTrack>) = ts.asReversed().forEach { c.playNext(it.toSong()) }
+    override fun playNext(ts: List<CTrack>) = ts.forEach { c.playNext(it.toSong()) }
 
     /** The queue row of entry [at] in [Snapshot.queue] (the shareable songs after this one), checked against [id]. */
     private fun row(at: Int, id: String): Int? {

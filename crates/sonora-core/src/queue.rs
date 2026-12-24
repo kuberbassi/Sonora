@@ -120,6 +120,7 @@ pub struct PlaybackQueueEngine {
     smart_available: bool,
     origin_playlist_id: Option<String>,
     kept_smart_ids: HashSet<String>,
+    play_next_ids: HashSet<u64>,
     next_item_id: u64,
     epoch: u64,
 }
@@ -135,6 +136,7 @@ impl Default for PlaybackQueueEngine {
             smart_available: false,
             origin_playlist_id: None,
             kept_smart_ids: HashSet::new(),
+            play_next_ids: HashSet::new(),
             next_item_id: 1,
             epoch: 0,
         }
@@ -212,6 +214,7 @@ impl PlaybackQueueEngine {
         self.items.clear();
         self.unshuffled_order.clear();
         self.kept_smart_ids.clear();
+        self.play_next_ids.clear();
         self.shuffle_mode = ShuffleMode::Off;
         self.origin_playlist_id = origin_playlist_id;
         self.smart_available = smart_available && tracks.len() >= 2;
@@ -237,11 +240,15 @@ impl PlaybackQueueEngine {
         if self.items.is_empty() || self.current_index.is_none() {
             return self.replace_with_list(tracks, 0, None, false);
         }
-        let insert_at = self.current_index.map(|i| i + 1).unwrap_or(0).min(self.items.len());
+        let mut insert_at = self.current_index.map(|i| i + 1).unwrap_or(0).min(self.items.len());
+        while self.items.get(insert_at).is_some_and(|item| self.play_next_ids.contains(&item.queue_item_id)) {
+            insert_at += 1;
+        }
         let allocated: Vec<QueuedTrack> = tracks
             .into_iter()
             .map(|t| self.alloc_item(t, QueueTier::User, false))
             .collect();
+        self.play_next_ids.extend(allocated.iter().map(|item| item.queue_item_id));
         self.items.splice(insert_at..insert_at, allocated);
         None
     }
@@ -332,7 +339,8 @@ impl PlaybackQueueEngine {
         if index >= self.items.len() {
             return None;
         }
-        self.items.remove(index);
+        let removed = self.items.remove(index);
+        self.play_next_ids.remove(&removed.queue_item_id);
         let cur = self.current_index?;
         if self.items.is_empty() {
             self.current_index = None;
@@ -383,6 +391,9 @@ impl PlaybackQueueEngine {
             return 0;
         }
         let removed = self.items.len() - (cur + 1);
+        for item in &self.items[cur + 1..] {
+            self.play_next_ids.remove(&item.queue_item_id);
+        }
         self.items.truncate(cur + 1);
         removed
     }
@@ -445,12 +456,6 @@ impl PlaybackQueueEngine {
         }
         if cur > 0 {
             let prev = cur - 1;
-            self.current_index = Some(prev);
-            self.epoch = self.epoch.saturating_add(1);
-            return StepPreviousOutcome::Switched(prev, self.items[prev].track.clone());
-        }
-        if self.repeat == RepeatMode::All && !self.items.is_empty() {
-            let prev = self.items.len() - 1;
             self.current_index = Some(prev);
             self.epoch = self.epoch.saturating_add(1);
             return StepPreviousOutcome::Switched(prev, self.items[prev].track.clone());
@@ -1060,6 +1065,22 @@ mod tests {
     }
 
     #[test]
+    fn play_next_preserves_fifo_and_duplicate_occurrences() {
+        let mut q = PlaybackQueueEngine::default();
+        q.replace_with_list(vec![track("a", "A"), track("b", "B")], 0, None, false);
+        q.enqueue_last(vec![track("z", "Z")]);
+        q.enqueue_next(vec![track("x", "X")]);
+        q.enqueue_next(vec![track("x", "X"), track("y", "Y")]);
+        let snapshot = q.snapshot();
+        assert_eq!(snapshot.items.iter().map(|item| item.track.id.as_str()).collect::<Vec<_>>(), vec!["a", "x", "x", "y", "b", "z"]);
+        assert_ne!(snapshot.items[1].queue_item_id, snapshot.items[2].queue_item_id);
+        q.remove_at(2);
+        assert_eq!(q.snapshot().items[1].queue_item_id, snapshot.items[1].queue_item_id);
+        assert_eq!(q.clear_upcoming(), 4);
+        assert_eq!(q.current_track().unwrap().id, "a");
+    }
+
+    #[test]
     fn repeat_and_previous_follow_exact_boundaries() {
         let mut q = PlaybackQueueEngine::default();
         q.replace_with_list(vec![track("1", "A"), track("2", "B")], 0, None, false);
@@ -1082,8 +1103,9 @@ mod tests {
         q.set_repeat(RepeatMode::All);
         assert_eq!(
             q.step_previous(0),
-            StepPreviousOutcome::Switched(1, track("2", "B"))
+            StepPreviousOutcome::RestartCurrent(track("1", "A"))
         );
+        assert_eq!(q.step_next(false).unwrap().id, "2");
         assert_eq!(q.step_next(false).unwrap().id, "1");
     }
 

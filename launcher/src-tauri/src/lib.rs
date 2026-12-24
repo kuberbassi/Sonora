@@ -631,6 +631,8 @@ pub fn run() {
             worker_pending: worker_pending.clone(),
             worker_seq: worker_seq.clone(),
             audio_engine: Mutex::new(WasapiEngine::new()),
+            audio_epoch: AtomicU64::new(0),
+            audio_queue_epoch: AtomicU64::new(0),
             spotify_sync_lock: tokio::sync::Mutex::new(()),
         })
         .on_menu_event(|app, event| {

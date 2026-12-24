@@ -723,7 +723,7 @@ data class InterfaceSettings(
     /** What marks the place on the seek bar. */
     val seekbarThumb: SeekbarThumb = SeekbarThumb.DOT,
     /** The played part's colour. */
-    val seekbarColor: SeekbarColor = SeekbarColor.PLAIN,
+    val seekbarColor: SeekbarColor = SeekbarColor.GRADIENT,
     /** What the time on the right of the seek bar shows. */
     val seekbarTime: SeekbarTime = SeekbarTime.LEFT,
     /** The audio details page: cards of format, routing and source, or the live pipeline. */

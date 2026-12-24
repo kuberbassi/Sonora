@@ -1146,7 +1146,7 @@ fun SeekBar(
     }
     val gradientEnd = MaterialTheme.colorScheme.tertiary
     val matte = com.sonora.ui.theme.matteMetallicLook()
-    val gradient = matte || look.seekbarColor == com.sonora.data.settings.SeekbarColor.GRADIENT
+    val gradient = look.seekbarColor == com.sonora.data.settings.SeekbarColor.GRADIENT
     val gradientColors = if (matte) com.sonora.ui.theme.MattePrismColors else listOf(active, gradientEnd)
     val shownMarks = if (look.seekbarMarks) marks else emptyList()
     val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)

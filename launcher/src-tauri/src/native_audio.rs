@@ -444,6 +444,9 @@ pub async fn audio_start_track(
     state: State<'_, AppState>,
     args: StartNativeTrackArgs,
 ) -> Result<NativeTransportState, String> {
+    use std::sync::atomic::Ordering;
+    let epoch = state.audio_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    state.audio_queue_epoch.fetch_add(1, Ordering::SeqCst);
     let cfg = state.config.read().await.clone();
     let engine_cfg = build_engine_configs(
         &cfg,
@@ -465,6 +468,9 @@ pub async fn audio_start_track(
             .audio_engine
             .lock()
             .map_err(|_| "audio engine lock poisoned".to_string())?;
+        if state_arc.audio_epoch.load(Ordering::SeqCst) != epoch {
+            return Err("Track start superseded".into());
+        }
         guard.start_prepared(prepared)
     };
     res.map_err(err_str)
@@ -475,6 +481,9 @@ pub async fn audio_queue_next(
     state: State<'_, AppState>,
     args: Option<StartNativeTrackArgs>,
 ) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let epoch = state.audio_epoch.load(Ordering::SeqCst);
+    let queue_epoch = state.audio_queue_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     let Some(next_args) = args else {
         let eng = state
             .audio_engine
@@ -503,6 +512,10 @@ pub async fn audio_queue_next(
         .audio_engine
         .lock()
         .map_err(|_| "audio engine lock poisoned".to_string())?;
+    if state.audio_epoch.load(Ordering::SeqCst) != epoch ||
+        state.audio_queue_epoch.load(Ordering::SeqCst) != queue_epoch {
+        return Err("Queued track superseded".into());
+    }
     eng.queue_next(Some(prepared));
     Ok(())
 }
@@ -520,7 +533,12 @@ pub fn audio_control(
     match action.as_str() {
         "pause" => eng.pause(),
         "resume" => eng.resume(),
-        "stop" => eng.stop(),
+        "stop" => {
+            use std::sync::atomic::Ordering;
+            state.audio_epoch.fetch_add(1, Ordering::SeqCst);
+            state.audio_queue_epoch.fetch_add(1, Ordering::SeqCst);
+            eng.stop()
+        }
         "seek" => {
             if let Some(ms) = value_f64 {
                 eng.seek(ms.max(0.0) as u64);

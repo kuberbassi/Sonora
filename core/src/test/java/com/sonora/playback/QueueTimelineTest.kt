@@ -12,13 +12,14 @@ import org.junit.Test
 class QueueTimelineTest {
 
     @Test
-    fun playNextGoesRightAfterTheCurrentSong() {
-        assertEquals(2, QueueTimeline.userInsertIndex(listOf(CONTEXT, CONTEXT, USER, CONTEXT), current = 1, next = true))
+    fun playNextPreservesTheOrderOfImmediateManualSongs() {
+        assertEquals(3, QueueTimeline.userInsertIndex(listOf(CONTEXT, CONTEXT, USER, CONTEXT), current = 1, next = true))
+        assertEquals(2, QueueTimeline.userInsertIndex(listOf(CONTEXT, CONTEXT, CONTEXT), current = 1, next = true))
     }
 
     @Test
-    fun addToQueueGoesAfterTheOtherHandQueuedSongs() {
-        assertEquals(4, QueueTimeline.userInsertIndex(listOf(CONTEXT, CONTEXT, USER, USER, CONTEXT), current = 1, next = false))
+    fun addToQueueGoesAtTheEnd() {
+        assertEquals(5, QueueTimeline.userInsertIndex(listOf(CONTEXT, CONTEXT, USER, USER, CONTEXT), current = 1, next = false))
         assertEquals(3, QueueTimeline.userInsertIndex(listOf(CONTEXT, CONTEXT, CONTEXT), current = 2, next = false))
     }
 

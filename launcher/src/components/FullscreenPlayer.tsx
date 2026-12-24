@@ -7,6 +7,7 @@ import {
   ListPlus,
   Mic2,
   Music,
+  RefreshCw,
   Repeat,
   Repeat1,
   Shuffle,
@@ -41,6 +42,8 @@ import { WarmTooltip } from "./WarmTooltip";
 export const FullscreenPlayer: React.FC<{
   song: Track;
   playing: boolean;
+  buffering?: boolean;
+  playbackFailed?: boolean;
   liked: boolean;
   downloaded: boolean;
   shuffled: boolean;
@@ -81,6 +84,8 @@ export const FullscreenPlayer: React.FC<{
 }> = ({
   song,
   playing,
+  buffering = false,
+  playbackFailed = false,
   liked,
   downloaded,
   shuffled,
@@ -119,7 +124,6 @@ export const FullscreenPlayer: React.FC<{
 }) => {
   const reduceMotion = useReducedMotion();
   const [selectedQueueRow, setSelectedQueueRow] = useState<string | null>(null);
-  useEffect(() => setSelectedQueueRow(null), [queue]);
   const [rightTab, setRightTab] = useState<"lyrics" | "queue" | "cinema">("lyrics");
   const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
   const displaySec = scrubPreviewSec ?? currentSec;
@@ -216,10 +220,10 @@ export const FullscreenPlayer: React.FC<{
 
   const renderQueueRow = (t: Track, idx: number, isActive: boolean) => (
     <div
-      key={`${t.id}-fs-${idx}`}
+      key={t.queue_item_id ?? `${t.id}-fs-${idx}`}
       tabIndex={0}
-      className={`queue-row full${isActive ? " active" : ""}${selectedQueueRow === `${idx}:${t.id}` ? " is-selected" : ""}`}
-      onClick={() => setSelectedQueueRow(`${idx}:${t.id}`)}
+      className={`queue-row full${isActive ? " active" : ""}${selectedQueueRow === String(t.queue_item_id ?? `${idx}:${t.id}`) ? " is-selected" : ""}`}
+      onClick={() => setSelectedQueueRow(String(t.queue_item_id ?? `${idx}:${t.id}`))}
       onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("button, a")) onSelectQueueIndex(idx); }}
       onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === "Enter") { e.preventDefault(); onSelectQueueIndex(idx); } }}
     >
@@ -339,7 +343,7 @@ export const FullscreenPlayer: React.FC<{
           <div className="dock-transport">
             <WarmTooltip label="Shuffle"><button type="button" className={`icon-btn${shuffled ? " lit" : ""}`} aria-label="Shuffle" aria-pressed={shuffled} onClick={onToggleShuffle}><Shuffle size={19}/></button></WarmTooltip>
             <WarmTooltip label="Previous"><button type="button" className="icon-btn" aria-label="Previous" onClick={()=>onStepQueue(-1)}><TransportPrevGlyph size={22}/></button></WarmTooltip>
-            <WarmTooltip label={playing ? "Pause" : "Play"}><button type="button" className="play-btn-md" aria-label={playing ? "Pause" : "Play"} onClick={onTogglePlay}>{playing ? <TransportPauseGlyph size={22}/> : <TransportPlayGlyph size={22}/>}</button></WarmTooltip>
+            <WarmTooltip label={buffering ? "Buffering, pause" : playbackFailed ? "Retry playback" : playing ? "Pause" : "Play"}><button type="button" className={`play-btn-md${buffering ? " transport-buffering" : ""}`} aria-label={buffering ? "Pause buffering track" : playbackFailed ? "Retry playback" : playing ? "Pause" : "Play"} onClick={onTogglePlay}>{playbackFailed ? <RefreshCw size={20}/> : playing ? <TransportPauseGlyph size={22}/> : <TransportPlayGlyph size={22}/>}</button></WarmTooltip>
             <WarmTooltip label="Next"><button type="button" className="icon-btn" aria-label="Next" onClick={()=>onStepQueue(1)}><TransportNextGlyph size={22}/></button></WarmTooltip>
             <WarmTooltip label={`Repeat: ${repeatMode}`}><button type="button" className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`} aria-pressed={repeatMode !== "off"} aria-label={`Repeat: ${repeatMode}`} onClick={onCycleRepeat}>{repeatMode === "one" ? <Repeat1 size={19}/> : <Repeat size={19}/>}</button></WarmTooltip>
           </div>

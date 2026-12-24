@@ -318,10 +318,19 @@ pub async fn connect_send_command(
         ConnectMsg::Command { id, .. } => id.clone(),
         _ => String::new(),
     };
-    ctrl.outbox
-        .try_send(msg)
-        .map_err(|_| "Connect relay outbox full".to_string())?;
-    Ok(id)
+    let (sender, receiver) = oneshot::channel();
+    ctrl.transfer_acks.lock().map_err(err_str)?.insert(id.clone(), sender);
+    if ctrl.outbox.try_send(msg).is_err() {
+        ctrl.transfer_acks.lock().map_err(err_str)?.remove(&id);
+        return Err("Connect relay outbox full".into());
+    }
+    let result = tokio::time::timeout(std::time::Duration::from_millis(sonora_core::connect_session::COMMAND_TIMEOUT_MS as u64), receiver).await;
+    ctrl.transfer_acks.lock().map_err(err_str)?.remove(&id);
+    match result {
+        Ok(Ok(Ok(()))) => Ok(id),
+        Ok(Ok(Err(reason))) => Err(reason),
+        _ => Err("The target device did not confirm the command".into()),
+    }
 }
 
 #[tauri::command]

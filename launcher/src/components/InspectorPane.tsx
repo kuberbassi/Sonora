@@ -84,7 +84,7 @@ export const InspectorPane: React.FC<{
   onContextMenu,
 }) => {
   const [selectedRow, setSelectedRow] = useState<string | null>(null);
-  useEffect(() => setSelectedRow(null), [tab, queue, recent]);
+  useEffect(() => setSelectedRow(null), [tab]);
   const rowSelection = (key: string, play: () => void) => ({
     tabIndex: 0,
     "aria-selected": selectedRow === key,
@@ -169,8 +169,8 @@ export const InspectorPane: React.FC<{
                 <>
                   <div className="inspector-section-kicker">Now playing</div>
                   <div
-                    className={`queue-row active${selectedRow === `queue:${queueIndex}:${activeTrack.id}` ? " is-selected" : ""}`}
-                    {...rowSelection(`queue:${queueIndex}:${activeTrack.id}`, () => { if (queueIndex >= 0) onSelectIndex(queueIndex); })}
+                    className={`queue-row active${selectedRow === `queue:${activeTrack.queue_item_id ?? `${queueIndex}:${activeTrack.id}`}` ? " is-selected" : ""}`}
+                    {...rowSelection(`queue:${activeTrack.queue_item_id ?? `${queueIndex}:${activeTrack.id}`}`, () => { if (queueIndex >= 0) onSelectIndex(queueIndex); })}
                     onContextMenu={(e) => {
                       if (onContextMenu) {
                         e.preventDefault();
@@ -208,9 +208,9 @@ export const InspectorPane: React.FC<{
                   </div>
                   {upcomingTracks.map(({ track: t, index: i }) => (
                     <div
-                      key={`${t.id}-q-${i}`}
-                      className={`queue-row${selectedRow === `queue:${i}:${t.id}` ? " is-selected" : ""}`}
-                      {...rowSelection(`queue:${i}:${t.id}`, () => onSelectIndex(i))}
+                      key={t.queue_item_id ?? `${t.id}-q-${i}`}
+                      className={`queue-row${selectedRow === `queue:${t.queue_item_id ?? `${i}:${t.id}`}` ? " is-selected" : ""}`}
+                      {...rowSelection(`queue:${t.queue_item_id ?? `${i}:${t.id}`}`, () => onSelectIndex(i))}
                       onContextMenu={(e) => {
                         if (onContextMenu) {
                           e.preventDefault();

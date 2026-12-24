@@ -117,7 +117,9 @@ class RemoteClient(
                     channel.send(m)
                 }
             } catch (_: Exception) {
-                stop()
+                // Let the receive loop report the failed connection. Marking
+                // this as an intentional stop leaves the UI stuck Connected.
+                runCatching { socket?.close() }
             }
         }
     }

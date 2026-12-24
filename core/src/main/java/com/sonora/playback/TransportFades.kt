@@ -216,7 +216,8 @@ internal class FadingSessionPlayer(
 
     override fun seekToPrevious() {
         // Like the player's own: back a song only in a song's first seconds, else to its start.
-        val back = exo.hasPreviousMediaItem() && exo.currentPosition <= exo.maxSeekToPreviousPosition
+        val back = exo.hasPreviousMediaItem() && exo.currentPosition <= 3_000L &&
+            (exo.shuffleModeEnabled || exo.previousMediaItemIndex < exo.currentMediaItemIndex)
         val target = exo.previousMediaItemIndex.takeIf { back }
         skip(target) { if (target != null) to(target, androidx.media3.common.C.TIME_UNSET) else exo.seekTo(0L) }
     }

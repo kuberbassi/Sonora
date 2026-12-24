@@ -8962,3 +8962,11 @@ h2,
 .slide-song .wrapped-story-reveal, .slide-song .wrapped-story-sub, .slide-song .pill-btn { animation-delay: 3s; }
 @keyframes wrapped-song-flip { from { transform: perspective(900px) rotateY(0); } to { transform: perspective(900px) rotateY(180deg); } }
 @media (prefers-reduced-motion: reduce) { .wrapped-song-turn { transform: rotateY(180deg); animation: none !important; } }
+.transport-buffering { position: relative; }
+.transport-buffering::after {
+  content: ""; position: absolute; inset: -2px; border: 2px solid #34394325;
+  border-top-color: #505865; border-right-color: #505865; border-radius: 50%;
+  pointer-events: none; animation: transport-buffer-spin .85s linear infinite;
+}
+@keyframes transport-buffer-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .transport-buffering::after { animation: none; } }

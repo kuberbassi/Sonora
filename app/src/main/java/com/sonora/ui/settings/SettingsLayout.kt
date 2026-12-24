@@ -33,7 +33,7 @@ internal val FOLDED_GROUPS = mapOf(
 )
 
 /** Subsections drawn as a card with no heading over it: the page's title already says what it is. */
-internal val UNLABELLED_GROUPS = setOf("YouTube Music", "Updates")
+internal val UNLABELLED_GROUPS = setOf("YouTube Music", "Updates", "Theme")
 
 /** Subsections whose settings sit side by side in one row instead of stacked: the two developers. */
 internal val SIDE_BY_SIDE_GROUPS = setOf("Developers")

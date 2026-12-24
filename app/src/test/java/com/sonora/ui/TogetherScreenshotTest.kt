@@ -144,7 +144,7 @@ class TogetherScreenshotTest {
         room.value = room.value.copy(chat = List(30) { line })
         compose.mainClock.advanceTimeBy(2_000)
         compose.waitForIdle()
-        compose.onNodeWithText("ROOM CODE").assertIsDisplayed()
+        compose.onNodeWithText("Room code", ignoreCase = true).assertIsDisplayed()
         compose.onNodeWithText("End room").assertIsDisplayed()
     }
 

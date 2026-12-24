@@ -131,10 +131,15 @@ class RemoteHost(
             }
 
             val hello = first as? RemoteMessage.Hello ?: return
-            val phone = phones.find(id) ?: return
             socket.soTimeout = IDLE_MS
-            controller = Controller(phone.id, hello.name.take(40).ifBlank { phone.name }, socket, channel)
-                .also { controllers += it; onControllers(controllers.map { c -> c.name }) }
+            // Register while holding the same lock as PairedPhones.remove. A
+            // revoked phone cannot slip between the check and registration.
+            controller = synchronized(phones) {
+                val phone = phones.find(id) ?: return
+                Controller(phone.id, hello.name.take(40).ifBlank { phone.name }, socket, channel)
+                    .also { controllers += it }
+            }
+            onControllers(controllers.map { c -> c.name })
             // A field already has the focus: this phone opens its keyboard too. (Through the sender, in order with what's pushed.)
             // Read when it goes, so a change meanwhile (pushed through the same sender) can't arrive before it.
             runCatching { sender.execute { field.takeIf { it.focused }?.let { f -> runCatching { channel.send(f) } } } }
@@ -143,7 +148,10 @@ class RemoteHost(
                     null, is RemoteMessage.Ping, is RemoteMessage.Hello -> Unit
                     // Only a TV says these; a phone that does is wrong, and ignored.
                     is RemoteMessage.Welcome, is RemoteMessage.Now, is RemoteMessage.PairGranted, is RemoteMessage.PairRequest, is RemoteMessage.Field -> Unit
-                    else -> onMessage(m)
+                    else -> synchronized(phones) {
+                        if (phones.find(id) == null) return
+                        onMessage(m)
+                    }
                 }
             }
         } catch (_: Exception) {

@@ -20,6 +20,8 @@ export interface AudiobookPage { book: AudiobookItem; description: string | null
 
 export interface Track {
   id: string;
+  /** Local queue occurrence, distinct even when the same recording appears twice. */
+  queue_item_id?: number;
   title: string;
   artist: string;
   artist_id?: string | null;

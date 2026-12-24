@@ -25,7 +25,7 @@ object QueueTimeline {
     fun userInsertIndex(tiers: List<QueueTier>, current: Int, next: Boolean): Int {
         if (tiers.isEmpty()) return 0
         val start = (current + 1).coerceIn(0, tiers.size)
-        if (next) return start
+        if (!next) return tiers.size
         for (i in start until tiers.size) if (tiers[i] != QueueTier.USER) return i
         return tiers.size
     }
