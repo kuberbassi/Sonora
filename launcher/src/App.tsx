@@ -112,6 +112,24 @@ function isRegularSpotifyPlaylist(s: SpotifySyncLink): boolean {
   return !generatedFolder && !generatedBySpotify;
 }
 
+function mixSortRank(title: string): number {
+  const lower = title.toLowerCase();
+  if (lower.includes("supermix")) return 0;
+  const num = title.match(/\b(\d+)\b/);
+  if (num) return Number(num[1]);
+  if (lower.includes("discover")) return 900;
+  if (lower.includes("release radar")) return 901;
+  if (lower.includes("replay") || lower.includes("archive")) return 902;
+  return 999;
+}
+
+function sortMixItemsByNumber<T extends { title: string }>(items: T[]): T[] {
+  return [...items]
+    .map((item, idx) => ({ item, idx, rank: mixSortRank(item.title) }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+    .map((entry) => entry.item);
+}
+
 function formatRuntimeSummary(tracks: Track[]): string {
   const totalMs = tracks.reduce((sum, t) => sum + Math.max(0, t.duration_ms ?? 0), 0);
   if (totalMs <= 0) return "";
@@ -4963,7 +4981,7 @@ export const App: React.FC = () => {
 
                 {homeChip === "all" && spotifyMixes.length > 0 && (
                   <ShelfSection title="Made for you on Spotify" layout="carousel">
-                    {spotifyMixes.slice(0, 14).map((mix) => {
+                    {sortMixItemsByNumber(spotifyMixes).slice(0, 14).map((mix) => {
                       const existing = spotifySyncs.find(
                         (s) => s.id === mix.id || s.source_url.includes(mix.id)
                       );
@@ -5003,8 +5021,7 @@ export const App: React.FC = () => {
                   ytmMixesPage &&
                   ytmMixesPage.sections.some((s) => s.items.length > 0) && (
                     <ShelfSection title="Mixed for you on YouTube Music" layout="carousel">
-                      {ytmMixesPage.sections
-                        .flatMap((s) => s.items)
+                      {sortMixItemsByNumber(ytmMixesPage.sections.flatMap((s) => s.items))
                         .slice(0, 14)
                         .map((item, j) => (
                           <ShelfCard
@@ -5185,7 +5202,10 @@ export const App: React.FC = () => {
                       title={sec.title || "For you"}
                       layout="carousel"
                     >
-                      {sec.items.map((item, j) => {
+                      {(/mixed for you|daily mix|song mix/i.test(sec.title || "")
+                        ? sortMixItemsByNumber(sec.items)
+                        : sec.items
+                      ).map((item, j) => {
                         const artistCard = isArtistCard(item);
                         return (
                           <ShelfCard
