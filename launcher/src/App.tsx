@@ -954,6 +954,120 @@ export const App: React.FC = () => {
     []
   );
 
+  // Architectural wall sconce scroll parallax, audio-reactive bass pulse, and rim specular tint.
+  useEffect(() => {
+    const el = mainScrollRef.current;
+    if (!el) return;
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const clamped = Math.min(64, Math.max(0, el.scrollTop * 0.14));
+      document.documentElement.style.setProperty("--sconce-scroll", `${clamped.toFixed(2)}px`);
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    update();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement.style;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!playing || reduced) {
+      root.setProperty("--sconce-bass", "0");
+      return;
+    }
+    const bins = new Uint8Array(new ArrayBuffer(64));
+    let smooth = 0;
+    let raf = 0;
+    let lastWrite = 0;
+    const started = performance.now();
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      if (now - lastWrite < 48) return;
+      lastWrite = now;
+      let level = 0;
+      const engine = engineRef.current;
+      if (engine && engine.readFrequencyBars(bins)) {
+        // Low-frequency energy (sub-bass / kick bins 0..6)
+        let sum = 0;
+        for (let i = 0; i < 6; i += 1) sum += bins[i];
+        const norm = sum / (6 * 255);
+        level = Math.min(1, Math.max(0, (norm - 0.18) * 1.45));
+      } else {
+        // Subtle architectural breathing when hardware WASAPI bypasses WebAudio FFT.
+        level = 0.22 + 0.18 * Math.sin(((now - started) / 2800) * Math.PI * 2);
+      }
+      smooth += (level - smooth) * 0.22;
+      root.setProperty("--sconce-bass", smooth.toFixed(3));
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+
+  useEffect(() => {
+    const root = document.documentElement.style;
+    const raw = currentSong?.thumbnail_url ?? activeRadio?.favicon ?? null;
+    if (!raw) {
+      root.setProperty("--sconce-tint", "232, 236, 246");
+      return;
+    }
+    const src = upgradeThumbUrl(raw, 120) ?? raw;
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (cancelled) return;
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 16;
+        canvas.height = 16;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, 16, 16);
+        const data = ctx.getImageData(0, 0, 16, 16).data;
+        let r = 0, g = 0, b = 0, wSum = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const pr = data[i], pg = data[i + 1], pb = data[i + 2];
+          const max = Math.max(pr, pg, pb);
+          const min = Math.min(pr, pg, pb);
+          const sat = max === 0 ? 0 : (max - min) / max;
+          const lum = (pr + pg + pb) / 3;
+          // Bias toward vivid mid-bright tones for an architectural specular rim tint.
+          const w = lum > 22 && lum < 235 ? 0.25 + sat * 2.2 : 0.05;
+          r += pr * w;
+          g += pg * w;
+          b += pb * w;
+          wSum += w;
+        }
+        if (wSum > 0) {
+          const br = Math.round(r / wSum);
+          const bg = Math.round(g / wSum);
+          const bb = Math.round(b / wSum);
+          // Blend softly with silver-ice (42% album tint, 58% satin silver) so contrast stays refined.
+          const tr = Math.round(br * 0.42 + 232 * 0.58);
+          const tg = Math.round(bg * 0.42 + 236 * 0.58);
+          const tb = Math.round(bb * 0.42 + 246 * 0.58);
+          root.setProperty("--sconce-tint", `${tr}, ${tg}, ${tb}`);
+        }
+      } catch {
+        root.setProperty("--sconce-tint", "232, 236, 246");
+      }
+    };
+    img.onerror = () => {
+      if (!cancelled) root.setProperty("--sconce-tint", "232, 236, 246");
+    };
+    img.src = src;
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSong?.thumbnail_url, activeRadio?.favicon]);
+
   const navigate = useCallback((next: TabKey) => {
     clearGlobalTrackSelection();
     setSelectedDialKey(null);

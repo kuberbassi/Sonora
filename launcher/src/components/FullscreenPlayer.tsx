@@ -292,7 +292,13 @@ export const FullscreenPlayer: React.FC<{
       initial={reduceMotion ? false : { opacity: 0, scale: .98 }} animate={{ opacity: 1, scale: 1 }} exit={reduceMotion ? { opacity: 1 } : { opacity: 0, scale: .98 }}
       transition={{ duration: reduceMotion ? 0 : .26, ease: [.22, 1, .36, 1] }}>
       <div className="player-sheet-backdrop" aria-hidden="true">
-        {heroArt && <img key={heroArt} className="backdrop-orb orb-a" src={heroArt} alt="" />}
+        {heroArt && (
+          <React.Fragment key={heroArt}>
+            <img className="backdrop-orb orb-a" src={heroArt} alt="" />
+            <img className="backdrop-orb orb-b" src={heroArt} alt="" />
+            <img className="backdrop-orb orb-c" src={heroArt} alt="" />
+          </React.Fragment>
+        )}
         <div className="backdrop-scrim" />
       </div>
       <div className="player-sheet-topbar">

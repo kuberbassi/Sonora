@@ -9556,3 +9556,154 @@ h2,
     animation: none;
   }
 }
+
+/* ==========================================================================
+   SOFT DIFFUSED WALL SCONCE EDGES, SCROLL PARALLAX, BASS PULSE,
+   SPECULAR RIM TINT & VIBRANT ANIMATED FULLSCREEN ALBUM MESH
+   ========================================================================== */
+:root {
+  --sconce-scroll: 0px;
+  --sconce-bass: 0;
+  --sconce-tint: 232, 236, 246;
+}
+
+/* Remove hard clipped circular edge from the wall sconce cove glow */
+.wall-sconce-glow-field {
+  top: -26% !important;
+  right: -28vw !important;
+  width: 98vw !important;
+  height: 98vw !important;
+  max-width: 1520px !important;
+  max-height: 1520px !important;
+  border-radius: 0 !important;
+  overflow: visible !important;
+  mask-image: radial-gradient(
+    ellipse 50% 48% at 56% 48%,
+    rgba(0, 0, 0, 0.24) 0%,
+    rgba(0, 0, 0, 0.72) 28%,
+    rgba(0, 0, 0, 0.44) 50%,
+    rgba(0, 0, 0, 0.14) 72%,
+    transparent 96%
+  ) !important;
+  -webkit-mask-image: radial-gradient(
+    ellipse 50% 48% at 56% 48%,
+    rgba(0, 0, 0, 0.24) 0%,
+    rgba(0, 0, 0, 0.72) 28%,
+    rgba(0, 0, 0, 0.44) 50%,
+    rgba(0, 0, 0, 0.14) 72%,
+    transparent 96%
+  ) !important;
+  transform: translate3d(0, calc(var(--sconce-scroll) * -0.35), 0);
+  will-change: transform, opacity;
+}
+
+.wall-sconce-glow-img {
+  inset: 4% !important;
+  width: 92% !important;
+  height: 92% !important;
+  filter: blur(118px) saturate(2.35) brightness(1.06) contrast(1.04) !important;
+  opacity: calc(0.62 + var(--sconce-bass) * 0.24) !important;
+  transition: opacity 220ms linear;
+}
+
+/* Subtle physical parallax depth between the two architectural discs */
+.wall-sconce-primary {
+  transform: translate3d(0, calc(var(--sconce-scroll) * -0.32), 0);
+  will-change: transform;
+}
+
+.wall-sconce-secondary {
+  transform: translate3d(calc(var(--sconce-scroll) * -0.12), calc(var(--sconce-scroll) * 0.46), 0);
+  will-change: transform;
+}
+
+/* Subtle bass-reactive halo breathing (architectural, tightly capped) */
+.metal-shell-arcs.has-glow .wall-sconce-primary .wall-sconce-halo {
+  box-shadow:
+    0 0 0 1px rgba(var(--sconce-tint), calc(0.24 + var(--sconce-bass) * 0.22)),
+    0 0 calc(32px + var(--sconce-bass) * 32px) calc(4px + var(--sconce-bass) * 8px) rgba(var(--sconce-tint), calc(0.10 + var(--sconce-bass) * 0.14)),
+    -24px 32px 74px rgba(6, 8, 12, 0.68) !important;
+}
+
+.metal-shell-arcs.has-glow .wall-sconce-secondary .wall-sconce-halo {
+  box-shadow:
+    0 0 0 1px rgba(var(--sconce-tint), calc(0.18 + var(--sconce-bass) * 0.18)),
+    0 0 calc(24px + var(--sconce-bass) * 26px) calc(3px + var(--sconce-bass) * 6px) rgba(var(--sconce-tint), calc(0.07 + var(--sconce-bass) * 0.12)),
+    -18px 26px 60px rgba(6, 8, 12, 0.64) !important;
+}
+
+/* Top-down rim specular match on the player dock and active sidebar pill */
+.player-dock {
+  border-top-color: rgba(var(--sconce-tint), 0.72) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(var(--sconce-tint), 0.92),
+    inset 0 -1px 0 rgba(23, 25, 27, 0.14),
+    0 -8px 28px rgba(var(--sconce-tint), calc(0.05 + var(--sconce-bass) * 0.08)),
+    0 18px 44px rgba(0, 0, 0, 0.38) !important;
+}
+
+.nav-row.active {
+  border-color: rgba(var(--sconce-tint), 0.56) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(var(--sconce-tint), 0.78),
+    0 4px 18px rgba(var(--sconce-tint), calc(0.08 + var(--sconce-bass) * 0.08)),
+    0 4px 16px rgba(18, 20, 24, 0.28) !important;
+}
+
+/* Vibrant animated multi-orb album-art mesh for the fullscreen player */
+.player-sheet-backdrop {
+  background: #0d0f14;
+}
+
+.player-sheet-backdrop .backdrop-orb {
+  position: absolute;
+  border-radius: 50%;
+  object-fit: cover;
+  pointer-events: none;
+  will-change: transform, opacity;
+  filter: blur(110px) saturate(2.15) brightness(0.95) contrast(1.08) !important;
+  mix-blend-mode: screen;
+}
+
+.player-sheet-backdrop .orb-a {
+  top: -22%;
+  left: -18%;
+  width: 78vw;
+  height: 78vw;
+  opacity: calc(0.46 + var(--sconce-bass) * 0.12) !important;
+  animation: orbDriftA 18s ease-in-out infinite !important;
+}
+
+.player-sheet-backdrop .orb-b {
+  top: auto;
+  bottom: -28%;
+  left: auto;
+  right: -14%;
+  width: 72vw;
+  height: 72vw;
+  opacity: calc(0.38 + var(--sconce-bass) * 0.1) !important;
+  animation: orbDriftB 24s ease-in-out infinite !important;
+}
+
+.player-sheet-backdrop .orb-c {
+  top: 16%;
+  left: 24%;
+  width: 58vw;
+  height: 58vw;
+  opacity: 0.26 !important;
+  animation: orbDriftC 29s ease-in-out infinite !important;
+}
+
+.player-sheet-backdrop .backdrop-scrim {
+  background:
+    radial-gradient(ellipse 80% 72% at 24% 38%, rgba(12, 14, 20, 0.18) 0%, rgba(10, 12, 17, 0.56) 62%, rgba(9, 11, 16, 0.78) 100%),
+    linear-gradient(180deg, rgba(10, 12, 17, 0.34) 0%, rgba(10, 12, 17, 0.52) 55%, rgba(9, 11, 16, 0.74) 100%) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-sheet-backdrop .orb-a,
+  .player-sheet-backdrop .orb-b,
+  .player-sheet-backdrop .orb-c {
+    animation: none !important;
+  }
+}
