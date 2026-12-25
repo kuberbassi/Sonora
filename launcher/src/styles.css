@@ -10425,6 +10425,10 @@ body:has(.immersive-player) .metal-shell-arcs {
   gap: 8px !important;
 }
 
+.immersive-player.is-tv .stage-track-actions {
+  max-width: 420px;
+}
+
 .immersive-player .stage-track-actions .audio-tier-tag {
   margin-left: auto !important;
 }
