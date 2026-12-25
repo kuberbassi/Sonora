@@ -37,6 +37,9 @@ import type {
   ConnectLocalSnapshot,
   ConnectSessionView,
   SyncReport,
+  BackupPreviewReport,
+  BackupRestoreReport,
+  BackupValidationSummary,
   SyncStatus,
   YtmLibraryBundle,
   YtmLikedSyncResult,
@@ -234,6 +237,12 @@ export const api = {
     invoke<string>("connect_transfer_to", { to, queue, index, pos, playing }),
   getSyncStatus: () => invoke<SyncStatus>("get_sync_status"),
   triggerDeviceSync: () => invoke<SyncReport>("trigger_device_sync"),
+  syncFullHistory: () => invoke<number>("sync_full_history"),
+  defaultBackupPath: () => invoke<string>("default_backup_path"),
+  exportBackupFile: (path: string) => invoke<BackupValidationSummary>("export_backup_file", { path }),
+  previewBackupJson: (rawJson: string) => invoke<BackupPreviewReport>("preview_backup_json", { rawJson }),
+  importBackupJson: (rawJson: string, replaceExisting: boolean) =>
+    invoke<BackupRestoreReport>("import_backup_json", { rawJson, replaceExisting }),
   listPlaylistFolders: () => invoke<PlaylistFolder[]>("list_playlist_folders"),
   createPlaylistFolder: (name: string, parentId?: string | null) =>
     invoke<PlaylistFolder[]>("create_playlist_folder", { name, parentId: parentId ?? null }),

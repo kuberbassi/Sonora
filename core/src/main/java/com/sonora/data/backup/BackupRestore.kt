@@ -26,6 +26,12 @@ fun restoreSonoraBackup(element: JsonElement) {
     applyBackupSections(doc, sections)
 }
 
+/** Restore either a native Android v1 backup or a Desktop BackupDocument v1/v2 export. */
+fun restoreAnySonoraBackup(element: JsonElement) {
+    val doc = normalizeBackupForAndroid(element)
+    restoreSonoraBackup(doc)
+}
+
 internal fun applyBackupSections(doc: Map<String, JsonElement>, sections: List<BackupSection>) {
     val incoming = sections.associate { it.name to requireNotNull(doc[it.name]) { "Missing backup section: ${it.name}" } }
     val previous = sections.associate { it.name to it.snapshot() }

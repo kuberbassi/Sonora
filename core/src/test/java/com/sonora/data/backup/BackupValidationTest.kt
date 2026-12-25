@@ -44,4 +44,42 @@ class BackupValidationTest {
         assertThrows(Exception::class.java) { validateSonoraBackup(buildJsonObject { put("app", "Sonora"); put("version", 1) }) }
         assertEquals(initial, AppSettings.exportJson())
     }
+
+    @Test fun stampsVerifiesChecksumAndConvertsDesktopBackupV2() {
+        val stamped = stampAndroidBackupChecksum(backup())
+        val summary = summarizeSonoraBackup(stamped)
+        assertEquals("Android", summary.source)
+        assertEquals(true, summary.checksumVerified)
+
+        val tampered = buildJsonObject {
+            stamped.forEach { (k, v) -> put(k, if (k == "version") JsonPrimitive(1) else v) }
+            put("extra_tamper", JsonPrimitive(true))
+        }
+        assertThrows(Exception::class.java) { summarizeSonoraBackup(tampered) }
+
+        val desktopV2 = kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "format": "sonora-backup",
+              "schema_version": 2,
+              "exported_at_ms": 1790000000000,
+              "liked": [{"id": "vid00000001", "title": "Starlight", "artist": "Artist", "duration_text": "3:00", "is_explicit": false}],
+              "playlists": [{"id": "pl_1", "name": "Favorites", "tracks": [{"id": "vid00000001", "title": "Starlight", "artist": "Artist", "duration_text": "3:00", "is_explicit": false}]}],
+              "play_history": [
+                {"track": {"id": "vid00000001", "title": "Starlight", "artist": "Artist", "duration_text": "3:00", "is_explicit": false}, "played_at_ms": 1790000000000, "heard_ms": 180000, "from_account": false},
+                {"track": {"id": "vid00000001", "title": "Starlight", "artist": "Artist", "duration_text": "3:00", "is_explicit": false}, "played_at_ms": 1790000010000, "heard_ms": 5000, "from_account": false}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val preview = summarizeSonoraBackup(desktopV2)
+        assertEquals("Desktop", preview.source)
+        assertEquals(2, preview.schemaVersion)
+        assertEquals(1, preview.likedCount)
+        assertEquals(1, preview.playlistCount)
+        assertEquals(2, preview.historyCount)
+        assertEquals(3L, preview.wrappedMinutes)
+        val normalized = normalizeBackupForAndroid(desktopV2)
+        assertEquals(normalized, validateSonoraBackup(normalized))
+    }
 }

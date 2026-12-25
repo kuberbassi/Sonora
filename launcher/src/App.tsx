@@ -7268,6 +7268,22 @@ export const App: React.FC = () => {
                   if (cv.status === "fulfilled") setConnectView(cv.value);
                   if (ss.status === "fulfilled") setSyncStatus(ss.value);
                 }}
+                onBackupRestored={async () => {
+                  const boot = await api.bootstrap();
+                  setConfig(boot.config);
+                  setChartsCountry(boot.config.country_code || "US");
+                  setPlaylists(boot.playlists);
+                  setLikedIds(new Set(boot.liked_ids));
+                  setRecent(boot.recent);
+                  setSpotifySyncs(boot.spotify_syncs);
+                  const [foldersRes, followedRes] = await Promise.allSettled([
+                    api.listPlaylistFolders(),
+                    api.listFollowedArtists(),
+                  ]);
+                  if (foldersRes.status === "fulfilled") setPlaylistFolders(foldersRes.value);
+                  if (followedRes.status === "fulfilled") setFollowedArtists(followedRes.value);
+                  void refreshListening();
+                }}
               />
             )}
           </div>

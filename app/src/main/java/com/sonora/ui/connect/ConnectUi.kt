@@ -224,6 +224,13 @@ fun ConnectScreen(contentPadding: PaddingValues, joining: String?, onBack: () ->
             )
         }
         item {
+            SettingRow(
+                "Cross-device sync harmony",
+                summary = "Playlists, folders, liked songs and listening history stay in sync with Sonora Desktop using your paired group key. Logins and downloaded files stay on each device.",
+                icon = ImageVector.vectorResource(AppIcons.Sync),
+            )
+        }
+        item {
             ToggleRow(
                 "Stay reachable with the app closed",
                 keepInBackground,

@@ -8,6 +8,9 @@ use sonora_core::connect_session::{
     CTrack, ConnectMsg, ConnectSessionCore, ConnectSessionView, ControlEventSink, LocalSnapshot,
     run_control_relay_loop,
 };
+use sonora_core::backup::{
+    BackupPreviewReport, BackupRestoreReport, BackupValidationSummary, write_file_atomic,
+};
 use sonora_core::sync::{SyncReport, SyncStatus};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -397,6 +400,132 @@ pub async fn trigger_device_sync(
         .await
         .map_err(err_str)?;
     let _ = app.emit("sonora://sync-updated", &report);
+    state.connect_changed.notify_one();
+    Ok(report)
+}
+
+/// Expands pairing enrollment to include all historical plays (lifting the 400-day cutoff)
+/// and immediately runs a full history sync with linked devices.
+#[tauri::command]
+pub async fn sync_full_history(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    include_earlier_history(&state.core)?;
+    let sealed = state
+        .db
+        .lock()
+        .map_err(|_| "db lock poisoned".to_string())?
+        .get_setting(ENROLLMENT_KEY)
+        .map_err(err_str)?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Pair your phone first to sync full history".to_string())?;
+    let enrollment = open(&sealed)?;
+    let received = state
+        .core
+        .sync_connect_history(&enrollment.secret, &enrollment.device, 0, &sealed)
+        .await
+        .map_err(err_str)?;
+    if let Ok(db) = state.db.lock() {
+        let _ = db.set_setting("connect_history_last_contact", &now_ms().to_string());
+        if let Ok(recent) = db.list_recent(40) {
+            let _ = app.emit("sonora://connect-history-updated", recent);
+        }
+    }
+    state.connect_changed.notify_one();
+    Ok(received)
+}
+
+/// Exports a validated, SHA-256-checksummed BackupDocument v2 atomically to `path`.
+#[tauri::command]
+pub async fn export_backup_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<BackupValidationSummary, String> {
+    let target = std::path::PathBuf::from(path.trim());
+    if target.as_os_str().is_empty() {
+        return Err("Backup destination path is empty".into());
+    }
+    let json = state.core.export_backup_json().await.map_err(err_str)?;
+    let doc = sonora_core::backup::parse_and_validate_backup(&json)?;
+    let summary = sonora_core::backup::validate_backup_document(&doc)?;
+    write_file_atomic(&target, json.as_bytes())?;
+    Ok(summary)
+}
+
+/// Reads and validates a backup file without modifying the database.
+#[tauri::command]
+pub fn preview_backup_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<BackupPreviewReport, String> {
+    let target = std::path::PathBuf::from(path.trim());
+    let raw = std::fs::read_to_string(&target)
+        .map_err(|e| format!("Could not read backup file: {e}"))?;
+    state.core.preview_backup_import(&raw).map_err(err_str)
+}
+
+/// Returns a dated default path for exporting a BackupDocument v2 JSON file.
+#[tauri::command]
+pub fn default_backup_path(state: State<'_, AppState>) -> String {
+    let day = now_ms() / 86_400_000;
+    let file_name = format!("Sonora-backup-v2-{day}.json");
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let downloads = std::path::PathBuf::from(profile).join("Downloads");
+        if downloads.is_dir() {
+            return downloads.join(file_name).to_string_lossy().to_string();
+        }
+    }
+    state.core.data_dir.join("backups").join(file_name).to_string_lossy().to_string()
+}
+
+/// Validates and previews a raw backup JSON string (e.g. from the native file picker)
+/// without modifying the database.
+#[tauri::command]
+pub fn preview_backup_json(
+    state: State<'_, AppState>,
+    raw_json: String,
+) -> Result<BackupPreviewReport, String> {
+    state.core.preview_backup_import(&raw_json).map_err(err_str)
+}
+
+/// Verifies SQLite integrity, saves a pre-restore snapshot, and restores a raw backup JSON string
+/// transactionally in merge or replace mode.
+#[tauri::command]
+pub async fn import_backup_json(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw_json: String,
+    replace_existing: bool,
+) -> Result<BackupRestoreReport, String> {
+    let report = state
+        .core
+        .restore_backup_json(&raw_json, replace_existing)
+        .await
+        .map_err(err_str)?;
+    let _ = app.emit("sonora://backup-restored", &report);
+    state.connect_changed.notify_one();
+    Ok(report)
+}
+
+/// Verifies SQLite integrity, saves a pre-restore snapshot, and restores a backup
+/// transactionally in merge or replace mode.
+#[tauri::command]
+pub async fn import_backup_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    replace_existing: bool,
+) -> Result<BackupRestoreReport, String> {
+    let target = std::path::PathBuf::from(path.trim());
+    let raw = std::fs::read_to_string(&target)
+        .map_err(|e| format!("Could not read backup file: {e}"))?;
+    let report = state
+        .core
+        .restore_backup_json(&raw, replace_existing)
+        .await
+        .map_err(err_str)?;
+    let _ = app.emit("sonora://backup-restored", &report);
     state.connect_changed.notify_one();
     Ok(report)
 }

@@ -549,12 +549,14 @@ private fun settingsSections(
         playlistCacheBytes = if (lib.cachePlaylists) withContext(Dispatchers.IO) { com.sonora.data.library.LibraryCache.playlistBytes() } else 0L
     }
 
+    var pendingImport by remember { mutableStateOf<Pair<kotlinx.serialization.json.JsonElement, com.sonora.data.backup.BackupPreviewSummary>?>(null) }
+
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
             message = runCatching {
                 withContext(Dispatchers.IO) {
-                    val doc = buildJsonObject {
+                    val baseDoc = buildJsonObject {
                         put("app", "Sonora")
                         put("version", 1)
                         put("settings", AppSettings.exportJson())
@@ -562,26 +564,77 @@ private fun settingsSections(
                         put("library", LibraryStore.exportJson())
                         put("audiobooks", com.sonora.data.audiobooks.Audiobooks.exportProgressJson())
                     }
+                    val doc = com.sonora.data.backup.stampAndroidBackupChecksum(baseDoc)
                     writeBackup(context.contentResolver.openOutputStream(uri), doc.toString().toByteArray())
                 }
-                "Exported settings, history, library and audiobook progress."
+                "Exported SHA-256 verified backup (settings, history, library and audiobook progress)."
             }.getOrElse { com.sonora.i18n.Tr.f("Export failed: {0}", it.message) }
         }
     }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
-            message = runCatching {
+            runCatching {
                 val doc = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { AppSettings.json.parseToJsonElement(it.readBytes().decodeToString()) }
                 } ?: error("Could not open the backup")
-                com.sonora.data.backup.restoreSonoraBackup(doc)
-                "Imported settings, history, library and any saved audiobook progress."
+                val summary = com.sonora.data.backup.summarizeSonoraBackup(doc)
+                pendingImport = doc to summary
             }.getOrElse {
-                if (it.suppressed.isNotEmpty()) "Import failed and the previous data could not be fully restored."
-                else com.sonora.i18n.Tr.f("Import failed: {0}", it.message)
+                message = com.sonora.i18n.Tr.f("Invalid backup: {0}", it.message)
             }
         }
+    }
+
+    pendingImport?.let { (doc, summary) ->
+        com.sonora.ui.components.FloatingDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("Preview backup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${summary.source} backup v${summary.schemaVersion}" +
+                            if (summary.checksumVerified) " · SHA-256 verified" else "",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "${summary.playlistCount} playlists · ${summary.likedCount} liked songs · " +
+                            "${summary.historyCount} plays · ${summary.wrappedMinutes} Wrapped min",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (summary.warnings.isNotEmpty()) {
+                        Text(
+                            summary.warnings.joinToString(" "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                com.sonora.ui.components.SheetButton(
+                    "Import",
+                    onClick = {
+                        pendingImport = null
+                        scope.launch {
+                            message = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    com.sonora.data.backup.restoreAnySonoraBackup(doc)
+                                }
+                                "Imported ${summary.playlistCount} playlists, ${summary.likedCount} liked songs and ${summary.historyCount} plays."
+                            }.getOrElse {
+                                if (it.suppressed.isNotEmpty()) "Import failed and the previous data could not be fully restored."
+                                else com.sonora.i18n.Tr.f("Import failed: {0}", it.message)
+                            }
+                        }
+                    },
+                )
+            },
+            dismissButton = {
+                com.sonora.ui.components.SheetButton("Cancel", onClick = { pendingImport = null }, closes = true)
+            },
+        )
     }
 
     var videoQualityDialog by remember { mutableStateOf<Boolean?>(null) } // true = Wi-Fi, false = mobile
@@ -2085,10 +2138,10 @@ private fun settingsSections(
                     NavRow("Wrapped", onOpenWrapped, summary = "Your listening as an animated story", icon = ImageVector.vectorResource(AppIcons.AutoAwesome))
                 },
                 Entry("Export data", "backup json") {
-                    NavRow("Export data", { exporter.launchSafely(context, "sonora-backup.json") }, summary = "Settings, history, library and audiobook progress in one file", icon = ImageVector.vectorResource(AppIcons.Upload))
+                    NavRow("Export data", { exporter.launchSafely(context, "sonora-backup-${java.time.LocalDate.now()}.json") }, summary = "SHA-256 verified backup of settings, history, library and audiobook progress", icon = ImageVector.vectorResource(AppIcons.Upload))
                 },
                 Entry("Import data", "restore json") {
-                    NavRow("Import data", { importer.launchSafely(context, arrayOf("application/json")) }, summary = "Replaces settings, history, library and audiobook progress when included", icon = ImageVector.vectorResource(AppIcons.Download))
+                    NavRow("Import data", { importer.launchSafely(context, arrayOf("application/json")) }, summary = "Previews Android or Desktop backups before restoring", icon = ImageVector.vectorResource(AppIcons.Download))
                 },
                 Entry("Clear listening history", "delete history") {
                     NavRow("Clear listening history", { History.clear(); com.sonora.data.history.ListenedCollections.clear(); message = "Listening history cleared." }, summary = "Removes Recents and Replay data", icon = ImageVector.vectorResource(AppIcons.DeleteSweep))

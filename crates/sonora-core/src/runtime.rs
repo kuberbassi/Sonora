@@ -1022,13 +1022,23 @@ impl SonoraCore {
         use crate::connect::{PlayMail, PublicationPlan, PublicationState, account_history_boxes, exchange_play_mail, history_boxes, imported_account_plays, imported_plays};
         let mail = PlayMail::from_encoded_secret(secret)?;
         let now = now_ms();
-        let cutoff = since_ms.max(now.saturating_sub(400 * 86_400_000));
+        // Respect the privacy-first pairing cutoff by default (400 days / 10k rows).
+        // When the user explicitly opts into full history sync (since_ms == 0),
+        // lift the 400-day cap so multi-year Wrapped history transfers completely.
+        let (cutoff, row_limit) = if since_ms == 0 {
+            (0i64, 200_000usize)
+        } else {
+            (since_ms.max(now.saturating_sub(400 * 86_400_000)), 10_000usize)
+        };
         let (rows, account_rows) = {
             let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
             if db.get_setting("connect_enrollment")?.as_deref() != Some(enrollment) {
                 return Err(CoreError::InvalidInput("Connect enrollment changed".into()));
             }
-            (db.list_local_play_history(cutoff, 10_000)?, db.list_local_account_history(cutoff, 10_000)?)
+            (
+                db.list_local_play_history(cutoff, row_limit)?,
+                db.list_local_account_history(cutoff, row_limit)?,
+            )
         };
         let mut boxes = history_boxes(device, rows);
         boxes.extend(account_history_boxes(device, account_rows));
@@ -2399,6 +2409,231 @@ impl SonoraCore {
             last_sync_ms: now_ms(),
         })
     }
+
+    /// Builds a complete BackupDocument v2 including liked timestamps, folders,
+    /// full playlist metadata and ordering, followed artists, multi-year play history
+    /// (for exact Wrapped/Replay restoration), Spotify sync mappings, and allowlisted settings.
+    pub async fn export_backup_document(&self) -> CoreResult<crate::backup::BackupDocument> {
+        let cfg = self.config.read().await.clone();
+        let raw_cfg = serde_json::to_value(&cfg).unwrap_or(serde_json::Value::Null);
+        let settings = crate::backup::sanitize_backup_settings(&raw_cfg);
+
+        let (liked, liked_timestamps, folders, playlists, followed_artists, play_history, spotify_syncs) = {
+            let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+            let liked_with_ts = db.list_liked_with_timestamps()?;
+            let mut liked = Vec::with_capacity(liked_with_ts.len());
+            let mut liked_timestamps = std::collections::BTreeMap::new();
+            for (track, ts) in liked_with_ts {
+                liked_timestamps.insert(track.id.clone(), ts);
+                liked.push(track);
+            }
+            let folders = db.list_playlist_folders()?;
+            let summaries = db.list_playlists()?;
+            let mut playlists = Vec::with_capacity(summaries.len());
+            for pl in summaries {
+                let tracks = db.list_playlist_tracks(&pl.id)?;
+                playlists.push(crate::backup::BackupPlaylist {
+                    id: pl.id,
+                    name: pl.name,
+                    position: pl.position,
+                    description: pl.description,
+                    cover_url: pl.cover_url,
+                    folder_id: pl.folder_id,
+                    folder_name: pl.folder_name,
+                    source: pl.source,
+                    owner_name: pl.owner_name,
+                    spotify_revision: pl.spotify_revision,
+                    pinned: pl.pinned,
+                    pin_position: pl.pin_position,
+                    updated_at_ms: pl.updated_at_ms,
+                    tracks,
+                });
+            }
+            let followed_artists = db.list_followed_artists()?;
+            let play_history = db.list_all_play_history()?;
+            let spotify_syncs = db.list_spotify_syncs()?;
+            (liked, liked_timestamps, folders, playlists, followed_artists, play_history, spotify_syncs)
+        };
+
+        Ok(crate::backup::BackupDocument {
+            format: crate::backup::BACKUP_FORMAT_MARKER.into(),
+            schema_version: crate::backup::BACKUP_SCHEMA_VERSION,
+            exported_at_ms: now_ms(),
+            liked,
+            liked_timestamps,
+            folders,
+            playlists,
+            followed_artists,
+            play_history,
+            spotify_syncs,
+            settings,
+            checksum_sha256: None,
+        })
+    }
+
+    pub async fn export_backup_json(&self) -> CoreResult<String> {
+        let doc = self.export_backup_document().await?;
+        crate::backup::serialize_backup(&doc).map_err(CoreError::InvalidInput)
+    }
+
+    /// Validates an incoming backup JSON file and compares counts and Wrapped minutes
+    /// against the current database without mutating anything.
+    pub fn preview_backup_import(
+        &self,
+        raw_json: &str,
+    ) -> CoreResult<crate::backup::BackupPreviewReport> {
+        let doc = crate::backup::parse_and_validate_backup(raw_json)
+            .map_err(CoreError::InvalidInput)?;
+        let incoming = crate::backup::validate_backup_document(&doc)
+            .map_err(CoreError::InvalidInput)?;
+        let incoming_wrapped_minutes = crate::backup::estimate_wrapped_minutes(&doc.play_history);
+
+        let (
+            current_liked_count,
+            current_folder_count,
+            current_playlist_count,
+            current_followed_count,
+            current_play_history_count,
+            current_spotify_sync_count,
+            current_wrapped_minutes,
+        ) = {
+            let db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+            let liked = db.liked_ids()?.len();
+            let folders = db.list_playlist_folders()?.len();
+            let playlists = db.list_playlists()?.len();
+            let followed = db.list_followed_artists()?.len();
+            let history = db.list_all_play_history()?;
+            let syncs = db.list_spotify_syncs()?.len();
+            let mins = crate::backup::estimate_wrapped_minutes(&history);
+            (liked, folders, playlists, followed, history.len(), syncs, mins)
+        };
+
+        Ok(crate::backup::BackupPreviewReport {
+            incoming,
+            current_liked_count,
+            current_folder_count,
+            current_playlist_count,
+            current_followed_count,
+            current_play_history_count,
+            current_spotify_sync_count,
+            current_wrapped_minutes,
+            incoming_wrapped_minutes,
+        })
+    }
+
+    /// Validates, snapshots the current SQLite DB (after integrity check), and restores
+    /// a backup atomically in either merge or replace mode.
+    pub async fn restore_backup_json(
+        &self,
+        raw_json: &str,
+        replace_existing: bool,
+    ) -> CoreResult<crate::backup::BackupRestoreReport> {
+        let doc = crate::backup::parse_and_validate_backup(raw_json)
+            .map_err(CoreError::InvalidInput)?;
+        let summary = crate::backup::validate_backup_document(&doc)
+            .map_err(CoreError::InvalidInput)?;
+
+        let liked_rows: Vec<(Track, i64)> = doc
+            .liked
+            .iter()
+            .enumerate()
+            .map(|(idx, track)| {
+                let fallback = doc.exported_at_ms.saturating_sub(idx as i64);
+                let ts = doc.liked_timestamps.get(&track.id).copied().unwrap_or(fallback);
+                (track.clone(), ts)
+            })
+            .collect();
+
+        let playlist_rows: Vec<sonora_db::RestorePlaylistRecord> = doc
+            .playlists
+            .iter()
+            .enumerate()
+            .map(|(idx, pl)| sonora_db::RestorePlaylistRecord {
+                id: pl.id.clone(),
+                name: pl.name.clone(),
+                position: if pl.position != 0 { pl.position } else { idx as i64 },
+                description: pl.description.clone(),
+                cover_url: pl.cover_url.clone(),
+                folder_id: pl.folder_id.clone(),
+                folder_name: pl.folder_name.clone(),
+                source: pl.source.clone(),
+                owner_name: pl.owner_name.clone(),
+                spotify_revision: pl.spotify_revision.clone(),
+                pinned: pl.pinned,
+                pin_position: pl.pin_position,
+                updated_at_ms: pl.updated_at_ms,
+                tracks: pl.tracks.clone(),
+            })
+            .collect();
+
+        let backup_dir = self.data_dir.join("backups");
+        let snapshot_path = backup_dir.join(format!("pre-restore-{}.db", now_ms()));
+
+        let (counts, pre_restore_snapshot, wrapped_minutes_before, wrapped_minutes_after) = {
+            let mut db = self.db.lock().map_err(|_| CoreError::LockPoisoned)?;
+            db.verify_integrity()?;
+            let before_history = db.list_all_play_history()?;
+            let wrapped_before = crate::backup::estimate_wrapped_minutes(&before_history);
+            db.create_snapshot(&snapshot_path)?;
+            crate::backup::prune_old_snapshots(&backup_dir, 5);
+
+            let counts = db.restore_backup_atomic(
+                &liked_rows,
+                &doc.folders,
+                &playlist_rows,
+                &doc.followed_artists,
+                &doc.play_history,
+                &doc.spotify_syncs,
+                replace_existing,
+            )?;
+
+            let after_history = db.list_all_play_history()?;
+            let wrapped_after = crate::backup::estimate_wrapped_minutes(&after_history);
+            (
+                counts,
+                Some(snapshot_path.to_string_lossy().to_string()),
+                wrapped_before,
+                wrapped_after,
+            )
+        };
+
+        let mut settings_applied = 0usize;
+        if !doc.settings.is_empty() {
+            let current_cfg = self.config.read().await.clone();
+            if let Ok(mut val) = serde_json::to_value(&current_cfg)
+                && let Some(obj) = val.as_object_mut()
+            {
+                for (k, v) in &doc.settings {
+                    if crate::sync::is_syncable_setting(k) {
+                        obj.insert(k.clone(), v.clone());
+                        settings_applied += 1;
+                    }
+                }
+                if settings_applied > 0
+                    && let Ok(updated) = serde_json::from_value::<AppConfig>(val)
+                {
+                    let _ = self.save_config(updated).await;
+                }
+            }
+        }
+
+        Ok(crate::backup::BackupRestoreReport {
+            replace_existing,
+            liked_applied: counts.liked,
+            folders_applied: counts.folders,
+            playlists_applied: counts.playlists,
+            playlist_tracks_applied: counts.playlist_tracks,
+            followed_applied: counts.followed_artists,
+            play_history_applied: counts.play_history,
+            spotify_syncs_applied: counts.spotify_syncs,
+            settings_applied,
+            skipped_duplicates: counts.skipped_duplicates,
+            pre_restore_snapshot,
+            wrapped_minutes_before,
+            wrapped_minutes_after,
+            warnings: summary.warnings,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2570,5 +2805,130 @@ mod tests {
         assert_eq!(loaded_traits.and_then(|t| t.camelot), Some(8));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backup_v2_exports_restores_clean_and_merges_idempotently_with_wrapped_totals() {
+        let src_dir = std::env::temp_dir().join(format!("sonora_bak_src_{}", std::process::id()));
+        let dst_dir = std::env::temp_dir().join(format!("sonora_bak_dst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&dst_dir);
+
+        let src = SonoraCore::open(&src_dir).unwrap();
+        let t1 = mk("vid00000001", "Arijit Singh");
+        let t2 = mk("vid00000002", "Halsey");
+        let t3 = mk("vid00000003", "Alan Walker");
+
+        {
+            let mut db = src.db.lock().unwrap();
+            db.set_liked(&t1, true, 1_750_000_000_000).unwrap();
+            db.set_liked(&t2, true, 1_760_000_000_000).unwrap();
+            db.create_playlist_folder("fld_1", "Workout", None, 1_700_000_000_000).unwrap();
+            db.create_playlist("pl_1", "Late Night").unwrap();
+            db.update_playlist_details(
+                "pl_1",
+                Some("Late Night"),
+                Some("Atmospheric picks"),
+                Some("https://example.com/pl.jpg"),
+                1_790_000_000_000,
+            ).unwrap();
+            db.move_playlist_to_folder("pl_1", Some("fld_1"), 1_790_000_000_000).unwrap();
+            db.set_playlist_pinned("pl_1", true, 1_790_000_000_000).unwrap();
+            db.replace_playlist_tracks("pl_1", &[t2.clone(), t1.clone()]).unwrap();
+            db.upsert_followed_artist(&FollowedArtist {
+                browse_id: "UC_ARTIST_1".into(),
+                name: "Halsey".into(),
+                thumbnail_url: Some("https://example.com/halsey.jpg".into()),
+                known_release_ids: vec!["MPRE_1".into()],
+                followed_at_ms: 1_740_000_000_000,
+            }).unwrap();
+            db.upsert_spotify_sync(&SpotifySyncLink {
+                id: "sp_link_1".into(),
+                source_url: "https://open.spotify.com/playlist/xyz".into(),
+                title: "Spotify Import".into(),
+                local_playlist_id: "pl_1".into(),
+                auto_sync: true,
+                last_synced_at_ms: 1_790_000_000_000,
+                track_count: 2,
+                cover_url: None,
+                folder_name: Some("Workout".into()),
+                owner_name: Some("Kuber".into()),
+                revision: Some("rev42".into()),
+                source_count: Some(2),
+                unmatched_tracks: vec![],
+            }).unwrap();
+            // Multi-year play history (2024, 2025, 2026) totaling 12 qualified minutes
+            db.record_play(&t1, 1_710_000_000_000, Some(180_000)).unwrap(); // 3 min (2024)
+            db.record_play(&t2, 1_745_000_000_000, Some(240_000)).unwrap(); // 4 min (2025)
+            db.record_play(&t3, 1_790_000_000_000, Some(300_000)).unwrap(); // 5 min (2026)
+            // Short 5-second skip should NOT count toward Wrapped minutes
+            db.record_play(&t3, 1_791_000_000_000, Some(5_000)).unwrap();
+        }
+        let mut cfg = src.get_config().await;
+        cfg.country_code = "IN".into();
+        let _ = src.save_config(cfg).await.unwrap();
+
+        let exported = src.export_backup_json().await.unwrap();
+        // Credentials must never appear in exported backup JSON
+        assert!(!exported.contains("ytm_cookie"));
+        assert!(!exported.contains("spotify_sp_dc"));
+
+        // Corrupt copy must be rejected
+        let tampered = exported.replace("Atmospheric picks", "Tampered picks");
+        assert!(src.preview_backup_import(&tampered).is_err());
+
+        // Restore into a clean installation
+        let dst = SonoraCore::open(&dst_dir).unwrap();
+        let preview = dst.preview_backup_import(&exported).unwrap();
+        assert_eq!(preview.incoming.schema_version, 2);
+        assert!(preview.incoming.checksum_verified);
+        assert_eq!(preview.incoming.liked_count, 2);
+        assert_eq!(preview.incoming.folder_count, 1);
+        assert_eq!(preview.incoming.playlist_count, 1);
+        assert_eq!(preview.incoming.playlist_track_count, 2);
+        assert_eq!(preview.incoming.play_history_count, 4);
+        assert_eq!(preview.incoming.spotify_sync_count, 1);
+        assert_eq!(preview.incoming_wrapped_minutes, 12);
+        assert_eq!(preview.current_wrapped_minutes, 0);
+
+        let report = dst.restore_backup_json(&exported, true).await.unwrap();
+        assert_eq!(report.liked_applied, 2);
+        assert_eq!(report.folders_applied, 1);
+        assert_eq!(report.playlists_applied, 1);
+        assert_eq!(report.playlist_tracks_applied, 2);
+        assert_eq!(report.play_history_applied, 4);
+        assert_eq!(report.spotify_syncs_applied, 1);
+        assert_eq!(report.wrapped_minutes_before, 0);
+        assert_eq!(report.wrapped_minutes_after, 12);
+        assert!(report.pre_restore_snapshot.is_some());
+        assert_eq!(dst.get_config().await.country_code, "IN");
+
+        // Verify exact playlist track order, metadata, folder, pinning, and history
+        {
+            let db = dst.db.lock().unwrap();
+            db.verify_integrity().unwrap();
+            let ordered = db.list_playlist_tracks("pl_1").unwrap();
+            assert_eq!(ordered.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["vid00000002", "vid00000001"]);
+            let pls = db.list_playlists().unwrap();
+            assert_eq!(pls[0].description.as_deref(), Some("Atmospheric picks"));
+            assert!(pls[0].pinned);
+            assert_eq!(pls[0].folder_id.as_deref(), Some("fld_1"));
+            assert_eq!(db.list_spotify_syncs().unwrap()[0].revision.as_deref(), Some("rev42"));
+            let liked_order = db.list_liked_with_timestamps().unwrap();
+            assert_eq!(liked_order[0].0.id, "vid00000002");
+            assert_eq!(liked_order[1].0.id, "vid00000001");
+            assert_eq!(db.list_all_play_history().unwrap().len(), 4);
+        }
+
+        // Repeated merge import must be 100% idempotent with zero duplication
+        let merge_report = dst.restore_backup_json(&exported, false).await.unwrap();
+        assert_eq!(merge_report.liked_applied, 0);
+        assert_eq!(merge_report.playlist_tracks_applied, 0);
+        assert_eq!(merge_report.play_history_applied, 0);
+        assert_eq!(merge_report.wrapped_minutes_after, 12);
+        assert!(merge_report.skipped_duplicates >= 8);
+
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&dst_dir);
     }
 }

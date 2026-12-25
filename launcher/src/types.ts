@@ -361,6 +361,49 @@ export interface SyncReport {
   last_sync_ms: number;
 }
 
+export interface BackupValidationSummary {
+  schema_version: number;
+  liked_count: number;
+  folder_count: number;
+  playlist_count: number;
+  playlist_track_count: number;
+  followed_count: number;
+  play_history_count: number;
+  spotify_sync_count: number;
+  settings_count: number;
+  checksum_verified: boolean;
+  warnings: string[];
+}
+
+export interface BackupPreviewReport {
+  incoming: BackupValidationSummary;
+  current_liked_count: number;
+  current_folder_count: number;
+  current_playlist_count: number;
+  current_followed_count: number;
+  current_play_history_count: number;
+  current_spotify_sync_count: number;
+  current_wrapped_minutes: number;
+  incoming_wrapped_minutes: number;
+}
+
+export interface BackupRestoreReport {
+  replace_existing: boolean;
+  liked_applied: number;
+  folders_applied: number;
+  playlists_applied: number;
+  playlist_tracks_applied: number;
+  followed_applied: number;
+  play_history_applied: number;
+  spotify_syncs_applied: number;
+  settings_applied: number;
+  skipped_duplicates: number;
+  pre_restore_snapshot?: string | null;
+  wrapped_minutes_before: number;
+  wrapped_minutes_after: number;
+  warnings: string[];
+}
+
 export interface UpdateCheckResult {
   tag_name: string;
   html_url: string;
