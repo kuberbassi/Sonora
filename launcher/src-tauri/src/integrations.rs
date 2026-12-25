@@ -1000,6 +1000,28 @@ pub async fn set_lastfm_keys(
     Ok(!api_key.trim().is_empty() && !secret.trim().is_empty())
 }
 
+/// Opens an http/https URL in the user's default system browser.
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Only http and https links can be opened externally.".into());
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .spawn()
+            .map_err(|e| format!("Could not open browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = trimmed;
+        Err("External browser launch is only supported on Windows.".into())
+    }
+}
+
 #[tauri::command]
 pub async fn start_lastfm_auth(state: State<'_, AppState>) -> Result<LastFmTokenInit, String> {
     let (key, secret) = effective_lastfm_keys(&state)

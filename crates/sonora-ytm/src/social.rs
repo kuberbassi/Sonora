@@ -261,6 +261,13 @@ impl YtmClient {
         };
         let v: Value = resp.json().await?;
         if let Some(msg) = v.get("message").and_then(Value::as_str) {
+            if v.get("error").and_then(Value::as_i64) == Some(14)
+                || msg.to_ascii_lowercase().contains("not been authorized")
+            {
+                return Err(YtmError::Parse(
+                    "Waiting for Last.fm approval in your browser. Click Allow access on Last.fm first.".into(),
+                ));
+            }
             return Err(YtmError::Parse(msg.to_string()));
         }
         Ok(v)

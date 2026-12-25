@@ -115,7 +115,8 @@ export const SettingsView: React.FC<{
   const [activeAnchor, setActiveAnchor] = useState<string>(SETTINGS_SECTIONS[0].id);
   const [showQr, setShowQr] = useState(false);
   const [lbDraft, setLbDraft] = useState("");
-  const [lfmToken, setLfmToken] = useState<string | null>(null);
+  const [lfmPending, setLfmPending] = useState<{ token: string; authUrl: string } | null>(null);
+  const [lfmChecking, setLfmChecking] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [channels, setChannels] = useState<ChannelOption[]>([]);
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
@@ -158,6 +159,40 @@ export const SettingsView: React.FC<{
     navigator.mediaDevices.addEventListener?.("devicechange", loadDevices);
     return () => navigator.mediaDevices.removeEventListener?.("devicechange", loadDevices);
   }, []);
+
+  // Auto-poll Last.fm authorization while waiting for browser approval
+  useEffect(() => {
+    if (!lfmPending) return;
+    let cancelled = false;
+    let attempts = 0;
+    const timer = window.setInterval(async () => {
+      if (cancelled) return;
+      attempts += 1;
+      if (attempts > 48) {
+        window.clearInterval(timer);
+        return;
+      }
+      try {
+        const user = await api.finishLastfmAuth(lfmPending.token);
+        if (cancelled) return;
+        window.clearInterval(timer);
+        setLfmPending(null);
+        await onRefreshIntegrations();
+        onNotify(`Signed in to Last.fm as ${user}`);
+      } catch (e) {
+        const msg = String(e).toLowerCase();
+        if (!msg.includes("waiting for last.fm") && !msg.includes("not been authorized")) {
+          window.clearInterval(timer);
+          setLfmPending(null);
+          onNotify(String(e));
+        }
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [lfmPending, onRefreshIntegrations, onNotify]);
 
   useEffect(() => {
     const scroller = document.querySelector(".main-scroll");
@@ -339,9 +374,11 @@ export const SettingsView: React.FC<{
                 <div className="settings-desc">
                   {integrations?.lastfm_user
                     ? `Scrobbling as ${integrations.lastfm_user}`
-                    : integrations?.lastfm_has_keys
-                      ? "Connect your Last.fm account to scrobble listens automatically"
-                      : "Sign in on Sonora mobile and pair via QR to transfer Last.fm"}
+                    : lfmPending
+                      ? "Waiting for approval in your browser. Click Allow access on Last.fm to connect automatically."
+                      : integrations?.lastfm_has_keys
+                        ? "Connect your Last.fm account to scrobble listens automatically"
+                        : "Sign in on Sonora mobile and pair via QR to transfer Last.fm"}
                 </div>
               </div>
               <div style={{ display: "flex", gap: 8 }}>
@@ -358,16 +395,20 @@ export const SettingsView: React.FC<{
                     Sign out
                   </button>
                 ) : integrations?.lastfm_has_keys ? (
-                  !lfmToken ? (
+                  !lfmPending ? (
                     <button
                       type="button"
                       className="pill-btn primary"
                       onClick={async () => {
                         try {
                           const init = await api.startLastfmAuth();
-                          setLfmToken(init.token);
-                          window.open(init.auth_url, "_blank");
-                          onNotify("Approve Sonora on Last.fm, then click Complete sign in");
+                          setLfmPending({ token: init.token, authUrl: init.auth_url });
+                          try {
+                            await api.openExternalUrl(init.auth_url);
+                          } catch {
+                            window.open(init.auth_url, "_blank");
+                          }
+                          onNotify("Opened Last.fm in your browser. Approve Sonora to finish connecting.");
                         } catch (e) {
                           onNotify(String(e));
                         }
@@ -376,22 +417,53 @@ export const SettingsView: React.FC<{
                       Connect Last.fm
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      onClick={async () => {
-                        try {
-                          const user = await api.finishLastfmAuth(lfmToken);
-                          setLfmToken(null);
-                          await onRefreshIntegrations();
-                          onNotify(`Signed in to Last.fm as ${user}`);
-                        } catch (e) {
-                          onNotify(String(e));
-                        }
-                      }}
-                    >
-                      Complete sign in
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        onClick={async () => {
+                          try {
+                            await api.openExternalUrl(lfmPending.authUrl);
+                          } catch {
+                            window.open(lfmPending.authUrl, "_blank");
+                          }
+                        }}
+                      >
+                        Open browser
+                      </button>
+                      <button
+                        type="button"
+                        className="pill-btn primary"
+                        disabled={lfmChecking}
+                        onClick={async () => {
+                          setLfmChecking(true);
+                          try {
+                            const user = await api.finishLastfmAuth(lfmPending.token);
+                            setLfmPending(null);
+                            await onRefreshIntegrations();
+                            onNotify(`Signed in to Last.fm as ${user}`);
+                          } catch (e) {
+                            const msg = String(e);
+                            if (msg.toLowerCase().includes("waiting for last.fm") || msg.toLowerCase().includes("not been authorized")) {
+                              onNotify("Waiting for approval in your browser. Click Allow access on Last.fm first.");
+                            } else {
+                              onNotify(msg);
+                            }
+                          } finally {
+                            setLfmChecking(false);
+                          }
+                        }}
+                      >
+                        {lfmChecking ? "Checking..." : "Complete sign in"}
+                      </button>
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        onClick={() => setLfmPending(null)}
+                      >
+                        Cancel
+                      </button>
+                    </>
                   )
                 ) : (
                   <button type="button" className="pill-btn" onClick={() => setShowQr(true)}>

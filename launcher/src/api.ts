@@ -284,6 +284,7 @@ export const api = {
     invoke<PlaylistSummary[]>("duplicate_playlist", { sourceId, newName: newName ?? null }),
   setListenBrainzToken: (token: string) =>
     invoke<string | null>("set_listenbrainz_token", { token }),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   startLastfmAuth: () => invoke<LastFmTokenInit>("start_lastfm_auth"),
   finishLastfmAuth: (token: string) => invoke<string>("finish_lastfm_auth", { token }),
   signOutLastfm: () => invoke<void>("sign_out_lastfm"),

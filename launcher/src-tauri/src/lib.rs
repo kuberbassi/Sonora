@@ -804,6 +804,7 @@ pub fn run() {
             integrations::include_earlier_history,
             integrations::set_listenbrainz_token,
             integrations::set_lastfm_keys,
+            integrations::open_external_url,
             integrations::start_lastfm_auth,
             integrations::finish_lastfm_auth,
             integrations::sign_out_lastfm,
