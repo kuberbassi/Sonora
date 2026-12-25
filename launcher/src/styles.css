@@ -10269,3 +10269,99 @@ body:has(.immersive-player) .metal-shell-arcs {
   ) !important;
   border-color: transparent !important;
 }
+
+/* ==========================================================================
+   FULLSCREEN ALIGNMENT BALANCE (NO BOTTOM ISLAND), COMPACT QUEUE ICONS,
+   AND DEEP RAM/GPU MEMORY TUNING
+   ========================================================================== */
+
+/* Rebalance fullscreen grid spacing now that the tall bottom pill island is gone */
+.immersive-player {
+  padding: 16px clamp(20px, 3vw, 44px) 52px !important;
+  gap: 10px !important;
+}
+
+.immersive-player .player-sheet-grid {
+  align-items: center !important;
+  padding-top: clamp(8px, 1.8vh, 22px) !important;
+  padding-bottom: clamp(10px, 2vh, 24px) !important;
+}
+
+.immersive-player .player-sheet-left {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  align-self: center !important;
+  margin-top: 0 !important;
+  gap: 14px;
+}
+
+.immersive-player .player-sheet-meta {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.immersive-player .stage-track-actions {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* Compact icon-only Queue actions (AutoPlay / Save / Clear) */
+.queue-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.queue-icon-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.queue-action-icon-btn {
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 9px !important;
+  display: grid;
+  place-items: center;
+  background: rgba(244, 244, 241, 0.07) !important;
+  border: 1px solid rgba(244, 244, 241, 0.14) !important;
+  color: var(--text-secondary) !important;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.queue-action-icon-btn:hover {
+  background: rgba(244, 244, 241, 0.16) !important;
+  color: var(--offwhite) !important;
+  border-color: rgba(244, 244, 241, 0.28) !important;
+}
+
+.queue-action-icon-btn.is-danger:hover {
+  background: rgba(239, 68, 68, 0.2) !important;
+  color: #fecaca !important;
+  border-color: rgba(239, 68, 68, 0.42) !important;
+}
+
+/* Cut WebView2 GPU texture memory massively on long playlists & queues */
+.track-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 62px;
+}
+
+.queue-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 54px;
+}
+
+.player-sheet-backdrop .backdrop-orb {
+  will-change: auto !important;
+}

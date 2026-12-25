@@ -33,8 +33,6 @@ import type { AppConfig, LyricsBundle, StreamPlaybackInfo, Track } from "../type
 import { BeautifulLyrics, LyricsTranslationPicker } from "./BeautifulLyrics";
 import { CoverArt, upgradeThumbUrl } from "./CoverArt";
 import { ElasticSlider } from "./ElasticSlider";
-import { FuseButton } from "./FuseButton";
-import { HoldButton } from "./HoldButton";
 import { PulseHeart } from "./PulseHeart";
 import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
@@ -331,17 +329,17 @@ export const FullscreenPlayer: React.FC<{
             {rightTab === "lyrics" ? lyricPlayer : <div className="full-queue-shell">
               <div className="full-queue-header"><div className="full-queue-title">Up next</div><div className="queue-actions-bar">
                 {onToggleAutoPlay && (
-                  <span className="autoplay-toggle-wrap">
-                    <InfinityIcon size={15} className={autoPlayRadio ? "is-active" : undefined} aria-hidden="true" />
-                    <SquishSwitch checked={autoPlayRadio} onChange={onToggleAutoPlay} label="AutoPlay" width={40} height={22} ariaLabel="AutoPlay similar music"/>
+                  <span className="autoplay-toggle-wrap" title="AutoPlay similar music">
+                    <InfinityIcon size={16} className={autoPlayRadio ? "is-active" : undefined} aria-hidden="true" />
+                    <SquishSwitch checked={autoPlayRadio} onChange={onToggleAutoPlay} label="" width={38} height={20} ariaLabel="AutoPlay similar music"/>
                   </span>
                 )}
-                {queue.length > 0 && onSaveQueuePlaylist && <FuseButton size="sm" radius={10} label="Save" doneLabel="Saved" icon={<ListPlus size={15}/>} undoWindow={2000} onCommit={onSaveQueuePlaylist}/>}
-                {queue.length > 0 && onClearQueue && <HoldButton size="sm" radius={10} holdTime={550} doneLabel="Cleared" icon={<Trash2 size={15}/>} onHold={onClearQueue}>Clear</HoldButton>}
+                {queue.length > 0 && onSaveQueuePlaylist && <button type="button" className="icon-btn queue-action-icon-btn" title="Save queue as playlist" aria-label="Save queue as playlist" onClick={onSaveQueuePlaylist}><ListPlus size={16}/></button>}
+                {queue.length > 0 && onClearQueue && <button type="button" className="icon-btn queue-action-icon-btn is-danger" title="Clear queue" aria-label="Clear queue" onClick={onClearQueue}><Trash2 size={15}/></button>}
               </div></div>
               <div className="full-queue-scroll"><div className="full-queue-section-label">Now playing</div>{renderQueueRow(nowPlayingTrack, Math.max(0, queueIndex), true)}
-                {upcomingTracks.length > 0 && <><div className="full-queue-section-label">Next up &middot; {upcomingTracks.length}</div>{upcomingTracks.map(({track,index})=>renderQueueRow(track,index,false))}</>}
-                {earlierTracks.length > 0 && <><div className="full-queue-section-label">Earlier &middot; {earlierTracks.length}</div>{earlierTracks.map(({track,index})=>renderQueueRow(track,index,false))}</>}
+                {upcomingTracks.length > 0 && <><div className="full-queue-section-label">Next up &middot; {upcomingTracks.length}</div>{upcomingTracks.slice(0, 48).map(({track,index})=>renderQueueRow(track,index,false))}</>}
+                {earlierTracks.length > 0 && <><div className="full-queue-section-label">Earlier &middot; {earlierTracks.length}</div>{earlierTracks.slice(-16).map(({track,index})=>renderQueueRow(track,index,false))}</>}
               </div>
             </div>}
           </div>}

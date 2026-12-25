@@ -7,8 +7,6 @@ import { BeautifulLyrics } from "./BeautifulLyrics";
 import { CommentsTab } from "./CommentsTab";
 import { CoverArt } from "./CoverArt";
 import { EmptyState } from "./PageChrome";
-import { FuseButton } from "./FuseButton";
-import { HoldButton } from "./HoldButton";
 import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
 import { WaveformBars } from "./TransportGlyphs";
@@ -128,38 +126,37 @@ export const InspectorPane: React.FC<{
       {tab === "queue" && (
         <div className="inspector-body">
           <div className="queue-actions-bar">
-            <span className="autoplay-toggle-wrap">
-              <InfinityIcon size={15} className={autoPlayRadio ? "is-active" : undefined} aria-hidden="true" />
+            <span className="autoplay-toggle-wrap" title="AutoPlay similar music when queue ends">
+              <InfinityIcon size={16} className={autoPlayRadio ? "is-active" : undefined} aria-hidden="true" />
               <SquishSwitch
                 checked={autoPlayRadio}
                 onChange={() => onToggleAutoPlay()}
-                label="AutoPlay"
-                width={40}
-                height={22}
+                label=""
+                width={38}
+                height={20}
                 ariaLabel="AutoPlay similar radio when queue ends"
               />
             </span>
             {upcomingTracks.length > 0 && (
-              <div style={{ display: "flex", gap: 6 }}>
-                <FuseButton
-                  size="sm"
-                  radius={9}
-                  label="Save"
-                  doneLabel="Saved"
-                  icon={<ListPlus size={15} />}
-                  undoWindow={2200}
-                  onCommit={() => onSaveQueuePlaylist()}
-                />
-                <HoldButton
-                  size="sm"
-                  radius={9}
-                  holdTime={550}
-                  doneLabel="Cleared"
-                  icon={<Trash2 size={15} />}
-                  onHold={onClearQueue}
+              <div className="queue-icon-actions">
+                <button
+                  type="button"
+                  className="icon-btn queue-action-icon-btn"
+                  title="Save queue as playlist"
+                  aria-label="Save queue as playlist"
+                  onClick={() => onSaveQueuePlaylist()}
                 >
-                  Clear
-                </HoldButton>
+                  <ListPlus size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn queue-action-icon-btn is-danger"
+                  title="Clear queue"
+                  aria-label="Clear queue"
+                  onClick={() => onClearQueue()}
+                >
+                  <Trash2 size={15} />
+                </button>
               </div>
             )}
           </div>
@@ -209,7 +206,7 @@ export const InspectorPane: React.FC<{
                   <div className="inspector-section-kicker" style={{ marginTop: 10 }}>
                     Next up · {upcomingTracks.length}
                   </div>
-                  {upcomingTracks.map(({ track: t, index: i }) => (
+                  {upcomingTracks.slice(0, 48).map(({ track: t, index: i }) => (
                     <div
                       key={t.queue_item_id ?? `${t.id}-q-${i}`}
                       className={`queue-row${selectedRow === `queue:${t.queue_item_id ?? `${i}:${t.id}`}` ? " is-selected" : ""}`}
@@ -227,7 +224,7 @@ export const InspectorPane: React.FC<{
                         fallbackArtist={t.artist}
                         title={t.title}
                         className="queue-art"
-                        sizePx={180}
+                        sizePx={96}
                       />
                       <div className="queue-meta">
                         <div className="track-title">{t.title}</div>
