@@ -8970,3 +8970,189 @@ h2,
 }
 @keyframes transport-buffer-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .transport-buffering::after { animation: none; } }
+
+
+/* ==========================================================================
+   FINAL POLISH PASS:
+   - Higher-contrast slightly darker Matt Brushed Metal shade
+   - Glassier frosted translucent white surfaces & specular rims
+   - More vibrant prism progress bar
+   - Single-button Lyrics Translation dropdown menu
+   - Consistent dock & fullscreen hardware transport glyphs
+   - Cleaner Replay "By hour" chart tracks for quiet hours
+   ========================================================================== */
+
+:root {
+  --bg: #181a20;
+  --shell-bg: radial-gradient(ellipse 76% 62% at 54% 8%, #363a44 0%, #21242b 50%, #15171c 100%);
+  --rail-bg: linear-gradient(180deg, rgba(64, 68, 78, 0.62) 0%, rgba(30, 33, 40, 0.78) 100%);
+  --surface: linear-gradient(148deg, rgba(62, 66, 76, 0.48) 0%, rgba(34, 37, 45, 0.64) 100%);
+  --surface-solid: #1e2128;
+  --glass-border: rgba(244, 244, 241, 0.2);
+  --prism-line: linear-gradient(90deg, #f472b6 0%, #818cf8 40%, #38bdf8 78%, #f8fafc 100%);
+}
+
+/* Glassier translucent frosted white surfaces across dock, fullscreen capsule, search & active pills */
+.player-dock,
+.immersive-transport {
+  background: linear-gradient(
+    112deg,
+    rgba(226, 230, 240, 0.66) 0%,
+    rgba(246, 248, 252, 0.76) 48%,
+    rgba(210, 216, 228, 0.64) 100%
+  ) !important;
+  backdrop-filter: blur(30px) saturate(155%) !important;
+  -webkit-backdrop-filter: blur(30px) saturate(155%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.68) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.24),
+    0 20px 52px rgba(0, 0, 0, 0.46) !important;
+}
+
+.top-search-form {
+  background: linear-gradient(
+    132deg,
+    rgba(226, 230, 240, 0.66) 0%,
+    rgba(246, 248, 252, 0.76) 52%,
+    rgba(212, 218, 230, 0.64) 100%
+  ) !important;
+  backdrop-filter: blur(26px) saturate(145%) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(145%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.66) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 10px 26px rgba(0, 0, 0, 0.28) !important;
+}
+
+.nav-row.active,
+.pill-btn.primary,
+.pill-btn.active,
+.chip.active,
+.metal-cta-pill,
+.hero-play-orb {
+  background: linear-gradient(
+    170deg,
+    rgba(250, 251, 254, 0.8) 0%,
+    rgba(222, 227, 238, 0.68) 100%
+  ) !important;
+  backdrop-filter: blur(22px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(140%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.78) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    0 8px 24px rgba(0, 0, 0, 0.28) !important;
+}
+
+/* Vibrant prism progress bar with soft optical glow */
+.player-dock .elastic-slider-fill,
+.immersive-transport .elastic-slider-fill,
+.elastic-slider-track.is-wavy .elastic-slider-wave-strip {
+  background: var(--prism-line) !important;
+  box-shadow: 0 0 12px rgba(129, 140, 248, 0.42);
+}
+
+/* Consistent icon sizing across header, dock, and fullscreen capsule */
+.top-strip .glass-circle-btn,
+.immersive-player .player-sheet-topbar .glass-circle-btn {
+  width: 34px;
+  height: 34px;
+}
+
+.immersive-transport .dock-transport-glyph-btn,
+.immersive-transport .dock-transport-play-btn {
+  color: #17191b;
+}
+
+.immersive-transport .dock-transport-glyph-btn:hover,
+.immersive-transport .dock-transport-play-btn:hover {
+  background: rgba(23, 25, 27, 0.08);
+  color: #0d0f12;
+}
+
+/* Single-button Lyrics Translation dropdown */
+.lyrics-lang-dropdown {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lyrics-lang-trigger {
+  width: 34px;
+  height: 34px;
+}
+
+.lyrics-lang-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 95;
+  width: 210px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 14px;
+  background: linear-gradient(165deg, rgba(44, 48, 57, 0.95) 0%, rgba(24, 27, 33, 0.98) 100%);
+  backdrop-filter: blur(26px) saturate(140%);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  border: 1px solid rgba(244, 244, 241, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 20px 50px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: menu-appear 140ms var(--ease);
+}
+
+.lyrics-lang-menu::-webkit-scrollbar {
+  width: 5px;
+}
+
+.lyrics-lang-menu::-webkit-scrollbar-thumb {
+  background: rgba(244, 244, 241, 0.22);
+  border-radius: 999px;
+}
+
+.lyrics-lang-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-align: left;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.lyrics-lang-option:hover {
+  background: rgba(244, 244, 241, 0.1);
+  color: var(--offwhite);
+}
+
+.lyrics-lang-option.is-selected {
+  background: rgba(244, 244, 241, 0.85);
+  color: #17191b;
+  font-weight: 600;
+}
+
+/* Balanced Replay "By hour" chart with subtle baseline tracks for quiet hours */
+.listening-hour-chart .wrapped-clock-col {
+  position: relative;
+  border-radius: 5px 5px 2px 2px;
+  background: rgba(244, 244, 241, 0.045);
+}
+
+.listening-hour-chart .wrapped-clock-fill {
+  min-height: 2px;
+  background: linear-gradient(0deg, rgba(148, 158, 184, 0.55), rgba(208, 214, 228, 0.82));
+}
+
+.listening-hour-chart .peak .wrapped-clock-fill {
+  background: var(--prism-line);
+  box-shadow: 0 0 16px rgba(129, 140, 248, 0.44);
+}

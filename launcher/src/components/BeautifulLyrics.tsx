@@ -1,7 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Languages, Mic2 } from "lucide-react";
+import { Check, Languages, Mic2 } from "lucide-react";
 import { api } from "../api";
-import { GlideSelect } from "./GlideSelect";
 import type { SonoraAudioEngine } from "../audio/AudioEngine";
 import type { LyricLine, LyricWord, LyricsBundle } from "../types";
 import { EmptyState } from "./PageChrome";
@@ -9,11 +8,64 @@ import { EmptyState } from "./PageChrome";
 const lyricLanguages = "ar,en,fr,es,de,it,pt,ru,tr,fa,ur,hi,bn,pa,ta,te,ml,kn,mr,gu,ne,si,my,km,lo,th,vi,id,ms,tl,zh-CN,zh-TW,ja,ko,nl,sv,no,da,fi,pl,cs,sk,hu,ro,bg,hr,sr,sl,uk,be,el,he,am,sw,ha,yo,ig,so,af,ca,eu,gl,is,ga,lt,lv,et,mk,sq,az,ka,hy,kk,uz,mn,yi,la,eo".split(",");
 const languageNames = new Intl.DisplayNames(["en"], {type:"language"});
 const translationOptions = [{value:"",label:"Original lyrics"}, ...lyricLanguages.map(code => ({value:code,label:languageNames.of(code) || code})).sort((a,b)=>a.label.localeCompare(b.label))];
+
 export function LyricsTranslationPicker({ target, onChange }: { target: string; onChange: (value: string) => void }) {
-  return <div className="lyrics-language-picker"><Languages size={16}/><GlideSelect ariaLabel="Translate lyrics" value={target} options={translationOptions} onChange={value => {
-    onChange(value);
-    try { localStorage.setItem("sonora:lyrics-translation", value); } catch {}
-  }}/></div>;
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const activeLabel = translationOptions.find((o) => o.value === target)?.label ?? "Translate lyrics";
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={wrapRef} className="lyrics-lang-dropdown">
+      <button
+        type="button"
+        className={`glass-circle-btn lyrics-lang-trigger${target ? " active" : ""}`}
+        aria-label={`Translate lyrics (${activeLabel})`}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        title={target ? `Translated: ${activeLabel}` : "Translate lyrics"}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Languages size={17} />
+      </button>
+      {open && (
+        <div className="lyrics-lang-menu" role="listbox" aria-label="Translation language">
+          {translationOptions.map((opt) => (
+            <button
+              key={opt.value || "original"}
+              type="button"
+              role="option"
+              aria-selected={target === opt.value}
+              className={`lyrics-lang-option${target === opt.value ? " is-selected" : ""}`}
+              onClick={() => {
+                onChange(opt.value);
+                try { localStorage.setItem("sonora:lyrics-translation", opt.value); } catch {}
+                setOpen(false);
+              }}
+            >
+              <span>{opt.label}</span>
+              {target === opt.value && <Check size={13} />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 const translations = new Map<string, Promise<(string | null)[]>>();
 function getTranslation(lines: string[], target: string) {

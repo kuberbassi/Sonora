@@ -61,18 +61,31 @@ impl YtmClient {
 
     async fn translate_lyric_text(&self, text: &str, target: &str) -> Option<String> {
         let response = self.http.get("https://translate.googleapis.com/translate_a/single")
-            .query(&[("client","gtx"), ("sl","auto"), ("tl",target), ("dt","t"), ("q",text)])
-            .timeout(Duration::from_secs(8)).send().await.ok()?.error_for_status().ok()?;
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("Accept", "application/json,text/plain,*/*")
+            .query(&[("client","gtx"), ("sl","auto"), ("tl",target), ("dt","t"), ("dj","1"), ("q",text)])
+            .timeout(Duration::from_secs(10)).send().await.ok()?.error_for_status().ok()?;
         let json = response.json::<Value>().await.ok()?;
-        let parts = json.get(0)?.as_array()?;
         let spaced = !matches!(target.split('-').next(), Some("zh" | "ja" | "th" | "lo" | "km" | "my" | "bo"));
         let mut translated = String::new();
-        for text in parts.iter().filter_map(|part| part.get(0).and_then(Value::as_str)) {
-            if spaced && translated.chars().last().is_some_and(|c| !c.is_whitespace())
-                && text.chars().next().is_some_and(char::is_alphanumeric) {
-                translated.push(' ');
+        if let Some(sentences) = json.get("sentences").and_then(Value::as_array) {
+            for s in sentences {
+                if let Some(part) = s.get("trans").and_then(Value::as_str) {
+                    if spaced && translated.chars().last().is_some_and(|c| !c.is_whitespace())
+                        && part.chars().next().is_some_and(char::is_alphanumeric) {
+                        translated.push(' ');
+                    }
+                    translated.push_str(part);
+                }
             }
-            translated.push_str(text);
+        } else if let Some(parts) = json.get(0).and_then(Value::as_array) {
+            for text in parts.iter().filter_map(|part| part.get(0).and_then(Value::as_str)) {
+                if spaced && translated.chars().last().is_some_and(|c| !c.is_whitespace())
+                    && text.chars().next().is_some_and(char::is_alphanumeric) {
+                    translated.push(' ');
+                }
+                translated.push_str(text);
+            }
         }
         (!translated.is_empty()).then_some(translated)
     }

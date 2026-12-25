@@ -7253,13 +7253,14 @@ export const App: React.FC = () => {
               ariaLabel="Volume"
               min={0}
               max={100}
-              step={0.5}
+              step={1}
               wheelControl
-              formatValueBubble={(v) => `${Number(v.toFixed(1))}%`}
-              value={effectiveVolume}
+              formatValueBubble={(v) => `${Math.round(v)}%`}
+              value={Math.round(effectiveVolume)}
               onChange={(v) => {
-                if (!remoteStateParsed) setVolume(v);
-                applyVolume01(v / 100);
+                const whole = Math.round(v);
+                if (!remoteStateParsed) setVolume(whole);
+                applyVolume01(whole / 100);
               }}
             />
           </div>
