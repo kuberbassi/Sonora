@@ -416,6 +416,7 @@ export const App: React.FC = () => {
   const [downloads, setDownloads] = useState<DownloadedTrack[]>([]);
   const [localLibrary, setLocalLibrary] = useState<LocalLibraryBundle>({ folders: [], tracks: [] });
   const [spotifySyncs, setSpotifySyncs] = useState<SpotifySyncLink[]>([]);
+  const [ignoredUnmatchedByPlaylist, setIgnoredUnmatchedByPlaylist] = useState<Record<string, string[]>>({});
   const spotifySyncByLocalId = useMemo(() => {
     const map = new Map<string, SpotifySyncLink>();
     for (const s of spotifySyncs) {
@@ -5490,27 +5491,59 @@ export const App: React.FC = () => {
                   </ShelfSection>
                 )}
 
-                {(libraryView === "artists" || libraryView === "overview") && followedArtists.length > 0 && <ShelfSection title="Followed artists" action={<button className="pill-btn" type="button" onClick={() => navigate("releases")}>View all</button>}>
-                  {followedArtists.map((artist) => <ShelfCard key={artist.browse_id} title={artist.name} subtitle="Artist" coverUrl={artist.thumbnail_url} round artistFallback onOpen={() => openArtist(artist.name, artist.browse_id)} onPlay={() => playShelfItem({ title: artist.name, subtitle: "Artist", browse_id: artist.browse_id, thumbnail_url: artist.thumbnail_url, is_artist: true, is_explicit: false })} />)}
-                </ShelfSection>}
-                {(libraryView === "artists" || libraryView === "overview") && ytmLibrary && ytmLibrary.artists.length > 0 && (
-                  <ShelfSection title="Subscribed artists" layout="carousel">
-                    {ytmLibrary.artists.map((item, idx) => (
-                      <ShelfCard
-                        key={`ytmar-${item.browse_id ?? idx}`}
-                        title={item.title}
-                          onContextMenu={(e) => openCollectionMenu(e, item)}
-                        subtitle={item.subtitle || "Artist"}
-                        coverUrl={item.thumbnail_url}
-                        round
-                        artistFallback
-                        sizePx={480}
-                        onOpen={() => openArtist(item.title, item.browse_id)}
-                        onPlay={() => playShelfItem(item)}
-                      />
-                    ))}
-                  </ShelfSection>
-                )}
+                {(libraryView === "artists" || libraryView === "overview") && (() => {
+                  const seen = new Set<string>();
+                  const merged: Array<{ key: string; name: string; browse_id: string | null; subtitle: string; thumbnail_url: string | null; item: ShelfItem }> = [];
+                  for (const artist of followedArtists) {
+                    const idKey = artist.browse_id?.trim().toLowerCase() || "";
+                    const nameKey = artist.name.trim().toLowerCase();
+                    if ((idKey && seen.has(`id:${idKey}`)) || seen.has(`name:${nameKey}`)) continue;
+                    if (idKey) seen.add(`id:${idKey}`);
+                    seen.add(`name:${nameKey}`);
+                    merged.push({
+                      key: `fol-${artist.browse_id || nameKey}`,
+                      name: artist.name,
+                      browse_id: artist.browse_id,
+                      subtitle: "Artist",
+                      thumbnail_url: artist.thumbnail_url ?? null,
+                      item: { title: artist.name, subtitle: "Artist", browse_id: artist.browse_id, thumbnail_url: artist.thumbnail_url, is_artist: true, is_explicit: false },
+                    });
+                  }
+                  for (const item of ytmLibrary?.artists ?? []) {
+                    const idKey = item.browse_id?.trim().toLowerCase() || "";
+                    const nameKey = item.title.trim().toLowerCase();
+                    if ((idKey && seen.has(`id:${idKey}`)) || seen.has(`name:${nameKey}`)) continue;
+                    if (idKey) seen.add(`id:${idKey}`);
+                    seen.add(`name:${nameKey}`);
+                    merged.push({
+                      key: `ytm-${item.browse_id || nameKey}`,
+                      name: item.title,
+                      browse_id: item.browse_id ?? null,
+                      subtitle: item.subtitle || "Artist",
+                      thumbnail_url: item.thumbnail_url ?? null,
+                      item,
+                    });
+                  }
+                  if (!merged.length) return null;
+                  return (
+                    <ShelfSection title="Followed artists" action={<button className="pill-btn" type="button" onClick={() => navigate("releases")}>View all</button>} layout={libraryView === "overview" ? "carousel" : "grid"}>
+                      {merged.map((entry) => (
+                        <ShelfCard
+                          key={entry.key}
+                          title={entry.name}
+                          subtitle={entry.subtitle}
+                          coverUrl={entry.thumbnail_url}
+                          round
+                          artistFallback
+                          sizePx={480}
+                          onContextMenu={(e) => openCollectionMenu(e, entry.item)}
+                          onOpen={() => openArtist(entry.name, entry.browse_id)}
+                          onPlay={() => playShelfItem(entry.item)}
+                        />
+                      ))}
+                    </ShelfSection>
+                  );
+                })()}
               </div>
             )}
 
@@ -5888,9 +5921,47 @@ export const App: React.FC = () => {
 
                       {(() => {
                         const link = spotifySyncByLocalId.get(activePlaylist.summary.id);
-                        if (!link?.source_count || link.source_count <= activePlaylist.tracks.length) return null;
-                        const missing = link.source_count - activePlaylist.tracks.length;
-                        return <details className="spotify-match-details"><summary>{missing} {missing === 1 ? "track needs" : "tracks need"} a catalogue match</summary>{link.unmatched_tracks?.length ? <ul>{link.unmatched_tracks.map((name, idx) => <li key={`${name}-${idx}`}>{name}</li>)}</ul> : null}<p className="settings-desc">Sync retries missing matches while preserving the existing playlist.</p></details>;
+                        if (!link) return null;
+                        const ignoreKey = `sonora:ignored-unmatched:${activePlaylist.summary.id}`;
+                        const ignoredSet = new Set<string>(ignoredUnmatchedByPlaylist[activePlaylist.summary.id] ?? (() => {
+                          try {
+                            const raw = localStorage.getItem(ignoreKey);
+                            return raw ? (JSON.parse(raw) as string[]) : [];
+                          } catch {
+                            return [];
+                          }
+                        })());
+                        const visibleUnmatched = (link.unmatched_tracks ?? []).filter((name) => !ignoredSet.has(name));
+                        const rawMissing = Math.max(0, (link.source_count ?? 0) - activePlaylist.tracks.length);
+                        const displayCount = visibleUnmatched.length > 0 ? visibleUnmatched.length : (ignoredSet.size > 0 ? 0 : rawMissing);
+                        if (displayCount <= 0) return null;
+                        return (
+                          <details className="spotify-match-details">
+                            <summary>{displayCount} {displayCount === 1 ? "track needs" : "tracks need"} a catalogue match</summary>
+                            {visibleUnmatched.length > 0 && (
+                              <ul>
+                                {visibleUnmatched.map((name, idx) => (
+                                  <li key={`${name}-${idx}`} className="spotify-unmatched-row">
+                                    <span>{name}</span>
+                                    <button
+                                      type="button"
+                                      className="spotify-unmatched-ignore"
+                                      onClick={() => {
+                                        const next = [...ignoredSet, name];
+                                        try { localStorage.setItem(ignoreKey, JSON.stringify(next)); } catch {}
+                                        setIgnoredUnmatchedByPlaylist((prev) => ({ ...prev, [activePlaylist.summary.id]: next }));
+                                        showToast(`Ignored "${name}"`);
+                                      }}
+                                    >
+                                      Ignore
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            <p className="settings-desc">Sync retries missing matches while preserving the existing playlist.</p>
+                          </details>
+                        );
                       })()}
                 {activePlaylist.tracks.length > 0 && (
                   <div className="playlist-inline-search">

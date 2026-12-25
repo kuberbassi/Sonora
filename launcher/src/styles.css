@@ -9250,3 +9250,159 @@ h2,
 .autoplay-toggle-wrap .is-active {
   color: var(--offwhite);
 }
+
+/* Remove inner browser/global focus outline box inside rounded inline playlist search */
+.playlist-inline-search input,
+.playlist-inline-search input:hover,
+.playlist-inline-search input:focus,
+.playlist-inline-search input:focus-visible {
+  border: 0 !important;
+  outline: 0 !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+/* Soft borderless track row states (no stark white rectangular outline boxes) */
+.track-row {
+  border-color: transparent !important;
+}
+
+.track-row:hover {
+  background: rgba(244, 244, 241, 0.085);
+  border-color: transparent !important;
+  outline: none !important;
+}
+
+.track-row.selected:not(.playing) {
+  background: rgba(232, 236, 244, 0.12) !important;
+  border-color: transparent !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  outline: none !important;
+}
+
+.track-row:focus-visible {
+  outline: 1.5px solid rgba(244, 244, 241, 0.34) !important;
+  outline-offset: 1px !important;
+  border-color: transparent !important;
+}
+
+/* Spotify-style dominant-color noisy gradient header (works even on CORS images) */
+.detail-banner {
+  position: relative;
+  border: 1px solid rgba(244, 244, 241, 0.12);
+  background: linear-gradient(155deg, #272b34 0%, #16181e 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.detail-banner-blur {
+  inset: -48px !important;
+  width: calc(100% + 96px) !important;
+  height: calc(100% + 96px) !important;
+  object-fit: cover !important;
+  filter: blur(72px) saturate(1.9) contrast(1.08) brightness(0.92) !important;
+  opacity: 0.72 !important;
+  transform: scale(1.12);
+}
+
+.detail-banner-scrim {
+  background:
+    url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.085'/%3E%3C/svg%3E"),
+    radial-gradient(ellipse 85% 95% at 14% 28%, rgba(255, 255, 255, 0.06) 0%, transparent 62%),
+    linear-gradient(105deg, rgba(16, 18, 23, 0.28) 0%, rgba(16, 18, 23, 0.62) 64%, rgba(14, 16, 21, 0.84) 100%),
+    linear-gradient(180deg, rgba(16, 18, 23, 0.06) 0%, rgba(16, 18, 23, 0.76) 100%) !important;
+}
+
+/* Apple-Music-inspired Lossless / Hi-Res / Quality badge */
+.audio-tier-tag {
+  height: 19px;
+  padding: 0 7px;
+  gap: 4px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.065em;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(232, 235, 240, 0.44) 100%);
+  color: #181a1f;
+  border: 1px solid rgba(255, 255, 255, 0.56);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+.audio-tier-tag.is-lossless {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(226, 232, 240, 0.52) 100%);
+  color: #111318;
+}
+
+.player-sheet .audio-tier-tag {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(226, 232, 240, 0.09) 100%);
+  color: #f4f4f1;
+  border: 1px solid rgba(244, 244, 241, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 10px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.player-sheet .audio-tier-tag:hover {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.26) 0%, rgba(226, 232, 240, 0.15) 100%);
+  border-color: rgba(244, 244, 241, 0.48);
+}
+
+/* Subtle ambient motion for fullscreen player backdrop */
+.player-sheet-backdrop .backdrop-orb {
+  will-change: transform;
+  animation: orbDriftA 22s ease-in-out infinite;
+  opacity: 0.28;
+  filter: blur(92px) saturate(1.45) contrast(1.06);
+}
+
+.player-sheet-backdrop .backdrop-orb:nth-of-type(2) {
+  animation: orbDriftB 28s ease-in-out infinite;
+}
+
+.player-sheet-backdrop .backdrop-orb:nth-of-type(3) {
+  animation: orbDriftC 32s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-sheet-backdrop .backdrop-orb {
+    animation: none;
+  }
+}
+
+/* Spotify unmatched tracks ignore rows */
+.spotify-match-details ul {
+  list-style: none;
+  padding-left: 0;
+  margin: 10px 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.spotify-unmatched-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(244, 244, 241, 0.045);
+}
+
+.spotify-unmatched-ignore {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: rgba(244, 244, 241, 0.08);
+  border: 1px solid rgba(244, 244, 241, 0.14);
+  flex-shrink: 0;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+
+.spotify-unmatched-ignore:hover {
+  background: rgba(244, 244, 241, 0.18);
+  color: var(--offwhite);
+}

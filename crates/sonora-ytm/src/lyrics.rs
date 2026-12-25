@@ -60,34 +60,34 @@ impl YtmClient {
     }
 
     async fn translate_lyric_text(&self, text: &str, target: &str) -> Option<String> {
+        let spaced = !matches!(target.split('-').next(), Some("zh" | "ja" | "th" | "lo" | "km" | "my" | "bo"));
+
+        // Primary: Chrome extension translate endpoint (far less rate-limited than /translate_a/single).
+        if let Ok(response) = self.http.get("https://clients5.google.com/translate_a/t")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("Accept", "application/json,text/plain,*/*")
+            .query(&[("client", "dict-chrome-ex"), ("sl", "auto"), ("tl", target), ("q", text)])
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
+            if let Ok(ok_resp) = response.error_for_status() {
+                if let Ok(json) = ok_resp.json::<Value>().await {
+                    if let Some(parsed) = parse_google_translate_json(&json, spaced) {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+
+        // Fallback: classic /translate_a/single endpoint.
         let response = self.http.get("https://translate.googleapis.com/translate_a/single")
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .header("Accept", "application/json,text/plain,*/*")
             .query(&[("client","gtx"), ("sl","auto"), ("tl",target), ("dt","t"), ("dj","1"), ("q",text)])
             .timeout(Duration::from_secs(10)).send().await.ok()?.error_for_status().ok()?;
         let json = response.json::<Value>().await.ok()?;
-        let spaced = !matches!(target.split('-').next(), Some("zh" | "ja" | "th" | "lo" | "km" | "my" | "bo"));
-        let mut translated = String::new();
-        if let Some(sentences) = json.get("sentences").and_then(Value::as_array) {
-            for s in sentences {
-                if let Some(part) = s.get("trans").and_then(Value::as_str) {
-                    if spaced && translated.chars().last().is_some_and(|c| !c.is_whitespace())
-                        && part.chars().next().is_some_and(char::is_alphanumeric) {
-                        translated.push(' ');
-                    }
-                    translated.push_str(part);
-                }
-            }
-        } else if let Some(parts) = json.get(0).and_then(Value::as_array) {
-            for text in parts.iter().filter_map(|part| part.get(0).and_then(Value::as_str)) {
-                if spaced && translated.chars().last().is_some_and(|c| !c.is_whitespace())
-                    && text.chars().next().is_some_and(char::is_alphanumeric) {
-                    translated.push(' ');
-                }
-                translated.push_str(text);
-            }
-        }
-        (!translated.is_empty()).then_some(translated)
+        parse_google_translate_json(&json, spaced)
     }
 
     /// Races word-synced karaoke providers (BetterLyrics TTML, LyricsPlus, Portato QRC, SimpMusic RichSync)
@@ -1351,9 +1351,65 @@ fn parse_lrc_timestamp(s: &str) -> Option<u64> {
     Some(mins * 60_000 + secs * 1_000 + ms)
 }
 
+fn parse_google_translate_json(json: &Value, spaced: bool) -> Option<String> {
+    let append = |out: &mut String, part: &str| {
+        if spaced
+            && out.chars().last().is_some_and(|c| !c.is_whitespace())
+            && part.chars().next().is_some_and(char::is_alphanumeric)
+        {
+            out.push(' ');
+        }
+        out.push_str(part);
+    };
+    let mut translated = String::new();
+    if let Some(sentences) = json.get("sentences").and_then(Value::as_array) {
+        for s in sentences {
+            if let Some(part) = s.get("trans").and_then(Value::as_str) {
+                append(&mut translated, part);
+            }
+        }
+    } else if let Some(parts) = json.as_array() {
+        // clients5 dict-chrome-ex returns [["translated", "src_lang"]] or ["translated", ...]
+        if let Some(first_arr) = parts.first().and_then(Value::as_array) {
+            if first_arr.first().is_some_and(Value::is_string) {
+                for entry in parts {
+                    if let Some(s) = entry.get(0).and_then(Value::as_str) {
+                        append(&mut translated, s);
+                    }
+                }
+            } else {
+                // Classic /translate_a/single nested tuple array
+                for part in first_arr.iter().filter_map(|p| p.get(0).and_then(Value::as_str)) {
+                    append(&mut translated, part);
+                }
+            }
+        } else {
+            for s in parts.iter().filter_map(Value::as_str) {
+                append(&mut translated, s);
+            }
+        }
+    }
+    (!translated.trim().is_empty()).then_some(translated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_clients5_and_classic_google_translate_json() {
+        let clients5 = serde_json::json!([["hello world", "es"]]);
+        assert_eq!(parse_google_translate_json(&clients5, true).as_deref(), Some("hello world"));
+
+        let multi = serde_json::json!([["line one\n", "es"], ["line two", "es"]]);
+        assert_eq!(parse_google_translate_json(&multi, true).as_deref(), Some("line one\nline two"));
+
+        let dj = serde_json::json!({"sentences": [{"trans": "Hola "}, {"trans": "mundo"}]});
+        assert_eq!(parse_google_translate_json(&dj, true).as_deref(), Some("Hola mundo"));
+
+        let classic = serde_json::json!([[["Bonjour", "Hello", null, null, 1]]]);
+        assert_eq!(parse_google_translate_json(&classic, true).as_deref(), Some("Bonjour"));
+    }
 
     #[test]
     fn parses_lrc_ttml_and_qrc_karaoke_timings() {

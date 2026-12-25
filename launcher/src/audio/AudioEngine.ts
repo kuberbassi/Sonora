@@ -109,17 +109,38 @@ export class SonoraAudioEngine {
         this.clearBuffering();
         callbacks.onPlayState(false);
       });
+      const bufferedAheadSec = (): number => {
+        try {
+          const cur = el.currentTime || 0;
+          for (let i = 0; i < el.buffered.length; i += 1) {
+            if (el.buffered.start(i) <= cur + 0.5 && el.buffered.end(i) >= cur) {
+              return Math.max(0, el.buffered.end(i) - cur);
+            }
+          }
+        } catch {
+          // Ignore invalid buffered range reads during source transitions.
+        }
+        return 0;
+      };
       const waiting = () => {
         if (this.usingDirect !== isDirect || this.switching || el.paused || el.readyState >= 3) return;
+        // Keep playing smoothly through brief Wi-Fi drops while audio remains buffered ahead.
+        if (bufferedAheadSec() > 1.5) return;
         callbacks.onBuffering?.(true);
         if (this.bufferingTimer !== null) return;
         const generation = this.loadGen;
         this.bufferingTimer = window.setTimeout(() => {
           this.bufferingTimer = null;
-          if (generation === this.loadGen && this.activeAudio === el && !el.paused && el.readyState < 3) {
+          if (
+            generation === this.loadGen &&
+            this.activeAudio === el &&
+            !el.paused &&
+            el.readyState < 3 &&
+            bufferedAheadSec() <= 0.5
+          ) {
             callbacks.onError("Audio stopped buffering; retrying the stream");
           }
-        }, 15000);
+        }, 22000);
       };
       el.addEventListener("waiting", waiting);
       el.addEventListener("stalled", waiting);
