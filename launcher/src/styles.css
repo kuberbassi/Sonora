@@ -9707,3 +9707,193 @@ h2,
     animation: none !important;
   }
 }
+
+/* ==========================================================================
+   CONTROLLED GLOW INTENSITY, ZERO PARALLAX JITTER,
+   FIXED CENTER PLAYLIST PICKER + DUPLICATE DIMMING,
+   LAST.FM LISTENING CLOCK & RESTRAINED COLORED ANALYTICS
+   ========================================================================== */
+
+/* Calm, restrained architectural glow (stays subtle so UI stays the star) */
+.wall-sconce-glow-field {
+  transform: none !important;
+  will-change: opacity;
+}
+
+.wall-sconce-glow-img {
+  filter: blur(126px) saturate(1.55) brightness(0.96) contrast(1.02) !important;
+  opacity: calc(0.28 + var(--sconce-bass) * 0.14) !important;
+}
+
+.wall-sconce-primary,
+.wall-sconce-secondary {
+  transform: none !important;
+  will-change: auto;
+}
+
+.metal-shell-arcs.has-glow .wall-sconce-primary .wall-sconce-halo {
+  box-shadow:
+    0 0 0 1px rgba(var(--sconce-tint), calc(0.18 + var(--sconce-bass) * 0.1)),
+    0 0 calc(22px + var(--sconce-bass) * 14px) 2px rgba(var(--sconce-tint), calc(0.055 + var(--sconce-bass) * 0.06)),
+    -24px 32px 74px rgba(6, 8, 12, 0.62) !important;
+}
+
+.metal-shell-arcs.has-glow .wall-sconce-secondary .wall-sconce-halo {
+  box-shadow:
+    0 0 0 1px rgba(var(--sconce-tint), calc(0.14 + var(--sconce-bass) * 0.08)),
+    0 0 calc(18px + var(--sconce-bass) * 12px) 2px rgba(var(--sconce-tint), calc(0.04 + var(--sconce-bass) * 0.05)),
+    -18px 26px 60px rgba(6, 8, 12, 0.58) !important;
+}
+
+/* Controlled atmospheric fullscreen album mesh */
+.player-sheet-backdrop .backdrop-orb {
+  filter: blur(122px) saturate(1.65) brightness(0.88) contrast(1.04) !important;
+}
+
+.player-sheet-backdrop .orb-a {
+  opacity: calc(0.28 + var(--sconce-bass) * 0.08) !important;
+}
+
+.player-sheet-backdrop .orb-b {
+  opacity: calc(0.22 + var(--sconce-bass) * 0.06) !important;
+}
+
+.player-sheet-backdrop .orb-c {
+  opacity: 0.15 !important;
+}
+
+/* Fix Add to playlist centered modal animation so it never jumps to a corner */
+@keyframes centerModalIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.floating-popover.center-modal {
+  top: 50% !important;
+  left: 50% !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: translate(-50%, -50%) !important;
+  animation: centerModalIn 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.playlist-picker-new-btn {
+  border: 1px dashed rgba(244, 244, 241, 0.22) !important;
+  background: rgba(244, 244, 241, 0.045) !important;
+  color: var(--offwhite);
+}
+
+.playlist-picker-new-btn:hover {
+  background: rgba(244, 244, 241, 0.1) !important;
+  border-color: rgba(244, 244, 241, 0.36) !important;
+}
+
+.playlist-picker-item.is-added,
+.playlist-picker-item:disabled {
+  opacity: 0.42 !important;
+  cursor: not-allowed !important;
+  pointer-events: none;
+}
+
+.playlist-picker-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.playlist-picker-item.is-added .playlist-picker-meta {
+  color: #5eead4;
+}
+
+/* Restrained Last.fm-inspired accent colors for Replay / Analytics */
+.replay-figure-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.replay-figure-card::before,
+.stat-card.accent-lilac::before,
+.stat-card.accent-mint::before,
+.stat-card.accent-sky::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  opacity: 0.88;
+}
+
+.replay-figure-card.accent-lilac::before,
+.stat-card.accent-lilac::before { background: linear-gradient(90deg, #a78bfa, #c4b5fd); }
+.replay-figure-card.accent-mint::before,
+.stat-card.accent-mint::before { background: linear-gradient(90deg, #2dd4bf, #5eead4); }
+.replay-figure-card.accent-sky::before,
+.stat-card.accent-sky::before { background: linear-gradient(90deg, #38bdf8, #7dd3fc); }
+.replay-figure-card.accent-rose::before { background: linear-gradient(90deg, #f472b6, #f9a8d4); }
+
+.stat-card.accent-lilac,
+.stat-card.accent-mint,
+.stat-card.accent-sky {
+  position: relative;
+  overflow: hidden;
+}
+
+.replay-charts-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1120px) {
+  .replay-charts-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .replay-charts-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.lastfm-clock-wrap {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-top: 8px;
+}
+
+.lastfm-clock-svg {
+  width: 146px;
+  height: 146px;
+  flex-shrink: 0;
+}
+
+.lastfm-clock-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lastfm-clock-value {
+  display: block;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--offwhite);
+  letter-spacing: -0.02em;
+}
+
+.lastfm-clock-value.is-sky {
+  color: #38bdf8;
+}

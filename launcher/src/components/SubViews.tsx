@@ -209,6 +209,62 @@ export const RadioView: React.FC<{
   );
 };
 
+function LastFmListeningClock({ hours, peakLabel, peakValue }: { hours: number[]; peakLabel: string; peakValue: number }) {
+  const safe = hours.length === 24 ? hours : new Array(24).fill(0);
+  const max = Math.max(1, ...safe);
+  const cx = 86;
+  const cy = 86;
+  const rInner = 28;
+  const rMax = 76;
+  return (
+    <div className="lastfm-clock-wrap">
+      <svg className="lastfm-clock-svg" viewBox="0 0 172 172" role="img" aria-label={`Listening clock peaking at ${peakLabel}`}>
+        <circle cx={cx} cy={cy} r={rMax} fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
+        <circle cx={cx} cy={cy} r={rInner} fill="rgba(16,18,24,0.85)" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+        {safe.map((val, hour) => {
+          const ratio = val / max;
+          const rOuter = rInner + 6 + ratio * (rMax - rInner - 8);
+          const a0 = ((hour * 15 - 90 + 1.2) * Math.PI) / 180;
+          const a1 = (((hour + 1) * 15 - 90 - 1.2) * Math.PI) / 180;
+          const x0 = cx + rInner * Math.cos(a0);
+          const y0 = cy + rInner * Math.sin(a0);
+          const x1 = cx + rOuter * Math.cos(a0);
+          const y1 = cy + rOuter * Math.sin(a0);
+          const x2 = cx + rOuter * Math.cos(a1);
+          const y2 = cy + rOuter * Math.sin(a1);
+          const x3 = cx + rInner * Math.cos(a1);
+          const y3 = cy + rInner * Math.sin(a1);
+          const d = `M ${x0.toFixed(1)} ${y0.toFixed(1)} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${rOuter.toFixed(1)} ${rOuter.toFixed(1)} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)} L ${x3.toFixed(1)} ${y3.toFixed(1)} A ${rInner} ${rInner} 0 0 0 ${x0.toFixed(1)} ${y0.toFixed(1)} Z`;
+          const isPeak = val > 0 && val === max;
+          return (
+            <path
+              key={hour}
+              d={d}
+              fill={isPeak ? "#38bdf8" : val > 0 ? `rgba(56, 189, 248, ${(0.18 + ratio * 0.62).toFixed(2)})` : "rgba(255,255,255,0.04)"}
+            >
+              <title>{`${formatHourLabel(hour)}: ${Math.round(val).toLocaleString()} plays`}</title>
+            </path>
+          );
+        })}
+        <text x={cx} y={cy - 12} textAnchor="middle" fill="rgba(244,244,241,0.52)" fontSize="8">00</text>
+        <text x={cx + 15} y={cy + 3} textAnchor="middle" fill="rgba(244,244,241,0.52)" fontSize="8">06</text>
+        <text x={cx} y={cy + 18} textAnchor="middle" fill="rgba(244,244,241,0.52)" fontSize="8">12</text>
+        <text x={cx - 15} y={cy + 3} textAnchor="middle" fill="rgba(244,244,241,0.52)" fontSize="8">18</text>
+      </svg>
+      <div className="lastfm-clock-stats">
+        <div>
+          <span className="stat-label">Busiest hour</span>
+          <strong className="lastfm-clock-value">{peakLabel}</strong>
+        </div>
+        <div>
+          <span className="stat-label">Plays in peak hour</span>
+          <strong className="lastfm-clock-value is-sky">{Math.round(peakValue).toLocaleString()}</strong>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function formatHourLabel(hr: number): string {
   const h = ((hr % 24) + 24) % 24;
   if (h === 0) return "12 AM";
@@ -544,12 +600,12 @@ export const ReplayView: React.FC<{
         </> : <>
           <div className="listening-period"><p>{daysLabel}</p><RubberSegment size="sm" equalSlots={false} aria-label="Replay period" value={String(days)} onChange={d=>{setShowAllReplaySongs(false);onChangeDays(Number(d));}} items={[{value:"7",label:"Weekly"},{value:"30",label:"Monthly"},{value:"365",label:"Yearly"},{value:"0",label:"Lifetime"}]}/></div>
           {!stats ? <EmptyState icon={<Clock size={25}/>} title="Loading Replay" description="Calculating your listening history."/> : stats.total_plays === 0 ? <EmptyState icon={<Clock size={28}/>} title="A quiet period" description="Your listening will appear here as you play music." action={days!==0?<button type="button" className="pill-btn" onClick={()=>onChangeDays(0)}>View lifetime</button>:undefined}/> : <>
-            <section className="replay-headline"><div className="replay-primary-number"><span className="detail-kind">Time listened</span><strong>{totalMinutes.toLocaleString()}</strong><span>minutes · {totalHours} hours</span></div><div className="replay-figures">{[[stats.total_plays,"Plays"],[stats.unique_tracks,"Songs"],[stats.unique_artists,"Artists"],[stats.unique_albums,"Albums"]].map(([value,label])=><div key={label}><strong>{Number(value).toLocaleString()}</strong><span>{label}</span></div>)}</div></section>
+            <section className="replay-headline"><div className="replay-primary-number"><span className="detail-kind">Time listened</span><strong>{totalMinutes.toLocaleString()}</strong><span>minutes · {totalHours} hours</span></div><div className="replay-figures">{[[stats.total_plays,"Plays","accent-rose"],[stats.unique_tracks,"Songs","accent-sky"],[stats.unique_artists,"Artists","accent-lilac"],[stats.unique_albums,"Albums","accent-mint"]].map(([value,label,tone])=><div key={label} className={`replay-figure-card ${tone}`}><strong>{Number(value).toLocaleString()}</strong><span>{label}</span></div>)}</div></section>
             <section className="replay-play-card"><div className="replay-play-art">{stats.top_tracks.slice(0,4).map(entry=><CoverArt key={entry.track.id} src={entry.track.thumbnail_url} title={entry.track.title} sizePx={240}/>)}</div><div className="replay-play-info"><h2>Play your Replay</h2><p>{daysLabel} in music</p><div className="replay-play-actions"><button type="button" className="pill-btn primary" onClick={startStory}><Layers size={15}/> Watch Replay</button><button type="button" className="pill-btn" onClick={()=>onPlayList(tracksOnly,0)}><Play size={15} fill="currentColor"/> Play mix</button></div></div></section>
             {stats.top_tracks.length > 0 && <section className="section-block"><div className="section-head"><div><h2 className="section-heading">Top songs</h2><p className="section-sub">{stats.unique_tracks} songs played</p></div>{stats.top_tracks.length>5&&<button className="pill-btn" type="button" onClick={()=>setShowAllReplaySongs(value=>!value)}>{showAllReplaySongs?"Show fewer":`Show all ${stats.top_tracks.length}`}</button>}</div><div className="track-list">{stats.top_tracks.slice(0,showAllReplaySongs?undefined:5).map((entry,idx)=><TrackRow key={entry.track.id} index={idx} track={entry.track} active={currentSongId===entry.track.id} liked={likedIds.has(entry.track.id)} compact={compact} showAlbum playCount={`${entry.play_count} plays · ${Math.round(entry.total_heard_ms/60000)} min`} onPlay={()=>onPlayList(tracksOnly,idx)} onToggleLike={()=>onToggleLike(entry.track)} onOpenArtist={onOpenArtist} onOpenAlbum={onOpenAlbum} onContextMenu={onContextMenu}/>)}</div></section>}
             {stats.top_artists.length > 0 && <ShelfSection title="Top artists" subtitle={`${stats.unique_artists} artists played`}>{stats.top_artists.slice(0,12).map(a=><ShelfCard key={a.artist} title={a.artist} subtitle={`${a.play_count} plays · ${Math.round(a.total_heard_ms/60000)} min`} coverUrl={artistItems[a.artist]?.thumbnail_url??a.thumbnail_url} round artistFallback sizePx={360} onOpen={()=>onOpenArtist(a.artist,artistItems[a.artist]?.browse_id??a.artist_id)} onPlay={()=>playReplayArtist(a,artistItems,onPlayCollection)}/>)}</ShelfSection>}
             {stats.top_albums.length > 0 && <ShelfSection title="Top albums" subtitle={`${stats.unique_albums} albums played`}>{stats.top_albums.slice(0,10).map(alb=><ShelfCard key={`${alb.album_id??alb.title}-${alb.artist}`} title={alb.title} subtitle={`${alb.artist} · ${alb.play_count} plays`} coverUrl={alb.thumbnail_url} sizePx={360} onOpen={()=>{if(alb.album_id&&onOpenAlbum)onOpenAlbum(alb.title,alb.album_id);else onOpenArtist(alb.artist);}} onPlay={alb.album_id?()=>onPlayCollection({title:alb.title,subtitle:alb.artist,browse_id:alb.album_id,thumbnail_url:alb.thumbnail_url,is_explicit:false}):undefined}/>)}</ShelfSection>}
-            {stats.total_plays>=5&&<section className="section-block"><h2 className="section-heading">When you listen</h2><div className="portrait-panels replay-charts"><div className="together-card"><h2>By hour</h2><p className="settings-desc">Most around {persona.peakLabel}</p><ListeningHourBars values={hourBuckets}/></div><div className="together-card"><h2>By day</h2><ListeningDayBars stats={stats}/></div></div><div className="replay-facts"><div className="stat-card"><span className="stat-label">Biggest day</span><div className="stat-value">{biggestDay ? new Date(`${biggestDay[0]}T00:00:00`).toLocaleDateString(undefined,{month:"long",day:"numeric"}) : "None"}</div><p className="settings-desc">{Math.round((biggestDay?.[1]??0)/60000).toLocaleString()} min</p></div><div className="stat-card"><span className="stat-label">Days listening</span><div className="stat-value">{stats.active_days}</div><p className="settings-desc">{stats.longest_streak_days} day longest streak</p></div><div className="stat-card"><span className="stat-label">Daily average</span><div className="stat-value">{stats.active_days ? Math.round(totalMinutes / stats.active_days).toLocaleString() : 0} min</div><p className="settings-desc">{stats.active_days ? Math.round(stats.total_plays / stats.active_days) : 0} plays per active day</p></div></div></section>}
+            {stats.total_plays>=5&&<section className="section-block"><h2 className="section-heading">When you listen</h2><div className="portrait-panels replay-charts replay-charts-3"><div className="together-card"><h2>By hour</h2><p className="settings-desc">Most around {persona.peakLabel}</p><ListeningHourBars values={hourBuckets}/></div><div className="together-card"><h2>By day</h2><ListeningDayBars stats={stats}/></div><div className="together-card"><h2>Listening clock</h2><LastFmListeningClock hours={hourBuckets} peakLabel={persona.peakLabel} peakValue={hourBuckets[persona.peakHour] ?? 0}/></div></div><div className="replay-facts"><div className="stat-card accent-lilac"><span className="stat-label">Biggest day</span><div className="stat-value">{biggestDay ? new Date(`${biggestDay[0]}T00:00:00`).toLocaleDateString(undefined,{month:"long",day:"numeric"}) : "None"}</div><p className="settings-desc">{Math.round((biggestDay?.[1]??0)/60000).toLocaleString()} min</p></div><div className="stat-card accent-mint"><span className="stat-label">Days listening</span><div className="stat-value">{stats.active_days}</div><p className="settings-desc">{stats.longest_streak_days} day longest streak</p></div><div className="stat-card accent-sky"><span className="stat-label">Daily average</span><div className="stat-value">{stats.active_days ? Math.round(totalMinutes / stats.active_days).toLocaleString() : 0} min</div><p className="settings-desc">{stats.active_days ? Math.round(stats.total_plays / stats.active_days) : 0} plays per active day</p></div></div></section>}
             <button className="replay-wrapped-banner" type="button" onClick={onOpenWrapped}><div className="replay-wrapped-art" aria-hidden="true">{stats.top_tracks.slice(0,4).map(entry=><CoverArt key={entry.track.id} src={entry.track.thumbnail_url} title={entry.track.title} sizePx={180}/>)}</div><div><span className="detail-kind">Sonora Wrapped</span><h2>Your {new Date().getFullYear()} Wrapped</h2><p>Your year in music, told as a story.</p></div><ChevronRight size={24}/></button>
           </>}
         </>}

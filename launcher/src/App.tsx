@@ -567,6 +567,8 @@ export const App: React.FC = () => {
   const [sleepEndAt, setSleepEndAt] = useState<number | null>(null);
   const [sleepRemainingMin, setSleepRemainingMin] = useState<number | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [showCreateInPicker, setShowCreateInPicker] = useState(false);
+  const [pickerExistingIds, setPickerExistingIds] = useState<Set<string>>(() => new Set());
   const [playlistFilterDraft, setPlaylistFilterDraft] = useState("");
   const [newPlaylistDraft, setNewPlaylistDraft] = useState("");
   const [ctxMenu, setCtxMenu] = useState<TrackContextState | null>(null);
@@ -954,26 +956,36 @@ export const App: React.FC = () => {
     []
   );
 
-  // Architectural wall sconce scroll parallax, audio-reactive bass pulse, and rim specular tint.
+  // Populate duplicate-prevention set whenever the Add to playlist picker opens.
   useEffect(() => {
-    const el = mainScrollRef.current;
-    if (!el) return;
-    let raf = 0;
-    const update = () => {
-      raf = 0;
-      const clamped = Math.min(64, Math.max(0, el.scrollTop * 0.14));
-      document.documentElement.style.setProperty("--sconce-scroll", `${clamped.toFixed(2)}px`);
-    };
-    const onScroll = () => {
-      if (!raf) raf = requestAnimationFrame(update);
-    };
-    update();
-    el.addEventListener("scroll", onScroll, { passive: true });
+    if (!playlistPickerTrack) {
+      setShowCreateInPicker(false);
+      setPickerExistingIds(new Set());
+      return;
+    }
+    let cancelled = false;
+    const targetId = playlistPickerTrack.id;
+    Promise.all(
+      playlists.map(async (p) => {
+        try {
+          const tracks = await api.getPlaylistTracks(p.id);
+          return tracks.some((t) => t.id === targetId) ? p.id : null;
+        } catch {
+          return null;
+        }
+      })
+    ).then((hits) => {
+      if (cancelled) return;
+      const next = new Set<string>();
+      for (const id of hits) if (id) next.add(id);
+      setPickerExistingIds(next);
+    });
     return () => {
-      el.removeEventListener("scroll", onScroll);
-      if (raf) cancelAnimationFrame(raf);
+      cancelled = true;
     };
-  }, []);
+  }, [playlistPickerTrack, playlists]);
+
+  // Architectural rim specular tint and subtle audio-reactive pulse. (Scroll parallax removed for silky 120fps stability.)
 
   useEffect(() => {
     const root = document.documentElement.style;
@@ -7823,7 +7835,7 @@ export const App: React.FC = () => {
         </>
       )}
 
-      {/* Add to Playlist Picker Modal (Create new + pick existing) */}
+      {/* Add to Playlist Picker Modal (Collapsed Create + Duplicate Prevention) */}
       {playlistPickerTrack && (
         <>
           <div
@@ -7831,9 +7843,10 @@ export const App: React.FC = () => {
             onClick={() => {
               setPlaylistPickerTrack(null);
               setNewPlaylistDraft("");
+              setShowCreateInPicker(false);
             }}
           />
-          <div className="floating-popover center-modal">
+          <div className="floating-popover center-modal playlist-picker-modal">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
               <span className="settings-title">Add to playlist</span>
               <button
@@ -7842,6 +7855,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setPlaylistPickerTrack(null);
                   setNewPlaylistDraft("");
+                  setShowCreateInPicker(false);
                 }}
               >
                 <X size={15} />
@@ -7850,38 +7864,51 @@ export const App: React.FC = () => {
             <p className="settings-desc" style={{ marginBottom: 12 }}>
               {playlistPickerTrack.title} · {playlistPickerTrack.artist}
             </p>
-            <form
-              className="inline-form"
-              style={{ marginBottom: 12 }}
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const name = newPlaylistDraft.trim();
-                if (!name) return;
-                const pls = await api.createPlaylist(name);
-                const created = pls.find((p) => p.name === name) ?? pls[pls.length - 1];
-                if (created) {
-                  const updated = await api.addTrackToPlaylist(created.id, playlistPickerTrack);
-                  setPlaylists(updated);
-                  showToast(`Created "${name}" & added song`);
-                } else {
-                  setPlaylists(pls);
-                }
-                setNewPlaylistDraft("");
-                setPlaylistPickerTrack(null);
-              }}
-            >
-              <input
-                className="field-input"
-                placeholder="New playlist name"
-                value={newPlaylistDraft}
-                onChange={(e) => setNewPlaylistDraft(e.target.value)}
-                autoFocus
-              />
-              <button type="submit" className="pill-btn primary">
-                <Plus size={14} />
-                <span>Create</span>
+            {showCreateInPicker ? (
+              <form
+                className="inline-form"
+                style={{ marginBottom: 10 }}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const name = newPlaylistDraft.trim();
+                  if (!name) return;
+                  const pls = await api.createPlaylist(name);
+                  const created = pls.find((p) => p.name === name) ?? pls[pls.length - 1];
+                  if (created) {
+                    const updated = await api.addTrackToPlaylist(created.id, playlistPickerTrack);
+                    setPlaylists(updated);
+                    showToast(`Created "${name}" & added song`);
+                  } else {
+                    setPlaylists(pls);
+                  }
+                  setNewPlaylistDraft("");
+                  setShowCreateInPicker(false);
+                  setPlaylistPickerTrack(null);
+                }}
+              >
+                <input
+                  className="field-input"
+                  placeholder="New playlist name"
+                  value={newPlaylistDraft}
+                  onChange={(e) => setNewPlaylistDraft(e.target.value)}
+                  autoFocus
+                />
+                <button type="submit" className="pill-btn primary">
+                  <Plus size={14} />
+                  <span>Create</span>
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                className="nav-row playlist-picker-new-btn"
+                style={{ marginBottom: 10, height: 40 }}
+                onClick={() => setShowCreateInPicker(true)}
+              >
+                <Plus size={15} />
+                <span style={{ flex: 1, textAlign: "left" }}>Create new playlist</span>
               </button>
-            </form>
+            )}
             <input
               className="field-input"
               style={{ marginBottom: 10, width: "100%" }}
@@ -7901,33 +7928,47 @@ export const App: React.FC = () => {
                       !playlistFilterDraft.trim() ||
                       p.name.toLowerCase().includes(playlistFilterDraft.trim().toLowerCase())
                   )
-                  .map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="nav-row"
-                    style={{ height: 46 }}
-                    onClick={async () => {
-                      await addTrackWithUndoToast(p.id, p.name, playlistPickerTrack);
-                      setPlaylistPickerTrack(null);
-                      setPlaylistFilterDraft("");
-                    }}
-                  >
-                    <CoverArt
-                      src={p.cover_url}
-                      collageUrls={p.collage_urls}
-                      title={p.name}
-                      className="queue-art"
-                      sizePx={120}
-                    />
-                    <span style={{ flex: 1, textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {p.name}
-                    </span>
-                    <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                      {p.track_count}
-                    </span>
-                  </button>
-                ))
+                  .map((p) => {
+                    const alreadyAdded = pickerExistingIds.has(p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={alreadyAdded}
+                        aria-disabled={alreadyAdded}
+                        className={`nav-row playlist-picker-item${alreadyAdded ? " is-added" : ""}`}
+                        style={{ height: 46 }}
+                        onClick={async () => {
+                          if (alreadyAdded) return;
+                          await addTrackWithUndoToast(p.id, p.name, playlistPickerTrack);
+                          setPlaylistPickerTrack(null);
+                          setPlaylistFilterDraft("");
+                          setShowCreateInPicker(false);
+                        }}
+                      >
+                        <CoverArt
+                          src={p.cover_url}
+                          collageUrls={p.collage_urls}
+                          title={p.name}
+                          className="queue-art"
+                          sizePx={120}
+                        />
+                        <span style={{ flex: 1, textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {p.name}
+                        </span>
+                        <span className="playlist-picker-meta">
+                          {alreadyAdded ? (
+                            <>
+                              <Check size={13} />
+                              <span>Added</span>
+                            </>
+                          ) : (
+                            p.track_count
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })
               )}
             </div>
           </div>
