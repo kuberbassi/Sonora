@@ -7,6 +7,7 @@ import type {
   AppConfig,
   BootstrapPayload,
   BrowsePage,
+  ContractDescriptor,
   ChannelOption,
   DeviceCapabilities,
   DeviceEndpointInfo,
@@ -33,6 +34,7 @@ import type {
   StreamPlaybackInfo,
   Track,
   UpdateCheckResult,
+  UpdaterSnapshot,
   ConnectCTrack,
   ConnectLocalSnapshot,
   ConnectSessionView,
@@ -46,6 +48,7 @@ import type {
 } from "./types";
 
 export const api = {
+  getCoreContract: () => invoke<ContractDescriptor>("get_core_contract"),
   browsePodcastShow: (showId: string) => invoke<PodcastShowPage>("browse_podcast_show", { showId }),
   searchRssPodcasts: (query: string) => invoke<PodcastShow[]>("search_rss_podcasts", { query }),
   openCommentThread: (videoId: string) => invoke<CommentThread>("open_comment_thread", { videoId }),
@@ -335,6 +338,11 @@ export const api = {
     canRemove: boolean;
   }) => invoke<void>("show_track_context_menu", args),
   checkAppUpdate: () => invoke<UpdateCheckResult | null>("check_app_update"),
+  getUpdaterState: () => invoke<UpdaterSnapshot>("get_updater_state"),
+  installAvailableUpdate: () => invoke<boolean>("install_available_update"),
+  cancelUpdateDownload: () => invoke<void>("cancel_update_download"),
+  getAutostartEnabled: () => invoke<boolean>("get_autostart_enabled"),
+  setAutostartEnabled: (enabled: boolean) => invoke<boolean>("set_autostart_enabled", { enabled }),
   getArtistHeroArt: (artistName: string, browseId: string, titles: string[]) =>
     invoke<{ hero_url: string; hero_aspect: number } | null>("get_artist_hero_art", {
       artistName,

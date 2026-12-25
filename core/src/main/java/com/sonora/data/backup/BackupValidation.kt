@@ -107,6 +107,12 @@ fun normalizeBackupForAndroid(element: JsonElement): JsonObject {
     if (!isDesktopBackup(doc)) return validateSonoraBackup(doc)
     val ver = doc["schema_version"]?.jsonPrimitive?.intOrNull ?: 0
     require(ver in 1..2) { "Unsupported desktop backup schema version: $ver" }
+    if (com.sonora.core.RustCore.available) {
+        val raw = doc.toString()
+        requireNotNull(com.sonora.core.RustCore.dispatchData("backup_validate", raw)) {
+            "Desktop backup failed RustCore validation"
+        }
+    }
     val json = Json { ignoreUnknownKeys = true }
     val likedRefs = (doc["liked"] as? JsonArray).orEmpty().mapNotNull(::desktopTrackToSongRef)
     val playlists = (doc["playlists"] as? JsonArray).orEmpty().mapNotNull { plEl ->

@@ -5,6 +5,15 @@ use crate::filters::{Biquad, FilterKind};
 pub const GRAPHIC_EQ_FREQS_HZ: [f64; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
+/// Canonical 10-band graphic EQ presets shared with desktop `AudioEngine.ts`.
+pub const GRAPHIC_EQ_PRESETS: &[(&str, [f32; 10])] = &[
+    ("Flat", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Acoustic", [2.0, 2.0, 1.0, 0.0, 1.0, 1.0, 2.0, 3.0, 2.0, 1.0]),
+    ("Bass Boost", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]),
+    ("Vocal", [-2.0, -1.0, 0.0, 2.0, 4.0, 4.0, 3.0, 1.0, 0.0, -1.0]),
+    ("Electronic", [4.0, 3.0, 1.0, 0.0, -2.0, 0.0, 2.0, 3.0, 4.0, 4.0]),
+    ("Late Night", [3.0, 2.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 2.0, 2.0]),
+];
 pub const MAX_CHANNELS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

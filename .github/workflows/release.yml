@@ -57,6 +57,7 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
+      sha: ${{ steps.ver.outputs.sha }}
       skip: ${{ steps.ver.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
@@ -72,8 +73,10 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --tags --force --quiet
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           # On automatic push, skip if HEAD is already tagged.
-          if [ "${{ github.event_name }}" = "push" ] && git tag --points-at HEAD | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if [ "${{ github.event_name }}" = "push" ] && git tag --points-at "$sha" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "HEAD is already tagged; skipping release."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -88,7 +91,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "skip=false" >> "$GITHUB_OUTPUT"
-          echo "Prepared release $tag (bump=$BUMP)"
+          echo "Prepared release $tag from ${sha:0:7} (bump=$BUMP)"
 
   tdlib:
     needs: prepare
@@ -105,6 +108,8 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -131,9 +136,17 @@ jobs:
       - name: Decode release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.SONORA_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASSWORD: ${{ secrets.SONORA_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.SONORA_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          KS_KEY_PASSWORD: ${{ secrets.SONORA_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$KEYSTORE_BASE64" || { echo '::error::Official release signing key (SONORA_KEYSTORE_BASE64 or ANDROID_KEYSTORE_BASE64) is required.'; exit 1; }
+          missing=0
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::Missing SONORA_KEYSTORE_BASE64 (or ANDROID_KEYSTORE_BASE64)."; missing=1; fi
+          if [ -z "$KS_PASSWORD" ]; then echo "::error::Missing SONORA_KEYSTORE_PASSWORD (or ANDROID_KEYSTORE_PASSWORD)."; missing=1; fi
+          if [ -z "$KS_ALIAS" ]; then echo "::error::Missing SONORA_KEY_ALIAS (or ANDROID_KEY_ALIAS)."; missing=1; fi
+          if [ -z "$KS_KEY_PASSWORD" ]; then echo "::error::Missing SONORA_KEY_PASSWORD (or ANDROID_KEY_PASSWORD)."; missing=1; fi
+          if [ "$missing" -ne 0 ]; then exit 1; fi
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
           echo "SONORA_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
       - name: Build and test release APK
@@ -150,7 +163,13 @@ jobs:
           EXPECTED_SHA256: ${{ secrets.SONORA_KEYSTORE_SHA256 }}
         run: |
           set -euo pipefail
-          for apk in app/build/outputs/apk/release/*.apk; do
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "::error::No release APK found in app/build/outputs/apk/release/"
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
             certificate="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")"
             if [ -n "${EXPECTED_SHA256:-}" ]; then
               printf '%s\n' "$certificate" | grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_SHA256"
@@ -187,6 +206,8 @@ jobs:
       WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -209,9 +230,14 @@ jobs:
         if: env.WINDOWS_CERT_PFX_BASE64 != ''
         shell: pwsh
         run: |
+          if ([string]::IsNullOrEmpty($env:WINDOWS_CERT_PASSWORD)) {
+            Write-Error "WINDOWS_CERT_PASSWORD is required when WINDOWS_CERT_PFX_BASE64 is set."
+            exit 1
+          }
           $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match "\\x64\\" } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { Write-Error "signtool.exe not found"; exit 1 }
           "SIGNTOOL=$($signtool.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SIGN_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & $signtool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $pfx /p $env:WINDOWS_CERT_PASSWORD "target/release/sonora-launcher.exe"
@@ -222,19 +248,35 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP "windows-dist"
           New-Item -ItemType Directory -Force $out | Out-Null
           $ver = $env:VERSION
-          Copy-Item "target/release/bundle/msi/*.msi" "$out/Sonora-$ver-windows-x64.msi"
-          Copy-Item "target/release/bundle/nsis/*.exe" "$out/Sonora-$ver-windows-x64-setup.exe"
-          Copy-Item "target/release/sonora-launcher.exe" "$out/Sonora-$ver-windows-x64-portable.exe"
+          $msis = @(Get-ChildItem "target/release/bundle/msi" -Filter "*.msi" -File -ErrorAction SilentlyContinue)
+          $nsiss = @(Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" -File -ErrorAction SilentlyContinue)
+          $portable = "target/release/sonora-launcher.exe"
+          if ($msis.Count -ne 1) { Write-Error "Expected exactly 1 MSI in target/release/bundle/msi, found $($msis.Count)"; exit 1 }
+          if ($nsiss.Count -ne 1) { Write-Error "Expected exactly 1 NSIS exe in target/release/bundle/nsis, found $($nsiss.Count)"; exit 1 }
+          if (-not (Test-Path $portable)) { Write-Error "Missing portable executable at $portable"; exit 1 }
+          Copy-Item $msis[0].FullName "$out/Sonora-$ver-windows-x64.msi"
+          Copy-Item $nsiss[0].FullName "$out/Sonora-$ver-windows-x64-setup.exe"
+          Copy-Item $portable "$out/Sonora-$ver-windows-x64-portable.exe"
           Get-ChildItem $out | Format-Table Name, Length
       - name: Sign installers (Windows)
         if: env.WINDOWS_CERT_PFX_BASE64 != ''
         shell: pwsh
         run: |
-          Get-ChildItem (Join-Path $env:RUNNER_TEMP "windows-dist") -Include *.msi,*.exe -Recurse | ForEach-Object {
-            & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $env:SIGN_PFX /p $env:WINDOWS_CERT_PASSWORD $_.FullName
+          $ver = $env:VERSION
+          $toSign = @(
+            (Join-Path $env:RUNNER_TEMP "windows-dist/Sonora-$ver-windows-x64.msi"),
+            (Join-Path $env:RUNNER_TEMP "windows-dist/Sonora-$ver-windows-x64-setup.exe")
+          )
+          foreach ($f in $toSign) {
+            & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $env:SIGN_PFX /p $env:WINDOWS_CERT_PASSWORD $f
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          Remove-Item $env:SIGN_PFX
+      - name: Remove Windows signing material
+        if: always()
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          if (Test-Path $pfx) { Remove-Item -Force $pfx }
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
@@ -251,7 +293,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -284,12 +327,14 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: Sonora ${{ needs.prepare.outputs.tag }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ needs.prepare.outputs.sha }}
           generate_release_notes: true
           files: dist/*
       - name: Commit stamped version back to main
         run: |
           set -euo pipefail
+          git fetch origin main
+          git checkout -B release-stamp origin/main
           node scripts/release/set-version.mjs "$VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

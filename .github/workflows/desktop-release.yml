@@ -103,9 +103,14 @@ jobs:
         if: env.WINDOWS_CERT_PFX_BASE64 != ''
         shell: pwsh
         run: |
+          if ([string]::IsNullOrEmpty($env:WINDOWS_CERT_PASSWORD)) {
+            Write-Error "WINDOWS_CERT_PASSWORD is required when WINDOWS_CERT_PFX_BASE64 is set."
+            exit 1
+          }
           $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match "\\x64\\" } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { Write-Error "signtool.exe not found"; exit 1 }
           "SIGNTOOL=$($signtool.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SIGN_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & $signtool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $pfx /p $env:WINDOWS_CERT_PASSWORD "target/release/sonora-launcher.exe"
@@ -116,18 +121,34 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP "desktop"
           New-Item -ItemType Directory -Force $out | Out-Null
           $ver = $env:TAG -replace '^v', ''
-          Copy-Item "target/release/bundle/msi/*.msi" "$out/Sonora-$ver-windows-x64.msi"
-          Copy-Item "target/release/bundle/nsis/*.exe" "$out/Sonora-$ver-windows-x64-setup.exe"
-          Copy-Item "target/release/sonora-launcher.exe" "$out/Sonora-$ver-windows-x64-portable.exe"
+          $msis = @(Get-ChildItem "target/release/bundle/msi" -Filter "*.msi" -File -ErrorAction SilentlyContinue)
+          $nsiss = @(Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" -File -ErrorAction SilentlyContinue)
+          $portable = "target/release/sonora-launcher.exe"
+          if ($msis.Count -ne 1) { Write-Error "Expected exactly 1 MSI in target/release/bundle/msi, found $($msis.Count)"; exit 1 }
+          if ($nsiss.Count -ne 1) { Write-Error "Expected exactly 1 NSIS exe in target/release/bundle/nsis, found $($nsiss.Count)"; exit 1 }
+          if (-not (Test-Path $portable)) { Write-Error "Missing portable executable at $portable"; exit 1 }
+          Copy-Item $msis[0].FullName "$out/Sonora-$ver-windows-x64.msi"
+          Copy-Item $nsiss[0].FullName "$out/Sonora-$ver-windows-x64-setup.exe"
+          Copy-Item $portable "$out/Sonora-$ver-windows-x64-portable.exe"
       - name: Sign the installers (Windows)
         if: env.WINDOWS_CERT_PFX_BASE64 != ''
         shell: pwsh
         run: |
-          Get-ChildItem (Join-Path $env:RUNNER_TEMP "desktop") -Include *.msi,*.exe -Recurse | ForEach-Object {
-            & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $env:SIGN_PFX /p $env:WINDOWS_CERT_PASSWORD $_.FullName
+          $ver = $env:TAG -replace '^v', ''
+          $toSign = @(
+            (Join-Path $env:RUNNER_TEMP "desktop/Sonora-$ver-windows-x64.msi"),
+            (Join-Path $env:RUNNER_TEMP "desktop/Sonora-$ver-windows-x64-setup.exe")
+          )
+          foreach ($f in $toSign) {
+            & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $env:SIGN_PFX /p $env:WINDOWS_CERT_PASSWORD $f
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          Remove-Item $env:SIGN_PFX
+      - name: Remove Windows signing material
+        if: always()
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          if (Test-Path $pfx) { Remove-Item -Force $pfx }
       - name: Checksums
         shell: bash
         run: |

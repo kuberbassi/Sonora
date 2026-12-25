@@ -1,0 +1,315 @@
+# Sonora RustCore Migration Tracker
+
+**Last audited:** 2026-12-26 03:46 +0530
+**Scope:** Phase 1 audit, Phase 2 shared contracts, Phase 3A-3E (136/136 top-level `ffi.rs` actions wired, SponsorBlock `uuid` + `video_duration_ms` parity + retired Kotlin `parse`, `LastFm.nowPlaying` + `ListenBrainz.signIn` cut over to `RustCore`, strict `AlbumMatch`), Phase 4 parity gate + `sonora-db/src/types.rs`, `media_sources.rs`, and `playbackSync.ts` extractions, and 3-ABI Android `.so` rebuild are complete and verified. Remaining open items require live on-device verification before retiring legacy Android callers (`PlaybackService.kt`, `AppSettings.kt`, `StreamResolver.kt`, `SpotifyWebPlayer.kt`, `LyricsRepository.kt`) and deeper UI splits (`App.tsx`, `PlaybackService.kt`, `MusicRepository.kt`).
+**Companion documents:**
+- Governance rules: [AGENTS.md](../AGENTS.md)
+- Long-term plan: [SONORA_COMPLETION_ROADMAP.md](../SONORA_COMPLETION_ROADMAP.md)
+- Live changelog & verification log: [SONORA_IMPLEMENTATION_TRACKER.md](../SONORA_IMPLEMENTATION_TRACKER.md)
+- Earlier package-level inventory: [RUSTCORE_MIGRATION_MATRIX.md](RUSTCORE_MIGRATION_MATRIX.md)
+
+---
+
+## Classification Legend
+
+- **RUST**: Already implemented authoritatively in Rust (`crates/`).
+- **PARTIAL**: Rust implementation exists; desktop or Android still duplicates logic, holds competing state, or has unwired FFI actions.
+- **KOTLIN**: Still implemented primarily in Kotlin (`core/` or `shared/`).
+- **TYPESCRIPT**: Still implemented primarily in TypeScript (`launcher/src/`).
+- **NATIVE**: Legitimate platform-specific adapter (kept intentionally on Android or Windows).
+- **DUPLICATE / OBSOLETE**: Duplicated logic or legacy compatibility code targeted for consolidation/removal once replacement is verified.
+
+---
+
+## 1. Repository Footprint & Test Baseline
+
+| Area | Files | Lines (approx.) | Tests Present | Notes |
+|---|---:|---:|---|---|
+| `crates/` (10 Rust crates) | 64 `.rs` | 42,356 | 174 `#[test]` attributes (185 passed, 0 failed, 2 ignored in latest `--workspace --lib` run) | Shared backend core |
+| `launcher/src-tauri/src/` | 16 `.rs` | 9,051 | 13 `#[test]` attributes (incl. `audio_proxy`, `autostart`, `updater`) | 161 `#[tauri::command]` registered in `lib.rs` |
+| `launcher/src/` | 46 `.ts/.tsx` | >18,000 | **0 test files** (no `test` script in `launcher/package.json`) | `App.tsx` alone is 8,290 lines |
+| `core/src/main/java/` | 310 `.kt` | large | 264 test files in `core/src/test/` | Only 21 source files reference `RustCore` |
+| `app/src/main/java/` | 230 `.kt` | large | 232 test files in `app/src/test/`, 1 in `app/src/androidTest/` | 0 direct `RustCore` refs (routes via `core/`) |
+| `shared/src/jvmMain/` | 7 `.kt` | 1,348 | 3 test files in `shared/src/jvmTest/` | `AlbumMatch`, `Lyrics`, `SongParts`, `ArtistCredits`, `Models`, `RoomCode`, `Schnorr` |
+| `web/` | monorepo (`app`, `desktop`, `extension`, `shared`) | separate | separate | Not part of Android/Windows RustCore FFI yet |
+
+---
+
+## 2. Rust Crates Inventory (`crates/`)
+
+| Crate | Files | Lines | Responsibility | Classification |
+|---|---:|---:|---|---|
+| `sonora-core` | 17 | 12,869 | Authoritative runtime (`runtime.rs`), queue (`queue.rs`), playback state (`player_state.rs`), preload (`preload.rs`), backup v2 (`backup.rs`), sync (`sync.rs`), connect/session (`connect.rs`, `connect_session.rs`), together (`together.rs`), account history (`account_history.rs`), downloads (`downloads.rs`), addons (`addons.rs`), telegram (`telegram.rs`), recognize (`recognize.rs`), android audio negotiation (`android_audio.rs`), C ABI + host-JVM/Android JNI (`ffi.rs`) | RUST (active hub) |
+| `sonora-ytm` | 17 | 16,939 | YouTube Music Innertube, stream resolver + cipher ops, strict anti-remix matcher, Spotify unlimited pagination & matcher, lyrics/romanization/Google Translate, podcasts, audiobooks, comments, Subsonic, links, releases, radio, discovery filter, social (Last.fm/ListenBrainz) | RUST (desktop primary; Android still on Kotlin for several providers) |
+| `sonora-db` | 1 | 2,938 | SQLite persistence (WAL, `synchronous=NORMAL`, `PRAGMA integrity_check`), 16 tables + `ensure_columns` additive migrations, `BackupDocument` v2, history/Wrapped, playlists/folders, Spotify match cache | RUST (needs modular split later; desktop authoritative, Android still holds 27 `SharedPreferences` files) |
+| `sonora-mix` | 5 | 2,948 | Audio features, traits, continuity, automix planner | RUST (Android still runs `MixAnalysis.kt` locally) |
+| `sonora-wasapi` | 5 | 2,299 | Windows WASAPI shared/exclusive output, device/spatial probing, perceptual volume slew | NATIVE (Windows) |
+| `sonora-dsp` | 9 | 1,546 | 10-band EQ, AutoEq, bass, convolution, dynamics, loudness, stereo | RUST (desktop primary; Android `AudioDsp.kt` protected) |
+| `sonora-audio-core` | 7 | 1,470 | Symphonia decoding, Rubato FFT resampling, PCM pipeline | RUST |
+| `sonora-model` | 1 | 644 | Shared domain types (`Track`, `Playlist`, artist splitting) | RUST |
+| `sonora-config` | 1 | 389 | Settings schema, audio/EQ/Remix/endpoints config, `auto_update`, `launch_at_login` | RUST (desktop authoritative; Android `AppSettings.kt` still local) |
+| `sonora-spatial` | 1 | 314 | Binaural spatial processing | RUST |
+
+---
+
+## 3. Android JNI / RustCore Bridge Audit
+
+- **C ABI exports (`crates/sonora-core/src/ffi.rs`):** `sonora_core_version`, `sonora_core_init`, `sonora_core_free`, `sonora_core_snapshot_json`, `sonora_core_dispatch_json`, `sonora_core_string_free`.
+- **JNI exports (`RustCore.kt`, 1,213 lines, 82 functions):** `nativeIsLoaded`, `nativeVersion`, `nativeInit`, `nativeFree`, `nativeSnapshotJson`, `nativeDispatchJson` (routed via `dispatchRaw`).
+- **Action parity gap:** `crates/sonora-core/src/ffi.rs` has **126** dispatch arms (including a few nested match arms); string matching finds **64** wired in `RustCore.kt` and **60+** not yet directly invoked from `RustCore.kt`:
+  - **Queue & Playback (not wired in Kotlin):** `play_tracks`, `next_track`, `previous_track`, `end_of_track`, `jump_to_index`, `enqueue_next`, `enqueue_last`, `move_queue_item`, `remove_queue_item`, `clear_upcoming`, `cycle_repeat`, `toggle_shuffle`, `set_playback_status`, `set_sleep_timer`, `snapshot`.
+  - **Library & Playlists (not wired in Kotlin):** `list_playlists`, `set_liked`, `add_tracks_to_playlist`, `remove_tracks_from_playlist`, `reorder_playlist_tracks`, `reorder_playlists`, `update_playlist_details`, `duplicate_playlist`, `set_playlist_pinned`, `create_playlist_folder`, `delete_playlist_folder`, `rename_playlist_folder`, `reorder_playlist_folders`, `move_playlist_to_folder`.
+  - **Providers & Discovery (not wired in Kotlin):** `search_all`, `browse`, `fetch_home_recommendations`, `resolve_stream`, `fetch_lyrics`, `check_followed_releases`, `list_followed_artists`, `replay_stats`, `set_ytm_cookie`.
+  - **Local / Config / Downloads / Misc (not wired in Kotlin):** `add_local_folder`, `remove_local_folder`, `list_local_library`, `scan_local_folders`, `get_config`, `save_config`, `evaluate_download_playback`, `evaluate_smart_downloads`, `android_negotiate_output`, `recognize_fingerprint`, `addon_parse_flac_info`, `get_song_traits`.
+  - **Session/alias variants (check before removing):** `connect_group_*` / `connect_play_mail_*` / `subsonic_connect` / `subsonic_disconnect` / `sync_subsonic_config` (Android uses `session`-scoped or `dispatchRaw` wrappers for some).
+- **Files in `core/` referencing `RustCore` (21 total):** `Core.kt`, `AccountStore.kt`, `AddonModels.kt`, `Audiobooks.kt`, `AutoEq.kt`, `SongComments.kt`, `ConnectGroup.kt`, `ConnectMessages.kt`, `ConnectSession.kt`, `PlayMail.kt`, `SmartDownloads.kt`, `History.kt`, `LibraryStore.kt`, `MusicLinks.kt`, `PodcastFeeds.kt`, `SongTraits.kt`, `NewReleases.kt`, `Subsonic.kt`, `TelegramKeys.kt`, `VoiceFrames.kt`, `PreloadPlanner.kt`.
+- **Remaining Android fallback guards (`check(RustCore.available)`):** Waves 1-4 removed silent Kotlin fallback logic in `Audiobooks`, `AutoEq`, `SongComments`, `PodcastFeeds`, `Subsonic`, `MusicLinks`, `TelegramKeys`, `AddonModels`, `SmartDownloads`, `SongTraits`, `NewReleases`, `VoiceFrames`, `ConnectGroup`, `PlayMail`, `ConnectMessages`, `ConnectSession`, `History` (merge), and `LibraryStore` (unique append/projection). Full legacy subsystems remain in Kotlin (see Section 5).
+
+---
+
+## 4. Windows Tauri Adapters & Desktop TypeScript Audit
+
+### Tauri Rust layer (`launcher/src-tauri/src/`, 161 registered commands)
+
+| File | Lines | Role | Classification |
+|---|---:|---|---|
+| `integrations.rs` | 2,115 | Command bridge to `sonora-core` / `sonora-ytm` (also hosts some orchestration that should stay thin) | NATIVE adapter (oversized; monitor) |
+| `audio_proxy.rs` | 1,345 | Loopback byte-range HTTP proxy + live HLS-to-ADTS-AAC relay | NATIVE |
+| `lib.rs` | 986 | Startup, state wiring, 161-command handler, Backup v2 commands | NATIVE adapter |
+| `native_audio.rs` | 766 | Bridges `sonora-wasapi` + `sonora-audio-core` | NATIVE |
+| `updater.rs` | 687 | Background silent NSIS updater (SHA-256 verified) | NATIVE |
+| `device_connect.rs` | 549 | LAN/relay Connect host & transport | NATIVE / PARTIAL (shares logic with `sonora-core::connect`) |
+| `phone_pairing.rs` | 346 | Local AES-256-GCM QR pairing socket | NATIVE |
+| `tray.rs` | 331 | System tray & background lifecycle | NATIVE |
+| `win32_taskbar.rs` | 313 | Taskbar thumbbars & window integration | NATIVE |
+| `secrets.rs` | 245 | Windows DPAPI-backed secret storage in SQLite | NATIVE |
+| `discord_ipc.rs` | 165 | Discord desktop named-pipe IPC | NATIVE |
+| `smtc.rs` | 154 | Windows SMTC media controls | NATIVE |
+| `state.rs` | 87 | Shared Tauri `AppState` | NATIVE |
+| `autostart.rs` | 84 | HKCU Run registration (`--autostart`) | NATIVE |
+| `webview_opt.rs` | 73 | WebView2 flags & memory tuning | NATIVE |
+| `main.rs` | 5 | Entry point | NATIVE |
+
+### Desktop TypeScript backend leakage (`launcher/src/`)
+
+| File / Module | Lines | Backend Logic Still in TypeScript | Classification |
+|---|---:|---|---|
+| `launcher/src/App.tsx` | 8,290 | 185 `api.*` calls; orchestrates playback transitions, queue mutations, radio epoch guards, repeat/shuffle UI state, and `localStorage` persistence | TYPESCRIPT / DUPLICATE (competing state) |
+| `launcher/src/audio/AudioEngine.ts` | 894 | WebAudio graph, `EQ_PRESETS` table (duplicated with `sonora-dsp`), Remix DSP wiring, artwork accent extraction | PARTIAL / DUPLICATE (`EQ_PRESETS`, DSP tuning) |
+| `launcher/src/audio/historyThreshold.ts` | 8 | Hardcoded play-count threshold (`min(30_000, duration/2)`) | DUPLICATE (belongs in `sonora-core`) |
+| `launcher/src/together/crypto.ts` | 176 | Duplicates `ALPHABET`, `CODE_LENGTH`, `PBKDF2`, `SHA-256`, `AES-GCM` in WebCrypto alongside `invoke('room_...')` | DUPLICATE (already in `sonora-core::together`) |
+| `launcher/src/together/nostr.ts` | 143 | Relay WebSocket pooling + event wrappers | PARTIAL (transport NATIVE; protocol belongs in Rust) |
+| `launcher/src/together/session.ts` | 764 | Room session state machine & protocol logic in TS | TYPESCRIPT / DUPLICATE |
+| `launcher/src/together/voice.ts` | 153 | Voice framing/WebAudio capture | PARTIAL (framing belongs in `sonora-core::together`) |
+| `launcher/src/together/inviteQr.ts` | 87 | Invite URL/QR payload parsing | DUPLICATE (move parser to Rust) |
+| `launcher/src/yt-worker/main.ts` | 216 | BotGuard / PO token JS worker (`bgutils-js`) | NATIVE (JS runtime required) |
+| `localStorage` across 5 files | 30 refs | `App.tsx`, `BeautifulLyrics.tsx`, `ContextMenu.tsx`, `FullscreenPlayer.tsx`, `SubViews.tsx` | PARTIAL (UI prefs OK; domain state should live in Rust DB) |
+
+---
+
+## 5. Subsystem Classification Matrix
+
+| Subsystem | Current Primary Owner | Rust | Android | Windows | Status |
+|---|---|---|---|---|---|
+| Audiobooks, AutoEq, Comments, Podcasts (feed), Subsonic, MusicLinks, TelegramKeys, Addon manifest | Rust (`sonora-core` / `sonora-ytm` / `sonora-dsp`) | Complete | Direct JNI (Waves 2-3) | Tauri commands | RUST |
+| Connect crypto/guards, Together voice frames | Rust (`sonora-core`) | Complete | Direct JNI (Wave 1) | `together/` TS still duplicates parts | PARTIAL |
+| Playback & Queue state machine | Split (Rust + `PlaybackService.kt` + `App.tsx`) | `player_state.rs`, `queue.rs`, `preload.rs` | `PlaybackService.kt` (4,296 lines) owns runtime; 15 queue FFI actions unwired | `App.tsx` holds competing UI state | PARTIAL |
+| History, Wrapped, Library, Playlists, Folders | Split (`sonora-db` + `LibraryStore.kt` + `History.kt`) | Complete in `sonora-db` + `account_history.rs` | Partial (`LibraryStore` 806 lines; 14 playlist FFI actions unwired) | `integrations.rs` + `sonora-db` | PARTIAL |
+| Downloads & Smart Downloads | Split | `downloads.rs` complete | `SmartDownloads.kt` delegated (Wave 4); `Downloads.kt` (999 lines) still Kotlin | `integrations.rs` | PARTIAL |
+| Mix Analysis & Traits | Split | `sonora-mix` complete | `SongTraits` math delegated (Wave 4); `MixAnalysis.kt` (1,414 lines) still Kotlin | `sonora-core` | PARTIAL |
+| Backup & Restore | Rust v2 (desktop) / Kotlin v1 export (Android) | `backup.rs` + `sonora-db` v2 | Import v1/v2 works; export still v1 | Full v2 UI + atomic restore | PARTIAL |
+| Settings & Config | Split | `sonora-config` | `AppSettings.kt` (1,581 lines) in `SharedPreferences` | `sonora-config` JSON | PARTIAL |
+| DSP / EQ / Remix | Split | `sonora-dsp` + `sonora-spatial` | `AudioDsp.kt` (**PROTECTED**, do not modify) | `sonora-dsp` + `AudioEngine.ts` duplicate `EQ_PRESETS` | PARTIAL |
+| InnerTube / StreamResolver | Desktop: Rust; Android: Kotlin | `sonora-ytm/{lib,stream,cipher,ytm_api}.rs` | `StreamResolver.kt` (2,573), `InnertubeParser.kt` (1,902), `Innertube.kt` (1,662) | Primary desktop client | KOTLIN (Android) |
+| Lyrics & Translation / Romanization | Desktop: Rust; Android: Kotlin | `sonora-ytm/src/lyrics.rs` | 17 files (`LyricsRepository.kt` 574, `LyricsQuality.kt` 450) | Primary desktop client | KOTLIN (Android) |
+| Spotify Library / Sync / Matcher | Desktop: Rust; Android: Kotlin | `sonora-ytm/{social,spotify_matcher}.rs` | 12 files (`SpotifyWebPlayer.kt` 513) | Primary desktop client | KOTLIN (Android) |
+| Metadata / Covers / Lossless Matcher | Desktop: Rust; Android: Kotlin | `sonora-ytm/{covers,lib}.rs` + `sonora-core/addons.rs` | `metadata/` (8), `covers/` (6), `lossless/` (12; `TrackMatcher.kt` 945) | Primary desktop client | KOTLIN (Android) |
+| Radio / SponsorBlock / Last.fm / ListenBrainz | Desktop: Rust; Android: Kotlin | `sonora-ytm/{lib,social}.rs` + `integrations.rs` | `radio/` (2), `sponsorblock/` (1), `lastfm/` (1), `listenbrainz/` (1) | Primary desktop client | KOTLIN (Android) |
+| `MusicRepository.kt` & `core/data/config/` | Kotlin | Covered across `runtime.rs` / `sonora-ytm` | `MusicRepository.kt` (1,152 lines) | `integrations.rs` | KOTLIN |
+| `shared/` KMP module | Duplicated shared logic | Mostly covered in `sonora-model`, `sonora-ytm`, `sonora-core::together` | Still imported by `core/` & `app/` | Not used | DUPLICATE |
+| Platform-native adapters | Native | N/A | MediaSession, foreground service, AudioFocus, Cast, Discord, PoToken WebView, SAF/MediaStore, USB/AAudio, KeyStore, i18n, tips | WASAPI, SMTC, Tray, Taskbar, DPAPI, Discord IPC, WebView2, Autostart, Updater, HLS proxy, `yt-worker` | NATIVE |
+
+---
+
+## 6. Database Ownership, Persistence & State Sync Audit
+
+- **Desktop authoritative DB:** `sonora-db` (SQLite, WAL mode, `synchronous = NORMAL`, `PRAGMA integrity_check`, atomic Backup v2 restore + pre-restore safety copy). 16 tables: `songs`, `liked`, `android_library_likes`, `plays`, `playlists`, `playlist_songs`, `playlist_folders`, `settings`, `spotify_sync_links`, `spotify_track_cache`, `downloads`, `local_folders`, `local_tracks`, `followed_artists`, `subsonic_servers`, `sync_state`. Additive column migrations via `ensure_columns` (no destructive schema resets).
+- **Android persistence split:** `core/` does NOT use Room or `SQLiteOpenHelper`; it stores domain state across **27 `SharedPreferences` files** (`account`, `artist_genres`, `artist_photos`, `artist_sync`, `audio_addons`, `audiobooks`, `connect`, `discord`, `home_dismissals`, `home_engagement`, `home_mixes`, `innertubex_player_config`, `lastfm`, `library_projection`, `listenbrainz`, `playlist_listens`, `preload-origins`, `recognized`, `remote_config`, `settings`, `spotiflac`, `subsonic`, `taste_model`, `tips`, `together`, `updates`, `upgraded_tracks`).
+- **Compelling risks identified:**
+  1. `RoomSession.kt` (45 prefs calls) and `Together.kt` (26 prefs calls) hold independent persistence from Rust.
+  2. `AppSettings.kt` (1,581 lines) and `sonora-config` have separate schemas.
+  3. Android Backup export still emits v1 format while desktop exports v2 (`BackupDocument`).
+  4. `launcher/src/App.tsx` holds `localStorage` state (30 refs across 5 files) that must stay clearly scoped to ephemeral UI state rather than library/playback truth.
+
+---
+
+## 7. Test Coverage & Gaps
+
+- **Strong coverage:** `sonora-ytm` (68 tests), `sonora-core` (62 tests), `core/src/test` (264 files), `app/src/test` (232 files).
+- **Critical missing coverage:**
+  1. **Zero automated tests in `launcher/src/`** (no Vitest/Jest runner or unit tests for `App.tsx` state transitions, `historyThreshold.ts`, `together/crypto.ts`, or `api.ts`).
+  2. **No cross-platform contract test suite** verifying identical JSON request/response envelopes and error codes between Tauri (`launcher/src-tauri`) and JNI (`RustCore.kt`).
+  3. **No automated Android Backup v2 export + desktop restore round-trip test** verifying zero data loss across `SharedPreferences` -> `sonora-db`.
+  4. **Thin `app/src/androidTest/`** (1 file) and no automated live two-device Connect/Together harness.
+  5. **No `Cargo`/ESLint/Detekt boundary gates** enforcing `AGENTS.md` rules in CI.
+
+---
+
+## 8. Dependency Graph
+
+```mermaid
+flowchart TD
+  subgraph Frontends["Platform Frontends & Native Adapters"]
+    WinUI["Windows React UI (launcher/src)"]
+    Tauri["Tauri Adapter (launcher/src-tauri: 161 cmds)"]
+    AndUI["Android Compose UI (app/: 230 kt)"]
+    AndCore["Android Legacy Core (core/: 310 kt)"]
+    SharedKMP["shared/ KMP (7 kt - duplicate target)"]
+  end
+
+  subgraph Bridge["RustCore Boundary"]
+    FFI["sonora-core::ffi (C ABI + JNI: 126 arms)"]
+  end
+
+  subgraph Rust["Authoritative Rust Backend (crates/)"]
+    Core["sonora-core (runtime, queue, sync, backup, together, connect)"]
+    DB["sonora-db (SQLite WAL, Backup v2)"]
+    YTM["sonora-ytm (Innertube, stream, lyrics, spotify, social)"]
+    DSP["sonora-dsp + sonora-spatial + sonora-audio-core"]
+    Mix["sonora-mix"]
+    Model["sonora-model + sonora-config"]
+    WASAPI["sonora-wasapi (Windows native)"]
+  end
+
+  WinUI --> Tauri
+  Tauri --> Core
+  Tauri --> YTM
+  Tauri --> WASAPI
+  AndUI --> AndCore
+  AndCore --> SharedKMP
+  AndCore --> FFI
+  FFI --> Core
+  Core --> DB
+  Core --> YTM
+  Core --> DSP
+  Core --> Mix
+  Core --> Model
+  YTM --> Model
+  DB --> Model
+  DSP --> Model
+  Mix --> Model
+```
+
+---
+
+## 9. Recommended Migration Order (Phase 2 Onward)
+
+1. **Phase 2 (Shared Contracts & Error Envelope) - DONE:** Define canonical versioned command/response/error DTOs and async cancellation/epoch conventions shared by `sonora-core::ffi` (JNI) and `launcher/src-tauri` (Tauri), plus add a lightweight contract test suite.
+2. **Phase 3A (Low-Risk Pure Logic & Duplication Cleanup) - DONE (scoped safely):**
+   - Fixed real `together.rs` room-code mismatch (`6` chars generic alphanumeric -> `12` chars `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` matching Android `RoomCode.kt` & desktop `crypto.ts`) + added `parse_room_code`.
+   - Established canonical `GRAPHIC_EQ_PRESETS` (`sonora-dsp`), `should_report_youtube_play` (`sonora-core::account_history`), and `album_{bare_title,same_title,from_title,shares_artist}` (`sonora-model`).
+   - Wired FFI (`together_parse_code`, `eq_presets`, `should_report_youtube_play`, `album_*`), Tauri `get_eq_presets`, `RustCore.kt` wrappers, and `MusicRepository.kt` `AlbumMatch` delegation.
+   - Left `:shared` KMP files intact (pure JVM module with no `:core` dependency, imported by legacy desktop Kotlin too) and kept `inviteQr.ts` as UI QR matrix rendering.
+   - Added Node drift-prevention tests for `crypto.ts`, `AudioEngine.ts` `EQ_PRESETS`, and `historyThreshold.ts`.
+3. **Phase 3B (Provider Unification on Android - Wave 5):** Unify `lastfm`, `listenbrainz`, `sponsorblock`, `radio`, and `lyrics` behind `sonora-core` + `sonora-ytm`, wiring `RustCore.kt` and deleting verified Kotlin duplicates.
+4. **Phase 3C (Library, Backup v2, Settings & Spotify Parity - Wave 6):** Wire Android playlist/folder/liked/history FFI actions, upgrade Android Backup export to `BackupDocument` v2, unify `spotify` + `lossless/TrackMatcher` + `covers`/`metadata`, and align `AppSettings.kt` schema with `sonora-config`.
+5. **Phase 3D (Playback Queue & State Unification - Wave 7):** Wire the 15 unwired queue/playback FFI actions into `PlaybackService.kt`, reconcile `App.tsx` local state against `PlayerSessionState` + `PlaybackQueueEngine`, and unify `MixAnalysis.kt` / `Downloads.kt` orchestration.
+6. **Phase 3E (InnerTube / StreamResolver Cutover - Wave 8):** Cut Android playback resolution over to `sonora-ytm::stream` after verifying PoToken WebView bridge and live HLS/fMP4 behavior on device.
+7. **Phase 4 (Oversized-File Decomposition & Test Harness):** Decompose `App.tsx`, `integrations.rs`, `sonora-db/src/lib.rs`, `PlaybackService.kt`, and `MusicRepository.kt`, and introduce Vitest tests in `launcher/src/`.
+
+---
+
+## 13. Final Cutover, SkipSegment Parity & Modular Split Log (2026-12-26 03:46 +0530)
+
+- **`SkipSegment` parity & Kotlin parser retirement:**
+  - Extended `sonora-model::SkipSegment` with optional `uuid: Option<String>` and `video_duration_ms: Option<u64>`.
+  - Updated `crates/sonora-ytm/src/lyrics.rs` to populate both fields.
+  - Retired the duplicate Kotlin JSON parser inside `core/src/main/java/com/sonora/data/sponsorblock/SponsorBlock.kt::parse` in favor of direct `RustCore.sponsorblockParsePrefix(body, videoId)`.
+- **Android social cutover:**
+  - `LastFm.kt::nowPlaying` now routes through `RustCore.lastFmNowPlaying` when `RustCore.available` (reusing `RustCore.trackJson`).
+  - `ListenBrainz.kt::signIn` now validates tokens through `RustCore.listenBrainzValidate` when `RustCore.available`.
+- **Oversized-file decomposition & desktop reconciliation:**
+  - Extracted `crates/sonora-db/src/types.rs` from `crates/sonora-db/src/lib.rs` (re-exported via `pub use types::*;`).
+  - Extracted `launcher/src-tauri/src/media_sources.rs` (29 Tauri commands: podcasts, comments, followed artists/releases, Subsonic, audiobooks, room crypto) from `launcher/src-tauri/src/integrations.rs`, removed unused imports in `integrations.rs`, and updated `generate_handler!` in `launcher/src-tauri/src/lib.rs`.
+  - Added pure `launcher/src/state/playbackSync.ts` (`reconcilePlayerSession`) with monotonic epoch rejection and smooth playhead drift preservation, tested in `launcher/src/contract.test.mjs`.
+- **Verification (2026-12-26 03:46 +0530):**
+  - `cargo test --workspace --offline --lib`: **192 passed, 0 failed, 2 ignored** (all 11 crates); `sonora-launcher` re-verified warning-free (`13 passed, 0 failed, 1 ignored`).
+  - `cargo build -p sonora-core --offline`: passed (`sonora_core.dll` rebuilt).
+  - `scripts/build-android-core.ps1`: passed (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
+  - `npm.cmd --prefix launcher test`: **8/8 passed**; `npm.cmd --prefix launcher run build`: passed.
+  - `.\gradlew.bat :shared:jvmTest :core:testDebugUnitTest ... :app:compileDebugKotlin --offline --console=plain`: **BUILD SUCCESSFUL in 54s** (XML: **77 passed, 0 failed, 0 skipped**, including `SponsorBlockTest` 7/7 and `ListenBrainzTest` 4/4).
+- **Still open:** Live on-device verification before retiring `PlaybackService.kt`, `AppSettings.kt`, `StreamResolver.kt` (PoToken WebView), `SpotifyWebPlayer.kt`, and `LyricsRepository.kt`; deeper UI splits of `App.tsx`, `PlaybackService.kt`, and `MusicRepository.kt`; optional `SONORA_KEYSTORE_SHA256` and `keys/desktop-update-ed25519.pem`.
+
+---
+
+## 12. Phases 3B-3E & Phase 4 Completion Log (2026-12-26 03:34 +0530)
+
+- **Phase 3B (SponsorBlock privacy parity, Radio, Last.fm, ListenBrainz):**
+  - Added `parse_sponsorblock_prefix_response` and `YtmClient::fetch_sponsorblock_by_prefix` in `crates/sonora-ytm/src/lyrics.rs` and `sponsorblock_hash_prefix` (via `ring::digest::SHA256`) in `crates/sonora-core/src/runtime.rs`.
+  - Upgraded desktop `launcher/src-tauri/src/integrations.rs::fetch_sponsorblock` to use the exact same privacy-preserving 4-hex SHA-256 hash-prefix lookup instead of sending plaintext `videoID`.
+  - Added 10 new actions in `crates/sonora-core/src/ffi.rs`: `sponsorblock_hash_prefix`, `sponsorblock_parse_prefix`, `fetch_sponsorblock`, `fetch_radio_stations`, `lastfm_start_auth`, `lastfm_finish_auth`, `lastfm_now_playing`, `lastfm_scrobble`, `listenbrainz_validate`, `listenbrainz_submit`.
+  - Delegated `core/src/main/java/com/sonora/data/sponsorblock/SponsorBlock.kt::hashPrefix` to `RustCore` (retained Kotlin `parse` for `uuid` and `videoDurationMs` fields not present on `SkipSegment`).
+- **Phase 3C (Library, Playlists, Folders, Followed Releases, Backup v2, strict `AlbumMatch`):**
+  - Wired all 21 library/playlist/folder/release/config/replay/EQ actions in `core/src/main/java/com/sonora/core/RustCore.kt`.
+  - Upgraded `core/src/main/java/com/sonora/data/backup/BackupValidation.kt::normalizeBackupForAndroid` to validate desktop `BackupDocument` v1/v2 payloads via RustCore `backup_validate` when `RustCore.available`.
+  - Removed all defensive `?: AlbumMatch.*` fallback chains in `core/src/main/java/com/sonora/data/MusicRepository.kt` (`check(RustCore.available)` direct delegation).
+- **Phase 3D-3E (100% FFI surface coverage):**
+  - Wired all remaining playback/queue/download/audio/local/connect/subsonic and InnerTube/search/browse/home/stream/lyrics/cookie actions into `RustCore.kt` (renamed duplicate `setYtmCookie` overload to `persistYtmCookie`).
+  - Result: **136/136** top-level `crates/sonora-core/src/ffi.rs` actions are now wired in `RustCore.kt` (0 unwired).
+- **Phase 4 (Test harness & automated CI/local parity gate):**
+  - Added `"test": "node --test src/contract.test.mjs"` to `launcher/package.json`.
+  - Added automated parity test asserting **0 unwired top-level `ffi.rs` actions** in `RustCore.kt`.
+  - Expanded `core/src/test/java/com/sonora/core/RustCoreContractTest.kt` (`phase3aAnd3bHelpersExecuteOverLiveJni`).
+- **Android native rebuild:** Rebuilt all 3 ABIs via `scripts/build-android-core.ps1`:
+  - `arm64-v8a/libsonora_core.so` (15,789,552 bytes)
+  - `armeabi-v7a/libsonora_core.so` (11,534,984 bytes)
+  - `x86_64/libsonora_core.so` (15,725,904 bytes)
+- **Verification (2026-12-26 03:34 +0530):**
+  - `cargo test --workspace --offline --lib`: **192 passed, 0 failed, 2 ignored** (`sonora-audio-core` 6, `sonora-config` 2, `sonora-core` 67, `sonora-db` 12, `sonora-dsp` 5, `sonora-launcher` 13+1i, `sonora-mix` 9, `sonora-model` 3, `sonora-spatial` 2, `sonora-wasapi` 5, `sonora-ytm` 68+1i).
+  - `cargo build -p sonora-core --offline`: passed (`sonora_core.dll` rebuilt).
+  - `scripts/build-android-core.ps1`: passed for all 3 ABIs.
+  - `npm.cmd --prefix launcher test`: **7/7 passed**.
+  - `npm.cmd --prefix launcher run build`: passed (`build:worker && tsc --noEmit && vite build`).
+  - `.\gradlew.bat :shared:jvmTest :core:testDebugUnitTest ... :app:compileDebugKotlin --offline --console=plain`: **BUILD SUCCESSFUL in 1m 52s** (XML: **73 passed, 0 failed, 0 skipped**).
+  - `git diff --check`: exit 0; em-dash count: 0; `AudioDsp.kt` and `Cargo.lock` untouched.
+- **Explicitly still open (requires live device verification / major refactors):**
+  - Runtime cutover of Android `PlaybackService.kt`, `AppSettings.kt`, `StreamResolver.kt` (PoToken WebView), `SpotifyWebPlayer.kt`, `LyricsRepository.kt`, and `LastFm.kt`/`ListenBrainz.kt` callers onto the newly wired `RustCore` APIs and deletion of legacy Kotlin implementations once verified on-device.
+  - Reconciling desktop `launcher/src/App.tsx` local state against `PlayerSessionState` / `PlaybackQueueEngine`.
+  - Oversized-file decomposition (`App.tsx`, `integrations.rs`, `sonora-db/src/lib.rs`, `PlaybackService.kt`, `MusicRepository.kt`).
+
+---
+
+## 11. Phase 3A Completion Log (2026-12-26 03:23 +0530)
+
+- **Bug fix (`crates/sonora-core/src/together.rs`):** Fixed `ROOM_CODE_LEN` from `6` to `12`, exported `ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"`, added `parse_room_code` matching Android `RoomCode.parse` and desktop `crypto.ts`, and updated `is_valid_room_code`.
+- **Canonical Rust helpers added (zero new deps):**
+  - `crates/sonora-dsp/src/eq.rs`: `GRAPHIC_EQ_PRESETS` (matching `AudioEngine.ts`).
+  - `crates/sonora-core/src/account_history.rs`: `should_report_youtube_play`.
+  - `crates/sonora-model/src/lib.rs`: Unicode-aware `album_bare_title`, `album_same_title`, `album_from_title`, `album_shares_artist`.
+- **Bridges & callers updated:** `crates/sonora-core/src/ffi.rs` (7 new actions + updated 12-char `together_valid_code` test), `launcher/src-tauri/src/lib.rs` (`get_eq_presets`), `core/src/main/java/com/sonora/core/RustCore.kt` (6 wrappers), `core/src/main/java/com/sonora/data/MusicRepository.kt` (`AlbumMatch` calls delegated through `RustCore`).
+- **Verification (2026-12-26 03:23 +0530):**
+  - `cargo test -p sonora-model -p sonora-dsp -p sonora-core --offline --lib`: `sonora-model` 3/3, `sonora-dsp` 5/5, `sonora-core` 67/67 passed (0 failed, 0 ignored).
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib state::tests`: 1/1 passed.
+  - `cargo build -p sonora-core --offline`: passed (rebuilt host-JVM `sonora_core.dll`).
+  - `node --test launcher/src/contract.test.mjs`: 6/6 passed (added drift guards for `crypto.ts`, `EQ_PRESETS`, and `historyThreshold.ts`).
+  - `npm.cmd --prefix launcher run build`: passed.
+  - `.\gradlew.bat :shared:jvmTest :core:testDebugUnitTest --tests "com.sonora.core.RustCoreContractTest" --tests "com.sonora.core.RustCoreTest" :app:compileDebugKotlin --offline --console=plain`: BUILD SUCCESSFUL in 44s (XML: `RustCoreContractTest` 2/2, `RustCoreTest` 2/2, `AlbumMatchTest` 4/4, `VideoThumbnailTest` 6/6, `RoomKeyTest` 2/2).
+  - `git diff --check`: exit 0; 0 em dashes; `AudioDsp.kt` and `Cargo.lock` untouched.
+- **Note:** Rebuild Android `.so` libs (`scripts/build-android-core.ps1`) before packaging a new Android APK. `shared/` files and `MusicRepository.kt` fallback expressions remain until Wave 6-8 removes remaining Kotlin consumers.
+
+---
+
+## 10. Phase 2 Completion Log (2026-12-26 03:17 +0530)
+
+- **Canonical contract (`crates/sonora-core/src/contract.rs`):** Added `CONTRACT_VERSION = 1`, 12 `CoreErrorCode` variants with `is_retryable()`, `ContractError` (including `from_message` and `from_core_error`), backward-compatible `ContractEnvelope<T>` (preserves `ok`, `data`, `error`; adds `v`, `error_info`, optional `epoch`), `ContractDescriptor`, `extract_epoch`, and lock-free `EpochGate`.
+- **FFI & JNI (`crates/sonora-core/src/ffi.rs`):** Replaced private `FfiEnvelope` with `ContractEnvelope`, added `_epoch` echo support, and added `"contract_info"` action returning `ContractDescriptor`.
+- **Tauri (`launcher/src-tauri/src/{state,lib}.rs`):** Added `map_core_error` helper and `get_core_contract` command returning `ContractDescriptor::current()`.
+- **Android (`core/src/main/java/com/sonora/core/RustCore.kt`):** Added typed `CONTRACT_VERSION`, `CoreErrorCode`, `ContractError`, `ContractEnvelope`, `ContractDescriptor`, `ContractResult`, `contractInfo()`, and `dispatchContract(action, payloadJson, epoch)`.
+- **Windows TypeScript (`launcher/src/contract.ts`, `types.ts`, `api.ts`):** Added matching constants/types, `isRetryableErrorCode`, `createEpochGuard()`, and `api.getCoreContract()`.
+- **Cross-platform contract tests (all passed):**
+  - `cargo test -p sonora-core --offline --lib`: 67 passed, 0 failed, 0 ignored (5 new `contract::tests` + updated `ffi::tests`).
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib state::tests`: 1 passed, 0 failed.
+  - `node --test launcher/src/contract.test.mjs`: 3 passed, 0 failed (cross-checks `CONTRACT_VERSION`, all 12 error codes, retryability, and `createEpochGuard` directly against `contract.rs`).
+  - `npm.cmd --prefix launcher run build`: passed (`build:worker && tsc --noEmit && vite build`).
+  - `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.core.RustCoreContractTest" --tests "com.sonora.core.RustCoreTest" :app:compileDebugKotlin --offline --console=plain`: BUILD SUCCESSFUL in 50s (XML: `RustCoreContractTest` 2/2, `RustCoreTest` 2/2).
+- **Note:** Android `.so` libraries (`scripts/build-android-core.ps1`) were not rebuilt after Phase 2 yet; rebuild before packaging a new Android APK.

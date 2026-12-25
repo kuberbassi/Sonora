@@ -93,6 +93,23 @@ pub fn normalize_addon_base(raw: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+fn parse_flag(v: Option<&Value>) -> Option<bool> {
+    match v {
+        Some(Value::Bool(b)) => Some(*b),
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        },
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub fn parse_manifest(text: &str) -> Result<AddonManifest, String> {
     let root: Value = serde_json::from_str(text).map_err(|e| format!("Invalid manifest JSON: {e}"))?;
     let id = root
@@ -137,8 +154,10 @@ pub fn parse_manifest(text: &str) -> Result<AddonManifest, String> {
             if key == "quality" {
                 if let Some(opts) = s.get("options").and_then(Value::as_array) {
                     for o in opts.iter().take(32) {
-                        if let Some(v) = o.get("value").and_then(Value::as_str) {
-                            qualities.push(v.to_string());
+                        match o.get("value") {
+                            Some(Value::String(v)) => qualities.push(v.clone()),
+                            Some(Value::Number(n)) => qualities.push(n.to_string()),
+                            _ => {}
                         }
                     }
                 }
@@ -167,8 +186,8 @@ pub fn parse_manifest(text: &str) -> Result<AddonManifest, String> {
         id,
         name,
         version,
-        allow_downloads: root.get("allowDownloads").and_then(Value::as_bool).unwrap_or(true),
-        check_valid_lossless: root.get("checkValidLossless").and_then(Value::as_bool).unwrap_or(false),
+        allow_downloads: parse_flag(root.get("allowDownloads")).unwrap_or(true),
+        check_valid_lossless: parse_flag(root.get("checkValidLossless")).unwrap_or(false),
         defaults,
         qualities,
     })

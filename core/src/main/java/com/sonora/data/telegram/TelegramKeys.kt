@@ -74,7 +74,13 @@ class TelegramKeys(private val prefs: SharedPreferences, private val sealer: Sec
         const val PREFS = "telegram"
 
         /** An API ID is a positive number; an API hash is 32 hex digits, as my.telegram.org gives them. */
-        fun validId(text: String): Int? = text.trim().toIntOrNull()?.takeIf { it > 0 }
-        fun validHash(text: String): String? = text.trim().lowercase().takeIf { it.matches(Regex("[0-9a-f]{32}")) }
+        fun validId(text: String): Int? {
+            check(com.sonora.core.RustCore.available) { "Rust core unavailable for TelegramKeys.validId" }
+            return com.sonora.core.RustCore.telegramValidId(text)
+        }
+        fun validHash(text: String): String? {
+            check(com.sonora.core.RustCore.available) { "Rust core unavailable for TelegramKeys.validHash" }
+            return com.sonora.core.RustCore.telegramValidHash(text)
+        }
     }
 }

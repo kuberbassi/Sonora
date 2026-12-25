@@ -124,6 +124,7 @@ export const SettingsView: React.FC<{
   const [probedCaps, setProbedCaps] = useState<DeviceCapabilities | null>(null);
   const [probingDevice, setProbingDevice] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [autostartEnabled, setAutostartEnabled] = useState<boolean>(config.launch_at_login ?? true);
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
   const [backupPreview, setBackupPreview] = useState<{ raw: string; filename: string; report: BackupPreviewReport } | null>(null);
@@ -139,6 +140,10 @@ export const SettingsView: React.FC<{
   const updateEndpoint = (patch: Partial<AppConfig["endpoints"]>) => {
     onUpdateConfig({ endpoints: { ...config.endpoints, ...patch } });
   };
+
+  useEffect(() => {
+    api.getAutostartEnabled().then(setAutostartEnabled).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!integrations?.ytm_signed_in) {
@@ -1179,6 +1184,47 @@ export const SettingsView: React.FC<{
 
             <div className="settings-row">
               <div>
+                <div className="settings-title">Launch at login</div>
+                <div className="settings-desc">
+                  Start Sonora minimized to the system tray when you sign in to Windows.
+                </div>
+              </div>
+              <SquishSwitch
+                checked={autostartEnabled}
+                onChange={async (next) => {
+                  try {
+                    const actual = await api.setAutostartEnabled(next);
+                    setAutostartEnabled(actual);
+                    onUpdateConfig({ launch_at_login: actual });
+                    onNotify(actual ? "Launch at login enabled" : "Launch at login disabled");
+                  } catch (e) {
+                    onNotify(String(e));
+                  }
+                }}
+                ariaLabel="Launch at login"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
+                <div className="settings-title">Automatic updates</div>
+                <div className="settings-desc">
+                  Check on startup and every 6 hours, verify SHA-256 checksums, and install silently while keeping your library.
+                </div>
+              </div>
+              <SquishSwitch
+                checked={config.auto_update ?? true}
+                onChange={(next) => onUpdateConfig({ auto_update: next })}
+                ariaLabel="Automatic updates"
+                width={44}
+                height={24}
+              />
+            </div>
+
+            <div className="settings-row">
+              <div>
                 <div className="settings-title">Reduce motion</div>
                 <div className="settings-desc">Minimize transitions and animated indicators</div>
               </div>
@@ -1276,7 +1322,12 @@ export const SettingsView: React.FC<{
                     try {
                       const res = await api.checkAppUpdate();
                       setUpdateResult(res);
-                      if (!res) onNotify("You are on the latest version");
+                      if (!res) {
+                        onNotify("You are on the latest version");
+                      } else if (config.auto_update ?? true) {
+                        onNotify(`Downloading Sonora ${res.tag_name}...`);
+                        await api.installAvailableUpdate();
+                      }
                     } catch (e) {
                       onNotify(String(e));
                     }

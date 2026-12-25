@@ -63,23 +63,21 @@ object AddonProtocol {
     fun endpoint(base: String, path: List<String>, params: Map<String, String> = emptyMap()): String =
         url(base).newBuilder().apply { path.forEach(::addPathSegment); params.forEach { (key, value) -> setQueryParameter(key, value) } }.build().toString()
     fun manifest(text: String): AddonManifest {
-        val root = JSONObject(text)
-        val id = root.text("id").trim().take(200)
-        require(id.isNotBlank()) { "This URL did not return an add-on manifest." }
-        val resources = root.optJSONArray("resources")
-        require(resources == null || resources.length() == 0 || (0 until resources.length()).any { resources.optString(it).equals("search", true) }) { "This add-on does not support searching music." }
-        val defaults = linkedMapOf<String, String>(); val qualities = mutableListOf<String>()
-        root.optJSONArray("settings")?.let { array -> for (i in 0 until minOf(array.length(), 32)) {
-            val setting = array.optJSONObject(i) ?: continue
-            val key = setting.text("key").take(80).takeIf(String::isNotBlank) ?: continue
-            val value = setting.opt("default")
-            if (value is String || value is Number || value is Boolean) defaults[key] = value.toString().take(500)
-            if (key == "quality") setting.optJSONArray("options")?.let { options -> for (j in 0 until minOf(options.length(), 32)) {
-                options.optJSONObject(j)?.opt("value")?.takeIf { it is String || it is Number }?.toString()?.let(qualities::add)
-            } }
-        } }
-        return AddonManifest(id, root.text("name").ifBlank { id }.take(120), root.text("version").take(40),
-            flag(root.opt("allowDownloads")) ?: true, flag(root.opt("checkValidLossless")) ?: false, defaults, qualities)
+        check(com.sonora.core.RustCore.available) { "Rust core unavailable for AddonProtocol.manifest" }
+        val root = com.sonora.core.RustCore.addonValidateManifest(text)
+            ?: throw IllegalArgumentException("This URL did not return an add-on manifest.")
+        val id = (root["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        val name = (root["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty().ifBlank { id }
+        val version = (root["version"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        val allowDownloads = root["allow_downloads"]?.toString()?.toBooleanStrictOrNull() ?: true
+        val checkValidLossless = root["check_valid_lossless"]?.toString()?.toBooleanStrictOrNull() ?: false
+        val defaults = (root["defaults"] as? kotlinx.serialization.json.JsonObject)
+            ?.mapValues { (_, v) -> if (v is kotlinx.serialization.json.JsonPrimitive) v.content else v.toString() }
+            ?: emptyMap()
+        val qualities = (root["qualities"] as? kotlinx.serialization.json.JsonArray)
+            ?.map { if (it is kotlinx.serialization.json.JsonPrimitive) it.content else it.toString() }
+            ?: emptyList()
+        return AddonManifest(id, name, version, allowDownloads, checkValidLossless, defaults, qualities)
     }
     fun search(text: String): List<AddonTrack> {
         val tracks = JSONObject(text).optJSONArray("tracks") ?: error("The add-on returned an invalid search response.")

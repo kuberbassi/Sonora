@@ -126,16 +126,28 @@ object LastFm {
         if (song.artist.isBlank()) return
         scope.launch {
             runCatching {
-                call(
-                    buildMap {
-                        put("method", "track.updateNowPlaying")
-                        put("artist", primaryArtist(song.artist))
-                        put("track", song.title)
-                        song.albumName?.let { put("album", it) }
-                        if (durationMs > 0) put("duration", (durationMs / 1000).toString())
-                    },
-                    apiKey, secret, session,
-                )
+                if (com.sonora.core.RustCore.available) {
+                    val trackJson = com.sonora.core.RustCore.trackJson(song, durationMs)
+                    val ok = com.sonora.core.RustCore.lastFmNowPlaying(
+                        apiKey = apiKey,
+                        secret = secret,
+                        sessionKey = session,
+                        trackJson = trackJson,
+                        durationS = (durationMs / 1000).takeIf { it > 0 },
+                    )
+                    if (!ok) throw IOException("Last.fm now playing rejected by RustCore")
+                } else {
+                    call(
+                        buildMap {
+                            put("method", "track.updateNowPlaying")
+                            put("artist", primaryArtist(song.artist))
+                            put("track", song.title)
+                            song.albumName?.let { put("album", it) }
+                            if (durationMs > 0) put("duration", (durationMs / 1000).toString())
+                        },
+                        apiKey, secret, session,
+                    )
+                }
             }.onFailure { Log.w(TAG, "now playing failed", it) }
         }
     }

@@ -65,11 +65,33 @@ class UpdateCheckTest {
     @Test fun readsTheLatestReleaseFromWhereTheReleasesPageLeads() {
         val r = UpdateCheck.fromPage("https://github.com/kuberbassi/Sonora/releases/tag/v1.2.0", listOf("arm64-v8a", "armeabi-v7a"))!!
         assertEquals("1.2.0", r.version)
-        assertEquals("Sonora-v1.2.0-universal.apk", r.apk?.name)
-        assertEquals("https://github.com/kuberbassi/Sonora/releases/download/v1.2.0/Sonora-v1.2.0-universal.apk", r.apk?.url)
-        assertEquals("https://github.com/kuberbassi/Sonora/releases/download/v1.2.0/SHA256SUMS.txt", r.sums?.url)
-        assertEquals("Sonora-v1.2.0-universal.apk", UpdateCheck.fromPage("https://github.com/kuberbassi/Sonora/releases/tag/v1.2.0", listOf("riscv64"))!!.apk?.name)
+        assertEquals("Sonora-1.2.0-android-universal.apk", r.apk?.name)
+        assertEquals("https://github.com/kuberbassi/Sonora/releases/download/v1.2.0/Sonora-1.2.0-android-universal.apk", r.apk?.url)
+        assertEquals("https://github.com/kuberbassi/Sonora/releases/download/v1.2.0/checksums-sha256.txt", r.sums?.url)
+        assertEquals("Sonora-1.2.0-android-universal.apk", UpdateCheck.fromPage("https://github.com/kuberbassi/Sonora/releases/tag/v1.2.0", listOf("riscv64"))!!.apk?.name)
         // No release yet: the page stays on the release list.
         assertNull(UpdateCheck.fromPage("https://github.com/kuberbassi/Sonora/releases", listOf("arm64-v8a")))
+    }
+
+    @Test fun parsesStandardizedAndroidAssetDigestAndChecksums() {
+        val digestHex = "a".repeat(64)
+        val stdRelease = Json.parseToJsonElement(
+            """
+            {"tag_name":"v0.5.1","html_url":"https://github.com/kuberbassi/Sonora/releases/tag/v0.5.1","body":"Fixes",
+             "assets":[
+              {"name":"Sonora-0.5.1-android-universal.apk","browser_download_url":"https://github.com/kuberbassi/Sonora/releases/download/v0.5.1/Sonora-0.5.1-android-universal.apk","size":42000000,"digest":"sha256:$digestHex"},
+              {"name":"checksums-sha256.txt","browser_download_url":"https://github.com/kuberbassi/Sonora/releases/download/v0.5.1/checksums-sha256.txt","size":200}
+             ]}
+            """,
+        ).jsonObject
+        val r = UpdateCheck.parse(stdRelease, listOf("arm64-v8a"))!!
+        assertEquals("0.5.1", r.version)
+        assertEquals("Sonora-0.5.1-android-universal.apk", r.apk?.name)
+        assertEquals(digestHex, r.apk?.digest)
+        assertEquals("checksums-sha256.txt", r.sums?.name)
+        assertEquals("0.5.1", Updater.versionOf("Sonora-0.5.1-android-universal.apk"))
+        assertTrue(Updater.isTrustedDownloadUrl("https://github.com/kuberbassi/Sonora/releases/download/v0.5.1/Sonora-0.5.1-android-universal.apk"))
+        assertFalse(Updater.isTrustedDownloadUrl("https://evil.example/Sonora-0.5.1-android-universal.apk"))
+        assertFalse(Updater.isTrustedDownloadUrl("http://github.com/kuberbassi/Sonora/releases/download/v0.5.1/Sonora-0.5.1-android-universal.apk"))
     }
 }

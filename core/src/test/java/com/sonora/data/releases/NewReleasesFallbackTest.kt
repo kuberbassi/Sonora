@@ -15,8 +15,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class)
 class NewReleasesFallbackTest {
-    @Test fun followAndUnfollowStillUpdateLocalStateWithoutRust() {
-        assertFalse(RustCore.available)
+    @Test fun followAndUnfollowUpdateLocalStateWithRustCore() {
+        assertTrue(RustCore.available)
         val context = ApplicationProvider.getApplicationContext<Context>()
         NewReleases.follow(context, "UCfallback", "Artist", null)
         assertEquals("Artist", NewReleases.followed.value.first { it.browseId == "UCfallback" }.name)

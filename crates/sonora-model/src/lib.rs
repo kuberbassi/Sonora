@@ -155,6 +155,10 @@ pub struct SkipSegment {
     pub start_ms: u64,
     pub end_ms: u64,
     pub category: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -641,4 +645,181 @@ mod tests {
         };
         assert_eq!(line.display_text(), "Beautiful night");
     }
+
+    #[test]
+    fn album_match_helpers_match_shared_contract() {
+        assert!(album_same_title(
+            "Roj Roj Aankhon Tale (From \"Jeeva\")",
+            "Roj Roj Aankhon Tale"
+        ));
+        assert!(album_same_title(
+            "Blinding Lights (Official Video)",
+            "Blinding Lights"
+        ));
+        assert!(album_same_title(
+            "Tum Hi Ho - Full Song | Aashiqui 2",
+            "Tum Hi Ho"
+        ));
+        assert!(!album_same_title("Tum Hi Ho", "Tum Se Hi"));
+        assert_eq!(
+            album_bare_title("Roj Roj Aankhon Tale (From \"Jeeva\")"),
+            "Roj Roj Aankhon Tale"
+        );
+        assert_eq!(album_bare_title("(Intro)"), "(Intro)");
+        assert_eq!(
+            album_from_title("Roj Roj Aankhon Tale (From \"Jeeva\")").as_deref(),
+            Some("Jeeva")
+        );
+        assert_eq!(
+            album_from_title("Chaiyya Chaiyya (From Dil Se)").as_deref(),
+            Some("Dil Se")
+        );
+        assert_eq!(
+            album_from_title("Song [From the film “Jeeva”]").as_deref(),
+            Some("Jeeva")
+        );
+        assert!(album_from_title("Blinding Lights (Official Video)").is_none());
+        assert!(album_shares_artist(
+            "Asha Bhosle & R. D. Burman",
+            "Asha Bhosle, Rahul Dev Burman"
+        ));
+        assert!(album_shares_artist(
+            "Album • R.D. Burman • 1986",
+            "Rahul Dev Burman"
+        ));
+        assert!(!album_shares_artist(
+            "Album • Kishore Kumar • 1980",
+            "Asha Bhosle, Rahul Dev Burman"
+        ));
+    }
+}
+
+fn album_strip_brackets(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn album_strip_dash_tail(s: &str) -> &str {
+    for sep in [" - ", " \u{2013} ", " | "] {
+        if let Some(pos) = s.find(sep) {
+            return &s[..pos];
+        }
+    }
+    s
+}
+
+/// Title stripped of bracketed notes and spaced dash/pipe tails for album lookup.
+/// Mirrors `shared/.../AlbumMatch.kt`.
+pub fn album_bare_title(title: &str) -> String {
+    let stripped = album_strip_brackets(title);
+    let trimmed = album_strip_dash_tail(&stripped).trim();
+    if trimmed.is_empty() {
+        title.trim().to_string()
+    } else {
+        let mut out = String::with_capacity(trimmed.len());
+        let mut prev_ws = false;
+        for ch in trimmed.chars() {
+            if ch.is_whitespace() {
+                if !prev_ws {
+                    out.push(' ');
+                    prev_ws = true;
+                }
+            } else {
+                out.push(ch);
+                prev_ws = false;
+            }
+        }
+        out
+    }
+}
+
+fn album_norm_key(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.chars().flat_map(|c| c.to_lowercase()) {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+pub fn album_same_title(a: &str, b: &str) -> bool {
+    let ka = album_norm_key(&album_bare_title(a));
+    !ka.is_empty() && ka == album_norm_key(&album_bare_title(b))
+}
+
+/// Extracts the soundtrack/album name from patterns like `Song (From "Film")` or `[From the film 'X']`.
+pub fn album_from_title(title: &str) -> Option<String> {
+    let bytes = title.char_indices().collect::<Vec<_>>();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i].1;
+        if ch == '(' || ch == '[' {
+            let close = if ch == '(' { ')' } else { ']' };
+            let start = bytes[i].0 + ch.len_utf8();
+            if let Some(rel_end) = title[start..].find(close) {
+                let inner = title[start..start + rel_end].trim();
+                let lower = inner.to_ascii_lowercase();
+                if let Some(mut rest) = lower.strip_prefix("from ").map(|_| &inner[5..]) {
+                    let rl = rest.trim_start().to_ascii_lowercase();
+                    rest = rest.trim_start();
+                    if rl.starts_with("the ") {
+                        rest = rest[4..].trim_start();
+                    }
+                    let rl2 = rest.to_ascii_lowercase();
+                    for prefix in ["film ", "movie ", "album "] {
+                        if rl2.starts_with(prefix) {
+                            rest = rest[prefix.len()..].trim_start();
+                            break;
+                        }
+                    }
+                    let cleaned = rest
+                        .trim_matches(|c: char| matches!(c, '"' | '\u{201c}' | '\u{201d}' | '\'' | '\u{2018}' | '\u{2019}'))
+                        .trim();
+                    if !cleaned.is_empty() {
+                        return Some(cleaned.to_string());
+                    }
+                }
+                i += 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// True when two artist lines share at least one surname token (>= 3 chars) from `ours`.
+pub fn album_shares_artist(theirs: &str, ours: &str) -> bool {
+    let theirs_key = album_norm_key(theirs);
+    let words: std::collections::HashSet<&str> = theirs_key.split(' ').filter(|w| !w.is_empty()).collect();
+    let mut normalized = ours.to_string();
+    for sep in [" feat. ", " ft. ", " and ", " x ", ",", "&"] {
+        normalized = normalized.replace(sep, "\n");
+    }
+    normalized.split('\n').any(|name| {
+        let key = album_norm_key(name);
+        key.split(' ')
+            .last()
+            .filter(|w| w.chars().count() >= 3)
+            .is_some_and(|surname| words.contains(surname))
+    })
 }

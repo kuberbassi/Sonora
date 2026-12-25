@@ -410,6 +410,16 @@ export interface UpdateCheckResult {
   notes: string;
 }
 
+export interface UpdaterSnapshot {
+  status: string;
+  current_version: string;
+  latest_version: string | null;
+  release_url: string | null;
+  notes: string | null;
+  progress: number;
+  error: string | null;
+}
+
 export type ThemeMode = "System" | "Light" | "Dark";
 export type WindowControlStyle = "WindowsGlass" | "MacOsTrafficLights";
 export type GlassStyle = "Liquid" | "Frosted" | "Solid" | "Matte";
@@ -635,6 +645,8 @@ export interface AppConfig {
   visualizer_enabled: boolean;
   lyrics_blur_lines: boolean;
   close_to_tray: boolean;
+  auto_update?: boolean;
+  launch_at_login?: boolean;
   onboarding_done: boolean;
   country_code: string;
   taste_genres: string[];
@@ -701,3 +713,16 @@ export interface BootstrapPayload {
   ytm_signed_in: boolean;
   proxy_port: number;
 }
+
+export {
+  CONTRACT_VERSION,
+  CORE_ERROR_CODES,
+  createEpochGuard,
+  isRetryableErrorCode,
+} from "./contract";
+export type {
+  ContractDescriptor,
+  ContractEnvelope,
+  ContractError,
+  CoreErrorCode,
+} from "./contract";

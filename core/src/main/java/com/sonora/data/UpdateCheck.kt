@@ -60,7 +60,7 @@ object UpdateCheck {
     private val TAG_IN_URL = Regex("""/releases/tag/v?([0-9][0-9A-Za-z.\-]*)$""")
 
     /** One file attached to a release. */
-    data class Asset(val name: String, val url: String, val bytes: Long)
+    data class Asset(val name: String, val url: String, val bytes: Long, val digest: String? = null)
 
     data class Release(
         val version: String,
@@ -154,13 +154,13 @@ object UpdateCheck {
      */
     internal fun fromPage(finalUrl: String, abis: List<String>): Release? {
         val version = TAG_IN_URL.find(finalUrl.substringBefore('?'))?.groupValues?.get(1) ?: return null
-        val name = "Sonora-v$version-universal.apk"
+        val name = "Sonora-$version-android-universal.apk"
         return Release(
             version = version,
             page = "$RELEASES_PAGE/tag/v$version",
             notes = "",
             apk = Asset(name, "$DOWNLOADS/v$version/$name", 0),
-            sums = Asset("SHA256SUMS.txt", "$DOWNLOADS/v$version/SHA256SUMS.txt", 0),
+            sums = Asset("checksums-sha256.txt", "$DOWNLOADS/v$version/checksums-sha256.txt", 0),
         )
     }
 
@@ -201,7 +201,11 @@ object UpdateCheck {
         val known = found(prefs)
         if (known != null && isNewer(known.version, r.version)) return
         prefs.edit {
-            putString(K_FOUND, listOf(r.version, r.page, r.notes, r.apk?.name, r.apk?.url, r.apk?.bytes, r.sums?.url).joinToString(SEP) { it?.toString().orEmpty() })
+            putString(
+                K_FOUND,
+                listOf(r.version, r.page, r.notes, r.apk?.name, r.apk?.url, r.apk?.bytes, r.sums?.url, r.apk?.digest)
+                    .joinToString(SEP) { it?.toString().orEmpty() }
+            )
         }
         _pending.value = r
     }
@@ -218,24 +222,28 @@ object UpdateCheck {
             version = f[0],
             page = f[1],
             notes = f[2],
-            apk = if (f[3].isNotEmpty() && f[4].isNotEmpty()) Asset(f[3], f[4], f[5].toLongOrNull() ?: 0) else null,
-            sums = f[6].takeIf { it.isNotEmpty() }?.let { Asset("SHA256SUMS.txt", it, 0) },
+            apk = if (f[3].isNotEmpty() && f[4].isNotEmpty()) {
+                Asset(f[3], f[4], f[5].toLongOrNull() ?: 0, f.getOrNull(7)?.takeIf { it.isNotEmpty() })
+            } else {
+                null
+            },
+            sums = f[6].takeIf { it.isNotEmpty() }?.let { Asset("checksums-sha256.txt", it, 0) },
         )
     }
 
     /** Joins a remembered release's fields; not a character release notes contain. */
     private const val SEP = "\u001F"
 
-    /** Background checks, twice a day while automatic checks are on. */
+    /** Background checks, every 6 hours while automatic checks are on. */
     fun schedule(context: Context) {
         val work = runCatching { WorkManager.getInstance(context) }.getOrNull() ?: return
         if (!com.sonora.data.settings.AppSettings.ui.value.checkForUpdates) {
             work.cancelUniqueWork(WORK)
             return
         }
-        val request = PeriodicWorkRequestBuilder<Worker>(12, TimeUnit.HOURS)
+        val request = PeriodicWorkRequestBuilder<Worker>(6, TimeUnit.HOURS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setInitialDelay(2, TimeUnit.HOURS)
+            .setInitialDelay(1, TimeUnit.HOURS)
             .build()
         work.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, request)
     }
@@ -289,22 +297,33 @@ object UpdateCheck {
         val tag = obj.str("tag_name")?.removePrefix("v") ?: return null
         val assets = (obj["assets"] as? JsonArray).orEmpty().mapNotNull { a ->
             val o = a as? JsonObject ?: return@mapNotNull null
+            val rawDigest = o.str("digest")?.trim()
+            val shaDigest = rawDigest
+                ?.removePrefix("sha256:")
+                ?.removePrefix("SHA256:")
+                ?.takeIf { it.length == 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' } }
+                ?.lowercase()
             Asset(
                 name = o.str("name") ?: return@mapNotNull null,
                 url = o.str("browser_download_url") ?: return@mapNotNull null,
                 bytes = (o["size"] as? JsonPrimitive)?.longOrNull ?: 0,
+                digest = shaDigest,
             )
         }
         val apks = assets.filter { it.name.endsWith(".apk") }
-        val apk = apks.firstOrNull { it.name.endsWith("-universal.apk") }
+        val apk = apks.firstOrNull { it.name.endsWith("-android-universal.apk") }
+            ?: apks.firstOrNull { it.name.endsWith("-universal.apk") }
             ?: abis.firstNotNullOfOrNull { abi -> apks.firstOrNull { it.name.endsWith("-$abi.apk") } }
             ?: apks.firstOrNull()
+        val sums = assets.firstOrNull { it.name.equals("checksums-sha256.txt", ignoreCase = true) }
+            ?: assets.firstOrNull { it.name.endsWith("-android-SHA256SUMS.txt") }
+            ?: assets.firstOrNull { it.name.startsWith("SHA256SUMS") }
         return Release(
             version = tag,
             page = obj.str("html_url") ?: RELEASES_PAGE,
             notes = obj.str("body").orEmpty(),
             apk = apk,
-            sums = assets.firstOrNull { it.name.startsWith("SHA256SUMS") },
+            sums = sums,
         )
     }
 

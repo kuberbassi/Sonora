@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -541,6 +542,165 @@ object RustCore {
         return nativeHandle.use { h -> runCatching { nativeDispatchJson(h, action, payloadJson) }.getOrNull() }
     }
 
+    const val CONTRACT_VERSION: Int = 1
+
+    @Serializable
+    enum class CoreErrorCode {
+        invalid_input,
+        not_found,
+        unauthorized,
+        network,
+        rate_limited,
+        config,
+        database,
+        provider,
+        cancelled,
+        stale_epoch,
+        unavailable,
+        internal,
+    }
+
+    @Serializable
+    data class ContractError(
+        val code: CoreErrorCode,
+        val message: String,
+        val retryable: Boolean = false,
+        val detail: String? = null,
+    )
+
+    @Serializable
+    data class ContractEnvelope(
+        val v: Int = 0,
+        val ok: Boolean,
+        val data: JsonElement? = null,
+        val error: String? = null,
+        val error_info: ContractError? = null,
+        val epoch: Long? = null,
+    )
+
+    @Serializable
+    data class ContractDescriptor(
+        val version: Int,
+        val core_version: String,
+        val error_codes: List<CoreErrorCode>,
+        val supports_epoch: Boolean,
+        val supports_cancel: Boolean,
+    )
+
+    sealed class ContractResult {
+        data class Ok(val data: JsonElement?, val version: Int, val epoch: Long?) : ContractResult()
+        data class Err(val error: ContractError, val version: Int, val epoch: Long?) : ContractResult()
+    }
+
+    fun togetherParseCode(text: String): String? {
+        if (!available) return null
+        val payload = buildJsonObject { put("text", text) }.toString()
+        val data = dispatchData("together_parse_code", payload) as? JsonObject ?: return null
+        return data["code"]?.jsonPrimitive?.contentOrNull
+    }
+
+    fun shouldReportYouTubePlay(videoId: String, heardMs: Long, durationMs: Long): Boolean? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("video_id", videoId)
+            put("heard_ms", heardMs)
+            put("duration_ms", durationMs)
+        }.toString()
+        return (dispatchData("should_report_youtube_play", payload) as? JsonObject)
+            ?.get("report")?.jsonPrimitive?.booleanOrNull
+    }
+
+    fun albumBareTitle(title: String): String? {
+        if (!available) return null
+        val payload = buildJsonObject { put("title", title) }.toString()
+        return (dispatchData("album_bare_title", payload) as? JsonObject)
+            ?.get("title")?.jsonPrimitive?.contentOrNull
+    }
+
+    fun albumSameTitle(a: String, b: String): Boolean? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("a", a)
+            put("b", b)
+        }.toString()
+        return (dispatchData("album_same_title", payload) as? JsonObject)
+            ?.get("same")?.jsonPrimitive?.booleanOrNull
+    }
+
+    fun albumFromTitle(title: String): String? {
+        if (!available) return null
+        val payload = buildJsonObject { put("title", title) }.toString()
+        return (dispatchData("album_from_title", payload) as? JsonObject)
+            ?.get("from")?.jsonPrimitive?.contentOrNull
+    }
+
+    fun albumSharesArtist(theirs: String, ours: String): Boolean? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("theirs", theirs)
+            put("ours", ours)
+        }.toString()
+        return (dispatchData("album_shares_artist", payload) as? JsonObject)
+            ?.get("shares")?.jsonPrimitive?.booleanOrNull
+    }
+
+    /** Calls `contract_info` and returns the canonical cross-platform descriptor. */
+    fun contractInfo(): ContractDescriptor? {
+        val el = dispatchData("contract_info", "{}") ?: return null
+        return runCatching { json.decodeFromJsonElement(ContractDescriptor.serializer(), el) }.getOrNull()
+    }
+
+    /**
+     * Dispatches an action with optional monotonic `_epoch` metadata and returns a typed
+     * `ContractResult` preserving structured error codes and retryability.
+     */
+    fun dispatchContract(action: String, payloadJson: String = "{}", epoch: Long? = null): ContractResult {
+        val effectivePayload = if (epoch == null) {
+            payloadJson
+        } else {
+            runCatching {
+                val base = if (payloadJson.isBlank()) JsonObject(emptyMap()) else json.parseToJsonElement(payloadJson).jsonObject
+                JsonObject(base + ("_epoch" to JsonPrimitive(epoch))).toString()
+            }.getOrDefault(payloadJson)
+        }
+        val raw = dispatchRaw(action, effectivePayload)
+            ?: return ContractResult.Err(
+                ContractError(CoreErrorCode.unavailable, "RustCore unavailable for $action", retryable = true),
+                version = 0,
+                epoch = epoch,
+            )
+        val env = runCatching { json.decodeFromString(ContractEnvelope.serializer(), raw) }.getOrElse { ex ->
+            return ContractResult.Err(
+                ContractError(CoreErrorCode.internal, "invalid contract envelope: ${ex.message}"),
+                version = 0,
+                epoch = epoch,
+            )
+        }
+        if (env.v != 0 && env.v != CONTRACT_VERSION) {
+            return ContractResult.Err(
+                ContractError(CoreErrorCode.invalid_input, "contract version mismatch: got ${env.v}, expected $CONTRACT_VERSION"),
+                version = env.v,
+                epoch = env.epoch,
+            )
+        }
+        if (epoch != null && env.epoch != null && env.epoch != epoch) {
+            return ContractResult.Err(
+                ContractError(CoreErrorCode.stale_epoch, "stale epoch ${env.epoch}, expected $epoch"),
+                version = env.v,
+                epoch = env.epoch,
+            )
+        }
+        return if (env.ok) {
+            ContractResult.Ok(env.data, env.v, env.epoch)
+        } else {
+            ContractResult.Err(
+                env.error_info ?: ContractError(CoreErrorCode.internal, env.error ?: "unknown error"),
+                version = env.v,
+                epoch = env.epoch,
+            )
+        }
+    }
+
     /** Calls a C-ABI action and returns the unwrapped `data` element when `ok == true`. */
     fun dispatchData(action: String, payloadJson: String = "{}"): JsonElement? {
         val raw = dispatchRaw(action, payloadJson) ?: return null
@@ -1046,6 +1206,132 @@ object RustCore {
         return dispatchData("parse_music_link", payload)?.jsonObject
     }
 
+    fun externalLinkInText(text: String): String? {
+        if (!available) return null
+        val payload = buildJsonObject { put("text", JsonPrimitive(text)) }.toString()
+        val data = dispatchData("external_link_in_text", payload)?.jsonObject ?: return null
+        return data["url"]?.jsonPrimitive?.contentOrNull
+    }
+
+    fun parseUnituneFound(body: String): Pair<String, String>? {
+        if (!available) return null
+        val payload = buildJsonObject { put("body", JsonPrimitive(body)) }.toString()
+        val obj = dispatchData("parse_unitune_found", payload) as? JsonObject ?: return null
+        val title = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        return title to obj["artist"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    }
+
+    fun parseUnitunePlatforms(body: String): Map<String, String>? {
+        if (!available) return null
+        val payload = buildJsonObject { put("body", JsonPrimitive(body)) }.toString()
+        val obj = dispatchData("parse_unitune_platforms", payload) as? JsonObject ?: return null
+        return obj.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }.toMap()
+    }
+
+    fun addonValidateManifest(text: String): JsonObject? {
+        if (!available) return null
+        val raw = dispatchRaw("addon_validate_manifest", text) ?: return null
+        val root = json.parseToJsonElement(raw).jsonObject
+        if (root["ok"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() != true) {
+            val err = root["error"]?.jsonPrimitive?.contentOrNull ?: "Invalid add-on manifest."
+            throw IllegalArgumentException(err)
+        }
+        return root["data"]?.jsonObject
+    }
+
+    fun telegramValidId(text: String): Int? {
+        if (!available) return null
+        val payload = buildJsonObject { put("text", JsonPrimitive(text)) }.toString()
+        val data = dispatchData("tg_valid_id", payload)?.jsonObject ?: return null
+        return data["id"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+    }
+
+    fun telegramValidHash(text: String): String? {
+        if (!available) return null
+        val payload = buildJsonObject { put("text", JsonPrimitive(text)) }.toString()
+        val data = dispatchData("tg_valid_hash", payload)?.jsonObject ?: return null
+        return data["hash"]?.jsonPrimitive?.contentOrNull
+    }
+
+    fun smartDownloadAllowed(
+        enabled: Boolean,
+        wifi: Boolean,
+        charging: Boolean,
+        battery: Int,
+        minimum: Int,
+        freeBytes: Long,
+    ): Boolean? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("enabled", JsonPrimitive(enabled))
+            put("wifi", JsonPrimitive(wifi))
+            put("charging", JsonPrimitive(charging))
+            put("battery", JsonPrimitive(battery))
+            put("minimum", JsonPrimitive(minimum))
+            put("free_bytes", JsonPrimitive(freeBytes))
+        }.toString()
+        val data = dispatchData("smart_download_allowed", payload)?.jsonObject ?: return null
+        return data["allowed"]?.jsonPrimitive?.booleanOrNull
+    }
+
+    fun traitTempoGap(a: Float, b: Float): Double? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("a", JsonPrimitive(a))
+            put("b", JsonPrimitive(b))
+        }.toString()
+        val data = dispatchData("trait_tempo_gap", payload)?.jsonObject ?: return null
+        return data["gap"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+    }
+
+    fun traitKeySteps(a: Int, aMinor: Boolean, b: Int, bMinor: Boolean): Int? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("a", JsonPrimitive(a))
+            put("a_minor", JsonPrimitive(aMinor))
+            put("b", JsonPrimitive(b))
+            put("b_minor", JsonPrimitive(bMinor))
+        }.toString()
+        val data = dispatchData("trait_key_steps", payload)?.jsonObject ?: return null
+        return data["steps"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+    }
+
+    fun traitRoughness(
+        from: com.sonora.data.reco.SongTraits?,
+        to: com.sonora.data.reco.SongTraits?,
+    ): Double? {
+        if (!available) return null
+        fun toObj(t: com.sonora.data.reco.SongTraits?): JsonElement = if (t == null) {
+            kotlinx.serialization.json.JsonNull
+        } else {
+            buildJsonObject {
+                t.bpm?.let { put("bpm", JsonPrimitive(it)) }
+                t.camelot?.let { put("camelot", JsonPrimitive(it)) }
+                t.minor?.let { put("minor", JsonPrimitive(it)) }
+                put("energy", JsonPrimitive(t.energy))
+                put("reads", JsonPrimitive(t.reads))
+            }
+        }
+        val payload = buildJsonObject {
+            put("from", toObj(from))
+            put("to", toObj(to))
+        }.toString()
+        val data = dispatchData("trait_roughness", payload)?.jsonObject ?: return null
+        return data["roughness"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+    }
+
+    fun diffReleases(knownIds: Collection<String>, currentIds: List<String>): Pair<Set<String>, Set<String>>? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("known_ids", JsonArray(knownIds.map(::JsonPrimitive)))
+            put("current_ids", JsonArray(currentIds.map(::JsonPrimitive)))
+        }.toString()
+        val data = dispatchData("releases_diff", payload)?.jsonObject ?: return null
+        val fresh = (data["fresh_ids"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }.toSet()
+        val known = (data["known"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }.toSet()
+        return fresh to known
+    }
+
     fun telegramParseId(id: String): Pair<Long, Long>? {
         if (!available) return null
         val payload = json.encodeToString(IdPayload(id = id))
@@ -1065,6 +1351,160 @@ object RustCore {
         val data = dispatchData("tg_cache_filename", payload)?.jsonObject ?: return null
         return data["filename"]?.jsonPrimitive?.content
     }
+
+    fun trackJson(song: Song, durationMs: Long = song.durationMillis() ?: 0L): JsonElement {
+        val base = TrackPayload.from(song)
+        val payload = if (durationMs > 0L) base.copy(duration_ms = durationMs) else base
+        return json.encodeToJsonElement(TrackPayload.serializer(), payload)
+    }
+
+    // --- Phase 3B: SponsorBlock, Radio, Last.fm, ListenBrainz ---
+    fun sponsorblockHashPrefix(videoId: String): String? =
+        (dispatchData("sponsorblock_hash_prefix", buildJsonObject { put("video_id", videoId) }.toString()) as? JsonObject)
+            ?.get("prefix")?.jsonPrimitive?.contentOrNull
+
+    fun sponsorblockParsePrefix(body: String, videoId: String): JsonElement? =
+        dispatchData("sponsorblock_parse_prefix", buildJsonObject { put("body", body); put("video_id", videoId) }.toString())
+
+    fun fetchSponsorblock(videoId: String, categories: List<String> = emptyList()): JsonElement? =
+        dispatchData("fetch_sponsorblock", buildJsonObject {
+            put("video_id", videoId)
+            put("categories", JsonArray(categories.map(::JsonPrimitive)))
+        }.toString())
+
+    fun fetchRadioStations(query: String? = null): JsonElement? =
+        dispatchData("fetch_radio_stations", buildJsonObject { query?.let { put("query", it) } }.toString())
+
+    fun lastFmStartAuth(apiKey: String, secret: String): JsonElement? =
+        dispatchData("lastfm_start_auth", buildJsonObject { put("api_key", apiKey); put("secret", secret) }.toString())
+
+    fun lastFmFinishAuth(apiKey: String, secret: String, token: String): JsonElement? =
+        dispatchData("lastfm_finish_auth", buildJsonObject { put("api_key", apiKey); put("secret", secret); put("token", token) }.toString())
+
+    fun lastFmNowPlaying(apiKey: String, secret: String, sessionKey: String, trackJson: JsonElement, durationS: Long? = null): Boolean =
+        dispatchData("lastfm_now_playing", buildJsonObject {
+            put("api_key", apiKey); put("secret", secret); put("session_key", sessionKey); put("track", trackJson)
+            durationS?.let { put("duration_s", it) }
+        }.toString()) != null
+
+    fun lastFmScrobble(apiKey: String, secret: String, sessionKey: String, trackJson: JsonElement, timestampS: Long, durationS: Long? = null): Boolean =
+        dispatchData("lastfm_scrobble", buildJsonObject {
+            put("api_key", apiKey); put("secret", secret); put("session_key", sessionKey); put("track", trackJson); put("timestamp_s", timestampS)
+            durationS?.let { put("duration_s", it) }
+        }.toString()) != null
+
+    fun listenBrainzValidate(token: String): String? =
+        (dispatchData("listenbrainz_validate", buildJsonObject { put("token", token) }.toString()) as? JsonObject)
+            ?.get("user_name")?.jsonPrimitive?.contentOrNull
+
+    fun listenBrainzSubmit(token: String, trackJson: JsonElement, timestampS: Long? = null, durationMs: Long? = null): Boolean =
+        dispatchData("listenbrainz_submit", buildJsonObject {
+            put("token", token); put("track", trackJson)
+            timestampS?.let { put("timestamp_s", it) }
+            durationMs?.let { put("duration_ms", it) }
+        }.toString()) != null
+
+    // --- Phase 3C: Library, Playlists, Folders, Followed Releases, Config, Replay, EQ ---
+    fun listPlaylists(): JsonElement? = dispatchData("list_playlists", "{}")
+    fun setLiked(trackJson: JsonElement, liked: Boolean): JsonElement? =
+        dispatchData("set_liked", buildJsonObject { put("track", trackJson); put("liked", liked) }.toString())
+    fun addTracksToPlaylist(playlistId: String, tracksJson: JsonArray, skipDuplicates: Boolean = true): JsonElement? =
+        dispatchData("add_tracks_to_playlist", buildJsonObject { put("playlist_id", playlistId); put("tracks", tracksJson); put("skip_duplicates", skipDuplicates) }.toString())
+    fun removeTracksFromPlaylist(playlistId: String, positions: List<Int>): JsonElement? =
+        dispatchData("remove_tracks_from_playlist", buildJsonObject { put("playlist_id", playlistId); put("positions", JsonArray(positions.map(::JsonPrimitive))) }.toString())
+    fun reorderPlaylistTracks(playlistId: String, fromIndex: Int, toIndex: Int): JsonElement? =
+        dispatchData("reorder_playlist_tracks", buildJsonObject { put("playlist_id", playlistId); put("from_index", fromIndex); put("to_index", toIndex) }.toString())
+    fun reorderPlaylists(playlistIds: List<String>): JsonElement? =
+        dispatchData("reorder_playlists", buildJsonObject { put("playlist_ids", JsonArray(playlistIds.map(::JsonPrimitive))) }.toString())
+    fun updatePlaylistDetails(playlistId: String, name: String? = null, description: String? = null, coverUrl: String? = null): JsonElement? =
+        dispatchData("update_playlist_details", buildJsonObject {
+            put("playlist_id", playlistId); name?.let { put("name", it) }; description?.let { put("description", it) }; coverUrl?.let { put("cover_url", it) }
+        }.toString())
+    fun duplicatePlaylist(playlistId: String, newName: String? = null): JsonElement? =
+        dispatchData("duplicate_playlist", buildJsonObject { put("playlist_id", playlistId); newName?.let { put("new_name", it) } }.toString())
+    fun setPlaylistPinned(playlistId: String, pinned: Boolean): JsonElement? =
+        dispatchData("set_playlist_pinned", buildJsonObject { put("playlist_id", playlistId); put("pinned", pinned) }.toString())
+    fun listPlaylistFolders(): JsonElement? = dispatchData("list_playlist_folders", "{}")
+    fun createPlaylistFolder(name: String, parentId: String? = null): JsonElement? =
+        dispatchData("create_playlist_folder", buildJsonObject { put("name", name); parentId?.let { put("parent_id", it) } }.toString())
+    fun renamePlaylistFolder(id: String, name: String): JsonElement? =
+        dispatchData("rename_playlist_folder", buildJsonObject { put("id", id); put("name", name) }.toString())
+    fun deletePlaylistFolder(id: String): JsonElement? =
+        dispatchData("delete_playlist_folder", buildJsonObject { put("id", id) }.toString())
+    fun reorderPlaylistFolders(folderIds: List<String>): JsonElement? =
+        dispatchData("reorder_playlist_folders", buildJsonObject { put("folder_ids", JsonArray(folderIds.map(::JsonPrimitive))) }.toString())
+    fun movePlaylistToFolder(playlistId: String, folderId: String?): JsonElement? =
+        dispatchData("move_playlist_to_folder", buildJsonObject { put("playlist_id", playlistId); folderId?.let { put("folder_id", it) } }.toString())
+    fun listFollowedArtists(): JsonElement? = dispatchData("list_followed_artists", "{}")
+    fun checkFollowedReleases(): JsonElement? = dispatchData("check_followed_releases", "{}")
+    fun replayStats(sinceMs: Long = 0L): JsonElement? =
+        dispatchData("replay_stats", buildJsonObject { put("since_ms", sinceMs) }.toString())
+    fun getConfig(): JsonElement? = dispatchData("get_config", "{}")
+    fun saveConfig(configJson: String): JsonElement? = dispatchData("save_config", configJson)
+    fun eqPresets(): JsonElement? = dispatchData("eq_presets", "{}")
+
+    // --- Phase 3D: Playback, Queue, Downloads, Local, Audio, Connect, Misc ---
+    fun snapshot(): JsonElement? = dispatchData("snapshot", "{}")
+    fun playTracks(payloadJson: String, epoch: Long? = null): ContractResult = dispatchContract("play_tracks", payloadJson, epoch)
+    fun enqueueNext(tracksJson: JsonArray): JsonElement? =
+        dispatchData("enqueue_next", buildJsonObject { put("tracks", tracksJson) }.toString())
+    fun enqueueLast(tracksJson: JsonArray): JsonElement? =
+        dispatchData("enqueue_last", buildJsonObject { put("tracks", tracksJson) }.toString())
+    fun nextTrack(autoAdvance: Boolean = false): JsonElement? =
+        dispatchData("next_track", buildJsonObject { put("auto_advance", autoAdvance) }.toString())
+    fun previousTrack(positionMs: Long): JsonElement? =
+        dispatchData("previous_track", buildJsonObject { put("position_ms", positionMs) }.toString())
+    fun jumpToIndex(index: Int): JsonElement? =
+        dispatchData("jump_to_index", buildJsonObject { put("index", index) }.toString())
+    fun moveQueueItem(from: Int, to: Int): JsonElement? =
+        dispatchData("move_queue_item", buildJsonObject { put("from", from); put("to", to) }.toString())
+    fun removeQueueItem(index: Int): JsonElement? =
+        dispatchData("remove_queue_item", buildJsonObject { put("index", index) }.toString())
+    fun clearUpcoming(): JsonElement? = dispatchData("clear_upcoming", "{}")
+    fun cycleRepeat(): JsonElement? = dispatchData("cycle_repeat", "{}")
+    fun toggleShuffle(seed: Long? = null): JsonElement? =
+        dispatchData("toggle_shuffle", if (seed == null) "{}" else buildJsonObject { put("seed", seed) }.toString())
+    fun setPlaybackStatus(status: String, positionMs: Long): JsonElement? =
+        dispatchData("set_playback_status", buildJsonObject { put("status", status); put("position_ms", positionMs) }.toString())
+    fun setSleepTimer(mode: String, minutes: Int? = null): JsonElement? =
+        dispatchData("set_sleep_timer", buildJsonObject { put("mode", mode); minutes?.let { put("minutes", it) } }.toString())
+    fun evaluateDownloadPlayback(payloadJson: String): JsonElement? = dispatchData("evaluate_download_playback", payloadJson)
+    fun evaluateSmartDownloads(payloadJson: String): JsonElement? = dispatchData("evaluate_smart_downloads", payloadJson)
+    fun androidNegotiateOutput(payloadJson: String): JsonElement? = dispatchData("android_negotiate_output", payloadJson)
+    fun connectActiveDevice(payloadJson: String): JsonElement? = dispatchData("connect_active_device", payloadJson)
+    fun recognizeFingerprint(payloadJson: String): JsonElement? = dispatchData("recognize_fingerprint", payloadJson)
+    fun addonParseFlacInfo(payloadJson: String): JsonElement? = dispatchData("addon_parse_flac_info", payloadJson)
+    fun getSongTraits(videoId: String): JsonElement? =
+        dispatchData("get_song_traits", buildJsonObject { put("video_id", videoId) }.toString())
+    fun listLocalLibrary(): JsonElement? = dispatchData("list_local_library", "{}")
+    fun addLocalFolder(path: String): JsonElement? =
+        dispatchData("add_local_folder", buildJsonObject { put("path", path) }.toString())
+    fun removeLocalFolder(path: String): JsonElement? =
+        dispatchData("remove_local_folder", buildJsonObject { put("path", path) }.toString())
+    fun scanLocalFolders(): JsonElement? = dispatchData("scan_local_folders", "{}")
+    fun subsonicConnect(address: String, user: String, password: String): JsonElement? =
+        dispatchData("subsonic_connect", buildJsonObject { put("address", address); put("user", user); put("password", password) }.toString())
+    fun subsonicDisconnect(): JsonElement? = dispatchData("subsonic_disconnect", "{}")
+    fun syncSubsonicConfig(configJson: String): JsonElement? = dispatchData("sync_subsonic_config", configJson)
+
+    // --- Phase 3E: InnerTube, Search, Browse, Home, Stream, Lyrics, Cookie ---
+    fun searchAll(query: String, epoch: Long? = null): ContractResult =
+        dispatchContract("search_all", buildJsonObject { put("query", query) }.toString(), epoch)
+    fun browse(browseId: String, epoch: Long? = null): ContractResult =
+        dispatchContract("browse", buildJsonObject { put("browse_id", browseId) }.toString(), epoch)
+    fun fetchHomeRecommendations(epoch: Long? = null): ContractResult =
+        dispatchContract("fetch_home_recommendations", "{}", epoch)
+    fun resolveStream(videoId: String, title: String? = null, artist: String? = null, epoch: Long? = null): ContractResult =
+        dispatchContract("resolve_stream", buildJsonObject {
+            put("video_id", videoId); title?.let { put("title", it) }; artist?.let { put("artist", it) }
+        }.toString(), epoch)
+    fun fetchLyrics(videoId: String?, title: String, artist: String, album: String? = null, durationS: Long? = null, epoch: Long? = null): ContractResult =
+        dispatchContract("fetch_lyrics", buildJsonObject {
+            videoId?.let { put("video_id", it) }; put("title", title); put("artist", artist)
+            album?.let { put("album", it) }; durationS?.let { put("duration_s", it) }
+        }.toString(), epoch)
+    fun persistYtmCookie(cookie: String?): Boolean =
+        dispatchData("set_ytm_cookie", buildJsonObject { cookie?.let { put("cookie", it) } }.toString()) != null
 
     @JvmStatic
     private external fun nativeIsLoaded(): Boolean

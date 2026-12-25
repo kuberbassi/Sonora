@@ -219,6 +219,10 @@ pub struct AppConfig {
     pub lyrics_blur_lines: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
+    #[serde(default = "default_true")]
+    pub launch_at_login: bool,
     #[serde(default)]
     pub onboarding_done: bool,
     #[serde(default = "default_country_code")]
@@ -283,6 +287,8 @@ impl Default for AppConfig {
             visualizer_enabled: true,
             lyrics_blur_lines: true,
             close_to_tray: true,
+            auto_update: true,
+            launch_at_login: true,
             onboarding_done: false,
             country_code: "US".to_string(),
             taste_genres: Vec::new(),

@@ -91,6 +91,13 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// First 4 lowercase hex digits of SHA-256(`video_id`) for privacy-preserving SponsorBlock queries.
+pub fn sponsorblock_hash_prefix(video_id: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, video_id.as_bytes());
+    let b = digest.as_ref();
+    format!("{:02x}{:02x}", b[0], b[1])
+}
+
 /// Platform-neutral core service powering both Windows Desktop and Android.
 pub struct SonoraCore {
     pub data_dir: PathBuf,

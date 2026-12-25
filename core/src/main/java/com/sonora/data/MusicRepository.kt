@@ -1103,7 +1103,8 @@ object MusicRepository {
                 .getOrNull()
                 ?: runCatching {
                     val first = song.artist.split(", ", " & ").first().trim()
-                    val bare = AlbumMatch.bareTitle(song.title)
+                    check(com.sonora.core.RustCore.available) { "RustCore unavailable for AlbumMatch" }
+                    val bare = checkNotNull(com.sonora.core.RustCore.albumBareTitle(song.title))
                     val tracks = InnertubeParser.parseSearchPage(Innertube.search("$bare $first", SearchFilter.SONGS.params)).rows
                         .mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
                     // Only the same recording, or one with the same title by one of the same
@@ -1111,15 +1112,23 @@ object MusicRepository {
                     // are compared without their brackets, so `Song (From "Film")` or
                     // `Song (Official Video)` matches the plain `Song` on the album.
                     (tracks.firstOrNull { it.videoId == song.videoId }
-                        ?: tracks.firstOrNull { it.albumId != null && AlbumMatch.sameTitle(it.title, song.title) && AlbumMatch.sharesArtist(it.artist, song.artist) })?.albumId
+                        ?: tracks.firstOrNull {
+                            it.albumId != null &&
+                                com.sonora.core.RustCore.albumSameTitle(it.title, song.title) == true &&
+                                com.sonora.core.RustCore.albumSharesArtist(it.artist, song.artist) == true
+                        })?.albumId
                 }.getOrNull()
                 ?: runCatching {
                     // `Song (From "Film")`: the film's soundtrack, by a name in common.
-                    val from = AlbumMatch.fromTitle(song.title) ?: return@runCatching null
+                    check(com.sonora.core.RustCore.available) { "RustCore unavailable for AlbumMatch" }
+                    val from = com.sonora.core.RustCore.albumFromTitle(song.title) ?: return@runCatching null
                     val first = song.artist.split(", ", " & ").first().trim()
                     InnertubeParser.parseSearchPage(Innertube.search("$from $first", SearchFilter.ALBUMS.params)).rows
                         .mapNotNull { (it as? SearchResult.Browse)?.item?.takeIf { i -> i.type == BrowseType.ALBUM } }
-                        .firstOrNull { AlbumMatch.sameTitle(it.title, from) && AlbumMatch.sharesArtist(it.subtitle, song.artist) }
+                        .firstOrNull {
+                            com.sonora.core.RustCore.albumSameTitle(it.title, from) == true &&
+                                com.sonora.core.RustCore.albumSharesArtist(it.subtitle, song.artist) == true
+                        }
                         ?.browseId
                 }.getOrNull()
         }

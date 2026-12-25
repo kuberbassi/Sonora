@@ -56,6 +56,30 @@ pub fn err_str(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Converts a `CoreError` into the canonical contract error DTO for structured callers.
+#[allow(dead_code)]
+pub fn map_core_error(e: &sonora_core::CoreError) -> sonora_core::ContractError {
+    sonora_core::ContractError::from_core_error(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sonora_core::{CONTRACT_VERSION, ContractDescriptor, CoreError, CoreErrorCode};
+
+    #[test]
+    fn tauri_shares_canonical_core_contract_descriptor() {
+        let d = ContractDescriptor::current();
+        assert_eq!(d.version, CONTRACT_VERSION);
+        assert_eq!(d.error_codes.len(), CoreErrorCode::ALL.len());
+        assert!(d.supports_epoch);
+        assert!(d.supports_cancel);
+        let mapped = map_core_error(&CoreError::InvalidInput("bad id".into()));
+        assert_eq!(mapped.code, CoreErrorCode::InvalidInput);
+        assert!(!mapped.retryable);
+    }
+}
+
 pub fn sync_proxy_settings(state: &AppState) {
     if let Ok(db) = state.db.lock() {
         let cookie = crate::secrets::get_secret(&db, "ytm_cookie");

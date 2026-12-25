@@ -1,11 +1,14 @@
 mod audio_proxy;
+mod autostart;
 mod discord_ipc;
 mod integrations;
+mod media_sources;
 mod phone_pairing;
 mod secrets;
 mod device_connect;
 mod state;
 mod tray;
+mod updater;
 mod webview_opt;
 #[cfg(windows)]
 mod native_audio;
@@ -74,6 +77,19 @@ fn data_dir() -> PathBuf {
 }
 
 #[tauri::command]
+fn get_core_contract() -> sonora_core::ContractDescriptor {
+    sonora_core::ContractDescriptor::current()
+}
+
+#[tauri::command]
+fn get_eq_presets() -> std::collections::BTreeMap<String, [f32; 10]> {
+    sonora_dsp::eq::GRAPHIC_EQ_PRESETS
+        .iter()
+        .map(|(name, bands)| ((*name).to_string(), *bands))
+        .collect()
+}
+
+#[tauri::command]
 async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
     let config = state.config.read().await.clone();
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
@@ -91,6 +107,49 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, S
         ytm_signed_in,
         proxy_port: state.proxy_port,
     })
+}
+
+#[tauri::command]
+fn get_updater_state() -> updater::UpdaterSnapshot {
+    updater::current_snapshot()
+}
+
+#[tauri::command]
+async fn install_available_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let endpoint = {
+        let cfg = state.config.read().await;
+        cfg.endpoints.update_check_url.clone()
+    }
+    .filter(|u| u.starts_with("https://"))
+    .unwrap_or_else(|| updater::DEFAULT_RELEASE_API.to_string());
+    let client = state.ytm.http_client().clone();
+    let res = updater::check_and_maybe_install(&app, &client, &endpoint, true).await?;
+    Ok(res.is_some())
+}
+
+#[tauri::command]
+fn cancel_update_download() {
+    updater::cancel_download();
+}
+
+#[tauri::command]
+fn get_autostart_enabled() -> bool {
+    autostart::is_enabled()
+}
+
+#[tauri::command]
+async fn set_autostart_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let actual = autostart::set_enabled(enabled)?;
+    let mut cfg = state.config.write().await;
+    cfg.launch_at_login = actual;
+    let _ = cfg.save(&state.config_path);
+    Ok(actual)
 }
 
 #[tauri::command]
@@ -674,6 +733,19 @@ pub fn run() {
         .setup(|app| {
             tray::build_tray(app)?;
             device_connect::start(app.handle().clone());
+            updater::start_background_updater(app.handle().clone());
+
+            if let Ok(cfg) = app.state::<AppState>().config.try_read() {
+                let first_run = !app.state::<AppState>().config_path.exists();
+                if first_run && cfg.launch_at_login {
+                    let _ = autostart::set_enabled(true);
+                }
+            }
+            if autostart::was_started_with_autostart() {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
 
             #[cfg(windows)]
             {
@@ -761,6 +833,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_core_contract,
+            get_eq_presets,
             get_bootstrap,
             save_config,
             set_ytm_cookie,
@@ -814,6 +888,11 @@ pub fn run() {
             integrations::remove_playlist_track,
             integrations::rename_playlist,
             integrations::check_app_update,
+            get_updater_state,
+            install_available_update,
+            cancel_update_download,
+            get_autostart_enabled,
+            set_autostart_enabled,
             integrations::get_account_profile,
             integrations::get_spotify_mixes,
             integrations::start_phone_pairing,
@@ -861,35 +940,35 @@ pub fn run() {
             integrations::evaluate_smart_downloads,
             integrations::autoeq_search,
             integrations::autoeq_load,
-            integrations::browse_podcast_show,
-            integrations::search_rss_podcasts,
-            integrations::open_comment_thread,
-            integrations::fetch_comment_page,
-            integrations::mutate_comment,
-            integrations::room_sign,
-            integrations::room_shared_secret,
-            integrations::room_verify,
-            integrations::follow_artist,
-            integrations::unfollow_artist,
-            integrations::list_followed_artists,
-            integrations::check_followed_releases,
-            integrations::subsonic_connect,
-            integrations::subsonic_disconnect,
-            integrations::subsonic_status,
-            integrations::subsonic_search,
-            integrations::subsonic_albums,
-            integrations::subsonic_album,
-            integrations::subsonic_artists,
-            integrations::subsonic_artist,
-            integrations::subsonic_playlist,
-            integrations::subsonic_random_songs,
-            integrations::subsonic_playlists,
-            integrations::subsonic_stream_url,
-            integrations::subsonic_resolve_cover_url,
-            integrations::subsonic_scrobble,
-            integrations::search_audiobooks,
-            integrations::fetch_audiobook,
-            integrations::audiobook_chapter_url,
+            media_sources::browse_podcast_show,
+            media_sources::search_rss_podcasts,
+            media_sources::open_comment_thread,
+            media_sources::fetch_comment_page,
+            media_sources::mutate_comment,
+            media_sources::room_sign,
+            media_sources::room_shared_secret,
+            media_sources::room_verify,
+            media_sources::follow_artist,
+            media_sources::unfollow_artist,
+            media_sources::list_followed_artists,
+            media_sources::check_followed_releases,
+            media_sources::subsonic_connect,
+            media_sources::subsonic_disconnect,
+            media_sources::subsonic_status,
+            media_sources::subsonic_search,
+            media_sources::subsonic_albums,
+            media_sources::subsonic_album,
+            media_sources::subsonic_artists,
+            media_sources::subsonic_artist,
+            media_sources::subsonic_playlist,
+            media_sources::subsonic_random_songs,
+            media_sources::subsonic_playlists,
+            media_sources::subsonic_stream_url,
+            media_sources::subsonic_resolve_cover_url,
+            media_sources::subsonic_scrobble,
+            media_sources::search_audiobooks,
+            media_sources::fetch_audiobook,
+            media_sources::audiobook_chapter_url,
             device_connect::connect_get_view,
             device_connect::connect_report_local_state,
             device_connect::connect_ack_command,

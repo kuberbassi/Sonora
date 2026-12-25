@@ -7,6 +7,26 @@ use std::collections::HashMap;
 
 const DAY_MS: i64 = 86_400_000;
 
+/// Canonical YouTube history play-reporting threshold based on actual time heard.
+/// Mirrors Android and desktop `historyThreshold.ts`.
+pub fn should_report_youtube_play(video_id: &str, heard_ms: i64, duration_ms: i64) -> bool {
+    if video_id.starts_with("local_")
+        || video_id.len() != 11
+        || !video_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || heard_ms < 0
+    {
+        return false;
+    }
+    let threshold_ms = if duration_ms > 0 {
+        30_000.min(duration_ms / 2)
+    } else {
+        30_000
+    };
+    heard_ms >= threshold_ms
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryIdentity {
     pub video_id: String,

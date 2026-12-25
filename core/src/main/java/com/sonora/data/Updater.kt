@@ -35,10 +35,18 @@ object Updater {
         Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
 
     private fun dir(context: Context) = File(context.cacheDir, "updates")
-    private val VERSION_IN_NAME = Regex("""^(?:Sonora|Sonora|Sonora)-v([0-9][0-9.]*)-[A-Za-z0-9_\-]+\.apk$""")
+    private val VERSION_IN_NAME = Regex("""^Sonora-v?([0-9][0-9.]*)-[A-Za-z0-9_\-]+\.apk$""")
 
-    /** The version an update APK's file name carries, like 1.2.0 in Sonora-v1.2.0-arm64-v8a.apk
-     * (releases before 1.2.0 were named Sonora-v…). */
+    /** Restricts APK and checksum downloads strictly to official Sonora GitHub Releases URLs. */
+    internal fun isTrustedDownloadUrl(raw: String): Boolean {
+        val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            uri.userInfo == null &&
+            uri.host.equals("github.com", ignoreCase = true) &&
+            uri.path.orEmpty().startsWith("/kuberbassi/Sonora/releases/download/")
+    }
+
+    /** The version an update APK's file name carries (supports both Sonora-0.5.1-android-universal.apk and legacy Sonora-v0.5.0-*.apk). */
     internal fun versionOf(fileName: String): String? = VERSION_IN_NAME.find(fileName)?.groupValues?.get(1)
 
     /** Update APKs kept from earlier downloads, in bytes. */
@@ -66,13 +74,25 @@ object Updater {
      */
     suspend fun download(context: Context, release: UpdateCheck.Release, onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
         val apk = release.apk ?: throw IOException("This release has no APK for this phone")
+        if (!isTrustedDownloadUrl(apk.url)) {
+            throw IOException("Refusing to download APK from untrusted source")
+        }
         val dir = dir(context).apply { mkdirs() }
+        // Require headroom before writing to avoid partial updates filling cache storage.
+        val minFreeBytes = maxOf(apk.bytes * 2L, 128L * 1024L * 1024L)
+        if (dir.usableSpace in 1 until minFreeBytes) {
+            throw IOException("Not enough free space to download the update")
+        }
+        // Resolve the expected SHA-256 up front; refuse unverified APKs.
+        val expectedHash = apk.digest ?: release.sums?.let { sums ->
+            if (!isTrustedDownloadUrl(sums.url)) throw IOException("Refusing to fetch checksums from untrusted source")
+            listedSum(sums, apk.name)
+        } ?: throw IOException("This release has no SHA-256 checksum; refusing unverified install")
         // Only this release's APK is worth keeping.
         dir.listFiles().orEmpty().filter { it.name != apk.name }.forEach { it.delete() }
         val target = File(dir, apk.name)
         if (target.isFile && target.length() > 0 && (apk.bytes <= 0 || target.length() == apk.bytes)) {
-            val listed = release.sums?.let { listedSum(it, apk.name) }
-            if (listed == null || listed.equals(sha256(target), ignoreCase = true)) {
+            if (expectedHash.equals(sha256(target), ignoreCase = true)) {
                 onProgress(1f)
                 return@withContext target
             }
@@ -80,41 +100,42 @@ object Updater {
         }
         val part = File(dir, apk.name + ".part")
         val digest = MessageDigest.getInstance("SHA-256")
-        Http.client.newCall(Request.Builder().url(apk.url).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("GitHub answered ${r.code}")
-            val body = r.body ?: throw IOException("Empty download")
-            val total = body.contentLength().takeIf { it > 0 } ?: apk.bytes
-            body.byteStream().use { input ->
-                part.outputStream().use { out ->
-                    val buffer = ByteArray(64 * 1024)
-                    var done = 0L
-                    while (true) {
-                        ensureActive()
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        out.write(buffer, 0, n)
-                        digest.update(buffer, 0, n)
-                        done += n
-                        if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+        try {
+            Http.client.newCall(Request.Builder().url(apk.url).build()).execute().use { r ->
+                if (!r.isSuccessful) throw IOException("GitHub answered ${r.code}")
+                val body = r.body ?: throw IOException("Empty download")
+                val total = body.contentLength().takeIf { it > 0 } ?: apk.bytes
+                body.byteStream().use { input ->
+                    part.outputStream().use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        var done = 0L
+                        while (true) {
+                            ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            digest.update(buffer, 0, n)
+                            done += n
+                            if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                        }
                     }
                 }
             }
-        }
-        // Cut short, with no checksum to catch it, it went to the installer and failed there.
-        if (apk.bytes > 0 && part.length() != apk.bytes) {
-            part.delete()
-            throw IOException("The download stopped before the end; try again")
-        }
-        val actual = digest.digest().hex()
-        release.sums?.let { sums ->
-            val listed = listedSum(sums, apk.name)
-            if (listed != null && !listed.equals(actual, ignoreCase = true)) {
+            if (apk.bytes > 0 && part.length() != apk.bytes) {
+                part.delete()
+                throw IOException("The download stopped before the end; try again")
+            }
+            val actual = digest.digest().hex()
+            if (!expectedHash.equals(actual, ignoreCase = true)) {
                 part.delete()
                 throw IOException("The download is damaged (checksum mismatch)")
             }
+            if (!part.renameTo(target)) throw IOException("Couldn't save the download")
+            target
+        } catch (e: Throwable) {
+            part.delete()
+            throw e
         }
-        if (!part.renameTo(target)) throw IOException("Couldn't save the download")
-        target
     }
 
     private fun listedSum(sums: UpdateCheck.Asset, fileName: String): String? =
@@ -144,12 +165,17 @@ object Updater {
             .firstOrNull { it.size == 2 && it[1].removePrefix("*") == fileName }
             ?.get(0)
 
-    /** Starts installing [apk]; Android asks the user to confirm. */
+    /** Starts installing [apk]; attempts unattended update on Android 12+ when permitted, else shows system prompt. */
     fun install(context: Context, apk: File) {
+        if (!canInstall(context)) {
+            throw SecurityException("Permission to install updates from Sonora is required")
+        }
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
         }
         val id = installer.createSession(params)
         try {

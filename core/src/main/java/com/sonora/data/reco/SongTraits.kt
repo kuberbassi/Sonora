@@ -48,17 +48,14 @@ data class SongTraits(
          * and one at 140 share a pulse), and 8 % apart already feels like a change.
          */
         fun tempoGap(a: Float, b: Float): Double {
-            if (a <= 0 || b <= 0) return 0.0
-            val r = abs(ln(a.toDouble() / b))
-            val octave = ln(2.0)
-            val folded = min(r, abs(r - octave))
-            return (folded / 0.25).coerceIn(0.0, 1.0)
+            check(com.sonora.core.RustCore.available) { "Rust core unavailable for SongTraits.tempoGap" }
+            return com.sonora.core.RustCore.traitTempoGap(a, b) ?: 0.0
         }
 
         /** Steps round the Camelot wheel between two keys: 0 the same or relative, 1 a neighbour. */
         fun keySteps(a: Int, aMinor: Boolean, b: Int, bMinor: Boolean): Int {
-            val d = abs(a - b).let { min(it, 12 - it) }
-            return if (aMinor == bMinor) d else if (d == 0) 0 else d + 1
+            check(com.sonora.core.RustCore.available) { "Rust core unavailable for SongTraits.keySteps" }
+            return com.sonora.core.RustCore.traitKeySteps(a, aMinor, b, bMinor) ?: 0
         }
 
         /**
@@ -66,16 +63,8 @@ data class SongTraits(
          * jump in energy. Only what's known of both counts; 0 when nothing is.
          */
         fun roughness(from: SongTraits?, to: SongTraits?): Double {
-            if (from == null || to == null) return 0.0
-            var sum = 0.0
-            var weight = 0.0
-            if (from.bpm != null && to.bpm != null) { sum += tempoGap(from.bpm, to.bpm) * 0.35; weight += 0.35 }
-            if (from.camelot != null && to.camelot != null && from.minor != null && to.minor != null) {
-                val steps = keySteps(from.camelot, from.minor, to.camelot, to.minor)
-                sum += (max(0, steps - 1) / 3.0).coerceAtMost(1.0) * 0.25; weight += 0.25
-            }
-            sum += (abs(from.energy - to.energy) / 0.5).coerceAtMost(1.0) * 0.4; weight += 0.4
-            return sum / weight
+            check(com.sonora.core.RustCore.available) { "Rust core unavailable for SongTraits.roughness" }
+            return com.sonora.core.RustCore.traitRoughness(from, to) ?: 0.0
         }
     }
 }

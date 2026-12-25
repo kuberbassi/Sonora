@@ -162,9 +162,11 @@ object NewReleases {
      * takes everything as seen, announcing nothing.
      */
     internal fun diff(artist: Followed, current: List<ShelfItem>): Pair<List<ShelfItem>, Set<String>> {
-        val ids = current.mapNotNull { it.browseId }
-        val fresh = if (artist.known.isEmpty()) emptyList() else current.filter { it.browseId !in artist.known }
-        val known = (ids + artist.known).distinct().take(MAX_KNOWN).toSet()
+        check(RustCore.available) { "Rust core unavailable for NewReleases.diff" }
+        val currentIds = current.mapNotNull { it.browseId }
+        val (freshIds, known) = RustCore.diffReleases(artist.known, currentIds)
+            ?: error("Rust core failed during NewReleases.diff")
+        val fresh = current.filter { it.browseId != null && it.browseId in freshIds }
         return fresh to known
     }
 

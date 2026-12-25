@@ -87,10 +87,15 @@ object ListenBrainz {
     suspend fun signIn(token: String): Result<Account> = withContext(Dispatchers.IO) {
         runCatching {
             val clean = token.trim()
-            val body = request(Request.Builder().url("$API/1/validate-token").header("Authorization", "Token $clean").build())
-                ?: throw IOException("ListenBrainz didn't answer")
-            if ((body["valid"] as? JsonPrimitive)?.booleanOrNull != true) throw IOException("That token isn't valid")
-            val user = (body["user_name"] as? JsonPrimitive)?.contentOrNull ?: throw IOException("ListenBrainz didn't name the user")
+            val user = if (com.sonora.core.RustCore.available) {
+                com.sonora.core.RustCore.listenBrainzValidate(clean)
+                    ?: throw IOException("That token isn't valid")
+            } else {
+                val body = request(Request.Builder().url("$API/1/validate-token").header("Authorization", "Token $clean").build())
+                    ?: throw IOException("ListenBrainz didn't answer")
+                if ((body["valid"] as? JsonPrimitive)?.booleanOrNull != true) throw IOException("That token isn't valid")
+                (body["user_name"] as? JsonPrimitive)?.contentOrNull ?: throw IOException("ListenBrainz didn't name the user")
+            }
             prefs?.edit {
                 putString(K_TOKEN, clean)
                 putString(K_USER, user)

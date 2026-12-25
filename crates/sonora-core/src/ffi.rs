@@ -1,3 +1,4 @@
+use crate::contract::{extract_epoch, ContractDescriptor, ContractEnvelope, ContractError};
 use crate::downloads::DownloadedPlayback;
 use crate::player_state::{PlaybackStatus, SleepTimerState};
 use crate::runtime::{now_ms, SonoraCore};
@@ -20,31 +21,16 @@ pub struct SonoraHandle {
     tokio: Runtime,
 }
 
-#[derive(Debug, Serialize)]
-struct FfiEnvelope<T: Serialize> {
-    ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<T>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+fn ok_json<T: Serialize>(data: T, epoch: Option<u64>) -> String {
+    serde_json::to_string(&ContractEnvelope::ok(data, epoch))
+        .unwrap_or_else(|e| err_json(e.to_string(), epoch))
 }
 
-fn ok_json<T: Serialize>(data: T) -> String {
-    serde_json::to_string(&FfiEnvelope {
-        ok: true,
-        data: Some(data),
-        error: None,
-    })
-    .unwrap_or_else(|e| err_json(e.to_string()))
-}
-
-fn err_json(msg: impl Into<String>) -> String {
-    serde_json::to_string(&FfiEnvelope::<Value> {
-        ok: false,
-        data: None,
-        error: Some(msg.into()),
-    })
-    .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string())
+fn err_json(msg: impl Into<String>, epoch: Option<u64>) -> String {
+    serde_json::to_string(&ContractEnvelope::err(ContractError::from_message(msg), epoch))
+        .unwrap_or_else(|_| {
+            r#"{"v":1,"ok":false,"error":"serialization error","error_info":{"code":"internal","message":"serialization error","retryable":false}}"#.to_string()
+        })
 }
 
 fn into_raw_c_string(s: String) -> *mut c_char {
@@ -389,6 +375,9 @@ struct SyncSubsonicArg {
 fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<Value, String> {
     let payload_str = if payload.trim().is_empty() { "{}" } else { payload };
     match action {
+        "contract_info" => {
+            serde_json::to_value(ContractDescriptor::current()).map_err(|e| e.to_string())
+        }
         "snapshot" => {
             let snap = handle
                 .tokio
@@ -811,9 +800,118 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
             serde_json::to_value(sonora_ytm::links::parse_music_link(&args.url))
                 .map_err(|e| e.to_string())
         }
+        "external_link_in_text" => {
+            #[derive(Deserialize)]
+            struct Args { text: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "url": sonora_ytm::links::external_link_in_text(&args.text) }))
+        }
+        "parse_unitune_found" => {
+            #[derive(Deserialize)]
+            struct Args { body: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            serde_json::to_value(sonora_ytm::links::parse_unitune_found(&args.body))
+                .map_err(|e| e.to_string())
+        }
+        "parse_unitune_platforms" => {
+            #[derive(Deserialize)]
+            struct Args { body: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            serde_json::to_value(sonora_ytm::links::parse_unitune_platforms(&args.body))
+                .map_err(|e| e.to_string())
+        }
         "addon_validate_manifest" => {
             let manifest = crate::addons::parse_manifest(payload_str)?;
             serde_json::to_value(manifest).map_err(|e| e.to_string())
+        }
+        "tg_valid_id" => {
+            #[derive(Deserialize)]
+            struct Args { text: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "id": crate::telegram::valid_telegram_api_id(&args.text) }))
+        }
+        "tg_valid_hash" => {
+            #[derive(Deserialize)]
+            struct Args { text: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "hash": crate::telegram::valid_telegram_api_hash(&args.text) }))
+        }
+        "smart_download_allowed" => {
+            #[derive(Deserialize)]
+            struct Args {
+                enabled: bool,
+                wifi: bool,
+                charging: bool,
+                battery: i32,
+                minimum: i32,
+                free_bytes: u64,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "allowed": crate::downloads::smart_download_allowed(
+                    args.enabled,
+                    args.wifi,
+                    args.charging,
+                    args.battery,
+                    args.minimum,
+                    args.free_bytes,
+                )
+            }))
+        }
+        "trait_tempo_gap" => {
+            #[derive(Deserialize)]
+            struct Args { a: f32, b: f32 }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "gap": sonora_mix::traits::tempo_gap(args.a, args.b) }))
+        }
+        "trait_key_steps" => {
+            #[derive(Deserialize)]
+            struct Args { a: u8, a_minor: bool, b: u8, b_minor: bool }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "steps": sonora_mix::traits::key_steps(args.a, args.a_minor, args.b, args.b_minor) }))
+        }
+        "trait_roughness" => {
+            #[derive(Deserialize)]
+            struct Args {
+                from: Option<sonora_mix::traits::SongTraits>,
+                to: Option<sonora_mix::traits::SongTraits>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "roughness": sonora_mix::traits::roughness(args.from.as_ref(), args.to.as_ref()) }))
+        }
+        "releases_diff" => {
+            #[derive(Deserialize)]
+            struct Args {
+                known_ids: Vec<String>,
+                current_ids: Vec<String>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let followed = sonora_model::FollowedArtist {
+                browse_id: String::new(),
+                name: String::new(),
+                thumbnail_url: None,
+                known_release_ids: args.known_ids,
+                followed_at_ms: 0,
+            };
+            let current: Vec<sonora_model::ShelfItem> = args
+                .current_ids
+                .into_iter()
+                .map(|id| sonora_model::ShelfItem {
+                    title: String::new(),
+                    subtitle: String::new(),
+                    thumbnail_url: None,
+                    browse_id: Some(id),
+                    video_id: None,
+                    playlist_id: None,
+                    is_artist: false,
+                    is_video: false,
+                    is_explicit: false,
+                    params: None,
+                })
+                .collect();
+            let (fresh, known) = sonora_ytm::releases::diff_artist_releases(&followed, &current);
+            let fresh_ids: Vec<String> = fresh.into_iter().filter_map(|i| i.browse_id).collect();
+            Ok(json!({ "fresh_ids": fresh_ids, "known": known }))
         }
         "tg_parse_id" => {
             let args: IdArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
@@ -833,6 +931,49 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
             struct Args { code: String }
             let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
             Ok(json!({ "valid": crate::together::is_valid_room_code(&args.code) }))
+        }
+        "together_parse_code" => {
+            #[derive(Deserialize)]
+            struct Args { text: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "code": crate::together::parse_room_code(&args.text) }))
+        }
+        "eq_presets" => {
+            let mut map = serde_json::Map::new();
+            for (name, bands) in sonora_dsp::eq::GRAPHIC_EQ_PRESETS {
+                map.insert((*name).to_string(), json!(bands));
+            }
+            Ok(Value::Object(map))
+        }
+        "should_report_youtube_play" => {
+            #[derive(Deserialize)]
+            struct Args { video_id: String, heard_ms: i64, duration_ms: i64 }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "report": crate::account_history::should_report_youtube_play(&args.video_id, args.heard_ms, args.duration_ms) }))
+        }
+        "album_bare_title" => {
+            #[derive(Deserialize)]
+            struct Args { title: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "title": sonora_model::album_bare_title(&args.title) }))
+        }
+        "album_same_title" => {
+            #[derive(Deserialize)]
+            struct Args { a: String, b: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "same": sonora_model::album_same_title(&args.a, &args.b) }))
+        }
+        "album_from_title" => {
+            #[derive(Deserialize)]
+            struct Args { title: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "from": sonora_model::album_from_title(&args.title) }))
+        }
+        "album_shares_artist" => {
+            #[derive(Deserialize)]
+            struct Args { theirs: String, ours: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "shares": sonora_model::album_shares_artist(&args.theirs, &args.ours) }))
         }
         "together_pack_voice" => {
             #[derive(Deserialize)]
@@ -1463,6 +1604,147 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
+        "fetch_radio_stations" => {
+            #[derive(Deserialize)]
+            struct Args { #[serde(default)] query: Option<String> }
+            let args: Args = serde_json::from_str(payload_str).unwrap_or(Args { query: None });
+            let list = handle
+                .tokio
+                .block_on(handle.core.ytm.fetch_radio_stations(args.query.as_deref()))
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        "sponsorblock_hash_prefix" => {
+            let args: VideoIdArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            Ok(json!({ "prefix": crate::sponsorblock_hash_prefix(&args.video_id) }))
+        }
+        "sponsorblock_parse_prefix" => {
+            #[derive(Deserialize)]
+            struct Args { body: String, video_id: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let list = sonora_ytm::lyrics::parse_sponsorblock_prefix_response(&args.body, &args.video_id);
+            serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        "fetch_sponsorblock" => {
+            #[derive(Deserialize)]
+            struct Args {
+                video_id: String,
+                #[serde(default)]
+                categories: Vec<String>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let cats = if args.categories.is_empty() {
+                vec!["music_offtopic".to_string(), "intro".to_string(), "outro".to_string()]
+            } else {
+                args.categories
+            };
+            let prefix = crate::sponsorblock_hash_prefix(&args.video_id);
+            let list = handle
+                .tokio
+                .block_on(handle.core.ytm.fetch_sponsorblock_by_prefix(&prefix, &args.video_id, &cats))
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        "lastfm_start_auth" => {
+            #[derive(Deserialize)]
+            struct Args { api_key: String, secret: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let res = handle
+                .tokio
+                .block_on(handle.core.ytm.lastfm_start_auth(&args.api_key, &args.secret))
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "lastfm_finish_auth" => {
+            #[derive(Deserialize)]
+            struct Args { api_key: String, secret: String, token: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let res = handle
+                .tokio
+                .block_on(handle.core.ytm.lastfm_finish_auth(&args.api_key, &args.secret, &args.token))
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "lastfm_now_playing" => {
+            #[derive(Deserialize)]
+            struct Args {
+                api_key: String,
+                secret: String,
+                session_key: String,
+                track: Track,
+                #[serde(default)]
+                duration_s: Option<u64>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            handle
+                .tokio
+                .block_on(handle.core.ytm.lastfm_now_playing(
+                    &args.api_key,
+                    &args.secret,
+                    &args.session_key,
+                    &args.track,
+                    args.duration_s,
+                ))
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "lastfm_scrobble" => {
+            #[derive(Deserialize)]
+            struct Args {
+                api_key: String,
+                secret: String,
+                session_key: String,
+                track: Track,
+                timestamp_s: u64,
+                #[serde(default)]
+                duration_s: Option<u64>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            handle
+                .tokio
+                .block_on(handle.core.ytm.lastfm_scrobble(
+                    &args.api_key,
+                    &args.secret,
+                    &args.session_key,
+                    &args.track,
+                    args.timestamp_s,
+                    args.duration_s,
+                ))
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "listenbrainz_validate" => {
+            #[derive(Deserialize)]
+            struct Args { token: String }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let user = handle
+                .tokio
+                .block_on(handle.core.ytm.listenbrainz_validate(&args.token))
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "user_name": user }))
+        }
+        "listenbrainz_submit" => {
+            #[derive(Deserialize)]
+            struct Args {
+                token: String,
+                track: Track,
+                #[serde(default)]
+                timestamp_s: Option<u64>,
+                #[serde(default)]
+                duration_ms: Option<u64>,
+            }
+            let args: Args = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            handle
+                .tokio
+                .block_on(handle.core.ytm.listenbrainz_submit(
+                    &args.token,
+                    &args.track,
+                    args.timestamp_s,
+                    args.duration_ms,
+                ))
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
         "audiobook_chapter_url" => {
             let args: ChapterIdArg =
                 serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
@@ -1503,12 +1785,12 @@ pub extern "C" fn sonora_core_free(handle: *mut SonoraHandle) {
 #[unsafe(no_mangle)]
 pub extern "C" fn sonora_core_snapshot_json(handle: *mut SonoraHandle) -> *mut c_char {
     if handle.is_null() {
-        return into_raw_c_string(err_json("null handle"));
+        return into_raw_c_string(err_json("null handle", None));
     }
     let h = unsafe { &*handle };
     let body = match dispatch_inner(h, "snapshot", "{}") {
-        Ok(val) => ok_json(val),
-        Err(msg) => err_json(msg),
+        Ok(val) => ok_json(val, None),
+        Err(msg) => err_json(msg, None),
     };
     into_raw_c_string(body)
 }
@@ -1520,24 +1802,25 @@ pub extern "C" fn sonora_core_dispatch_json(
     payload_json: *const c_char,
 ) -> *mut c_char {
     if handle.is_null() {
-        return into_raw_c_string(err_json("null handle"));
+        return into_raw_c_string(err_json("null handle", None));
     }
     let h = unsafe { &*handle };
     let action_str = match unsafe { read_c_str(action) } {
         Ok(s) => s,
-        Err(e) => return into_raw_c_string(err_json(e)),
+        Err(e) => return into_raw_c_string(err_json(e, None)),
     };
     let payload_str = if payload_json.is_null() {
         "{}"
     } else {
         match unsafe { read_c_str(payload_json) } {
             Ok(s) => s,
-            Err(e) => return into_raw_c_string(err_json(e)),
+            Err(e) => return into_raw_c_string(err_json(e, None)),
         }
     };
+    let epoch = extract_epoch(payload_str);
     let body = match dispatch_inner(h, action_str, payload_str) {
-        Ok(val) => ok_json(val),
-        Err(msg) => err_json(msg),
+        Ok(val) => ok_json(val, epoch),
+        Err(msg) => err_json(msg, epoch),
     };
     into_raw_c_string(body)
 }
@@ -1800,14 +2083,55 @@ mod tests {
             "deezer_track"
         );
         assert_eq!(
-            call("addon_validate_manifest", r#"{"id":"monochrome","name":"Monochrome","version":"1.0"}"#)["data"]["id"],
-            "monochrome"
+            call("external_link_in_text", r#"{"text":"Listen: https://music.apple.com/us/album/hello/1"}"#)["data"]["url"],
+            "https://music.apple.com/us/album/hello/1"
+        );
+        assert_eq!(
+            call("parse_unitune_found", r#"{"body":"{\"entityUniqueId\":\"K\",\"entitiesByUniqueId\":{\"K\":{\"title\":\"Hello\",\"artistName\":\"Adele\"}}}"}"#)["data"]["title"],
+            "Hello"
+        );
+        assert_eq!(
+            call("parse_unitune_platforms", r#"{"body":"{\"linksByPlatform\":{\"spotify\":{\"url\":\"https://open.spotify.com/track/1\"}}}"}"#)["data"]["spotify"],
+            "https://open.spotify.com/track/1"
+        );
+        assert_eq!(
+            call("addon_validate_manifest", r#"{"id":"monochrome","name":"Monochrome","version":"1.0","allowDownloads":0,"checkValidLossless":"1"}"#)["data"]["allow_downloads"],
+            false
+        );
+        assert_eq!(call("tg_valid_id", r#"{"text":" 12345 "}"#)["data"]["id"], 12345);
+        assert_eq!(
+            call("tg_valid_hash", r#"{"text":"0123456789ABCDEF0123456789ABCDEF"}"#)["data"]["hash"],
+            "0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(
+            call("smart_download_allowed", r#"{"enabled":true,"wifi":true,"charging":false,"battery":50,"minimum":30,"free_bytes":600000000}"#)["data"]["allowed"],
+            true
+        );
+        assert_eq!(
+            call("smart_download_allowed", r#"{"enabled":true,"wifi":true,"charging":false,"battery":20,"minimum":30,"free_bytes":600000000}"#)["data"]["allowed"],
+            false
+        );
+        assert_eq!(call("trait_key_steps", r#"{"a":8,"a_minor":true,"b":8,"b_minor":false}"#)["data"]["steps"], 0);
+        assert!(call("trait_tempo_gap", r#"{"a":70.0,"b":140.0}"#)["data"]["gap"].as_f64().unwrap() < 0.01);
+        assert!(call("trait_roughness", r#"{"from":{"bpm":120.0,"camelot":8,"minor":true,"energy":0.5,"reads":1},"to":{"bpm":120.0,"camelot":8,"minor":true,"energy":0.5,"reads":1}}"#)["data"]["roughness"].as_f64().unwrap() < 0.01);
+        assert_eq!(
+            call("releases_diff", r#"{"known_ids":["MPRE1"],"current_ids":["MPRE2","MPRE1"]}"#)["data"]["fresh_ids"],
+            json!(["MPRE2"])
         );
         assert_eq!(call("tg_parse_id", r#"{"id":"tg:-100123:99"}"#)["data"]["valid"], true);
         let cache_name = call("tg_cache_filename", r#"{"file_unique_id":"../abc","ext":"flac"}"#);
         assert!(cache_name["data"]["filename"].as_str().unwrap().ends_with(".flac"));
         assert!(!cache_name["data"]["filename"].as_str().unwrap().contains(".."));
-        assert_eq!(call("together_valid_code", r#"{"code":"AB12CD"}"#)["data"]["valid"], true);
+        assert_eq!(call("together_valid_code", r#"{"code":"K7QXM2PA9DTE"}"#)["data"]["valid"], true);
+        assert_eq!(call("together_valid_code", r#"{"code":"AB12CD"}"#)["data"]["valid"], false);
+        assert_eq!(call("together_parse_code", r#"{"text":"https://sonora.kuberbassi.com/together/#code=k7qx-m2pa-9dte"}"#)["data"]["code"], "K7QXM2PA9DTE");
+        assert_eq!(call("eq_presets", "{}")["data"]["Bass Boost"][0], 6.0);
+        assert_eq!(call("should_report_youtube_play", r#"{"video_id":"dQw4w9WgXcQ","heard_ms":30000,"duration_ms":212000}"#)["data"]["report"], true);
+        assert_eq!(call("should_report_youtube_play", r#"{"video_id":"local_12345","heard_ms":60000,"duration_ms":120000}"#)["data"]["report"], false);
+        assert_eq!(call("album_bare_title", r#"{"title":"Song (From \"Film\")"}"#)["data"]["title"], "Song");
+        assert_eq!(call("album_same_title", r#"{"a":"Song (Official Video)","b":"Song"}"#)["data"]["same"], true);
+        assert_eq!(call("album_from_title", r#"{"title":"Song [From the film \"Jeeva\"]"}"#)["data"]["from"], "Jeeva");
+        assert_eq!(call("album_shares_artist", r#"{"theirs":"Asha Bhosle & R. D. Burman","ours":"Rahul Dev Burman"}"#)["data"]["shares"], true);
         let packed = call("together_pack_voice", r#"{"frames":[[1,2,3],[4,5]]}"#);
         let unpacked = call("together_unpack_voice", &json!({"data": packed["data"]["packed"]}).to_string());
         assert_eq!(unpacked["data"]["frames"], json!([[1,2,3],[4,5]]));
@@ -1922,6 +2246,24 @@ mod tests {
         assert_eq!(call("update_followed_known", r#"{"browse_id":"UClegacy","known_release_ids":["late"]}"#)["ok"], true);
         assert!(call("list_followed_artists", "{}")["data"].as_array().unwrap().is_empty());
 
+        let sb_prefix = call("sponsorblock_hash_prefix", r#"{"video_id":"dQw4w9WgXcQ"}"#);
+        assert_eq!(sb_prefix["data"]["prefix"].as_str().unwrap().len(), 4);
+        assert_eq!(sb_prefix["data"]["prefix"], "5f6b");
+        let sb_parsed = call(
+            "sponsorblock_parse_prefix",
+            &json!({
+                "video_id": "wantedVideo",
+                "body": r#"[{"videoID":"other","segments":[{"segment":[1,2],"category":"sponsor","actionType":"skip"}]},{"videoID":"wantedVideo","segments":[{"segment":[200.5,231.0],"category":"music_offtopic","actionType":"skip","UUID":"b","videoDuration":240.2},{"segment":[0,12.25],"category":"intro","actionType":"skip","UUID":"a","videoDuration":240.2},{"segment":[50,60],"category":"sponsor","actionType":"mute"},{"segment":[70,65],"category":"sponsor","actionType":"skip"}]}]"#
+            }).to_string(),
+        );
+        assert_eq!(sb_parsed["data"].as_array().unwrap().len(), 2);
+        assert_eq!(sb_parsed["data"][0]["start_ms"], 0);
+        assert_eq!(sb_parsed["data"][0]["end_ms"], 12250);
+        assert_eq!(sb_parsed["data"][0]["uuid"], "a");
+        assert_eq!(sb_parsed["data"][0]["video_duration_ms"], 240200);
+        assert_eq!(sb_parsed["data"][1]["start_ms"], 200500);
+        assert_eq!(sb_parsed["data"][1]["uuid"], "b");
+
         let chapter_url = call(
             "audiobook_chapter_url",
             r#"{"chapter_id":"book:pride_prejudice/ch01.mp3"}"#,
@@ -1931,12 +2273,23 @@ mod tests {
             "https://archive.org/download/pride_prejudice/ch01.mp3"
         );
 
+        let contract = call("contract_info", r#"{"_epoch":7}"#);
+        assert_eq!(contract["v"], 1);
+        assert_eq!(contract["ok"], true);
+        assert_eq!(contract["epoch"], 7);
+        assert_eq!(contract["data"]["version"], 1);
+        assert_eq!(contract["data"]["supports_epoch"], true);
+        assert_eq!(contract["data"]["supports_cancel"], true);
+
         let unknown_act = CString::new("nope").unwrap();
         let err_ptr = sonora_core_dispatch_json(handle, unknown_act.as_ptr(), std::ptr::null());
         let err_str = unsafe { CStr::from_ptr(err_ptr) }.to_str().unwrap().to_owned();
         sonora_core_string_free(err_ptr);
         let err_val: Value = serde_json::from_str(&err_str).unwrap();
+        assert_eq!(err_val["v"], 1);
         assert_eq!(err_val["ok"], false);
+        assert_eq!(err_val["error_info"]["code"], "invalid_input");
+        assert_eq!(err_val["error_info"]["retryable"], false);
 
         sonora_core_free(handle);
         let _ = std::fs::remove_dir_all(&dir);

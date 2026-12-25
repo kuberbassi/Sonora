@@ -433,6 +433,95 @@ impl YtmClient {
             })
             .max_by_key(bundle_rank)
     }
+}
+
+/// Parses a SponsorBlock hash-prefix response, selecting only `skip` segments for `video_id`.
+/// Mirrors Android `SponsorBlock.parse`.
+pub fn parse_sponsorblock_prefix_response(body: &str, video_id: &str) -> Vec<SkipSegment> {
+    let Ok(Value::Array(videos)) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let Some(video) = videos
+        .iter()
+        .find(|v| v.get("videoID").and_then(Value::as_str) == Some(video_id))
+    else {
+        return Vec::new();
+    };
+    let Some(Value::Array(segments)) = video.get("segments") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in segments {
+        let action_type = item.get("actionType").and_then(Value::as_str).unwrap_or("skip");
+        if action_type != "skip" {
+            continue;
+        }
+        let Some(Value::Array(span)) = item.get("segment") else {
+            continue;
+        };
+        if span.len() < 2 {
+            continue;
+        }
+        let Some(start) = span[0].as_f64() else {
+            continue;
+        };
+        let Some(end) = span[1].as_f64() else {
+            continue;
+        };
+        if end <= start {
+            continue;
+        }
+        let start_ms = (start * 1000.0).round() as u64;
+        let end_ms = (end * 1000.0).round() as u64;
+        if end_ms > start_ms {
+            let uuid = item
+                .get("UUID")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{start}-{end}"));
+            let video_duration_ms = item
+                .get("videoDuration")
+                .and_then(Value::as_f64)
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .map(|d| (d * 1000.0).round() as u64);
+            out.push(SkipSegment {
+                start_ms,
+                end_ms,
+                category: item.get("category").and_then(Value::as_str).unwrap_or("skip").to_string(),
+                uuid: Some(uuid),
+                video_duration_ms,
+            });
+        }
+    }
+    out.sort_by_key(|s| s.start_ms);
+    out
+}
+
+impl YtmClient {
+    /// Privacy-preserving SponsorBlock lookup using the first 4 hex digits of SHA-256(video_id).
+    pub async fn fetch_sponsorblock_by_prefix(
+        &self,
+        hash_prefix: &str,
+        video_id: &str,
+        categories: &[String],
+    ) -> YtmResult<Vec<SkipSegment>> {
+        if categories.is_empty() || hash_prefix.len() < 4 {
+            return Ok(Vec::new());
+        }
+        let cats_json = serde_json::to_string(categories).map_err(|e| YtmError::Parse(e.to_string()))?;
+        let endpoint = format!("https://sponsor.ajay.app/api/skipSegments/{}", &hash_prefix[..4]);
+        let url = url::Url::parse_with_params(
+            &endpoint,
+            &[("categories", cats_json.as_str()), ("actionTypes", "[\"skip\"]")],
+        )
+        .map_err(|e| YtmError::Parse(e.to_string()))?;
+        let resp = self.http.get(url).send().await?;
+        if resp.status().as_u16() == 404 || !resp.status().is_success() {
+            return Ok(Vec::new());
+        }
+        let body = resp.text().await?;
+        Ok(parse_sponsorblock_prefix_response(&body, video_id))
+    }
 
     pub async fn fetch_sponsorblock(&self, video_id: &str) -> YtmResult<Vec<SkipSegment>> {
         let url = url::Url::parse_with_params(
@@ -457,7 +546,17 @@ impl YtmClient {
                         let start_ms = (seg[0].as_f64().unwrap_or(0.0) * 1000.0).round() as u64;
                         let end_ms = (seg[1].as_f64().unwrap_or(0.0) * 1000.0).round() as u64;
                         if end_ms > start_ms {
-                            out.push(SkipSegment { start_ms, end_ms, category });
+                            out.push(SkipSegment {
+                                start_ms,
+                                end_ms,
+                                category,
+                                uuid: item.get("UUID").and_then(Value::as_str).map(str::to_string),
+                                video_duration_ms: item
+                                    .get("videoDuration")
+                                    .and_then(Value::as_f64)
+                                    .filter(|d| d.is_finite() && *d > 0.0)
+                                    .map(|d| (d * 1000.0).round() as u64),
+                            });
                         }
                     }
                 }

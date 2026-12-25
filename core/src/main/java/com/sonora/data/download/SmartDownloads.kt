@@ -112,8 +112,10 @@ internal fun mixStarts(mixes: List<List<Song>>): List<Song> =
     com.sonora.data.ExploreFeed.weave(mixes.map { it.take(MIX_SONGS_KEPT) }).distinctBy { it.videoId }
 
 internal fun smartDownloadAllowed(enabled: Boolean, wifi: Boolean, charging: Boolean,
-    battery: Int, minimum: Int, freeBytes: Long): Boolean =
-    enabled && wifi && (charging || battery >= minimum.coerceIn(15, 80)) && freeBytes >= SMART_RESERVE_BYTES
+    battery: Int, minimum: Int, freeBytes: Long): Boolean {
+    check(com.sonora.core.RustCore.available) { "Rust core unavailable for smartDownloadAllowed" }
+    return com.sonora.core.RustCore.smartDownloadAllowed(enabled, wifi, charging, battery, minimum, freeBytes) == true
+}
 
 internal const val SMART_RESERVE_BYTES = 512L * 1024 * 1024
 

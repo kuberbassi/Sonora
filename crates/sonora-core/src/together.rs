@@ -10,7 +10,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use crate::connect::{derive, hex, open_bytes, seal_bytes, NostrEvent, MAX_EVENT_BYTES};
 
 pub const TOGETHER_EVENT_KIND: u32 = 21422;
-pub const ROOM_CODE_LEN: usize = 6;
+/// Unambiguous 32-character alphabet (no 0/O or 1/I), matching Android `RoomCode.kt` and desktop `crypto.ts`.
+pub const ROOM_CODE_ALPHABET: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+pub const ROOM_CODE_LEN: usize = 12;
 pub const MAX_CHAT_LEN: usize = 500;
 pub const MAX_ROOM_MEMBERS: usize = 32;
 pub const MEMBER_TIMEOUT_MS: i64 = 45_000;
@@ -95,9 +97,59 @@ pub enum RoomMsg {
     },
 }
 
+/// Parses a 12-character room code or Sonora invite link into its canonical uppercase form.
+/// Mirrors Android `RoomCode.parse` and desktop `launcher/src/together/crypto.ts`.
+pub fn parse_room_code(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate = if let Some(rest) = lower.strip_prefix("sonora://together/") {
+        &trimmed[trimmed.len() - rest.len()..]
+    } else if let Some(pos) = lower.find("/together/#code=") {
+        let prefix = &lower[..pos];
+        if prefix != "https://sonora.kuberbassi.com" && prefix != "https://kuberbassi.github.io/sonora" {
+            return None;
+        }
+        &trimmed[pos + "/together/#code=".len()..]
+    } else if let Some(pos) = lower.find("/together#code=") {
+        let prefix = &lower[..pos];
+        if prefix != "https://sonora.kuberbassi.com" && prefix != "https://kuberbassi.github.io/sonora" {
+            return None;
+        }
+        &trimmed[pos + "/together#code=".len()..]
+    } else if trimmed.contains("://") {
+        return None;
+    } else {
+        trimmed
+    };
+    let candidate = candidate.trim_matches('/');
+    if !candidate
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || c == '-')
+    {
+        return None;
+    }
+    let cleaned: String = candidate
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if cleaned.len() == ROOM_CODE_LEN && cleaned.chars().all(|c| ROOM_CODE_ALPHABET.contains(c)) {
+        Some(cleaned)
+    } else {
+        None
+    }
+}
+
 pub fn is_valid_room_code(code: &str) -> bool {
     let clean = code.trim();
-    clean.len() == ROOM_CODE_LEN && clean.chars().all(|c| c.is_ascii_alphanumeric())
+    clean.len() == ROOM_CODE_LEN
+        && clean
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && clean.chars().all(|c| ROOM_CODE_ALPHABET.contains(c))
 }
 
 pub fn estimate_clock_offset_ms(sent_at_ms: i64, host_ms: i64, received_at_ms: i64) -> i64 {
@@ -441,9 +493,25 @@ mod tests {
 
     #[test]
     fn room_code_and_member_pruning_behave_safely() {
-        assert!(is_valid_room_code("AB12CD"));
-        assert!(!is_valid_room_code("AB12"));
-        assert!(!is_valid_room_code("AB-123"));
+        assert!(is_valid_room_code("K7QXM2PA9DTE"));
+        assert!(!is_valid_room_code("AB12CD"));
+        assert!(!is_valid_room_code("00001111OOOO"));
+        assert!(!is_valid_room_code("K7QX-M2PA-9DTE"));
+        assert_eq!(parse_room_code("k7qx m2pa-9dte").as_deref(), Some("K7QXM2PA9DTE"));
+        assert_eq!(
+            parse_room_code("https://sonora.kuberbassi.com/together/#code=K7QX-M2PA-9DTE").as_deref(),
+            Some("K7QXM2PA9DTE")
+        );
+        assert_eq!(
+            parse_room_code("https://kuberbassi.github.io/Sonora/together/#code=k7qxm2pa9dte").as_deref(),
+            Some("K7QXM2PA9DTE")
+        );
+        assert_eq!(
+            parse_room_code("sonora://together/K7QXM2PA9DTE").as_deref(),
+            Some("K7QXM2PA9DTE")
+        );
+        assert!(parse_room_code("https://example.com/together/#code=K7QXM2PA9DTE").is_none());
+        assert!(parse_room_code("K7QX-0000-9DTE").is_none());
 
         let mut session = RoomSessionState::default();
         session.apply_msg("guest1", RoomMsg::Hello { name: "Guest".into() }, 1_000);

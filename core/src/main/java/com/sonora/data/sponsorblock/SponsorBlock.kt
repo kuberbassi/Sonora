@@ -93,31 +93,27 @@ object SponsorBlock {
         }
     }
 
-    internal fun hashPrefix(videoId: String): String =
-        MessageDigest.getInstance("SHA-256").digest(videoId.toByteArray())
+    internal fun hashPrefix(videoId: String): String {
+        com.sonora.core.RustCore.sponsorblockHashPrefix(videoId)?.let { return it }
+        return MessageDigest.getInstance("SHA-256").digest(videoId.toByteArray())
             .joinToString("") { "%02x".format(it) }
             .take(4)
+    }
 
-    /** The segments for [videoId] out of a hash-prefix answer, in order. */
+    /** The segments for [videoId] out of a hash-prefix answer, in order (parsed by RustCore). */
     internal fun parse(body: String, videoId: String): List<Segment> {
-        val videos = runCatching { json.parseToJsonElement(body) as? JsonArray }.getOrNull() ?: return emptyList()
-        val video = videos.firstOrNull { (it as? JsonObject)?.str("videoID") == videoId } as? JsonObject ?: return emptyList()
-        val segments = video["segments"] as? JsonArray ?: return emptyList()
-        return segments.mapNotNull { e ->
-            val o = e as? JsonObject ?: return@mapNotNull null
-            if ((o.str("actionType") ?: "skip") != "skip") return@mapNotNull null
-            val span = o["segment"] as? JsonArray ?: return@mapNotNull null
-            val start = (span.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
-            val end = (span.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
-            if (end <= start) return@mapNotNull null
-            Segment(
-                startMs = (start * 1000).toLong(),
-                endMs = (end * 1000).toLong(),
-                category = o.str("category").orEmpty(),
-                uuid = o.str("UUID") ?: "$start-$end",
-                videoDurationMs = ((o["videoDuration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0).times(1000).toLong(),
-            )
-        }.sortedBy { it.startMs }
+        check(com.sonora.core.RustCore.available) { "RustCore unavailable for SponsorBlock.parse" }
+        val arr = com.sonora.core.RustCore.sponsorblockParsePrefix(body, videoId) as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val startMs = (o["start_ms"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return@mapNotNull null
+            val endMs = (o["end_ms"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return@mapNotNull null
+            if (endMs <= startMs) return@mapNotNull null
+            val category = o.str("category").orEmpty()
+            val uuid = o.str("uuid") ?: "$startMs-$endMs"
+            val videoDurationMs = (o["video_duration_ms"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
+            Segment(startMs, endMs, category, uuid, videoDurationMs)
+        }
     }
 
     /**

@@ -3,6 +3,7 @@ pub mod android_audio;
 pub mod backup;
 pub mod connect;
 pub mod connect_session;
+pub mod contract;
 pub mod account_history;
 pub mod downloads;
 pub mod ffi;
@@ -15,6 +16,10 @@ pub mod sync;
 pub mod telegram;
 pub mod together;
 
+pub use contract::{
+    extract_epoch, ContractDescriptor, ContractEnvelope, ContractError, CoreErrorCode, EpochGate,
+    CONTRACT_VERSION,
+};
 pub use downloads::{
     build_range_plan, device_download_verdict, download_selection, download_url_ranged,
     file_kbps, is_lossless_codec, is_youtube_id, lossless_kbps, miss_holds,
@@ -41,7 +46,8 @@ pub use queue::{
     StepPreviousOutcome, SMART_SHUFFLE_EVERY,
 };
 pub use runtime::{
-    CoreError, CoreResult, CoreSnapshot, HomeRecommendationsBundle, LocalLibraryBundle,
-    SonoraCore, SubsonicAlbumPage, SubsonicArtistPage, SubsonicPlaylistPage, SubsonicStatus,
+    sponsorblock_hash_prefix, CoreError, CoreResult, CoreSnapshot, HomeRecommendationsBundle,
+    LocalLibraryBundle, SonoraCore, SubsonicAlbumPage, SubsonicArtistPage, SubsonicPlaylistPage,
+    SubsonicStatus,
 };
 pub use sonora_mix;

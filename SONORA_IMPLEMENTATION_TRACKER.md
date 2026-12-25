@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-26 01:41 +0530
+**Last updated:** 2026-12-26 03:46 +0530
 **Current version:** v0.5.0
 **Latest pushed commit:** `f5a712ac` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -48,6 +48,103 @@
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-26 03:46 +0530 | SkipSegment Parity, Social Cutover, Modular Splits & Push to `origin/main`
+- Extended `sonora-model::SkipSegment` with optional `uuid` and `video_duration_ms`, populated them in `crates/sonora-ytm/src/lyrics.rs`, and retired Kotlin's JSON parser in `SponsorBlock.kt::parse` in favor of `RustCore.sponsorblockParsePrefix`.
+- Cut over `LastFm.kt::nowPlaying` and `ListenBrainz.kt::signIn` to `RustCore` (adding `RustCore.trackJson`).
+- Decomposed `crates/sonora-db/src/types.rs` out of `lib.rs`, extracted `launcher/src-tauri/src/media_sources.rs` (29 commands) out of `integrations.rs` (zero warnings), and added `launcher/src/state/playbackSync.ts` (`reconcilePlayerSession`) with unit tests.
+- **Verification (2026-12-26 03:46 +0530):**
+  - `cargo test --workspace --offline --lib`: **192 passed, 0 failed, 2 ignored** (all 11 crates); `sonora-launcher` re-verified warning-free (`13 passed, 0 failed, 1 ignored`).
+  - `cargo build -p sonora-core --offline` and `scripts/build-android-core.ps1`: passed (`sonora_core.dll` + all 3 Android `.so` ABIs rebuilt).
+  - `npm.cmd --prefix launcher test`: **8/8 passed**; `npm.cmd --prefix launcher run build`: passed.
+  - `.\gradlew.bat :shared:jvmTest :core:testDebugUnitTest ... :app:compileDebugKotlin --offline --console=plain`: **BUILD SUCCESSFUL in 54s** (XML: **77 passed, 0 failed, 0 skipped**).
+- **Still open:** Live on-device verification before retiring `PlaybackService.kt`, `AppSettings.kt`, `StreamResolver.kt` (PoToken WebView), `SpotifyWebPlayer.kt`, and `LyricsRepository.kt`; deeper splits of `App.tsx`, `PlaybackService.kt`, and `MusicRepository.kt`; optional `SONORA_KEYSTORE_SHA256` and `keys/desktop-update-ed25519.pem`.
+
+### 2026-12-26 03:34 +0530 | Phases 3B-3E Complete FFI Wiring, SponsorBlock Privacy Parity, Phase 4 Gate & Android .so Rebuild (Uncommitted Local)
+- **Phase 3B (SponsorBlock privacy parity + Radio + Social):** Added `parse_sponsorblock_prefix_response` and `fetch_sponsorblock_by_prefix` (`crates/sonora-ytm/src/lyrics.rs`), `sponsorblock_hash_prefix` (`ring::digest::SHA256`, `crates/sonora-core/src/runtime.rs`), upgraded desktop `integrations.rs::fetch_sponsorblock` to SHA-256 4-hex prefix lookup (matching Android privacy), added 10 new FFI actions (`sponsorblock_hash_prefix`, `sponsorblock_parse_prefix`, `fetch_sponsorblock`, `fetch_radio_stations`, `lastfm_*`, `listenbrainz_*`), and delegated `SponsorBlock.kt::hashPrefix` to `RustCore`.
+- **Phase 3C (Library, Backup v2, strict `AlbumMatch`):** Wired 21 library/playlist/folder/release/config/replay/EQ actions in `RustCore.kt`, routed desktop v1/v2 validation in `BackupValidation.kt` through Rust `backup_validate`, and removed all `?: AlbumMatch.*` fallback chains in `MusicRepository.kt`.
+- **Phase 3D-3E (100% FFI coverage):** Wired all remaining playback/queue/download/local/audio/connect/subsonic/search/browse/home/stream/lyrics/cookie actions into `RustCore.kt` (renamed duplicate `setYtmCookie` overload to `persistYtmCookie`). **136/136** top-level `ffi.rs` actions are now wired in `RustCore.kt`.
+- **Phase 4 (Test harness & parity gate):** Added `"test": "node --test src/contract.test.mjs"` to `launcher/package.json`, added automated **100% `ffi.rs` <-> `RustCore.kt` coverage gate**, and added `phase3aAnd3bHelpersExecuteOverLiveJni` in `RustCoreContractTest.kt`.
+- **Android native rebuild:** Rebuilt `arm64-v8a`, `armeabi-v7a`, and `x86_64` `libsonora_core.so` via `scripts/build-android-core.ps1` (including Phase 2, 3A, and 3B-3E changes).
+- **Verification (2026-12-26 03:34 +0530):**
+  - `cargo test --workspace --offline --lib`: **192 passed, 0 failed, 2 ignored** (all 11 crates).
+  - `cargo build -p sonora-core --offline`: passed (`sonora_core.dll` rebuilt).
+  - `scripts/build-android-core.ps1`: passed for all 3 ABIs.
+  - `npm.cmd --prefix launcher test`: **7/7 passed**.
+  - `npm.cmd --prefix launcher run build`: passed (`build:worker && tsc --noEmit && vite build`).
+  - `.\gradlew.bat :shared:jvmTest :core:testDebugUnitTest ... :app:compileDebugKotlin --offline --console=plain`: **BUILD SUCCESSFUL in 1m 52s** (XML: **73 passed, 0 failed, 0 skipped**).
+  - `git diff --check`: exit 0; em-dash count: 0; `AudioDsp.kt` and `Cargo.lock` untouched.
+- **Open (requires live on-device verification / larger refactors):** Runtime cutover of Android `PlaybackService.kt`, `AppSettings.kt`, `StreamResolver.kt` (PoToken WebView), `SpotifyWebPlayer.kt`, `LyricsRepository.kt`, and `LastFm`/`ListenBrainz` callers onto the newly wired `RustCore` APIs; reconciling `App.tsx` local state against `PlayerSessionState`; decomposing oversized files (`App.tsx`, `integrations.rs`, `sonora-db/src/lib.rs`, `PlaybackService.kt`, `MusicRepository.kt`).
+
+### 2026-12-26 03:23 +0530 | Phase 3A Low-Risk Unification & Together Room-Code Fix (Uncommitted Local)
+- Fixed real cross-platform bug in `crates/sonora-core/src/together.rs`: `ROOM_CODE_LEN` was `6` (rejecting actual 12-char Android/desktop codes); updated to `12` with `ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"` and added `parse_room_code`.
+- Added canonical Rust implementations (zero new deps): `GRAPHIC_EQ_PRESETS` (`crates/sonora-dsp/src/eq.rs`), `should_report_youtube_play` (`crates/sonora-core/src/account_history.rs`), and Unicode `album_{bare_title,same_title,from_title,shares_artist}` (`crates/sonora-model/src/lib.rs`).
+- Wired 7 new FFI actions in `crates/sonora-core/src/ffi.rs`, `get_eq_presets` in `launcher/src-tauri/src/lib.rs`, 6 wrappers in `core/src/main/java/com/sonora/core/RustCore.kt`, and delegated `MusicRepository.kt` `AlbumMatch` lookups to `RustCore`.
+- Added Phase 3A drift-prevention tests in `launcher/src/contract.test.mjs` verifying `together/crypto.ts`, `AudioEngine.ts` `EQ_PRESETS`, and `historyThreshold.ts` match Rust verbatim.
+- Kept `:shared` KMP files intact (pure JVM module with no `:core` dependency) and kept `inviteQr.ts` as UI QR matrix rendering.
+- **Verification (2026-12-26 03:23 +0530):**
+  - `cargo test -p sonora-model -p sonora-dsp -p sonora-core --offline --lib`: `sonora-model` 3/3, `sonora-dsp` 5/5, `sonora-core` 67/67 passed (0 failed, 0 ignored).
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib state::tests`: 1/1 passed.
+  - `cargo build -p sonora-core --offline`: passed (`sonora_core.dll` rebuilt).
+  - `node --test launcher/src/contract.test.mjs`: 6/6 passed.
+  - `npm.cmd --prefix launcher run build`: passed.
+  - `.\gradlew.bat :shared:jvmTest :core:testDebugUnitTest --tests "com.sonora.core.RustCoreContractTest" --tests "com.sonora.core.RustCoreTest" :app:compileDebugKotlin --offline --console=plain`: BUILD SUCCESSFUL in 44s (XML: `RustCoreContractTest` 2/2, `RustCoreTest` 2/2, `AlbumMatchTest` 4/4, `VideoThumbnailTest` 6/6, `RoomKeyTest` 2/2).
+  - `git diff --check`: exit 0; 0 em dashes; `AudioDsp.kt` and `Cargo.lock` untouched.
+
+### 2026-12-26 03:17 +0530 | Phase 1 Audit & Phase 2 Shared Contracts (Uncommitted Local)
+- Created [docs/SONORA_MIGRATION_TRACKER.md](docs/SONORA_MIGRATION_TRACKER.md) with full Phase 1 inventory across `crates/` (10 crates, 42,356 lines), `launcher/src-tauri/` (16 files, 161 commands), `launcher/src/` (TS backend duplicates & 0 prior tests), `core/` (310 `.kt`, 21 `RustCore` callers, 27 `SharedPreferences`), `app/` (230 `.kt`), and `shared/` (7 `.kt`).
+- Implemented Phase 2 canonical RustCore contract across all 3 layers (zero new dependencies, `Cargo.lock` and `AudioDsp.kt` untouched):
+  - `crates/sonora-core/src/contract.rs` + `lib.rs` + `ffi.rs`: `CONTRACT_VERSION = 1`, `CoreErrorCode` (12 variants), `ContractError`, backward-compatible `ContractEnvelope<T>`, `ContractDescriptor`, `extract_epoch`, `EpochGate`, and `"contract_info"` action with `_epoch` echo.
+  - `launcher/src-tauri/src/{state,lib}.rs`: `map_core_error` and `get_core_contract` Tauri command.
+  - `core/src/main/java/com/sonora/core/RustCore.kt`: typed contract DTOs, `contractInfo()`, and `dispatchContract(action, payloadJson, epoch)`.
+  - `launcher/src/contract.ts`, `types.ts`, `api.ts`: matching constants/types, `isRetryableErrorCode`, `createEpochGuard()`, and `api.getCoreContract()`.
+- Added cross-platform contract tests (`contract::tests` in Rust, `state::tests` in Tauri, `launcher/src/contract.test.mjs`, `core/src/test/java/com/sonora/core/RustCoreContractTest.kt`).
+- **Verification (2026-12-26 03:17 +0530):**
+  - `cargo test -p sonora-core --offline --lib`: 67 passed, 0 failed, 0 ignored.
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib state::tests`: 1 passed, 0 failed.
+  - `cargo build -p sonora-core --offline`: passed (host-JVM `sonora_core.dll` rebuilt).
+  - `node --test launcher/src/contract.test.mjs`: 3 passed, 0 failed.
+  - `npm.cmd --prefix launcher run build`: passed (`build:worker && tsc --noEmit && vite build`).
+  - `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.core.RustCoreContractTest" --tests "com.sonora.core.RustCoreTest" :app:compileDebugKotlin --offline --console=plain`: BUILD SUCCESSFUL in 50s (XML: 4 passed, 0 failed, 0 skipped).
+  - `git diff --check`: exit 0; 0 em dashes across diff and new files.
+- **Secrets check:** Existing GitHub Secrets left untouched; Windows Authenticode cert skipped per user preference. Local APKs are signed with `CN=Android Debug` (`8569cac7...`), not the release keystore, so `SONORA_KEYSTORE_SHA256` was intentionally left unset to avoid breaking CI signing checks. No committed `keys/desktop-update-ed25519.pem` exists (write-only GitHub Secret `DESKTOP_UPDATE_SIGNING_KEY` cannot be reversed to recover its public key).
+- **Unverified / Next:** Rebuild Android `.so` libs (`scripts/build-android-core.ps1`) after Phase 2 before packaging an Android APK. Ready for Phase 3A (low-risk TS/`shared/` duplicate removal).
+
+### 2026-12-26 02:34 +0530 | Release Hardening, Updaters, Launch at Login & Wave 4 RustCore (Uncommitted Local)
+- **Part A (Release workflow hardening):**
+  - `.github/workflows/release.yml`: pinned `android`, `windows`, and `release` checkouts plus `target_commitish` to `needs.prepare.outputs.sha`; explicitly required all 4 Android signing values; added `shopt -s nullglob` and zero-APK failure guard; enforced `WINDOWS_CERT_PASSWORD` when signing; asserted exact artifact counts (`1` `.msi`, `1` NSIS `.exe`, `1` `sonora-launcher.exe`); avoided double-signing `portable.exe`; added `if: always()` `cert.pfx` cleanup; checked out `release-stamp` from `origin/main` before version-stamp commit.
+  - `.github/workflows/desktop-release.yml`: aligned Windows signing password check, exact artifact count assertions, no double-sign on `portable.exe`, and `if: always()` `cert.pfx` cleanup.
+  - Fixed `scripts/release/set-version.mjs` positional arg bug when `--root` is omitted; verified `next-version.mjs`, `set-version.mjs`, and `launcher/src-tauri/tauri.conf.json` via local Python validation script.
+- **Part B & C (Windows background updater & launch at login, zero new Cargo deps):**
+  - Added `auto_update` (default `true`) and `launch_at_login` in `crates/sonora-config/src/lib.rs`.
+  - Added `launcher/src-tauri/src/autostart.rs` (HKCU `Run` via `reg.exe` with `CREATE_NO_WINDOW`, `--autostart` detection) and `launcher/src-tauri/src/updater.rs` (10s startup delay + 6h poll, strict semver comparison, trusted Sonora GitHub URL guard, `-windows-x64-setup.exe` selector, mandatory SHA-256 verification via `digest` or `checksums-sha256.txt` / `*-desktop-SHA256SUMS.txt`, `.part` download with 3 retries/timeouts/cancellation/atomic rename, silent NSIS `/S /UPDATE /R` + clean exit, stale installer cleanup).
+  - Wired Tauri commands and settings toggles in `launcher/src-tauri/src/integrations.rs`, `launcher/src-tauri/src/lib.rs`, `launcher/src/types.ts`, `launcher/src/api.ts`, and `launcher/src/components/SettingsView.tsx`.
+- **Part D (Android updater hardening):**
+  - Updated `core/src/main/java/com/sonora/data/UpdateCheck.kt` to parse/persist GitHub `digest`, prefer standardized `Sonora-{version}-android-universal.apk` and `checksums-sha256.txt`, and align periodic checks to 6h.
+  - Updated `core/src/main/java/com/sonora/data/Updater.kt` with trusted URL guard, free-space check (128 MB / `2x` APK), mandatory SHA-256 verification, `.part` cleanup on error, and `USER_ACTION_NOT_REQUIRED` on Android 12+ gated by `canInstall(context)` with existing interactive fallback.
+  - Expanded `core/src/test/java/com/sonora/data/UpdateCheckTest.kt` (7/7 passed).
+- **Wave 4 (Direct RustCore delegations & native rebuild):**
+  - Delegated `SmartDownloads.smartDownloadAllowed`, `SongTraits.{tempoGap, keySteps, roughness}`, and `NewReleases.diff` directly to `sonora-core` via `crates/sonora-core/src/ffi.rs` and `core/src/main/java/com/sonora/core/RustCore.kt`.
+  - Updated `core/src/test/java/com/sonora/data/releases/NewReleasesFallbackTest.kt` to assert active host-JVM `RustCore.available == true` (matching `SubsonicFallbackTest` and `PodcastFeedsTest`).
+  - Rebuilt Android JNI `.so` libraries for `arm64-v8a`, `armeabi-v7a`, and `x86_64` via `scripts/build-android-core.ps1`.
+- **Verification (2026-12-26 02:34 +0530):**
+  - `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.data.UpdateCheckTest" --tests "com.sonora.data.download.SmartDownloadsTest" --tests "com.sonora.playback.mix.SongTraitsReadingTest" --tests "com.sonora.data.releases.*" --tests "com.sonora.data.links.MusicLinksTest" --tests "com.sonora.data.addons.AddonProtocolTest" --tests "com.sonora.data.telegram.TelegramSessionTest" :app:compileDebugKotlin --offline --console=plain`: BUILD SUCCESSFUL in 33s (XML totals: 45 passed, 0 failed, 0 skipped: `AddonProtocolTest` 10, `SmartDownloadsTest` 4, `MusicLinksTest` 4, `NewReleasesFallbackTest` 1, `NewReleasesTest` 4, `TelegramSessionTest` 12, `UpdateCheckTest` 7, `SongTraitsReadingTest` 3).
+  - Earlier in same uncommitted working tree: `npm.cmd --prefix launcher run build` passed; `cargo test --workspace --offline --lib` passed (185 passed, 0 failed, 2 ignored); `cargo build -p sonora-core --offline` passed; `scripts/build-android-core.ps1` passed for all 3 ABIs; release-script validation script passed.
+  - `git diff --check`: exit 0; `AudioDsp.kt` and `Cargo.lock` untouched; 0 em dashes in diff and new files.
+- **Unverified / Open:** `PyYAML` absent locally (full YAML AST parse skipped); live GitHub Actions release run, silent NSIS `/S /UPDATE /R` upgrade, and on-device Android `PackageInstaller` unattended update not executed. Wave 5+ legacy Kotlin unification (`lyrics`, `spotify`, `lastfm`/`listenbrainz`, `radio`, `sponsorblock`, `innertube`, `MusicRepository.kt`) remains open. No commit, push, tag, or release triggered.
+
+### 2026-12-26 02:23 +0530 | Milestone 2: RustCore Migration Matrix & Wave 3 (Uncommitted Local)
+- Completed full Milestone 2 inventory across all 43 packages / 310 Kotlin files in `core/src/main/java/com/sonora/`, all 10 Rust crates in `crates/`, and all 14 Tauri adapter files in `launcher/src-tauri/src/`, documented in `docs/RUSTCORE_MIGRATION_MATRIX.md`.
+- Completed Wave 3 direct RustCore delegations (zero duplicate fallback logic in Kotlin):
+  - `core/src/main/java/com/sonora/data/links/MusicLinks.kt`: `linkIn`, `parseUniTune`, and `parsePlatforms` now delegate directly to `sonora_ytm::links` via `RustCore` (`external_link_in_text`, `parse_unitune_found`, `parse_unitune_platforms`).
+  - `core/src/main/java/com/sonora/data/telegram/TelegramKeys.kt`: `validId` and `validHash` now delegate directly to `sonora_core::telegram` via `RustCore` (`tg_valid_id`, `tg_valid_hash`).
+  - `core/src/main/java/com/sonora/data/addons/AddonModels.kt`: `AddonProtocol.manifest` now delegates directly to `sonora_core::addons::parse_manifest` (`addon_validate_manifest`) after adding exact `0`/`1`/`"0"`/`"1"` boolean flag and numeric quality option parity in `crates/sonora-core/src/addons.rs`.
+- **Verification (2026-12-26 02:23 +0530):**
+  - `cargo test -p sonora-core --offline --lib`: 62 passed, 0 failed, 0 ignored (including assertions for all 5 new FFI actions and `allowDownloads: 0` / `checkValidLossless: "1"`).
+  - `cargo build -p sonora-core --offline`: passed in 17.06s (rebuilt host-JVM `sonora_core.dll`).
+  - `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.data.links.MusicLinksTest" --tests "com.sonora.data.addons.AddonProtocolTest" --tests "com.sonora.data.telegram.TelegramSessionTest" --tests "com.sonora.core.RustCoreTest" :app:compileDebugKotlin --offline --console=plain`: BUILD SUCCESSFUL in 2m 5s.
+  - `git diff --check` and em-dash scan: 0 issues, 0 em dashes. `AudioDsp.kt` untouched.
+- **Note:** Kept uncommitted alongside the preceding `RELEASE_STANDARD.md` local changes (which requested no commit/push/tag).
 
 ### 2026-12-26 01:41 +0530 | Release Standard Integration (Uncommitted Local)
 - Added zero-dependency semver scripts `scripts/release/next-version.mjs` (anchors on `0.5.x` line so legacy upstream `v1.0.1..v1.2.0` tags never cause an accidental jump) and `scripts/release/set-version.mjs` (stamps `Cargo.toml`, `launcher/src-tauri/Cargo.toml`, `launcher/src-tauri/tauri.conf.json`, `launcher/package.json`, `app/build.gradle.kts` with monotonic `versionCode = X*1000000 + Y*1000 + Z`, and `SettingsView.tsx`).
