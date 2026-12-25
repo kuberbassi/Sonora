@@ -1,12 +1,13 @@
-# Builds the desktop app for Windows, macOS and Linux and attaches the installers to a GitHub
-# release, next to the Android APKs. It follows each successful Release on main (that workflow
-# publishes the release, and a release it makes sends no release event of its own), and can be run
-# by hand for a release that's already out: Actions > Desktop release > Run workflow, with its tag.
+# Builds the Windows desktop app (Rust + Tauri v2) and attaches versioned installers
+# to a GitHub release, next to the Android APK. Follows each successful Release on main,
+# and can be run manually for an existing release tag.
 #
-# Each file is named for the release and the system it's for, e.g.
-#   Sonora-Classic-v1.2.0-windows-x64-setup.exe   Sonora-Classic-v1.2.0-macos-arm64.dmg
-#   Sonora-Classic-v1.2.0-linux-x86_64.AppImage   Sonora-Classic-v1.2.0-linux-amd64.deb
-# Running again for the same tag replaces them.
+# Asset naming convention:
+#   Sonora-v0.0.1-windows-x64-setup.exe
+#   Sonora-v0.0.1-windows-x64.msi
+#   Sonora-v0.0.1-windows-x64-portable.exe
+#   Sonora-v0.0.1-desktop-SHA256SUMS.txt
+# Re-running manually for the same tag replaces the assets.
 name: Desktop release
 
 on:

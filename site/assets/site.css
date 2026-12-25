@@ -1,7 +1,7 @@
 /* Sonora website. One stylesheet for the home, add-ons and privacy pages.
-   A dark room lit by whatever is playing: the hero's light comes from the cover in the
-   player, as the app's own does. Type is Outfit, the app's typeface. Coral is kept for
-   the main action on each screen. */
+   Matt Brushed Metal & Prism Silver aesthetic: graphite/gunmetal surfaces,
+   off-white aluminium controls, and artwork-tinted ambient light in the hero.
+   Type is Outfit, the app's typeface. */
 
 @font-face {
   font-family: "Outfit";
@@ -19,23 +19,23 @@
 
 :root {
   color-scheme: dark;
-  --bg: #07070a;
-  --bg-2: #0f0f14;
-  --bg-3: #17171e;
-  --line: rgb(255 255 255 / 0.09);
-  --line-2: rgb(255 255 255 / 0.16);
-  --ink: #f6f6f8;
-  --ink-2: #c6c6d0;
-  --ink-3: #9494a2;
-  --coral: #ff6b57;
-  --coral-hover: #ff8371;
-  --coral-ink: #1a0905;
-  --coral-text: #ff8d7b;
-  --rose: #ff3d81;
-  --violet: #7b5cff;
-  --amber: #ffb547;
-  --glass: rgb(255 255 255 / 0.04);
-  --glass-2: rgb(255 255 255 / 0.07);
+  --bg: #14161a;
+  --bg-2: #1c1f25;
+  --bg-3: #262a32;
+  --line: rgb(244 244 241 / 0.11);
+  --line-2: rgb(244 244 241 / 0.22);
+  --ink: #f4f4f1;
+  --ink-2: #cfd2d6;
+  --ink-3: #9ea3ab;
+  --coral: #e5e5e2;
+  --coral-hover: #f4f4f1;
+  --coral-ink: #17191b;
+  --coral-text: #f4f4f1;
+  --rose: #e79bc9;
+  --violet: #9b9ef4;
+  --amber: #7edbf0;
+  --glass: rgb(244 244 241 / 0.05);
+  --glass-2: rgb(244 244 241 / 0.1);
 
   --font: "Outfit", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --step--1: clamp(0.86rem, 0.84rem + 0.1vw, 0.92rem);
@@ -68,23 +68,21 @@ html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-t
 @media (hover: hover) and (pointer: fine) {
   ::-webkit-scrollbar { width: 10px; }
   ::-webkit-scrollbar-track { background: var(--bg); }
-  ::-webkit-scrollbar-thumb { background: rgb(255 107 87 / 0.38); border: 2px solid var(--bg); border-radius: 8px; }
+  ::-webkit-scrollbar-thumb { background: rgb(229 229 226 / 0.3); border: 2px solid var(--bg); border-radius: 8px; }
   ::-webkit-scrollbar-thumb:hover { background: var(--coral); }
   ::-webkit-scrollbar-thumb:active { background: var(--coral); }
   ::-webkit-scrollbar-corner { background: transparent; }
   @supports not selector(::-webkit-scrollbar) {
-    html { scrollbar-width: thin; scrollbar-color: rgb(255 107 87 / 0.38) var(--bg); }
+    html { scrollbar-width: thin; scrollbar-color: rgb(229 229 226 / 0.3) var(--bg); }
   }
 }
 
-/* ---------- Custom cursor (mouse only — assets/cursor.js adds
-   .fx-cursor to <html> only when a fine pointer exists, so touch
-   devices and no-JS visitors keep the native cursor untouched). ---------- */
+/* ---------- Custom cursor (mouse only) ---------- */
 .cursor-dot, .cursor-ring { position: fixed; top: 0; left: 0; z-index: 9999; pointer-events: none;
   border-radius: 50%; opacity: 0; }
 .cursor-dot { width: 6px; height: 6px; margin: -3px 0 0 -3px; background: var(--coral); }
 .cursor-ring { width: 36px; height: 36px; margin: -18px 0 0 -18px;
-  border: 1.5px solid rgb(255 107 87 / 0.65); transition: opacity 0.3s ease; }
+  border: 1.5px solid rgb(229 229 226 / 0.55); transition: opacity 0.3s ease; }
 html.fx-cursor, html.fx-cursor * { cursor: none !important; }
 body {
   margin: 0;

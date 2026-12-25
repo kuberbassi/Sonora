@@ -141,9 +141,9 @@
     <ul class="wrap">
       <li><b>Android</b> phones</li>
       <li><b>Android TV</b></li>
-      <li><b>Windows</b> · <b>macOS</b> · <b>Linux</b></li>
+      <li><b>Windows</b> desktop (Rust + Tauri)</li>
       <li><b>Web player</b></li>
-      <li><b>iPhone</b> early build</li>
+      <li><b>Self-hosted</b> add-ons</li>
     </ul>
   </div>
 
@@ -211,7 +211,7 @@
         </div>
         <dl class="specs reveal">
           <div><dt>The best stream first</dt><dd>Ranked by how it sounds, upgraded mid-song without a gap.</dd></div>
-          <div><dt>Lossless add-ons</dt><dd>Max quality looks for a lossless copy, and the official add-on is <a href="#aertune">AerTune</a>. <a href="addons/">How add-ons work</a>.</dd></div>
+          <div><dt>Lossless add-ons</dt><dd>Max quality looks for a lossless copy from your own add-on or Subsonic server. <a href="addons/">How add-ons work</a>.</dd></div>
           <div><dt>15-band EQ and AutoEq</dt><dd>Presets, plus corrections for more than 8,000 headphones.</dd></div>
           <div><dt>Bit-perfect to a USB DAC</dt><dd>Each song at its own sample rate on Android 14 and newer.</dd></div>
           <div><dt>One steady volume</dt><dd>Quiet and loud tracks levelled to the same loudness.</dd></div>
@@ -273,28 +273,19 @@
           <div class="btn-row"><a class="btn btn-sm" href="https://github.com/kuberbassi/Sonora/releases/latest" data-latest-apk>Get the APK for your TV</a></div>
         </li>
         <li>
-          <h3>Windows, macOS and Linux</h3>
-          <p>A desktop app with a sidebar, lyrics beside the page and the queue in view.</p>
+          <h3>Windows Desktop</h3>
+          <p>Native Rust + Tauri v2 desktop app with Matt Brushed Metal UI, WASAPI playback, synced lyrics and Connect.</p>
           <div class="btn-row">
-            <a class="btn btn-sm" href="https://github.com/kuberbassi/Sonora/releases/latest" data-desktop="windows">Windows</a>
-            <a class="btn btn-sm" href="https://github.com/kuberbassi/Sonora/releases/latest" data-desktop="mac">macOS</a>
-            <a class="btn btn-sm" href="https://github.com/kuberbassi/Sonora/releases/latest" data-desktop="linux">Linux</a>
+            <a class="btn btn-sm btn-primary" href="https://github.com/kuberbassi/Sonora/releases/latest" data-desktop="windows">Setup (.exe)</a>
+            <a class="btn btn-sm" href="https://github.com/kuberbassi/Sonora/releases/latest" data-desktop="windows-msi">MSI</a>
+            <a class="btn btn-sm" href="https://github.com/kuberbassi/Sonora/releases/latest" data-desktop="windows-portable">Portable</a>
           </div>
-          <p class="note">Not yet signed by Apple or Microsoft, so the first launch shows a warning. On a Mac, right-click the app and choose Open.</p>
+          <p class="note">SHA-256 checksums are published with every release.</p>
         </li>
         <li>
           <h3>In your browser</h3>
           <p>Chrome, Edge, Brave or Firefox, with a small extension that plays the music.</p>
           <div class="btn-row"><a class="btn btn-sm" href="player/"><svg aria-hidden="true"><use href="#i-play"/></svg>Open the web player</a></div>
-        </li>
-        <li>
-          <h3>iPhone and iPad <span class="muted">· early</span></h3>
-          <p>Installs through SideStore or AltStore with your own Apple ID. iOS 16 or newer.</p>
-          <div class="btn-row">
-            <a class="btn btn-sm" href="sidestore://source?url=https://sonora.kuberbassi.com/ios/source.json">Add to SideStore</a>
-            <a class="btn btn-sm" href="altstore://source?url=https://sonora.kuberbassi.com/ios/source.json">Add to AltStore</a>
-          </div>
-          <p class="note" id="ios-ver">Source: <code>https://sonora.kuberbassi.com/ios/source.json</code></p>
         </li>
       </ul>
     </div>
@@ -329,7 +320,7 @@
         <details><summary>Can I listen offline?</summary><p>Yes. Download songs, albums or whole playlists from their menus, and play the music files already on your phone.</p></details>
         <details><summary>Which Android phones are supported?</summary><p>Android 8.0 or newer. The download button gets the universal APK, which runs on any processor; arm64 builds for newer phones are on <a href="https://github.com/kuberbassi/Sonora/releases/latest">GitHub</a>.</p></details>
         <details><summary>Is it on the Play Store?</summary><p>No. Official builds come only from Sonora's <a href="https://github.com/kuberbassi/Sonora/releases">GitHub Releases</a>, each with checksums. Apps such as Obtainium can follow that page and keep it updated.</p></details>
-        <details><summary>Can I use it on a computer or a TV?</summary><p>Yes. There's a desktop app for Windows, macOS and Linux, a <a href="player/">web player</a> for Chrome, Edge, Brave and Firefox, and the Android app switches to a TV layout on Android TV and Google TV.</p></details>
+        <details><summary>Can I use it on a computer or a TV?</summary><p>Yes. There is a native Windows desktop app (Rust + Tauri v2), a <a href="player/">web player</a> for Chrome, Edge, Brave and Firefox, and the Android app switches to a TV layout on Android TV and Google TV.</p></details>
         <details><summary>What does Sonora collect?</summary><p>Sonora collects zero analytics or listening telemetry. Optional integrations you sign into communicate directly with their own services. The <a href="privacy/">privacy page</a> has the details.</p></details>
       </div>
     </div>

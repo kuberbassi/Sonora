@@ -1,13 +1,18 @@
-# A signed test APK as a workflow artifact: installs over the released app,
-# but makes no GitHub release and leaves the website alone. Run manually from Actions.
+# Builds a signed test APK as a workflow artifact with versioned naming:
+# installs over a matching release-signed app, creates no GitHub release,
+# and leaves the website untouched. Run manually from Actions.
 name: Test APK (no release)
+
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 concurrency:
   group: preview-${{ github.ref }}
   cancel-in-progress: true
+
 jobs:
   tdlib:
     uses: ./.github/workflows/tdlib.yml
@@ -18,29 +23,53 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      # TDLib, built from pinned sources and cached (tdlib.yml); the phone APK won't build without it.
+
+      # TDLib, built from pinned sources and cached (tdlib.yml).
       - uses: actions/download-artifact@v4
         with:
           name: tdlib-android
           path: third_party/tdlib/out
+
+      - name: Read app version
+        id: version
+        run: |
+          set -euo pipefail
+          ver="$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          sha="$(git rev-parse --short=7 HEAD)"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "apk_name=Sonora-v${ver}-preview-${sha}-universal.apk" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
+
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1
+
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Rust for Android core
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Build Rust sonora-core native libraries
+        run: bash scripts/build-android-core.sh
+
       - name: Prepare signed test build
         env:
           KEYSTORE_BASE64: ${{ secrets.SONORA_KEYSTORE_BASE64 }}
         run: |
-          test -n "$KEYSTORE_BASE64" || { echo "Release signing key is required for an installable update."; exit 1; }
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64" || { echo "::error::Release signing key is required for an installable update."; exit 1; }
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/preview.keystore"
           echo "SONORA_KEYSTORE=$RUNNER_TEMP/preview.keystore" >> "$GITHUB_ENV"
-          # The current version with "-preview", so it's clear in Settings › About which build this is.
           sed -i 's/versionName = "\([^"]*\)"/versionName = "\1-preview"/' app/build.gradle.kts
           grep -m1 versionName app/build.gradle.kts
+
       - name: Build test APK
         env:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
@@ -50,12 +79,33 @@ jobs:
           SONORA_KEY_ALIAS: ${{ secrets.SONORA_KEY_ALIAS }}
           SONORA_KEY_PASSWORD: ${{ secrets.SONORA_KEY_PASSWORD }}
         run: ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true" assembleRelease
+
+      - name: Package versioned preview artifact
+        env:
+          APK_NAME: ${{ steps.version.outputs.apk_name }}
+          VER: ${{ steps.version.outputs.version }}
+          EXPECTED_SHA256: ${{ secrets.SONORA_KEYSTORE_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          src_apk="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          test -n "$src_apk" || { echo "::error::No release APK produced."; exit 1; }
+          cp "$src_apk" "dist/$APK_NAME"
+          certificate="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "dist/$APK_NAME")"
+          if [ -n "${EXPECTED_SHA256:-}" ]; then
+            printf '%s\n' "$certificate" | grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_SHA256"
+          fi
+          (cd dist && sha256sum "$APK_NAME" > "Sonora-v${VER}-preview-SHA256SUMS.txt")
+          ls -lh dist/
+          cat "dist/Sonora-v${VER}-preview-SHA256SUMS.txt"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: Sonora-preview-signed
-          path: |
-            app/build/outputs/apk/release/*.apk
+          name: Sonora-v${{ steps.version.outputs.version }}-preview-android
+          path: dist/*
+          if-no-files-found: error
           retention-days: 14
+
       - name: Remove temporary key
         if: always()
         run: rm -f "$RUNNER_TEMP/preview.keystore"

@@ -42,6 +42,7 @@ __pycache__/
 # Design-check hook cache
 .impeccable/
 
-# Personal dev workspace (not part of the app)
+# Personal dev workspace & editor settings (not part of the app)
 kuberbassi/
+.vscode/
 

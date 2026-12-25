@@ -6,8 +6,6 @@ on:
   workflow_run:
     workflows: ["Release", "Desktop release"]
     types: [completed]
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:

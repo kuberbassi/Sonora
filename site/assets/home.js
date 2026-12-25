@@ -114,7 +114,11 @@
   };
   const apkOf = (rel) => {
     const assets = rel.assets || [];
-    return assets.find((a) => /universal\.apk$/.test(a.name)) || assets.find((a) => /\.apk$/.test(a.name));
+    return (
+      assets.find((a) => /-android-universal\.apk$/.test(a.name)) ||
+      assets.find((a) => /universal\.apk$/.test(a.name)) ||
+      assets.find((a) => /\.apk$/.test(a.name))
+    );
   };
 
   function renderReleases(list, live) {
@@ -153,11 +157,17 @@
     const when = new Date(rel.published_at);
     $("android-version").textContent = rel.tag_name + (isNaN(when) ? "" : ", released " + ago(rel.published_at)) +
       (apk && apk.size ? " · universal APK, " + mb(apk.size) : "") + ".";
-    // Desktop buttons go straight to this release's files once it has them.
+    // Desktop buttons go straight to this release's Windows installers once published.
     const file = (test) => (rel.assets || []).find((a) => test(a.name));
-    // The Electron app's installers; Sonora Classic is retired, so its files on older releases are passed over.
     const current = (re) => file((name) => !/^Sonora-Classic-/.test(name) && re.test(name));
-    const desktop = { windows: current(/-win-x64\.exe$/) || current(/-win\.exe$/), mac: current(/-mac-arm64\.dmg$/) || current(/\.dmg$/), linux: current(/-linux-x86_64\.AppImage$/) || current(/\.AppImage$/) };
+    const desktop = {
+      windows:
+        current(/-windows-x64-setup\.exe$/) ||
+        current(/-win-x64\.exe$/) ||
+        current(/-win\.exe$/),
+      "windows-msi": current(/-windows-x64\.msi$/),
+      "windows-portable": current(/-windows-x64-portable\.exe$/),
+    };
     document.querySelectorAll("[data-desktop]").forEach((link) => {
       const a = desktop[link.dataset.desktop];
       link.href = a ? a.browser_download_url : (rel.html_url || LATEST_PAGE);
