@@ -21,7 +21,7 @@ object SpotifyLibrary {
     const val LIKED_ID = "liked"
     private const val LIKED_COVER = "https://misc.scdn.co/liked-songs/liked-songs-640.png"
     /** Enough for any real library; stops a runaway loop if Spotify's counts are off. */
-    private const val MAX_ITEMS = 10_000
+    private const val MAX_ITEMS = 25_000
 
     /** A playlist; for a mix, [owner] carries Spotify's description of it instead. */
     data class Playlist(val id: String, val name: String, val owner: String?, val imageUrl: String?)

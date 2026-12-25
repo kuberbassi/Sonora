@@ -435,6 +435,16 @@ fun WrappedScreen(
             }
             StoryClose(onBack)
         }
+        androidx.compose.material3.Text(
+            text = "Sonora",
+            color = Color.White.copy(alpha = 0.88f),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 20.dp, top = 14.dp),
+        )
         StoryBar(slides.size.coerceAtLeast(1), index, { if (s == null) 0f else progress }, Modifier.statusBarsPadding().padding(start = 20.dp, end = 20.dp, top = 46.dp))
         if (s != null) {
             StoryShareButton(

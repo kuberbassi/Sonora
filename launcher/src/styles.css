@@ -10864,3 +10864,48 @@ body:has(.immersive-player) .metal-shell-arcs {
   flex-wrap: wrap;
   gap: 7px;
 }
+
+/* ==========================================================================
+   FINAL PRODUCTION POLISH:
+   - Rounded Replay figure cards (zero protruding top bar)
+   - Dense readable search dropdown + crisp white hover state
+   ========================================================================== */
+.replay-figure-card {
+  position: relative !important;
+  overflow: hidden !important;
+  border-radius: 14px !important;
+  padding: 16px 18px !important;
+  background: rgba(255, 255, 255, 0.045) !important;
+  border: 0 !important;
+}
+
+.replay-figure-card::before {
+  border-top-left-radius: 14px;
+  border-top-right-radius: 14px;
+}
+
+.search-suggest-menu {
+  background: rgba(28, 31, 39, 0.98) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62) !important;
+}
+
+.search-suggest-item {
+  border-radius: 9px !important;
+  transition: background-color 110ms ease, color 110ms ease !important;
+}
+
+.search-suggest-item:hover,
+.search-suggest-item:focus-visible,
+.search-suggest-item.is-active {
+  background: rgba(244, 244, 241, 0.94) !important;
+  color: #14161b !important;
+}
+
+.search-suggest-item:hover svg,
+.search-suggest-item:focus-visible svg,
+.search-suggest-item.is-active svg {
+  color: #14161b !important;
+}

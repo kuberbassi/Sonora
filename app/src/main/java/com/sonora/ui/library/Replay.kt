@@ -845,6 +845,41 @@ private fun storyPages(s: ReplaySummary, range: ReplayRange): List<StoryPage> = 
             Spacer(Modifier.height(22.dp * k))
             val peak = s.byHour.indices.maxByOrNull { s.byHour[it] } ?: 0
             Bars(Tr.t("When you listen"), s.byHour, HOURS, labelEvery = 6, caption = Tr.f("Most at {0}", hourName(peak)))
+            Spacer(Modifier.height(10.dp * k))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                val maxHour = (s.byHour.maxOrNull() ?: 1L).coerceAtLeast(1L)
+                androidx.compose.foundation.Canvas(Modifier.size(72.dp * k)) {
+                    val innerR = size.minDimension * 0.24f
+                    val maxR = size.minDimension * 0.48f
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    s.byHour.forEachIndexed { hour, value ->
+                        val ratio = value.toFloat() / maxHour.toFloat()
+                        val outerR = innerR + (maxR - innerR) * (0.18f + 0.82f * ratio)
+                        val startDeg = hour * 15f - 90f + 1.5f
+                        val isPeak = hour == peak && value > 0L
+                        val color = when {
+                            isPeak -> Color(0xFF38BDF8)
+                            value > 0L -> Color(0xFF38BDF8).copy(alpha = 0.22f + 0.56f * ratio)
+                            else -> Color.White.copy(alpha = 0.08f)
+                        }
+                        drawArc(
+                            color = color,
+                            startAngle = startDeg,
+                            sweepAngle = 12f,
+                            useCenter = false,
+                            topLeft = androidx.compose.ui.geometry.Offset(cx - (innerR + outerR) / 2f, cy - (innerR + outerR) / 2f),
+                            size = androidx.compose.ui.geometry.Size(innerR + outerR, innerR + outerR),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = (outerR - innerR).coerceAtLeast(2f)),
+                        )
+                    }
+                }
+                Column {
+                    Text(Tr.t("Busiest hour"), style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
+                    Text(hourName(peak), style = androidx.compose.material3.MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text("${grouped(minutes(s.byHour.getOrNull(peak) ?: 0L))} min", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = Color(0xFF38BDF8))
+                }
+            }
             s.biggestDay?.let { (day, ms) ->
                 Spacer(Modifier.height(16.dp * k))
                 val date = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(day))

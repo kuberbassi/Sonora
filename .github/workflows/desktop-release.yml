@@ -49,9 +49,16 @@ jobs:
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-v$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -n 1)}"
+          git fetch --tags --force --quiet
           if ! gh release view "$tag" > /dev/null 2>&1; then
-            echo "::notice::No release $tag to attach desktop downloads to."
-            exit 0
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              ref="${{ github.sha }}"
+              echo "::notice::Creating prerelease $tag at ${ref:0:7} for desktop installers."
+              gh release create "$tag" --target "$ref" --prerelease --title "Sonora $tag" --notes "Production desktop build for Windows x64."
+            else
+              echo "::notice::No release $tag to attach desktop downloads to."
+              exit 0
+            fi
           fi
           # Release also runs on later pushes to main, skipping a version already out. Those don't
           # rebuild a release's desktop files; running this by hand does, and replaces them.
@@ -60,8 +67,8 @@ jobs:
             exit 0
           fi
           git fetch --tags --force --quiet
-          # Built from the commit the release's tag points at, so the desktop app is that version's.
-          ref="$(git rev-list -n 1 "$tag")"
+          # Built from the commit the release's tag points at (or HEAD if newly created).
+          ref="$(git rev-list -n 1 "$tag" 2>/dev/null || echo "${{ github.sha }}")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "Desktop downloads for $tag from ${ref:0:7}"
@@ -134,6 +141,12 @@ jobs:
             sha256sum "$f" > "$f.sha256"
           done
           cat ./*.sha256
+      - name: Upload workflow artifact copy
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sonora-${{ needs.release.outputs.tag }}-windows-x64
+          path: ${{ runner.temp }}/desktop/*
+          if-no-files-found: error
       - name: Attach to the release
         shell: bash
         env:

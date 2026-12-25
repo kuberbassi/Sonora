@@ -37,6 +37,8 @@ export class SonoraAudioEngine {
   private speedValue = 1.0;
   private eqEnabled = true;
   private eqBands = Array(10).fill(0);
+  private bassBoostDb = 0;
+  private stereoWidth = 1.0;
   private normalize = true;
   private normLevel: NormalizationLevel = "Normal";
   private trackLoudnessDb: number | null = null;
@@ -305,31 +307,38 @@ export class SonoraAudioEngine {
   private applySpatialParams() {
     if (!this.spatialDry || !this.spatialCross || !this.spatialRoom || !this.ctx) return;
     const now = this.ctx.currentTime;
-    if (this.dacPassthrough || this.spatialMode === "Off") {
+    if (this.dacPassthrough) {
       this.spatialDry.gain.setTargetAtTime(1.0, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(0.0, now, 0.04);
       this.spatialRoom.gain.setTargetAtTime(0.0, now, 0.04);
+      return;
+    }
+    const widthDelta = Math.max(-0.5, Math.min(0.8, this.stereoWidth - 1.0));
+    if (this.spatialMode === "Off") {
+      this.spatialDry.gain.setTargetAtTime(1.0, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(-widthDelta * 0.28, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.0, now, 0.04);
     } else if (this.spatialMode === "Crossfeed") {
       this.spatialDry.gain.setTargetAtTime(0.95, now, 0.04);
-      this.spatialCross.gain.setTargetAtTime(0.24, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(0.24 - widthDelta * 0.16, now, 0.04);
       this.spatialRoom.gain.setTargetAtTime(0.0, now, 0.04);
     } else if (this.spatialMode === "Wide") {
       this.spatialDry.gain.setTargetAtTime(0.94, now, 0.04);
-      this.spatialCross.gain.setTargetAtTime(-0.14, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.08, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(-0.14 - widthDelta * 0.22, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.1 + Math.max(0, widthDelta) * 0.12, now, 0.04);
     } else if (this.spatialMode === "StudioSpace") {
       this.spatialDry.gain.setTargetAtTime(0.9, now, 0.04);
-      this.spatialCross.gain.setTargetAtTime(0.12, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.18, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(0.12 - widthDelta * 0.14, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.22 + Math.max(0, widthDelta) * 0.1, now, 0.04);
     } else if (this.spatialMode === "ConcertHall") {
       this.spatialDry.gain.setTargetAtTime(0.84, now, 0.04);
-      this.spatialCross.gain.setTargetAtTime(0.16, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.34, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(0.16 - widthDelta * 0.16, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.36 + Math.max(0, widthDelta) * 0.12, now, 0.04);
     } else {
       // BinauralStage (and legacy DolbyStage config alias): binaural crossfeed + studio reflections
       this.spatialDry.gain.setTargetAtTime(0.88, now, 0.04);
-      this.spatialCross.gain.setTargetAtTime(0.22, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.24, now, 0.04);
+      this.spatialCross.gain.setTargetAtTime(0.22 - widthDelta * 0.18, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(0.26 + Math.max(0, widthDelta) * 0.12, now, 0.04);
     }
   }
 
@@ -488,6 +497,16 @@ export class SonoraAudioEngine {
     this.applySpatialParams();
   }
 
+  setBassBoost(db: number) {
+    this.bassBoostDb = Math.max(0, Math.min(12, db));
+    this.applyEqToFilters();
+  }
+
+  setStereoWidth(width: number) {
+    this.stereoWidth = Math.max(0.5, Math.min(1.8, width));
+    this.applySpatialParams();
+  }
+
   setDacPassthrough(bypass: boolean) {
     this.dacPassthrough = bypass;
     this.applyEqToFilters();
@@ -542,7 +561,9 @@ export class SonoraAudioEngine {
   private applyEqToFilters() {
     if (!this.ctx) return;
     this.filters.forEach((f, idx) => {
-      const targetGain = !this.dacPassthrough && this.eqEnabled ? this.eqBands[idx] ?? 0 : 0;
+      const bassAdd = idx === 0 ? this.bassBoostDb : idx === 1 ? this.bassBoostDb * 0.72 : idx === 2 ? this.bassBoostDb * 0.32 : 0;
+      const base = this.eqEnabled ? this.eqBands[idx] ?? 0 : 0;
+      const targetGain = !this.dacPassthrough ? Math.max(-12, Math.min(14, base + bassAdd)) : 0;
       f.gain.setTargetAtTime(targetGain, this.ctx!.currentTime, 0.03);
     });
   }

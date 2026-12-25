@@ -1456,11 +1456,34 @@ export const App: React.FC = () => {
     eng.setNormalization(config.normalize_volume, config.normalization_level || "Normal");
     eng.setEqEnabled(Boolean(config.eq_enabled ?? true) && !config.ab_bypass_matched);
     eng.setEqualizer(config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat);
+    eng.setBassBoost(config.bass_boost_db || 0);
+    eng.setStereoWidth(config.stereo_width || 1.0);
     eng.setSpatialMode(config.spatial_mode || "Off");
     eng.setDacPassthrough(Boolean(config.dac_passthrough));
     eng.setOutputDevice(config.output_device_id ?? null).catch(() => {});
     if (nativeAudioActiveRef.current) {
-      api.audioSyncProcessing(volume / 100, streamInfo?.loudness_db ?? null).catch(() => {});
+      const needsWebAudio =
+        !config.dac_passthrough &&
+        (Math.abs((config.playback_speed || 1.0) - 1.0) >= 0.01);
+      if (needsWebAudio && streamInfo?.stream_url && currentSongRef.current) {
+        const resumeAt = currentSecRef.current;
+        const wasPlaying = playingRef.current;
+        nativeAudioActiveRef.current = false;
+        setNativeAudioActive(false);
+        api.audioControl("stop").catch(() => {});
+        eng.loadAndPlay(streamInfo.stream_url, config.playback_speed || 1.0)
+          .then(() => {
+            if (resumeAt > 0.5) eng.seek(resumeAt);
+            if (!wasPlaying) eng.pause();
+            eng.setSpeed(config.playback_speed || 1.0);
+            eng.setBassBoost(config.bass_boost_db || 0);
+            eng.setStereoWidth(config.stereo_width || 1.0);
+            eng.setSpatialMode(config.spatial_mode || "Off");
+          })
+          .catch(() => {});
+      } else {
+        api.audioSyncProcessing(volume / 100, streamInfo?.loudness_db ?? null).catch(() => {});
+      }
     }
   }, [
     config?.playback_speed,
@@ -4890,6 +4913,15 @@ export const App: React.FC = () => {
                                   sizePx={360}
                                 />}
                                 <div className="speed-dial-scrim" />
+                                {!isCtxActive && (ctx.kind === "mix" || Boolean(ctx.browseId?.startsWith("RD")) || /\bmix\b/i.test(ctx.title) || Boolean(liveMix)) && (
+                                  <span className="shelf-art-badge">MIX</span>
+                                )}
+                                {!isCtxActive && ctx.kind === "radio" && (
+                                  <span className="shelf-art-badge is-live">
+                                    <span className="shelf-live-dot" aria-hidden="true" />
+                                    <span>LIVE</span>
+                                  </span>
+                                )}
                                 {isCtxActive && (
                                   <span className="speed-dial-live-pill">
                                     <WaveformBars playing={isCtxPlaying} size="sm" />

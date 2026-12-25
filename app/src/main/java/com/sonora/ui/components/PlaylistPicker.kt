@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -288,6 +289,7 @@ private fun TargetRow(t: PickTarget, adding: Int, picked: Boolean, choosing: Boo
     val some = t.already != null && t.already in 1 until adding
     Row(
         Modifier.fillMaxWidth().clip(AppShapes.medium)
+            .alpha(if (all) 0.48f else 1f)
             .then(if (picked) Modifier.background(c.primary.copy(alpha = 0.12f)) else Modifier)
             .clickable(role = Role.Button) { haptics.press(); onTap() }
             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -303,7 +305,7 @@ private fun TargetRow(t: PickTarget, adding: Int, picked: Boolean, choosing: Boo
                     some -> com.sonora.i18n.Tr.f("{0} of {1} already in it · {2}", t.already!!, adding, t.detail)
                     else -> t.detail
                 },
-                style = MaterialTheme.typography.bodyMedium, color = if (all) c.primary else c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium, color = if (all) androidx.compose.ui.graphics.Color(0xFF5EEAD4) else c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         // The round button: picks the playlist. Its own target, 48dp, so it's easy to hit apart from the row.
