@@ -543,6 +543,8 @@ export const App: React.FC = () => {
     mix?: { covers: string[]; paletteIndex: number };
   } | null>(null);
   const [streamInfo, setStreamInfo] = useState<StreamPlaybackInfo | null>(null);
+  const streamInfoRef = useRef<StreamPlaybackInfo | null>(null);
+  streamInfoRef.current = streamInfo;
   const [, setActiveArtistPhoto] = useState<string | null>(null);
   const ytWorkerRef = useRef<HTMLIFrameElement | null>(null);
   const ytWorkerReadyRef = useRef(false);
@@ -1583,6 +1585,14 @@ export const App: React.FC = () => {
             if (activeRadioRef.current?.id === liveStation.id) {
               setPlaying(false);
             }
+          });
+          return;
+        }
+        // Guard YouTube live stations (e.g. "Listen together") played as track items.
+        const activeInfo = streamInfoRef.current;
+        if (activeInfo?.source_label?.startsWith("LIVE")) {
+          engineRef.current?.loadAndPlay(activeInfo.stream_url, 1.0).catch(() => {
+            setPlaying(false);
           });
           return;
         }
@@ -5207,6 +5217,19 @@ export const App: React.FC = () => {
                         : sec.items
                       ).map((item, j) => {
                         const artistCard = isArtistCard(item);
+                        const secTitle = sec.title || "";
+                        const isLiveCard =
+                          /listen together|live/i.test(secTitle) ||
+                          /\bwatching\b/i.test(item.subtitle || "") ||
+                          /\bstation\b/i.test(item.title || "");
+                        const isMixCard =
+                          /song mix|mixed for you|daily mix/i.test(secTitle) ||
+                          /^my (super)?mix\b/i.test(item.title || "");
+                        const artBadge = isLiveCard
+                          ? { label: "LIVE", live: true }
+                          : isMixCard
+                          ? { label: "MIX" }
+                          : undefined;
                         return (
                           <ShelfCard
                             key={`${item.title}-${j}`}
@@ -5218,6 +5241,7 @@ export const App: React.FC = () => {
                             fallbackArtist={cleanShelfArtist(item.subtitle) || item.subtitle}
                             round={artistCard}
                             artistFallback={artistCard}
+                            artBadge={artBadge}
                             sizePx={480}
                             onOpen={() => openShelfItem(item)}
                             onPlay={() => playShelfItem(item)}

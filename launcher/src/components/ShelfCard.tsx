@@ -34,6 +34,7 @@ export interface ShelfCardProps {
   round?: boolean;
   artistFallback?: boolean;
   editorialMix?: EditorialMixBadge;
+  artBadge?: { label: string; live?: boolean };
   active?: boolean;
   playing?: boolean;
   sizePx?: number;
@@ -56,6 +57,7 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
   round = false,
   artistFallback = false,
   editorialMix,
+  artBadge,
   active = false,
   playing = false,
   sizePx = 480,
@@ -115,6 +117,12 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
         {active && (
           <span className="shelf-active-wave-pill">
             <WaveformBars playing={isNowPlaying} size="sm" />
+          </span>
+        )}
+        {!active && artBadge && !round && (
+          <span className={`shelf-art-badge${artBadge.live ? " is-live" : ""}`}>
+            {artBadge.live && <span className="shelf-live-dot" aria-hidden="true" />}
+            <span>{artBadge.label}</span>
           </span>
         )}
         {cornerTools && (

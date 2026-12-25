@@ -711,6 +711,39 @@ impl YtmClient {
             .pointer("/playerConfig/audioConfig/loudnessDb")
             .and_then(Value::as_f64);
         let duration_sec = extract_player_duration_sec(&root);
+        let is_live = root
+            .pointer("/videoDetails/isLive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || root
+                .pointer("/videoDetails/isLiveContent")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                && duration_sec.unwrap_or(0) == 0;
+        let hls_manifest_url = root
+            .pointer("/streamingData/hlsManifestUrl")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        if is_live {
+            if let Some(hls_url) = hls_manifest_url {
+                return Ok((
+                    vec![ResolvedStream {
+                        video_id: video_id.to_string(),
+                        url: hls_url,
+                        mime_type: "application/vnd.apple.mpegurl".to_string(),
+                        bitrate_kbps: 128,
+                        user_agent: crate::USER_AGENT.to_string(),
+                        source_label: "LIVE · HLS".to_string(),
+                        lossless: false,
+                        loudness_db: global_loudness,
+                        duration_sec: None,
+                        sample_rate_hz: Some(48_000),
+                        origin: Some("https://music.youtube.com".to_string()),
+                    }],
+                    String::new(),
+                ));
+            }
+        }
 
         struct RawCand {
             rank: (u8, u32),

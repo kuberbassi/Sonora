@@ -177,6 +177,36 @@ export const RadioView: React.FC<{
         </button>
       </form>
 
+      <div className="station-mood-hub">
+        <span className="inspector-section-kicker">Mood mixes</span>
+        <div className="station-mood-chips">
+          {[
+            "Energy",
+            "Feel Good",
+            "Romantic",
+            "Focus",
+            "Sleep",
+            "Sad Songs",
+            "Party",
+            "Chill",
+            "Workout",
+          ].map((mood) => (
+            <button
+              key={mood}
+              type="button"
+              className={`remix-preset-chip${query.toLowerCase() === mood.toLowerCase() ? " is-active" : ""}`}
+              disabled={loading}
+              onClick={() => {
+                setQuery(mood);
+                onSearch(mood);
+              }}
+            >
+              {mood}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="station-filters">
         {[{label:"Your region",value:""},{label:"Worldwide",value:"worldwide"}, ...(countryCode === "IN" ? ["Delhi", "Red FM", "Radio City", "Radio Mirchi", "Big FM"].map(name=>({label:name,value:name})) : ["Pop", "Jazz", "News"].map(name=>({label:name,value:name})))].map(filter => <button key={filter.label} type="button" className={`pill-btn${query === filter.value ? " primary" : ""}`} disabled={loading} onClick={()=>{setQuery(filter.value);onSearch(filter.value);}}>{filter.label}</button>)}
       </div>
