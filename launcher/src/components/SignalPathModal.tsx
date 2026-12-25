@@ -150,7 +150,24 @@ export const SignalPathModal: React.FC<{
                       .join(" · ")
                   : "Awaiting stream"
               }
-              subline={`${snapshot.source_provider} · ${snapshot.source?.container || "Stream"}${snapshot.source?.lossless ? " · Lossless" : ""}`}
+              subline={(() => {
+                const rawTokens = [
+                  ...(snapshot.source_provider || "").split("·"),
+                  snapshot.source?.container || "Stream",
+                  snapshot.source?.lossless ? "Lossless" : "",
+                ];
+                const seen = new Set<string>();
+                const deduped: string[] = [];
+                for (const raw of rawTokens) {
+                  const token = raw.trim();
+                  if (!token) continue;
+                  const key = token.toLowerCase();
+                  if (seen.has(key)) continue;
+                  seen.add(key);
+                  deduped.push(token);
+                }
+                return deduped.join(" · ");
+              })()}
             />
 
             <StageRow
@@ -196,7 +213,7 @@ export const SignalPathModal: React.FC<{
               }
               subline={
                 snapshot.output
-                  ? `${snapshot.output.is_float ? "32-bit Float" : `${snapshot.output.bit_depth}-bit PCM`} · ${formatKhz(snapshot.output.sample_rate_hz)} · ${snapshot.output.channel_layout}${snapshot.output.platform_spatial_active ? " · Spatial Audio" : ""}`
+                  ? `${snapshot.output.is_float ? "32-bit Float" : `${snapshot.output.bit_depth}-bit PCM`} · ${formatKhz(snapshot.output.sample_rate_hz)} · ${snapshot.output.channel_layout}${snapshot.output.platform_spatial_active && !snapshot.dsp.reference_bypass && snapshot.immersion !== "OrdinaryStereo" ? " · Spatial Audio" : ""}`
                   : undefined
               }
             />

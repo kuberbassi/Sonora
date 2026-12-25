@@ -1627,10 +1627,29 @@ export const App: React.FC = () => {
         }
         // Guard YouTube live stations (e.g. "Listen together") played as track items.
         const activeInfo = streamInfoRef.current;
-        if (activeInfo?.source_label?.startsWith("LIVE")) {
-          engineRef.current?.loadAndPlay(activeInfo.stream_url, 1.0).catch(() => {
-            setPlaying(false);
-          });
+        if (
+          activeInfo?.source_label?.startsWith("LIVE") ||
+          activeInfo?.mime_type?.toLowerCase().includes("mpegurl")
+        ) {
+          const liveSongId = currentSongRef.current?.id;
+          const liveEpoch = playbackEpochRef.current;
+          if (liveReconnectTimerRef.current !== null) {
+            window.clearTimeout(liveReconnectTimerRef.current);
+          }
+          liveReconnectTimerRef.current = window.setTimeout(() => {
+            liveReconnectTimerRef.current = null;
+            if (
+              playbackEpochRef.current !== liveEpoch ||
+              currentSongRef.current?.id !== liveSongId
+            ) {
+              return;
+            }
+            engineRef.current?.loadAndPlay(activeInfo.stream_url, 1.0).catch(() => {
+              if (playbackEpochRef.current === liveEpoch) {
+                setPlaying(false);
+              }
+            });
+          }, 1200);
           return;
         }
         stepQueueRef.current(1, true);
@@ -1804,14 +1823,20 @@ export const App: React.FC = () => {
           const info = await api.resolveStreamInfo(currentSong.id, currentSong.title, currentSong.artist);
           if (stale()) return;
           setStreamInfo(info);
-          if (info.duration_sec && info.duration_sec > 0) {
+          if (info.source_label.startsWith("LIVE") || info.mime_type.toLowerCase().includes("mpegurl")) {
+            setDurationSec(0);
+          } else if (info.duration_sec && info.duration_sec > 0) {
             setDurationSec(info.duration_sec);
             const durText = formatDuration(info.duration_sec);
             applyResolvedDurations({ [currentSong.id]: durText });
             if (!knownDurationS) requestLyrics(info.duration_sec);
           }
           engineRef.current?.setTrackLoudnessDb(info.loudness_db ?? null);
+          const isLiveSource =
+            info.source_label.startsWith("LIVE") ||
+            info.mime_type.toLowerCase().includes("mpegurl");
           const canNative =
+            !isLiveSource &&
             config?.audio_backend !== "WebAudio" &&
             Math.abs((config?.playback_speed || 1.0) - 1.0) < 0.01 &&
             typeof (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== "undefined";
@@ -2807,20 +2832,56 @@ export const App: React.FC = () => {
     } catch (error) { showToast(String(error)); }
   }, [effectiveQueue,playlists,touchPlaylist,showToast]);
 
+  const radioRequestEpochRef = useRef<number>(0);
+  const liveReconnectTimerRef = useRef<number | null>(null);
   const startRadioFor = useCallback(
     async (seed: Track) => {
+      const radioEpoch = ++radioRequestEpochRef.current;
+      const contextSnapshot = queueRef.current;
+      // Start playing the seed immediately so radio never stalls waiting for upstream discovery.
+      autoplayIdsRef.current = new Set();
+      await playFromList([seed], 0, { preserveAutoplayIds: true });
+      const activeEpoch = playbackEpochRef.current;
+      showToast(`Starting radio from ${seed.title}`);
       try {
-        const nextTracks = await api.fetchRecommendedUpNext(seed, queueRef.current);
-        const generated = nextTracks.filter((t) => t.id !== seed.id);
-        autoplayIdsRef.current = new Set(generated.map((t) => t.id));
-        const dedup = [seed, ...generated];
-        await playFromList(dedup, 0, { preserveAutoplayIds: true });
-        showToast(`Started radio from ${seed.title}`);
+        const nextTracks = await api.fetchRecommendedUpNext(seed, contextSnapshot);
+        // Discard stale responses if the user started a different song or radio.
+        if (
+          radioRequestEpochRef.current !== radioEpoch ||
+          playbackEpochRef.current !== activeEpoch ||
+          currentSongRef.current?.id !== seed.id
+        ) {
+          return;
+        }
+        const curQueue = queueRef.current;
+        const curIdx = queueIndexRef.current;
+        const seen = new Set(curQueue.map((t) => t.id));
+        seen.add(seed.id);
+        const generated = nextTracks.filter((t) => {
+          if (seen.has(t.id)) return false;
+          seen.add(t.id);
+          return true;
+        });
+        if (generated.length === 0) {
+          showToast("No additional radio tracks found");
+          return;
+        }
+        for (const t of generated) autoplayIdsRef.current.add(t.id);
+        const insertAt = curIdx >= 0 ? curIdx + 1 : curQueue.length;
+        const merged = [
+          ...curQueue.slice(0, insertAt),
+          ...generated,
+          ...curQueue.slice(insertAt),
+        ];
+        replaceQueue(merged, curIdx >= 0 ? curIdx : 0);
+        showToast(`Radio ready (${generated.length} up next)`);
       } catch (e) {
-        showToast(String(e));
+        if (radioRequestEpochRef.current === radioEpoch) {
+          showToast(String(e));
+        }
       }
     },
-    [playFromList, showToast]
+    [playFromList, replaceQueue, showToast]
   );
 
   const lastManualStepAtRef = useRef(0);

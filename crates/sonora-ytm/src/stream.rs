@@ -268,15 +268,21 @@ impl YtmClient {
         jiosaavn_enabled: bool,
         track_hint: Option<(&str, &str)>,
     ) -> YtmResult<ResolvedStream> {
-        let expected_duration = if track_hint.is_some()
+        let player_meta = if track_hint.is_some()
             && (prefer_lossless || jiosaavn_enabled)
         {
-            self.fetch_track_duration_sec(video_id).await
+            self.fetch_track_player_meta(video_id).await
         } else {
+            TrackPlayerMeta::default()
+        };
+        let expected_duration = if player_meta.is_live {
             None
+        } else {
+            player_meta.duration_sec
         };
 
-        if prefer_lossless {
+        // Never hijack live streams or YouTube-only items whose duration couldn't be verified.
+        if prefer_lossless && !player_meta.is_live && expected_duration.is_some() {
             if let (Some(base), Some((title, artist))) = (
                 lossless_addon_url.map(str::trim).filter(|u| u.starts_with("https://")),
                 track_hint,
@@ -435,10 +441,12 @@ impl YtmClient {
 
         // If adaptive YouTube streams stopped past 1 MB on this CDN POP, prefer full-length
         // lossless / JioSaavn 320 kbps sources before settling for a short-range adaptive stream.
+        // Never substitute external audio for live streams or items without a verified duration.
         let fallback_duration = expected_duration
             .or_else(|| short_fallback.as_ref().and_then(|s| s.duration_sec))
             .or_else(|| mux_fallback.as_ref().and_then(|s| s.duration_sec));
-        if !prefer_lossless {
+        let allow_external_fallback = !player_meta.is_live && fallback_duration.is_some();
+        if !prefer_lossless && allow_external_fallback {
             if let (Some(base), Some((title, artist))) = (
                 lossless_addon_url.map(str::trim).filter(|u| u.starts_with("https://")),
                 track_hint,
@@ -452,7 +460,7 @@ impl YtmClient {
             }
         }
 
-        if jiosaavn_enabled {
+        if jiosaavn_enabled && allow_external_fallback {
             if let Some((title, artist)) = track_hint {
                 if let Ok(Some(stream)) = self
                     .try_jiosaavn(video_id, title, artist, fallback_duration)
@@ -893,16 +901,26 @@ impl YtmClient {
         Ok((out, "OK".to_string()))
     }
 
-    /// Lightweight metadata-only duration lookup via YouTube's device `/player` endpoint,
+    /// Lightweight metadata-only duration & live lookup via YouTube's device `/player` endpoint,
     /// backed by an in-memory cache to avoid redundant network hits.
-    pub async fn fetch_track_duration_sec(&self, video_id: &str) -> Option<u32> {
+    pub async fn fetch_track_player_meta(&self, video_id: &str) -> TrackPlayerMeta {
         let vid = video_id.trim();
         if vid.is_empty() {
-            return None;
+            return TrackPlayerMeta::default();
         }
         if let Ok(g) = self.duration_cache.lock() {
             if let Some(&sec) = g.get(vid) {
-                return (sec > 0).then_some(sec);
+                return if sec == 0 {
+                    TrackPlayerMeta {
+                        duration_sec: None,
+                        is_live: true,
+                    }
+                } else {
+                    TrackPlayerMeta {
+                        duration_sec: Some(sec),
+                        is_live: false,
+                    }
+                };
             }
         }
         let visitor = self.get_or_fetch_visitor_data().await;
@@ -958,17 +976,46 @@ impl YtmClient {
             let Ok(root) = resp.json::<Value>().await else {
                 continue;
             };
-            if let Some(sec) = extract_player_duration_sec(&root) {
+            let sec = extract_player_duration_sec(&root);
+            let is_live = root
+                .pointer("/videoDetails/isLive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || (root
+                    .pointer("/videoDetails/isLiveContent")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    && sec.unwrap_or(0) == 0);
+            if is_live {
+                if let Ok(mut g) = self.duration_cache.lock() {
+                    if g.len() > 2000 {
+                        g.clear();
+                    }
+                    g.insert(vid.to_string(), 0);
+                }
+                return TrackPlayerMeta {
+                    duration_sec: None,
+                    is_live: true,
+                };
+            }
+            if let Some(sec) = sec {
                 if let Ok(mut g) = self.duration_cache.lock() {
                     if g.len() > 2000 {
                         g.clear();
                     }
                     g.insert(vid.to_string(), sec);
                 }
-                return Some(sec);
+                return TrackPlayerMeta {
+                    duration_sec: Some(sec),
+                    is_live: false,
+                };
             }
         }
-        None
+        TrackPlayerMeta::default()
+    }
+
+    pub async fn fetch_track_duration_sec(&self, video_id: &str) -> Option<u32> {
+        self.fetch_track_player_meta(video_id).await.duration_sec
     }
 
     /// Resolves missing durations concurrently (bounded concurrency) for up to `max_fetch` tracks.
@@ -1261,9 +1308,10 @@ impl YtmClient {
                     })
                     .map(|raw| if raw > 20_000 { (raw / 1000) as u32 } else { raw as u32 })
                     .filter(|&d| d > 0);
-                if let (Some(exp), Some(cd)) = (expected_duration, cand_dur_sec) {
-                    if exp.abs_diff(cd) > 4 {
-                        return false;
+                if let Some(exp) = expected_duration {
+                    match cand_dur_sec {
+                        Some(cd) if exp.abs_diff(cd) <= 3 => {}
+                        _ => return false,
                     }
                 }
                 strict_track_match_with_album(
@@ -1398,7 +1446,7 @@ impl YtmClient {
         let Some(duration) = first.pointer("/more_info/duration")
             .and_then(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).or_else(|| v.as_str().and_then(|s| s.parse().ok())))
             .filter(|&d| d > 0) else { return Ok(None); };
-        if expected_duration.is_some_and(|expected| expected.abs_diff(duration) > 4) { return Ok(None); }
+        if expected_duration.is_some_and(|expected| expected.abs_diff(duration) > 3) { return Ok(None); }
         if let Some(media_url) = first
             .get("media_preview_url")
             .and_then(Value::as_str)
@@ -1761,6 +1809,12 @@ pub fn pick_video_candidates_with_cipher(
     ranked.into_iter().map(|(_, _, s)| s).collect()
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TrackPlayerMeta {
+    pub duration_sec: Option<u32>,
+    pub is_live: bool,
+}
+
 fn title_variant_tags(s: &str) -> std::collections::BTreeSet<&'static str> {
     let low = s.to_lowercase();
     let padded = format!(
@@ -1783,15 +1837,34 @@ fn title_variant_tags(s: &str) -> std::collections::BTreeSet<&'static str> {
         "live",
         "remix",
         "remixed",
+        "mix",
         "vip",
         "bootleg",
         "flip",
         "rework",
+        "redux",
+        "refix",
+        "remake",
+        "remode",
+        "revamp",
+        "revisit",
+        "revisited",
+        "resung",
+        "rerecorded",
+        "rerecord",
         "club",
         "dub",
         "edit",
+        "radio",
+        "version",
+        "single",
+        "session",
+        "sessions",
+        "demo",
+        "anniversary",
         "lofi",
         "8d",
+        "mash",
         "mashup",
         "cover",
         "tribute",
@@ -1800,6 +1873,31 @@ fn title_variant_tags(s: &str) -> std::collections::BTreeSet<&'static str> {
         "acapella",
         "stripped",
         "dj",
+        "majestic",
+        "tiktok",
+        "boosted",
+        "bass",
+        "phonk",
+        "drill",
+        "house",
+        "techno",
+        "hardstyle",
+        "synthwave",
+        "orchestral",
+        "piano",
+        "guitar",
+        "choir",
+        "violin",
+        "cello",
+        "part",
+        "pt",
+        "intro",
+        "outro",
+        "interlude",
+        "skit",
+        "reinterpretation",
+        "alt",
+        "alternate",
     ] {
         let needle = format!(" {tag} ");
         if padded.contains(&needle) {
@@ -1812,19 +1910,51 @@ fn title_variant_tags(s: &str) -> std::collections::BTreeSet<&'static str> {
     tags
 }
 
+fn is_harmless_parenthetical(inner: &str) -> bool {
+    let trimmed = inner
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect::<String>();
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.is_empty() {
+        return true;
+    }
+    if matches!(words[0], "feat" | "ft" | "featuring" | "with") {
+        return title_variant_tags(inner).is_empty();
+    }
+    // Strip pure remaster notices such as "(Remastered)" or "(2007 Remaster)".
+    words.iter().all(|w| {
+        matches!(*w, "remaster" | "remastered" | "digital" | "audio" | "hd")
+            || (w.len() == 4 && w.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+fn normalize_artist_token(s: &str) -> String {
+    s.to_lowercase()
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_string()
+}
+
 fn core_track_title(s: &str) -> String {
     let mut cleaned = s.to_lowercase();
     for open_c in ['(', '['] {
         let close_c = if open_c == '(' { ')' } else { ']' };
-        while let Some(a) = cleaned.find(open_c) {
+        let mut cursor = 0;
+        while let Some(rel_a) = cleaned[cursor..].find(open_c) {
+            let a = cursor + rel_a;
             if let Some(rel_b) = cleaned[a..].find(close_c) {
                 let inner = &cleaned[a + 1..a + rel_b];
-                if title_variant_tags(inner).is_empty() {
+                if is_harmless_parenthetical(inner) {
                     cleaned.replace_range(a..=a + rel_b, " ");
                     continue;
                 }
+                cursor = a + rel_b + 1;
+            } else {
+                break;
             }
-            break;
         }
     }
     cleaned
@@ -1869,6 +1999,7 @@ pub fn strict_track_match_with_album(
     for forbidden in [
         "remix",
         "remixed",
+        "mix",
         "bootleg",
         "mashup",
         "cover",
@@ -1884,6 +2015,15 @@ pub fn strict_track_match_with_album(
         "unplugged",
         "8d",
         "dj",
+        "rework",
+        "club",
+        "edit",
+        "radio",
+        "remake",
+        "refix",
+        "majestic",
+        "version",
+        "flip",
     ] {
         if extra_tags.contains(forbidden)
             && !exp_tags.contains(forbidden)
@@ -1908,7 +2048,7 @@ pub fn strict_track_match_with_album(
     }
     let exp_artists: Vec<String> = sonora_model::split_artists(expected_artist)
         .into_iter()
-        .map(|s| s.to_lowercase().trim().to_string())
+        .map(|s| normalize_artist_token(&s))
         .filter(|s| !s.is_empty())
         .collect();
     if exp_artists.is_empty() {
@@ -1919,11 +2059,19 @@ pub fn strict_track_match_with_album(
     }
     let cand_artists: Vec<String> = sonora_model::split_artists(cand_artist)
         .into_iter()
-        .map(|s| s.to_lowercase().trim().to_string())
+        .map(|s| normalize_artist_token(&s))
         .filter(|s| !s.is_empty())
         .collect();
+    let Some(lead_cand) = cand_artists.first() else {
+        return false;
+    };
+    let artist_matches = |ca: &str, ea: &str| ca == ea || ca.contains(ea) || ea.contains(ca);
+    // Reject unexpected lead collaborator/remixer (e.g. "Majestic, Boney M." for "Boney M.").
+    if !exp_artists.iter().any(|ea| artist_matches(lead_cand, ea)) {
+        return false;
+    }
     let primary_exp = &exp_artists[0];
-    cand_artists.iter().any(|ca| ca == primary_exp || ca.contains(primary_exp) || primary_exp.contains(ca))
+    cand_artists.iter().any(|ca| artist_matches(ca, primary_exp))
 }
 
 #[cfg(test)]
@@ -2000,6 +2148,59 @@ mod tests {
             "The Weeknd, Daft Punk",
             "Starboy",
             "The Weeknd"
+        ));
+    }
+
+    #[test]
+    fn rejects_rasputin_remixes_and_unexpected_lead_artists() {
+        assert!(!strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin",
+            "Majestic, Boney M."
+        ));
+        assert!(!strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin (Majestic)",
+            "Boney M."
+        ));
+        assert!(!strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin (7\" Version)",
+            "Boney M."
+        ));
+        assert!(!strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin (Radio Edit)",
+            "Boney M."
+        ));
+        assert!(!strict_track_match_with_album(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin",
+            "Boney M.",
+            Some("Rasputin (Club Mix)")
+        ));
+        assert!(strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin",
+            "Boney M"
+        ));
+        assert!(strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin (Remastered)",
+            "Boney M."
+        ));
+        assert!(strict_track_match(
+            "Softly",
+            "Karan Aujla",
+            "Softly",
+            "Karan Aujla, Ikky"
         ));
     }
 

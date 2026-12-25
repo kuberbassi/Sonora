@@ -343,6 +343,12 @@ async fn handle_connection(
         None => return write_empty_response(&mut socket, "502 Bad Gateway").await,
     };
 
+    // Live YouTube HLS playlists (.m3u8) cannot be played directly by Chromium/WebView2 or Symphonia.
+    // Relay the live audio segments continuously as ADTS AAC instead of proxying the playlist text.
+    if !is_video && is_hls_stream(&resolved) {
+        return handle_hls_live_proxy(&mut socket, &state, &resolved, method == "HEAD").await;
+    }
+
     let mut upstream_opt = fetch_upstream_chunk(&state, &resolved, req_start, first_piece_end).await;
     if upstream_opt.is_none() {
         state.evict_cached(&cache_key);
@@ -728,6 +734,300 @@ async fn fetch_upstream_chunk(
     }
 }
 
+fn is_hls_stream(resolved: &ResolvedStream) -> bool {
+    let mime = resolved.mime_type.to_lowercase();
+    let url = resolved.url.to_lowercase();
+    mime.contains("mpegurl") || url.contains(".m3u8") || resolved.source_label.starts_with("LIVE")
+}
+
+fn resolve_hls_uri(base: &str, uri: &str) -> String {
+    if uri.starts_with("http://") || uri.starts_with("https://") {
+        return uri.to_string();
+    }
+    url::Url::parse(base)
+        .and_then(|b| b.join(uri))
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| uri.to_string())
+}
+
+fn parse_hls_attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("{key}=");
+    let idx = line.find(&needle)?;
+    let rest = &line[idx + needle.len()..];
+    if let Some(quoted) = rest.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        Some(&quoted[..end])
+    } else {
+        let end = rest.find(',').unwrap_or(rest.len());
+        Some(rest[..end].trim())
+    }
+}
+
+fn pick_hls_media_playlist(master_url: &str, body: &str) -> Option<String> {
+    if !body.contains("#EXT-X-STREAM-INF") && !body.contains("#EXT-X-MEDIA") {
+        return None;
+    }
+    let mut audio_uri: Option<String> = None;
+    let mut best_variant: Option<(u64, String)> = None;
+    let mut lines = body.lines();
+    while let Some(raw) = lines.next() {
+        let line = raw.trim();
+        if line.starts_with("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") {
+            if let Some(uri) = parse_hls_attr(line, "URI") {
+                if !uri.is_empty() {
+                    audio_uri = Some(resolve_hls_uri(master_url, uri));
+                }
+            }
+        } else if line.starts_with("#EXT-X-STREAM-INF:") {
+            let bw = parse_hls_attr(line, "BANDWIDTH")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(u64::MAX);
+            for next in lines.by_ref() {
+                let candidate = next.trim();
+                if candidate.is_empty() || candidate.starts_with('#') {
+                    continue;
+                }
+                let abs = resolve_hls_uri(master_url, candidate);
+                if best_variant.as_ref().is_none_or(|(cur, _)| bw < *cur) {
+                    best_variant = Some((bw, abs));
+                }
+                break;
+            }
+        }
+    }
+    audio_uri.or_else(|| best_variant.map(|(_, u)| u))
+}
+
+fn extract_hls_segments(playlist_url: &str, body: &str) -> (u64, f64, Vec<(u64, String)>) {
+    let mut media_seq = 0u64;
+    let mut target_dur = 2.0f64;
+    let mut segs = Vec::new();
+    let mut idx = 0u64;
+    for raw in body.lines() {
+        let line = raw.trim();
+        if let Some(v) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            media_seq = v.trim().parse::<u64>().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
+            target_dur = v.trim().parse::<f64>().unwrap_or(2.0).clamp(1.0, 8.0);
+        } else if !line.is_empty() && !line.starts_with('#') {
+            segs.push((media_seq.saturating_add(idx), resolve_hls_uri(playlist_url, line)));
+            idx += 1;
+        }
+    }
+    (media_seq, target_dur, segs)
+}
+
+/// Extracts elementary ADTS AAC (stream_type 0x0F) payloads from 188-byte MPEG-TS packets.
+/// Returns raw input unchanged if it doesn't look like MPEG-TS (e.g. already ADTS AAC).
+fn demux_ts_to_adts_aac(data: &[u8]) -> Vec<u8> {
+    if data.len() < 188 * 2 || data[0] != 0x47 || data[188] != 0x47 {
+        return data.to_vec();
+    }
+    let mut pmt_pid: Option<u16> = None;
+    let mut aac_pid: Option<u16> = None;
+    let mut out = Vec::with_capacity(data.len() / 2);
+
+    let mut offset = 0usize;
+    while offset + 188 <= data.len() {
+        let pkt = &data[offset..offset + 188];
+        offset += 188;
+        if pkt[0] != 0x47 {
+            continue;
+        }
+        let pusi = (pkt[1] & 0x40) != 0;
+        let pid = (((pkt[1] & 0x1F) as u16) << 8) | pkt[2] as u16;
+        let afc = (pkt[3] >> 4) & 0x03;
+        if afc == 0 || afc == 2 {
+            continue;
+        }
+        let mut pos = 4usize;
+        if afc == 3 {
+            let af_len = pkt[pos] as usize;
+            pos = pos.saturating_add(1 + af_len);
+            if pos >= 188 {
+                continue;
+            }
+        }
+        let payload = &pkt[pos..];
+
+        if pid == 0x0000 && pmt_pid.is_none() && pusi && !payload.is_empty() {
+            let ptr = payload[0] as usize;
+            let sec_start = 1 + ptr;
+            if sec_start + 12 <= payload.len() && payload[sec_start] == 0x00 {
+                let sec_len = (((payload[sec_start + 1] & 0x0F) as usize) << 8)
+                    | payload[sec_start + 2] as usize;
+                let end = (sec_start + 3 + sec_len).saturating_sub(4).min(payload.len());
+                let mut i = sec_start + 8;
+                while i + 4 <= end {
+                    let prog_num = ((payload[i] as u16) << 8) | payload[i + 1] as u16;
+                    let candidate_pid = (((payload[i + 2] & 0x1F) as u16) << 8) | payload[i + 3] as u16;
+                    if prog_num != 0 {
+                        pmt_pid = Some(candidate_pid);
+                        break;
+                    }
+                    i += 4;
+                }
+            }
+            continue;
+        }
+
+        if Some(pid) == pmt_pid && aac_pid.is_none() && pusi && !payload.is_empty() {
+            let ptr = payload[0] as usize;
+            let sec_start = 1 + ptr;
+            if sec_start + 12 <= payload.len() && payload[sec_start] == 0x02 {
+                let sec_len = (((payload[sec_start + 1] & 0x0F) as usize) << 8)
+                    | payload[sec_start + 2] as usize;
+                let end = (sec_start + 3 + sec_len).saturating_sub(4).min(payload.len());
+                let prog_info_len = (((payload[sec_start + 10] & 0x0F) as usize) << 8)
+                    | payload[sec_start + 11] as usize;
+                let mut i = sec_start + 12 + prog_info_len;
+                while i + 5 <= end {
+                    let stream_type = payload[i];
+                    let elem_pid = (((payload[i + 1] & 0x1F) as u16) << 8) | payload[i + 2] as u16;
+                    let es_info_len = (((payload[i + 3] & 0x0F) as usize) << 8) | payload[i + 4] as usize;
+                    if stream_type == 0x0F {
+                        aac_pid = Some(elem_pid);
+                        break;
+                    }
+                    i += 5 + es_info_len;
+                }
+            }
+            continue;
+        }
+
+        if Some(pid) == aac_pid {
+            if pusi && payload.len() >= 9 && payload[0] == 0x00 && payload[1] == 0x00 && payload[2] == 0x01 {
+                let pes_hdr_len = payload[8] as usize;
+                let data_start = 9 + pes_hdr_len;
+                if data_start < payload.len() {
+                    out.extend_from_slice(&payload[data_start..]);
+                }
+            } else {
+                out.extend_from_slice(payload);
+            }
+        }
+    }
+    if out.is_empty() {
+        data.to_vec()
+    } else {
+        out
+    }
+}
+
+async fn fetch_hls_text(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    origin: Option<&str>,
+) -> Option<String> {
+    let mut req = client
+        .get(url)
+        .timeout(Duration::from_secs(6))
+        .header("User-Agent", user_agent);
+    if let Some(orig) = origin {
+        req = req.header("Origin", orig).header("Referer", format!("{orig}/"));
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.text().await.ok()
+}
+
+async fn handle_hls_live_proxy(
+    socket: &mut TcpStream,
+    state: &StreamProxyState,
+    resolved: &ResolvedStream,
+    head_only: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let client = state.ytm.http_client();
+    let origin = resolved.origin.as_deref();
+    let Some(master_body) =
+        fetch_hls_text(client, &resolved.url, &resolved.user_agent, origin).await
+    else {
+        return write_empty_response(socket, "502 Bad Gateway").await;
+    };
+    let media_url =
+        pick_hls_media_playlist(&resolved.url, &master_body).unwrap_or_else(|| resolved.url.clone());
+
+    let head = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: audio/aac\r\n\
+         {CORS_HEADERS}\
+         Cache-Control: no-store\r\n\
+         Connection: close\r\n\r\n"
+    );
+    socket.write_all(head.as_bytes()).await?;
+    if head_only {
+        return Ok(());
+    }
+
+    let mut last_seq: Option<u64> = None;
+    let mut empty_polls = 0u32;
+    loop {
+        let Some(playlist_body) =
+            fetch_hls_text(client, &media_url, &resolved.user_agent, origin).await
+        else {
+            empty_polls += 1;
+            if empty_polls > 8 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            continue;
+        };
+        let (_media_seq, target_dur, segs) = extract_hls_segments(&media_url, &playlist_body);
+        if segs.is_empty() {
+            empty_polls += 1;
+            if empty_polls > 8 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            continue;
+        }
+        empty_polls = 0;
+
+        let to_send: Vec<(u64, String)> = match last_seq {
+            None => {
+                // Start near the live edge (last 3 segments) so playback begins immediately with buffer.
+                let skip = segs.len().saturating_sub(3);
+                segs.into_iter().skip(skip).collect()
+            }
+            Some(prev) => segs.into_iter().filter(|(seq, _)| *seq > prev).collect(),
+        };
+
+        for (seq, seg_url) in to_send {
+            let mut req = client
+                .get(&seg_url)
+                .timeout(Duration::from_secs(8))
+                .header("User-Agent", &resolved.user_agent);
+            if let Some(orig) = origin {
+                req = req.header("Origin", orig).header("Referer", format!("{orig}/"));
+            }
+            let Ok(resp) = req.send().await else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(raw_bytes) = resp.bytes().await else {
+                continue;
+            };
+            let audio_bytes = demux_ts_to_adts_aac(&raw_bytes);
+            if !audio_bytes.is_empty() && socket.write_all(&audio_bytes).await.is_err() {
+                return Ok(());
+            }
+            last_seq = Some(seq);
+        }
+
+        if playlist_body.contains("#EXT-X-ENDLIST") {
+            break;
+        }
+        let sleep_ms = ((target_dur * 500.0) as u64).clamp(600, 3000);
+        tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+    }
+    Ok(())
+}
+
 async fn resolve_radio_target_url(client: &reqwest::Client, url: &str) -> String {
     let low = url.to_lowercase();
     if low.ends_with(".pls") || low.ends_with(".m3u") || low.ends_with(".m3u8") {
@@ -867,6 +1167,38 @@ async fn serve_local_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hls_helpers_pick_audio_playlist_and_extract_segments() {
+        let master = "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"main\",URI=\"audio_234.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=800000\n\
+video_high.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=200000\n\
+video_low.m3u8\n";
+        assert_eq!(
+            pick_hls_media_playlist("https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8", master),
+            Some("https://manifest.googlevideo.com/api/manifest/hls_variant/audio_234.m3u8".to_string())
+        );
+
+        let fallback_master = "#EXTM3U\n\
+#EXT-X-STREAM-INF:BANDWIDTH=800000\n\
+high.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=200000\n\
+low.m3u8\n";
+        assert_eq!(
+            pick_hls_media_playlist("https://example.com/live/master.m3u8", fallback_master),
+            Some("https://example.com/live/low.m3u8".to_string())
+        );
+
+        let media = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:42\n#EXTINF:2.0,\nseg42.ts\n#EXTINF:2.0,\nhttps://cdn.example.com/seg43.ts\n";
+        let (seq, dur, segs) = extract_hls_segments("https://example.com/live/index.m3u8", media);
+        assert_eq!(seq, 42);
+        assert!((dur - 2.0).abs() < 0.01);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0], (42, "https://example.com/live/seg42.ts".to_string()));
+        assert_eq!(segs[1], (43, "https://cdn.example.com/seg43.ts".to_string()));
+    }
 
     #[tokio::test]
     async fn subsonic_resolution_tracks_current_server_and_never_caches_credentials() {

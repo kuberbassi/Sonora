@@ -646,30 +646,50 @@ impl SonoraCore {
             .duration_ms
             .or_else(|| seed.duration_text.as_deref().and_then(parse_duration_ms))
             .unwrap_or(0);
-        let sp_fut = self.ytm.spotify_song_radio(
-            &seed.title,
-            &seed.artist,
-            seed.album_name.as_deref(),
-            dur_ms,
-            sp_dc.as_deref(),
-        );
-        let primary_fut = self.ytm.next_up(&seeds[0].id, None, cookie.as_deref());
+        let sp_fut = async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                self.ytm.spotify_song_radio(
+                    &seed.title,
+                    &seed.artist,
+                    seed.album_name.as_deref(),
+                    dur_ms,
+                    sp_dc.as_deref(),
+                ),
+            )
+            .await
+            .unwrap_or_default()
+        };
+        let primary_fut = async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(6),
+                self.ytm.next_up(&seeds[0].id, None, cookie.as_deref()),
+            )
+            .await
+            .unwrap_or_else(|_| Err(sonora_ytm::YtmError::Parse("Radio request timed out".into())))
+        };
         let extra1_fut = async {
             if seeds.len() > 1 {
-                self.ytm
-                    .next_up(&seeds[1].id, None, cookie.as_deref())
-                    .await
-                    .ok()
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    self.ytm.next_up(&seeds[1].id, None, cookie.as_deref()),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
             } else {
                 None
             }
         };
         let extra2_fut = async {
             if seeds.len() > 2 {
-                self.ytm
-                    .next_up(&seeds[2].id, None, cookie.as_deref())
-                    .await
-                    .ok()
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    self.ytm.next_up(&seeds[2].id, None, cookie.as_deref()),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
             } else {
                 None
             }
@@ -692,17 +712,21 @@ impl SonoraCore {
                 .ok()
                 .and_then(|db| db.get_spotify_track_matches(&uris).ok())
                 .unwrap_or_default();
-            let (matched_sp, newly_cached, _) = self
-                .ytm
-                .match_spotify_tracks_concurrent(&top_sp, &sp_cache, dur_ms > 0)
-                .await;
-            if !newly_cached.is_empty() {
-                if let Ok(mut db) = self.db.lock() {
-                    let _ = db.put_spotify_track_matches(&newly_cached, now_ms());
+            if let Ok((matched_sp, newly_cached, _)) = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.ytm
+                    .match_spotify_tracks_concurrent(&top_sp, &sp_cache, dur_ms > 0),
+            )
+            .await
+            {
+                if !newly_cached.is_empty() {
+                    if let Ok(mut db) = self.db.lock() {
+                        let _ = db.put_spotify_track_matches(&newly_cached, now_ms());
+                    }
                 }
-            }
-            if !matched_sp.is_empty() {
-                radios.push(matched_sp);
+                if !matched_sp.is_empty() {
+                    radios.push(matched_sp);
+                }
             }
         }
 

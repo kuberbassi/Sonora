@@ -10993,3 +10993,64 @@ body:has(.immersive-player) .metal-shell-arcs {
 .search-suggest-item.is-active svg {
   color: #14161b !important;
 }
+
+/* Clean inline row actions (no overlapping tooltip border or clipping) */
+.track-row-actions {
+  gap: 6px;
+}
+
+.track-row-actions .icon-btn,
+.track-row-actions .remove-btn {
+  width: 28px;
+  height: 28px;
+  border: 0 !important;
+  flex-shrink: 0;
+}
+
+.track-row.playing .track-row-actions .icon-btn:hover,
+.track-row.playing .track-row-actions .remove-btn:hover {
+  background: rgba(17, 20, 26, 0.1) !important;
+  color: #14161b !important;
+}
+
+.track-row:not(.playing) .track-row-actions .remove-btn:hover {
+  background: rgba(244, 244, 241, 0.14) !important;
+  color: #f8fafc !important;
+}
+
+/* Ensure Fullscreen Cinema mode centers both container and lyric lines cleanly */
+.immersive-player.is-cinema .immersive-stage.cinema-layout {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage {
+  width: min(100%, 1100px);
+  margin-inline: auto;
+  align-items: stretch;
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .full-lyrics-lines {
+  align-items: center;
+  padding-inline: clamp(24px, 7vw, 110px);
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .full-lyric-line,
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .plain-lyric-line {
+  display: block;
+  width: 100%;
+  text-align: center;
+  transform-origin: center;
+  font-size: clamp(28px, 3.6vw, 50px);
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .lyric-translation,
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .karaoke-line {
+  text-align: center;
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .interlude-row {
+  justify-content: center;
+  width: 100%;
+}

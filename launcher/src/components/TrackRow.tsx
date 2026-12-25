@@ -7,7 +7,6 @@ import type { Track } from "../types";
 import { CoverArt } from "./CoverArt";
 import { PulseHeart } from "./PulseHeart";
 import { TransportPauseGlyph, TransportPlayGlyph, WaveformBars } from "./TransportGlyphs";
-import { WarmTooltip } from "./WarmTooltip";
 
 const albumLookups = new Map<string, Promise<Track | null>>();
 const albumQueues = Array.from({length:3}, () => Promise.resolve());
@@ -333,26 +332,25 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       )}
 
       <div className="track-row-actions" onClick={(e) => e.stopPropagation()}>
-        {onToggleLike && <WarmTooltip label={liked ? "Remove from Liked songs" : "Save to Liked songs"}>
+        {onToggleLike && (
           <PulseHeart
             liked={Boolean(liked)}
             onToggle={onToggleLike}
             size={16}
             compactInline
-            label={liked ? "Unlike" : "Like"}
+            label={liked ? "Remove from Liked songs" : "Save to Liked songs"}
           />
-        </WarmTooltip>}
+        )}
         {onRemove && (
-          <WarmTooltip label="Remove">
-            <button
-              type="button"
-              className="icon-btn remove-btn"
-              aria-label="Remove"
-              onClick={onRemove}
-            >
-              <Trash2 size={14} />
-            </button>
-          </WarmTooltip>
+          <button
+            type="button"
+            className="icon-btn remove-btn"
+            aria-label="Remove"
+            title="Remove"
+            onClick={onRemove}
+          >
+            <Trash2 size={14} />
+          </button>
         )}
       </div>
 
