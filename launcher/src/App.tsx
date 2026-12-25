@@ -1458,13 +1458,20 @@ export const App: React.FC = () => {
     eng.setEqualizer(config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat);
     eng.setBassBoost(config.bass_boost_db || 0);
     eng.setStereoWidth(config.stereo_width || 1.0);
+    eng.setReverbLevel(config.reverb_level || 0);
+    eng.setPitchLinked(config.pitch_linked ?? true);
+    eng.setEightDSpeed(config.eight_d_speed || "Off");
+    eng.setSpace3DSpeed(config.space_3d_speed || "Off");
     eng.setSpatialMode(config.spatial_mode || "Off");
     eng.setDacPassthrough(Boolean(config.dac_passthrough));
     eng.setOutputDevice(config.output_device_id ?? null).catch(() => {});
     if (nativeAudioActiveRef.current) {
       const needsWebAudio =
         !config.dac_passthrough &&
-        (Math.abs((config.playback_speed || 1.0) - 1.0) >= 0.01);
+        (Math.abs((config.playback_speed || 1.0) - 1.0) >= 0.01 ||
+          (config.reverb_level || 0) >= 0.02 ||
+          (config.eight_d_speed || "Off") !== "Off" ||
+          (config.space_3d_speed || "Off") !== "Off");
       if (needsWebAudio && streamInfo?.stream_url && currentSongRef.current) {
         const resumeAt = currentSecRef.current;
         const wasPlaying = playingRef.current;
@@ -1476,8 +1483,12 @@ export const App: React.FC = () => {
             if (resumeAt > 0.5) eng.seek(resumeAt);
             if (!wasPlaying) eng.pause();
             eng.setSpeed(config.playback_speed || 1.0);
+            eng.setPitchLinked(config.pitch_linked ?? true);
             eng.setBassBoost(config.bass_boost_db || 0);
             eng.setStereoWidth(config.stereo_width || 1.0);
+            eng.setReverbLevel(config.reverb_level || 0);
+            eng.setEightDSpeed(config.eight_d_speed || "Off");
+            eng.setSpace3DSpeed(config.space_3d_speed || "Off");
             eng.setSpatialMode(config.spatial_mode || "Off");
           })
           .catch(() => {});
@@ -1487,6 +1498,9 @@ export const App: React.FC = () => {
     }
   }, [
     config?.playback_speed,
+    config?.pitch_linked,
+    config?.eight_d_speed,
+    config?.space_3d_speed,
     config?.crossfade_ms,
     config?.normalize_volume,
     config?.normalization_level,

@@ -142,6 +142,10 @@ fn default_stereo_width() -> f32 {
     1.0
 }
 
+fn default_orbit_speed() -> String {
+    "Off".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceEqProfile {
     pub eq_enabled: bool,
@@ -233,6 +237,12 @@ pub struct AppConfig {
     pub stereo_width: f32,
     #[serde(default)]
     pub reverb_level: f32,
+    #[serde(default = "default_true")]
+    pub pitch_linked: bool,
+    #[serde(default = "default_orbit_speed")]
+    pub eight_d_speed: String,
+    #[serde(default = "default_orbit_speed")]
+    pub space_3d_speed: String,
     #[serde(default)]
     pub output_device_id: Option<String>,
     #[serde(default)]
@@ -282,6 +292,9 @@ impl Default for AppConfig {
             bass_boost_db: 0.0,
             stereo_width: 1.0,
             reverb_level: 0.0,
+            pitch_linked: true,
+            eight_d_speed: "Off".to_string(),
+            space_3d_speed: "Off".to_string(),
             output_device_id: None,
             dac_passthrough: false,
             endpoints: ServiceEndpoints::default(),

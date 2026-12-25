@@ -622,6 +622,9 @@ export interface AppConfig {
   bass_boost_db?: number;
   stereo_width?: number;
   reverb_level?: number;
+  pitch_linked?: boolean;
+  eight_d_speed?: "Off" | "Slow" | "Medium" | "Fast";
+  space_3d_speed?: "Off" | "Slow" | "Medium" | "Fast";
   output_device_id?: string | null;
   dac_passthrough: boolean;
   discord_rpc_enabled: boolean;

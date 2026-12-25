@@ -163,17 +163,45 @@ export const EqualizerPanel: React.FC<{
   };
 
   const [panelMode, setPanelMode] = useState<"eq" | "remix">("eq");
-  const remixPresets: Array<{ label: string; speed: number; bassDb: number; spatial: SpatialMode; width: number }> = [
-    { label: "Normal", speed: 1.0, bassDb: 0, spatial: "Off", width: 1.0 },
-    { label: "Slowed + reverb", speed: 0.85, bassDb: 2.0, spatial: "StudioSpace", width: 1.25 },
-    { label: "Nightcore", speed: 1.25, bassDb: 1.0, spatial: "Off", width: 1.05 },
-    { label: "Sped up", speed: 1.18, bassDb: 0.5, spatial: "Off", width: 1.0 },
-    { label: "Daycore", speed: 0.9, bassDb: 1.5, spatial: "Crossfeed", width: 1.1 },
-    { label: "Vaporwave", speed: 0.78, bassDb: 3.0, spatial: "ConcertHall", width: 1.35 },
-    { label: "Bass boosted", speed: 1.0, bassDb: 7.0, spatial: "Off", width: 1.1 },
-    { label: "8D", speed: 1.0, bassDb: 1.0, spatial: "BinauralStage", width: 1.45 },
-    { label: "3D", speed: 1.0, bassDb: 1.0, spatial: "Wide", width: 1.5 },
+  type OrbitSpeed = "Off" | "Slow" | "Medium" | "Fast";
+  const reverbLevels: Array<{ label: string; value: number }> = [
+    { label: "Off", value: 0 },
+    { label: "Small room", value: 0.16 },
+    { label: "Room", value: 0.26 },
+    { label: "Large room", value: 0.38 },
+    { label: "Hall", value: 0.5 },
+    { label: "Large hall", value: 0.65 },
+    { label: "Plate", value: 0.58 },
   ];
+  const orbitSpeeds: OrbitSpeed[] = ["Off", "Slow", "Medium", "Fast"];
+  const remixPresets: Array<{
+    label: string;
+    speed: number;
+    pitchLinked: boolean;
+    reverbLevel: number;
+    bassDb: number;
+    eightD: OrbitSpeed;
+    space3D: OrbitSpeed;
+  }> = [
+    { label: "Normal", speed: 1.0, pitchLinked: true, reverbLevel: 0, bassDb: 0, eightD: "Off", space3D: "Off" },
+    { label: "Slowed + reverb", speed: 0.82, pitchLinked: true, reverbLevel: 0.65, bassDb: 0, eightD: "Off", space3D: "Off" },
+    { label: "Nightcore", speed: 1.25, pitchLinked: true, reverbLevel: 0, bassDb: 0, eightD: "Off", space3D: "Off" },
+    { label: "Sped up", speed: 1.15, pitchLinked: true, reverbLevel: 0, bassDb: 0, eightD: "Off", space3D: "Off" },
+    { label: "Daycore", speed: 0.9, pitchLinked: true, reverbLevel: 0.26, bassDb: 0, eightD: "Off", space3D: "Off" },
+    { label: "Vaporwave", speed: 0.75, pitchLinked: true, reverbLevel: 0.58, bassDb: 0, eightD: "Off", space3D: "Off" },
+    { label: "Bass boosted", speed: 1.0, pitchLinked: true, reverbLevel: 0, bassDb: 8.0, eightD: "Off", space3D: "Off" },
+    { label: "8D", speed: 1.0, pitchLinked: true, reverbLevel: 0, bassDb: 0, eightD: "Medium", space3D: "Off" },
+    { label: "3D", speed: 1.0, pitchLinked: true, reverbLevel: 0, bassDb: 0, eightD: "Off", space3D: "Medium" },
+  ];
+
+  const activeReverb = config.reverb_level ?? 0;
+  const activeEightD: OrbitSpeed = config.eight_d_speed ?? "Off";
+  const activeSpace3D: OrbitSpeed = config.space_3d_speed ?? "Off";
+  const pitchLinked = config.pitch_linked ?? true;
+  const activeReverbLabel =
+    reverbLevels.reduce((best, item) =>
+      Math.abs(item.value - activeReverb) < Math.abs(best.value - activeReverb) ? item : best
+    ).label;
 
   return (
     <div className="metal-sound-panel">
@@ -184,7 +212,14 @@ export const EqualizerPanel: React.FC<{
             {config.dac_passthrough
               ? "Bit-perfect reference bypass active"
               : panelMode === "remix"
-              ? `${(config.playback_speed || 1).toFixed(2)}x · ${config.spatial_mode || "Off"}`
+              ? [
+                  `${(config.playback_speed || 1).toFixed(2)}x`,
+                  activeReverb > 0.02 ? activeReverbLabel : null,
+                  activeEightD !== "Off" ? `8D ${activeEightD}` : null,
+                  activeSpace3D !== "Off" ? `3D ${activeSpace3D}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
               : eqEnabled
               ? `${config.eq_preset || "Custom"} curve · 10-band studio EQ`
               : "Equalizer bypassed (flat response)"}
@@ -228,8 +263,10 @@ export const EqualizerPanel: React.FC<{
             {remixPresets.map((preset) => {
               const active =
                 Math.abs((config.playback_speed || 1) - preset.speed) < 0.02 &&
+                Math.abs(activeReverb - preset.reverbLevel) < 0.04 &&
                 Math.abs((config.bass_boost_db || 0) - preset.bassDb) < 0.5 &&
-                (config.spatial_mode || "Off") === preset.spatial;
+                activeEightD === preset.eightD &&
+                activeSpace3D === preset.space3D;
               return (
                 <button
                   key={preset.label}
@@ -238,9 +275,11 @@ export const EqualizerPanel: React.FC<{
                   onClick={() =>
                     onUpdateConfig({
                       playback_speed: preset.speed,
+                      pitch_linked: preset.pitchLinked,
+                      reverb_level: preset.reverbLevel,
                       bass_boost_db: preset.bassDb,
-                      spatial_mode: preset.spatial,
-                      stereo_width: preset.width,
+                      eight_d_speed: preset.eightD,
+                      space_3d_speed: preset.space3D,
                       dac_passthrough: false,
                     })
                   }
@@ -266,6 +305,37 @@ export const EqualizerPanel: React.FC<{
               onChange={(val) => onUpdateConfig({ playback_speed: Number(val.toFixed(2)), dac_passthrough: false })}
             />
           </div>
+          <div className="remix-toggle-row">
+            <div>
+              <div className="remix-group-title">Link pitch to speed</div>
+              <div className="remix-group-hint">Like a turntable: slower sounds deeper, faster sounds brighter</div>
+            </div>
+            <SquishSwitch
+              checked={pitchLinked}
+              onChange={(next) => onUpdateConfig({ pitch_linked: next, dac_passthrough: false })}
+              ariaLabel="Link pitch to speed"
+              width={40}
+              height={22}
+            />
+          </div>
+          <div className="remix-group-block">
+            <div className="remix-slider-head">
+              <span>Reverb</span>
+              <strong>{activeReverbLabel}</strong>
+            </div>
+            <div className="remix-preset-grid">
+              {reverbLevels.map((lvl) => (
+                <button
+                  key={lvl.label}
+                  type="button"
+                  className={`remix-preset-chip${Math.abs(activeReverb - lvl.value) < 0.04 ? " is-active" : ""}`}
+                  onClick={() => onUpdateConfig({ reverb_level: lvl.value, dac_passthrough: false })}
+                >
+                  {lvl.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="remix-slider-row">
             <div className="remix-slider-head">
               <span>Bass boost</span>
@@ -281,6 +351,54 @@ export const EqualizerPanel: React.FC<{
               formatValueBubble={(v) => `${Math.round((v / 10) * 100)}%`}
               onChange={(val) => onUpdateConfig({ bass_boost_db: val, dac_passthrough: false })}
             />
+          </div>
+          <div className="remix-group-block">
+            <div className="remix-slider-head">
+              <span>8D audio</span>
+              <span className="remix-group-hint">Circles smoothly around your head</span>
+            </div>
+            <div className="remix-preset-grid">
+              {orbitSpeeds.map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  className={`remix-preset-chip${activeEightD === spd ? " is-active" : ""}`}
+                  onClick={() =>
+                    onUpdateConfig({
+                      eight_d_speed: spd,
+                      space_3d_speed: spd !== "Off" ? "Off" : activeSpace3D,
+                      dac_passthrough: false,
+                    })
+                  }
+                >
+                  {spd}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="remix-group-block">
+            <div className="remix-slider-head">
+              <span>3D sound</span>
+              <span className="remix-group-hint">Orbiting depth and room space</span>
+            </div>
+            <div className="remix-preset-grid">
+              {orbitSpeeds.map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  className={`remix-preset-chip${activeSpace3D === spd ? " is-active" : ""}`}
+                  onClick={() =>
+                    onUpdateConfig({
+                      space_3d_speed: spd,
+                      eight_d_speed: spd !== "Off" ? "Off" : activeEightD,
+                      dac_passthrough: false,
+                    })
+                  }
+                >
+                  {spd}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="remix-slider-row">
             <div className="remix-slider-head">
@@ -305,7 +423,11 @@ export const EqualizerPanel: React.FC<{
               onClick={() =>
                 onUpdateConfig({
                   playback_speed: 1.0,
+                  pitch_linked: true,
+                  reverb_level: 0,
                   bass_boost_db: 0,
+                  eight_d_speed: "Off",
+                  space_3d_speed: "Off",
                   spatial_mode: "Off",
                   stereo_width: 1.0,
                 })

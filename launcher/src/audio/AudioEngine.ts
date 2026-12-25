@@ -30,15 +30,22 @@ export class SonoraAudioEngine {
   private spatialDry: GainNode | null = null;
   private spatialCross: GainNode | null = null;
   private spatialRoom: GainNode | null = null;
+  private orbitPanner: StereoPannerNode | null = null;
+  private orbitTimer: number | null = null;
+  private orbitPhase = 0;
   private analyser: AnalyserNode | null = null;
   private sourceConnected = false;
 
   private volumeValue = 0.8;
   private speedValue = 1.0;
+  private pitchLinked = true;
   private eqEnabled = true;
   private eqBands = Array(10).fill(0);
   private bassBoostDb = 0;
   private stereoWidth = 1.0;
+  private reverbLevel = 0;
+  private eightDSpeed: "Off" | "Slow" | "Medium" | "Fast" = "Off";
+  private space3DSpeed: "Off" | "Slow" | "Medium" | "Fast" = "Off";
   private normalize = true;
   private normLevel: NormalizationLevel = "Normal";
   private trackLoudnessDb: number | null = null;
@@ -247,27 +254,34 @@ export class SonoraAudioEngine {
     convolver.connect(this.spatialRoom);
     this.spatialRoom.connect(spatialOut);
 
-    spatialOut.connect(this.analyser);
+    this.orbitPanner = this.ctx.createStereoPanner();
+    this.orbitPanner.pan.value = 0;
+
+    spatialOut.connect(this.orbitPanner);
+    this.orbitPanner.connect(this.analyser);
     this.analyser.connect(this.gainNode);
     this.gainNode.connect(this.ctx.destination);
     this.applySpatialParams();
+    this.updateOrbitLoop();
     this.sourceConnected = true;
   }
 
   private buildRoomImpulse(ctx: AudioContext): AudioBuffer {
     const rate = ctx.sampleRate;
-    const len = Math.floor(rate * 0.22);
+    // Lush 2.4s stereo hall/plate tail so Slowed + reverb, Daycore, and Vaporwave sound rich and authentic
+    const len = Math.floor(rate * 2.4);
     const buf = ctx.createBuffer(2, len, rate);
+    const preDelay = Math.floor(rate * 0.018);
     for (let ch = 0; ch < 2; ch++) {
       const data = buf.getChannelData(ch);
-      for (let i = 0; i < len; i++) {
-        // Early-reflection acoustic stage impulse (zero initial spike to stay phase-clean)
-        if (i < Math.floor(rate * 0.008)) {
-          data[i] = 0;
-        } else {
-          const decay = Math.pow(1 - i / len, 3.2);
-          data[i] = ((Math.random() * 2 - 1) * decay) * 0.35;
-        }
+      let lp = 0;
+      for (let i = preDelay; i < len; i++) {
+        const t = (i - preDelay) / (len - preDelay);
+        const env = Math.pow(1 - t, 2.8) * (1 - Math.exp(-(i - preDelay) / (rate * 0.016)));
+        const white = Math.random() * 2 - 1;
+        // Gentle high-frequency damping so the reverb tail feels warm, never metallic
+        lp = lp * 0.56 + white * 0.44;
+        data[i] = lp * env * 0.62;
       }
     }
     return buf;
@@ -314,31 +328,32 @@ export class SonoraAudioEngine {
       return;
     }
     const widthDelta = Math.max(-0.5, Math.min(0.8, this.stereoWidth - 1.0));
+    const remixReverb = Math.max(0, Math.min(1, this.reverbLevel));
     if (this.spatialMode === "Off") {
-      this.spatialDry.gain.setTargetAtTime(1.0, now, 0.04);
+      this.spatialDry.gain.setTargetAtTime(1.0 - remixReverb * 0.22, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(-widthDelta * 0.28, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.0, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(remixReverb * 0.85, now, 0.05);
     } else if (this.spatialMode === "Crossfeed") {
-      this.spatialDry.gain.setTargetAtTime(0.95, now, 0.04);
+      this.spatialDry.gain.setTargetAtTime(0.95 - remixReverb * 0.2, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(0.24 - widthDelta * 0.16, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.0, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(remixReverb * 0.85, now, 0.05);
     } else if (this.spatialMode === "Wide") {
-      this.spatialDry.gain.setTargetAtTime(0.94, now, 0.04);
+      this.spatialDry.gain.setTargetAtTime(0.94 - remixReverb * 0.2, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(-0.14 - widthDelta * 0.22, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.1 + Math.max(0, widthDelta) * 0.12, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(Math.max(0.1 + Math.max(0, widthDelta) * 0.12, remixReverb * 0.85), now, 0.05);
     } else if (this.spatialMode === "StudioSpace") {
-      this.spatialDry.gain.setTargetAtTime(0.9, now, 0.04);
+      this.spatialDry.gain.setTargetAtTime(0.9 - remixReverb * 0.18, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(0.12 - widthDelta * 0.14, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.22 + Math.max(0, widthDelta) * 0.1, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(Math.max(0.22 + Math.max(0, widthDelta) * 0.1, remixReverb * 0.85), now, 0.05);
     } else if (this.spatialMode === "ConcertHall") {
-      this.spatialDry.gain.setTargetAtTime(0.84, now, 0.04);
+      this.spatialDry.gain.setTargetAtTime(0.84 - remixReverb * 0.16, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(0.16 - widthDelta * 0.16, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.36 + Math.max(0, widthDelta) * 0.12, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(Math.max(0.36 + Math.max(0, widthDelta) * 0.12, remixReverb * 0.9), now, 0.05);
     } else {
       // BinauralStage (and legacy DolbyStage config alias): binaural crossfeed + studio reflections
-      this.spatialDry.gain.setTargetAtTime(0.88, now, 0.04);
+      this.spatialDry.gain.setTargetAtTime(0.88 - remixReverb * 0.18, now, 0.04);
       this.spatialCross.gain.setTargetAtTime(0.22 - widthDelta * 0.18, now, 0.04);
-      this.spatialRoom.gain.setTargetAtTime(0.26 + Math.max(0, widthDelta) * 0.12, now, 0.04);
+      this.spatialRoom.gain.setTargetAtTime(Math.max(0.26 + Math.max(0, widthDelta) * 0.12, remixReverb * 0.88), now, 0.05);
     }
   }
 
@@ -507,11 +522,70 @@ export class SonoraAudioEngine {
     this.applySpatialParams();
   }
 
+  setReverbLevel(level: number) {
+    this.reverbLevel = Math.max(0, Math.min(1, level));
+    this.applySpatialParams();
+  }
+
+  setPitchLinked(linked: boolean) {
+    this.pitchLinked = linked;
+    for (const el of [this.primaryAudio, this.directAudio] as Array<
+      HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean; mozPreservesPitch?: boolean }
+    >) {
+      if ("preservesPitch" in el) el.preservesPitch = !linked;
+      if ("webkitPreservesPitch" in el) el.webkitPreservesPitch = !linked;
+      if ("mozPreservesPitch" in el) el.mozPreservesPitch = !linked;
+    }
+  }
+
+  setEightDSpeed(speed: "Off" | "Slow" | "Medium" | "Fast") {
+    this.eightDSpeed = speed;
+    this.updateOrbitLoop();
+  }
+
+  setSpace3DSpeed(speed: "Off" | "Slow" | "Medium" | "Fast") {
+    this.space3DSpeed = speed;
+    this.updateOrbitLoop();
+  }
+
+  private updateOrbitLoop() {
+    if (this.orbitTimer !== null) {
+      window.clearInterval(this.orbitTimer);
+      this.orbitTimer = null;
+    }
+    const is3D = this.space3DSpeed !== "Off";
+    const activeSpeed = is3D ? this.space3DSpeed : this.eightDSpeed;
+    if (this.dacPassthrough || activeSpeed === "Off" || !this.orbitPanner || !this.ctx) {
+      if (this.orbitPanner && this.ctx) {
+        this.orbitPanner.pan.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+      }
+      return;
+    }
+    // Exact mobile period timings from AppSettings.kt (EightD / Space3DSpeed)
+    const periodSec = is3D
+      ? activeSpeed === "Slow" ? 14 : activeSpeed === "Fast" ? 5 : 9
+      : activeSpeed === "Slow" ? 16 : activeSpeed === "Fast" ? 6 : 10;
+    const stepMs = 40;
+    this.orbitTimer = window.setInterval(() => {
+      if (!this.orbitPanner || !this.ctx) return;
+      this.orbitPhase += (2 * Math.PI * (stepMs / 1000)) / periodSec;
+      const pan = Math.sin(this.orbitPhase) * (is3D ? 0.92 : 0.88);
+      this.orbitPanner.pan.setTargetAtTime(pan, this.ctx.currentTime, 0.035);
+      if (is3D && this.spatialRoom) {
+        // Gentle elevation/front-back depth cue by breathing room wetness as the sound orbits behind
+        const depth = (1 - Math.cos(this.orbitPhase)) * 0.5;
+        const base = Math.max(0.08, this.reverbLevel * 0.85);
+        this.spatialRoom.gain.setTargetAtTime(Math.min(0.95, base + depth * 0.24), this.ctx.currentTime, 0.05);
+      }
+    }, stepMs);
+  }
+
   setDacPassthrough(bypass: boolean) {
     this.dacPassthrough = bypass;
     this.applyEqToFilters();
     this.applyNormalizationParams();
     this.applySpatialParams();
+    this.updateOrbitLoop();
   }
 
   async setOutputDevice(deviceId: string | null) {
@@ -550,6 +624,7 @@ export class SonoraAudioEngine {
 
   setSpeed(rate: number) {
     this.speedValue = Math.max(0.5, Math.min(2.0, rate));
+    this.setPitchLinked(this.pitchLinked);
     this.primaryAudio.playbackRate = this.speedValue;
     this.directAudio.playbackRate = this.speedValue;
   }
@@ -609,6 +684,10 @@ export class SonoraAudioEngine {
   }
 
   destroy() {
+    if (this.orbitTimer !== null) {
+      window.clearInterval(this.orbitTimer);
+      this.orbitTimer = null;
+    }
     this.clearBuffering();
     this.clearFade();
     this.primaryAudio.pause();

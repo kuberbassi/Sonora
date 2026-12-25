@@ -129,6 +129,12 @@ export const SettingsView: React.FC<{
   const [backupPreview, setBackupPreview] = useState<{ raw: string; filename: string; report: BackupPreviewReport } | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [syncingFullHistory, setSyncingFullHistory] = useState(false);
+  const [confirmModal, setConfirmModal] = useState<{
+    title: string;
+    body: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
 
   const updateEndpoint = (patch: Partial<AppConfig["endpoints"]>) => {
     onUpdateConfig({ endpoints: { ...config.endpoints, ...patch } });
@@ -851,18 +857,24 @@ export const SettingsView: React.FC<{
                   type="button"
                   className="pill-btn"
                   disabled={syncingFullHistory}
-                  onClick={async () => {
-                    if (!window.confirm("Include your full older listening history in this encrypted paired device group so all Wrapped years stay synced?")) return;
-                    setSyncingFullHistory(true);
-                    try {
-                      const received = await api.syncFullHistory();
-                      await onRefreshConnect?.();
-                      onNotify(received > 0 ? `Synced full history (${received} plays imported)` : "Full listening history synced");
-                    } catch (error) {
-                      onNotify(String(error));
-                    } finally {
-                      setSyncingFullHistory(false);
-                    }
+                  onClick={() => {
+                    setConfirmModal({
+                      title: "Sync full listening history?",
+                      body: "Include your older local listening history in this encrypted paired device group so all Wrapped years stay synced across devices.",
+                      confirmLabel: "Sync full history",
+                      onConfirm: async () => {
+                        setSyncingFullHistory(true);
+                        try {
+                          const received = await api.syncFullHistory();
+                          await onRefreshConnect?.();
+                          onNotify(received > 0 ? `Synced full history (${received} plays imported)` : "Full listening history synced");
+                        } catch (error) {
+                          onNotify(String(error));
+                        } finally {
+                          setSyncingFullHistory(false);
+                        }
+                      },
+                    });
                   }}
                 >
                   {syncingFullHistory ? "Syncing..." : "Sync full history"}
@@ -1018,23 +1030,30 @@ export const SettingsView: React.FC<{
                       type="button"
                       className="pill-btn"
                       disabled={backupBusy}
-                      onClick={async () => {
-                        if (!window.confirm("Replace your local playlists, folders, likes, followed artists, and listening history with this backup? A pre-restore snapshot will be saved automatically. Logins and downloaded audio files are kept.")) return;
-                        setBackupBusy(true);
-                        try {
-                          const res = await api.importBackupJson(backupPreview.raw, true);
-                          setBackupPreview(null);
-                          await onBackupRestored?.();
-                          const msg = `Restored backup (${res.playlists_applied} playlists, ${res.liked_applied} liked, ${res.play_history_applied} plays; Wrapped ${res.wrapped_minutes_before} -> ${res.wrapped_minutes_after} min)`;
-                          setBackupStatus(msg);
-                          onNotify("Backup restored with pre-restore snapshot");
-                        } catch (err) {
-                          const msg = `Restore failed: ${String(err)}`;
-                          setBackupStatus(msg);
-                          onNotify(msg);
-                        } finally {
-                          setBackupBusy(false);
-                        }
+                      onClick={() => {
+                        const raw = backupPreview.raw;
+                        setConfirmModal({
+                          title: "Replace local library?",
+                          body: "Replace your local playlists, folders, likes, followed artists, and listening history with this backup. A pre-restore snapshot is saved automatically, and logins plus downloaded audio files are kept.",
+                          confirmLabel: "Replace",
+                          onConfirm: async () => {
+                            setBackupBusy(true);
+                            try {
+                              const res = await api.importBackupJson(raw, true);
+                              setBackupPreview(null);
+                              await onBackupRestored?.();
+                              const msg = `Restored backup (${res.playlists_applied} playlists, ${res.liked_applied} liked, ${res.play_history_applied} plays; Wrapped ${res.wrapped_minutes_before} -> ${res.wrapped_minutes_after} min)`;
+                              setBackupStatus(msg);
+                              onNotify("Backup restored with pre-restore snapshot");
+                            } catch (err) {
+                              const msg = `Restore failed: ${String(err)}`;
+                              setBackupStatus(msg);
+                              onNotify(msg);
+                            } finally {
+                              setBackupBusy(false);
+                            }
+                          },
+                        });
                       }}
                     >
                       Replace
@@ -1327,6 +1346,37 @@ export const SettingsView: React.FC<{
           </nav>
         </div>
       </aside>
+
+      {confirmModal && (
+        <div
+          className="sonora-confirm-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={confirmModal.title}
+          onClick={() => setConfirmModal(null)}
+        >
+          <div className="sonora-confirm-card" onClick={(e) => e.stopPropagation()}>
+            <div className="sonora-confirm-title">{confirmModal.title}</div>
+            <div className="sonora-confirm-body">{confirmModal.body}</div>
+            <div className="sonora-confirm-actions">
+              <button type="button" className="pill-btn" onClick={() => setConfirmModal(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="pill-btn primary"
+                onClick={() => {
+                  const action = confirmModal.onConfirm;
+                  setConfirmModal(null);
+                  void action();
+                }}
+              >
+                {confirmModal.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
