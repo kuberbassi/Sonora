@@ -225,42 +225,48 @@ export const FullscreenPlayer: React.FC<{
   const renderQueueRow = (t: Track, idx: number, isActive: boolean) => (
     <div
       key={t.queue_item_id ?? `${t.id}-fs-${idx}`}
+      data-fs-queue-idx={isActive ? undefined : idx}
       tabIndex={0}
-      draggable={!isActive && Boolean(onMoveQueueIndex)}
-      onDragStart={(e) => {
-        if (isActive || !onMoveQueueIndex) return;
-        setDragFromIdx(idx);
-        e.dataTransfer.effectAllowed = "move";
-        try { e.dataTransfer.setData("text/plain", String(idx)); } catch {}
-      }}
-      onDragOver={(e) => {
-        if (isActive || !onMoveQueueIndex || dragFromIdx === null || dragFromIdx === idx) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        if (dragOverIdx !== idx) setDragOverIdx(idx);
-      }}
-      onDragLeave={() => {
-        if (dragOverIdx === idx) setDragOverIdx(null);
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        if (!isActive && onMoveQueueIndex && dragFromIdx !== null && dragFromIdx !== idx) {
-          onMoveQueueIndex(dragFromIdx, idx);
-        }
-        setDragFromIdx(null);
-        setDragOverIdx(null);
-      }}
-      onDragEnd={() => {
-        setDragFromIdx(null);
-        setDragOverIdx(null);
-      }}
       className={`queue-row full${isActive ? " active" : ""}${selectedQueueRow === String(t.queue_item_id ?? `${idx}:${t.id}`) ? " is-selected" : ""}${dragFromIdx === idx ? " is-dragging" : ""}${dragOverIdx === idx ? " is-drop-target" : ""}`}
       onClick={() => setSelectedQueueRow(String(t.queue_item_id ?? `${idx}:${t.id}`))}
       onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("button, a")) onSelectQueueIndex(idx); }}
       onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === "Enter") { e.preventDefault(); onSelectQueueIndex(idx); } }}
     >
       {!isActive && onMoveQueueIndex ? (
-        <span className="queue-drag-handle" title="Drag to reorder" aria-hidden="true">
+        <span
+          className="queue-drag-handle"
+          title="Drag to reorder"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const handle = e.currentTarget;
+            handle.setPointerCapture(e.pointerId);
+            let over: number | null = idx;
+            setDragFromIdx(idx);
+            setDragOverIdx(idx);
+            const onMove = (ev: PointerEvent) => {
+              const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-fs-queue-idx]");
+              const nextIdx = hit?.dataset.fsQueueIdx !== undefined ? Number(hit.dataset.fsQueueIdx) : null;
+              over = nextIdx !== null && Number.isFinite(nextIdx) ? nextIdx : null;
+              setDragOverIdx(over);
+            };
+            const finish = () => {
+              handle.removeEventListener("pointermove", onMove);
+              handle.removeEventListener("pointerup", finish);
+              handle.removeEventListener("pointercancel", finish);
+              if (over !== null && over !== idx && over !== queueIndex) {
+                onMoveQueueIndex(idx, over);
+              }
+              setDragFromIdx(null);
+              setDragOverIdx(null);
+            };
+            handle.addEventListener("pointermove", onMove);
+            handle.addEventListener("pointerup", finish);
+            handle.addEventListener("pointercancel", finish);
+          }}
+        >
           <GripVertical size={14} />
         </span>
       ) : (

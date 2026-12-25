@@ -211,33 +211,7 @@ export const InspectorPane: React.FC<{
                   {upcomingTracks.slice(0, 48).map(({ track: t, index: i }) => (
                     <div
                       key={t.queue_item_id ?? `${t.id}-q-${i}`}
-                      draggable
-                      onDragStart={(e) => {
-                        setDragFromIdx(i);
-                        e.dataTransfer.effectAllowed = "move";
-                        try { e.dataTransfer.setData("text/plain", String(i)); } catch {}
-                      }}
-                      onDragOver={(e) => {
-                        if (dragFromIdx === null || dragFromIdx === i) return;
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = "move";
-                        if (dragOverIdx !== i) setDragOverIdx(i);
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverIdx === i) setDragOverIdx(null);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (dragFromIdx !== null && dragFromIdx !== i) {
-                          onMoveQueue(dragFromIdx, i);
-                        }
-                        setDragFromIdx(null);
-                        setDragOverIdx(null);
-                      }}
-                      onDragEnd={() => {
-                        setDragFromIdx(null);
-                        setDragOverIdx(null);
-                      }}
+                      data-queue-idx={i}
                       className={`queue-row${selectedRow === `queue:${t.queue_item_id ?? `${i}:${t.id}`}` ? " is-selected" : ""}${dragFromIdx === i ? " is-dragging" : ""}${dragOverIdx === i ? " is-drop-target" : ""}`}
                       {...rowSelection(`queue:${t.queue_item_id ?? `${i}:${t.id}`}`, () => onSelectIndex(i))}
                       onContextMenu={(e) => {
@@ -247,7 +221,40 @@ export const InspectorPane: React.FC<{
                         }
                       }}
                     >
-                      <span className="queue-drag-handle" title="Drag to reorder" aria-hidden="true">
+                      <span
+                        className="queue-drag-handle"
+                        title="Drag to reorder"
+                        onClick={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const handle = e.currentTarget;
+                          handle.setPointerCapture(e.pointerId);
+                          let over: number | null = i;
+                          setDragFromIdx(i);
+                          setDragOverIdx(i);
+                          const onMove = (ev: PointerEvent) => {
+                            const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-queue-idx]");
+                            const nextIdx = hit?.dataset.queueIdx !== undefined ? Number(hit.dataset.queueIdx) : null;
+                            over = nextIdx !== null && Number.isFinite(nextIdx) ? nextIdx : null;
+                            setDragOverIdx(over);
+                          };
+                          const finish = () => {
+                            handle.removeEventListener("pointermove", onMove);
+                            handle.removeEventListener("pointerup", finish);
+                            handle.removeEventListener("pointercancel", finish);
+                            if (over !== null && over !== i && over > queueIndex) {
+                              onMoveQueue(i, over);
+                            }
+                            setDragFromIdx(null);
+                            setDragOverIdx(null);
+                          };
+                          handle.addEventListener("pointermove", onMove);
+                          handle.addEventListener("pointerup", finish);
+                          handle.addEventListener("pointercancel", finish);
+                        }}
+                      >
                         <GripVertical size={14} />
                       </span>
                       <CoverArt
