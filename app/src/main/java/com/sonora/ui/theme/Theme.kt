@@ -167,20 +167,20 @@ fun PlayerTheme(seed: Color?, settings: ThemeSettings, neutral: Boolean = false,
 fun matteMetallicLook(): Boolean =
     com.sonora.data.settings.AppSettings.ui.collectAsState().value.glassStyle == GlassStyle.MATTE
 
-/** Restrained iridescent prism stops for the single hairline playback indicator in Matte mode. */
+/** Vibrant iridescent prism stops matching desktop `--prism-line` in Matt Brushed Metal mode. */
 val MattePrismColors: List<Color> = listOf(
-    Color(0xFFE79BC9),
-    Color(0xFF9B9EF4),
-    Color(0xFF7EDBF0),
-    Color(0xFFF4F4F1),
+    Color(0xFFF472B6),
+    Color(0xFF818CF8),
+    Color(0xFF38BDF8),
+    Color(0xFFF8FAFC),
 )
 
 /**
- * Brushed graphite and stone-grey metallic editorial palette matching desktop `data-glass="matte"`.
+ * Darker high-contrast brushed graphite and slate palette matching desktop `data-glass="matte"`.
  * High-contrast chalk white and graphite ink stay crisp with zero saturated artwork tint wash.
  */
 internal fun matteMetallicScheme(base: ColorScheme): ColorScheme {
-    val bg = Color(0xFF22252B)
+    val bg = Color(0xFF15171C)
     return base.copy(
         primary = Color(0xFFF4F4F1),
         onPrimary = Color(0xFF17191B),
@@ -193,23 +193,23 @@ internal fun matteMetallicScheme(base: ColorScheme): ColorScheme {
         onSecondaryContainer = Color(0xFF17191B),
         tertiary = Color(0xFFC4C6C6),
         onTertiary = Color(0xFF17191B),
-        tertiaryContainer = Color(0xFF2A2D34),
+        tertiaryContainer = Color(0xFF21242B),
         onTertiaryContainer = Color(0xFFE8EAEE),
         background = bg,
         onBackground = Color(0xFFF4F4F1),
         surface = bg,
         onSurface = Color(0xFFF4F4F1),
-        surfaceVariant = Color(0xFF2B2E35),
+        surfaceVariant = Color(0xFF1E2128),
         onSurfaceVariant = Color(0xFFC4C6C6),
         surfaceDim = bg,
-        surfaceBright = Color(0xFF2F3239),
-        surfaceContainerLowest = Color(0xFF1E2026),
-        surfaceContainerLow = Color(0xFF25282F),
-        surfaceContainer = Color(0xFF2B2E35),
-        surfaceContainerHigh = Color(0xFF2B2E35),
-        surfaceContainerHighest = Color(0xFF2F3239),
-        outline = Color(0xFF3E424B),
-        outlineVariant = Color(0xFF3E424B),
+        surfaceBright = Color(0xFF262A32),
+        surfaceContainerLowest = Color(0xFF101217),
+        surfaceContainerLow = Color(0xFF171A20),
+        surfaceContainer = Color(0xFF1E2128),
+        surfaceContainerHigh = Color(0xFF22262E),
+        surfaceContainerHighest = Color(0xFF282C35),
+        outline = Color(0xFF363A44),
+        outlineVariant = Color(0xFF323640),
         inverseSurface = Color(0xFFF4F4F1),
         inverseOnSurface = Color(0xFF17191B),
         surfaceTint = Color(0xFFF4F4F1),
