@@ -1,3 +1,4 @@
+import { api } from "../api";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -114,6 +115,30 @@ export const ContextMenu: React.FC<{
       hoverTimerRef.current = null;
     }
   }, [state]);
+
+  useEffect(() => {
+    if (!showPlaylists || !state) return;
+    let cancelled = false;
+    const targetId = state.track.id;
+    Promise.all(
+      playlists.map(async (p) => {
+        try {
+          const tracks = await api.getPlaylistTracks(p.id);
+          return tracks.some((t) => t.id === targetId) ? p.id : null;
+        } catch {
+          return null;
+        }
+      })
+    ).then((hits) => {
+      if (cancelled) return;
+      const next = new Set<string>();
+      for (const id of hits) if (id) next.add(id);
+      setAddedIds(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [showPlaylists, state, playlists]);
 
   useLayoutEffect(() => {
     if (state && menuRef.current) {
@@ -418,8 +443,11 @@ export const ContextMenu: React.FC<{
                   <button
                     key={p.id}
                     type="button"
-                    className="ctx-item"
+                    disabled={ticked}
+                    aria-disabled={ticked}
+                    className={`ctx-item${ticked ? " playlist-picker-item is-added" : ""}`}
                     onClick={() => {
+                      if (ticked) return;
                       onQuickAddPlaylist(p.id, track);
                       onClose();
                     }}
@@ -434,7 +462,7 @@ export const ContextMenu: React.FC<{
                     <span style={{ flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {p.name}
                     </span>
-                    {ticked && <Check size={13} />}
+                    {ticked && <span className="playlist-picker-meta"><Check size={13} /> Added</span>}
                   </button>
                 );
               })

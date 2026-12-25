@@ -319,9 +319,13 @@ export const EqualizerPanel: React.FC<{
 
         <div className="metal-sound-row">
           <div className="metal-sound-row-copy">
-            <span className="metal-sound-label">Crossfade &amp; tempo</span>
+            <span className="metal-sound-label">Crossfade</span>
             <span className="metal-sound-hint">
-              {crossfadeSec > 0 ? `${crossfadeSec}s crossfade` : "Gapless"} · {(config.playback_speed || 1)}x speed
+              {config.dac_passthrough
+                ? "Bypassed while Reference DAC bypass is active"
+                : crossfadeSec > 0
+                  ? `${crossfadeSec}s smooth blend between tracks`
+                  : "Gapless straight transition"}
             </span>
           </div>
           <div className="metal-crossfade-controls">
@@ -332,25 +336,12 @@ export const EqualizerPanel: React.FC<{
                 max={12}
                 step={1}
                 wheelControl
+                disabled={config.dac_passthrough}
                 value={crossfadeSec}
                 formatValueBubble={(v) => (v === 0 ? "Off" : `${Math.round(v)}s`)}
                 onChange={(val) => onUpdateConfig({ crossfade_ms: Math.round(val) * 1000 })}
               />
             </div>
-            <RubberSegment
-              size="sm"
-              aria-label="Playback speed"
-              value={String(
-                [0.75, 1.0, 1.25, 1.5].find((s) => Math.abs((config.playback_speed || 1) - s) < 0.02) ?? 1.0
-              )}
-              onChange={(val) => onUpdateConfig({ playback_speed: Number(val) })}
-              items={[
-                { value: "0.75", label: "0.75x" },
-                { value: "1", label: "1x" },
-                { value: "1.25", label: "1.25x" },
-                { value: "1.5", label: "1.5x" },
-              ]}
-            />
           </div>
         </div>
 

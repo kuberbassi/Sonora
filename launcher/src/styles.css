@@ -10440,10 +10440,30 @@ body:has(.immersive-player) .metal-shell-arcs {
 }
 
 /* Ensure bottom hover zone releases cleanly when pointer moves away */
-.immersive-transport:not(:hover):not(:focus-within) .dock-transport,
-.immersive-transport:not(:hover):not(:focus-within) .immersive-transport-track {
+/* Hide floating controls cleanly after clicking (avoid sticky :focus-within on mouse click) */
+.immersive-transport:not(:hover):not(:has(:focus-visible)) .dock-transport,
+.immersive-transport:not(:hover):not(:has(:focus-visible)) .immersive-transport-track {
   opacity: 0 !important;
+  transform: translate3d(0, 12px, 0) !important;
   pointer-events: none !important;
+}
+
+.immersive-transport:hover .dock-transport,
+.immersive-transport:has(:focus-visible) .dock-transport,
+.immersive-transport:hover .immersive-transport-track,
+.immersive-transport:has(:focus-visible) .immersive-transport-track {
+  opacity: 1 !important;
+  transform: translate3d(0, 0, 0) !important;
+  pointer-events: auto !important;
+}
+
+.immersive-transport:focus-within:not(:hover):not(:has(:focus-visible)) {
+  background: linear-gradient(
+    to top,
+    rgba(8, 10, 14, 0.78) 0%,
+    rgba(8, 10, 14, 0.32) 48%,
+    transparent 100%
+  ) !important;
 }
 
 /* ==========================================================================

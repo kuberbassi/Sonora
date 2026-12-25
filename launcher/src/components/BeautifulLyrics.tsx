@@ -7,7 +7,11 @@ import { EmptyState } from "./PageChrome";
 
 const lyricLanguages = "ar,en,fr,es,de,it,pt,ru,tr,fa,ur,hi,bn,pa,ta,te,ml,kn,mr,gu,ne,si,my,km,lo,th,vi,id,ms,tl,zh-CN,zh-TW,ja,ko,nl,sv,no,da,fi,pl,cs,sk,hu,ro,bg,hr,sr,sl,uk,be,el,he,am,sw,ha,yo,ig,so,af,ca,eu,gl,is,ga,lt,lv,et,mk,sq,az,ka,hy,kk,uz,mn,yi,la,eo".split(",");
 const languageNames = new Intl.DisplayNames(["en"], {type:"language"});
-const translationOptions = [{value:"",label:"Original lyrics"}, ...lyricLanguages.map(code => ({value:code,label:languageNames.of(code) || code})).sort((a,b)=>a.label.localeCompare(b.label))];
+const translationOptions = [
+  { value: "", label: "Original lyrics" },
+  { value: "romanize", label: "Pronunciation (Romanized)" },
+  ...lyricLanguages.map((code) => ({ value: code, label: languageNames.of(code) || code })).sort((a, b) => a.label.localeCompare(b.label)),
+];
 
 export function LyricsTranslationPicker({ target, onChange }: { target: string; onChange: (value: string) => void }) {
   const [open, setOpen] = useState(false);

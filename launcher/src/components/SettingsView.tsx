@@ -119,8 +119,6 @@ export const SettingsView: React.FC<{
   const [wasapiDevices, setWasapiDevices] = useState<DeviceEndpointInfo[]>([]);
   const [probedCaps, setProbedCaps] = useState<DeviceCapabilities | null>(null);
   const [probingDevice, setProbingDevice] = useState(false);
-  const [addonUrl, setAddonUrl] = useState(config.endpoints.lossless_addon_url ?? "");
-  const [sigUrl, setSigUrl] = useState(config.endpoints.artist_signature_api ?? "");
   const [showShortcuts, setShowShortcuts] = useState(false);
 
   const updateEndpoint = (patch: Partial<AppConfig["endpoints"]>) => {
@@ -839,50 +837,6 @@ export const SettingsView: React.FC<{
                 />
               </div>
             ))}
-
-            <details className="settings-advanced-drawer">
-              <summary className="settings-advanced-summary">Custom endpoints (optional)</summary>
-              <div className="settings-advanced-body">
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <input
-                    className="field-input"
-                    style={{ flex: 1, minWidth: 220 }}
-                    placeholder="Lossless add-on worker URL"
-                    value={addonUrl}
-                    onChange={(e) => setAddonUrl(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    onClick={() => {
-                      updateEndpoint({ lossless_addon_url: addonUrl.trim() || null });
-                      onNotify("Saved lossless endpoint");
-                    }}
-                  >
-                    Save
-                  </button>
-                </div>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <input
-                    className="field-input"
-                    style={{ flex: 1, minWidth: 220 }}
-                    placeholder="Artist signature API URL"
-                    value={sigUrl}
-                    onChange={(e) => setSigUrl(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    onClick={() => {
-                      updateEndpoint({ artist_signature_api: sigUrl.trim() || null });
-                      onNotify("Saved signature endpoint");
-                    }}
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-            </details>
           </div>
         </section>
 

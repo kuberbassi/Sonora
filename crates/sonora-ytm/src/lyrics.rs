@@ -7,7 +7,7 @@ const LYRICS_TIMEOUT: Duration = Duration::from_secs(7);
 
 impl YtmClient {
     pub async fn translate_lyric_lines(&self, lines: &[String], target: &str) -> YtmResult<Vec<Option<String>>> {
-        const TARGETS: &str = "ar,en,fr,es,de,it,pt,ru,tr,fa,ur,hi,bn,pa,ta,te,ml,kn,mr,gu,ne,si,my,km,lo,th,vi,id,ms,tl,zh-CN,zh-TW,ja,ko,nl,sv,no,da,fi,pl,cs,sk,hu,ro,bg,hr,sr,sl,uk,be,el,he,am,sw,ha,yo,ig,so,af,ca,eu,gl,is,ga,lt,lv,et,mk,sq,az,ka,hy,kk,uz,mn,yi,la,eo";
+        const TARGETS: &str = "romanize,ar,en,fr,es,de,it,pt,ru,tr,fa,ur,hi,bn,pa,ta,te,ml,kn,mr,gu,ne,si,my,km,lo,th,vi,id,ms,tl,zh-CN,zh-TW,ja,ko,nl,sv,no,da,fi,pl,cs,sk,hu,ro,bg,hr,sr,sl,uk,be,el,he,am,sw,ha,yo,ig,so,af,ca,eu,gl,is,ga,lt,lv,et,mk,sq,az,ka,hy,kk,uz,mn,yi,la,eo";
         if !TARGETS.split(',').any(|code| code == target) || lines.len() > 500
             || lines.iter().map(|line| line.len()).sum::<usize>() > 60_000
         {
@@ -60,6 +60,18 @@ impl YtmClient {
     }
 
     async fn translate_lyric_text(&self, text: &str, target: &str) -> Option<String> {
+        if target == "romanize" {
+            let response = self.http.get("https://clients5.google.com/translate_a/single")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .header("Accept", "application/json,text/plain,*/*")
+                .query(&[("client", "dict-chrome-ex"), ("sl", "auto"), ("tl", "en"), ("dt", "rm"), ("q", text)])
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await.ok()?.error_for_status().ok()?;
+            let json = response.json::<Value>().await.ok()?;
+            return parse_google_romanize_json(&json);
+        }
+
         let spaced = !matches!(target.split('-').next(), Some("zh" | "ja" | "th" | "lo" | "km" | "my" | "bo"));
 
         // Primary: Chrome extension translate endpoint (far less rate-limited than /translate_a/single).
@@ -1351,6 +1363,20 @@ fn parse_lrc_timestamp(s: &str) -> Option<u64> {
     Some(mins * 60_000 + secs * 1_000 + ms)
 }
 
+fn parse_google_romanize_json(json: &Value) -> Option<String> {
+    let entries = json.get(0).and_then(Value::as_array)?;
+    let mut out = String::new();
+    for entry in entries {
+        // dt=rm returns rows like [null, null, null, "Sada bapu jimidaar..."]
+        let candidate = entry.get(3).and_then(Value::as_str)
+            .or_else(|| entry.get(2).and_then(Value::as_str));
+        if let Some(part) = candidate {
+            out.push_str(part);
+        }
+    }
+    (!out.trim().is_empty()).then_some(out)
+}
+
 fn parse_google_translate_json(json: &Value, spaced: bool) -> Option<String> {
     let append = |out: &mut String, part: &str| {
         if spaced
@@ -1398,6 +1424,12 @@ mod tests {
 
     #[test]
     fn parses_clients5_and_classic_google_translate_json() {
+        let rm = serde_json::json!([[[null, null, null, "Sada bapu jimidaar, kithon laike deve car?"]]]);
+        assert_eq!(
+            parse_google_romanize_json(&rm).as_deref(),
+            Some("Sada bapu jimidaar, kithon laike deve car?")
+        );
+
         let clients5 = serde_json::json!([["hello world", "es"]]);
         assert_eq!(parse_google_translate_json(&clients5, true).as_deref(), Some("hello world"));
 
