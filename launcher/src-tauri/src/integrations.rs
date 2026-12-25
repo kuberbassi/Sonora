@@ -66,8 +66,18 @@ pub struct DiscordPresenceArgs {
 }
 
 fn bundled_lastfm_keys() -> Option<(String, String)> {
-    let k = option_env!("LASTFM_API_KEY").unwrap_or("").trim();
-    let s = option_env!("LASTFM_API_SECRET").unwrap_or("").trim();
+    let k = option_env!("LASTFM_API_KEY")
+        .map(str::to_string)
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var("LASTFM_API_KEY").ok())
+        .unwrap_or_default();
+    let s = option_env!("LASTFM_API_SECRET")
+        .map(str::to_string)
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var("LASTFM_API_SECRET").ok())
+        .unwrap_or_default();
+    let k = k.trim();
+    let s = s.trim();
     (!k.is_empty() && !s.is_empty()).then(|| (k.to_string(), s.to_string()))
 }
 
