@@ -10396,3 +10396,52 @@ body:has(.immersive-player) .metal-shell-arcs {
   outline: none !important;
   outline-offset: 0 !important;
 }
+
+/* ==========================================================================
+   FULLSCREEN TOP GAP, COMPACT ACTION BUTTON GROUPING,
+   AND CRISP WHITE FLOATING TRACK TITLE ABOVE CONTROLS
+   ========================================================================== */
+.immersive-player {
+  padding: 10px clamp(20px, 3vw, 44px) 44px !important;
+  gap: 4px !important;
+}
+
+.immersive-player .player-sheet-grid {
+  padding-top: 0 !important;
+  padding-bottom: 4px !important;
+  align-items: center !important;
+}
+
+.immersive-player .full-lyrics-lines {
+  padding-top: 12vh !important;
+  padding-bottom: 18vh !important;
+}
+
+/* Group Like / Add / Download neatly on the left, push LOSSLESS / HI-RES flush right */
+.immersive-player .stage-track-actions {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 8px !important;
+}
+
+.immersive-player .stage-track-actions .audio-tier-tag {
+  margin-left: auto !important;
+}
+
+/* Fix dark-on-dark track title floating above bare fullscreen controls */
+.immersive-transport .immersive-transport-track strong {
+  color: #f8fafc !important;
+  font-weight: 600;
+}
+
+.immersive-transport .immersive-transport-track span {
+  color: rgba(248, 250, 252, 0.72) !important;
+}
+
+/* Ensure bottom hover zone releases cleanly when pointer moves away */
+.immersive-transport:not(:hover):not(:focus-within) .dock-transport,
+.immersive-transport:not(:hover):not(:focus-within) .immersive-transport-track {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}

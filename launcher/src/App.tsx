@@ -2512,7 +2512,7 @@ export const App: React.FC = () => {
       }
 
       const rawTail =
-        repeatModeRef.current === "all" && index > 0
+        (repeatModeRef.current === "all" || shuffledRef.current) && index > 0
           ? [...list.slice(index + 1), ...list.slice(0, index)]
           : list.slice(index + 1);
 

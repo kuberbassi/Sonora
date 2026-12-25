@@ -60,7 +60,7 @@ impl DiscordIpc {
                 "assets": {
                     "large_image": large_img,
                     "large_text": details,
-                    "small_image": "https://sonora.kuberbassi.com/icon-512.png",
+                    "small_image": "https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/icon-512.png",
                     "small_text": if playing { "Sonora Desktop" } else { "Paused" }
                 },
                 "buttons": [
