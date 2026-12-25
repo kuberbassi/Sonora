@@ -4128,7 +4128,7 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          <button type="button" className={`glass-circle-btn${inspectorOpen && panelKind === "together" ? " active" : ""}${roomView ? " room-active" : ""}`} title="Listen together" aria-label="Listen together" aria-pressed={inspectorOpen && panelKind === "together"} onClick={() => togglePanel("together")}><UsersRound size={19} strokeWidth={1.8} /></button>
+          <button type="button" className={`glass-circle-btn${inspectorOpen && panelKind === "together" ? " active" : ""}${roomView ? " room-active" : ""}`} title="Listen together" aria-label="Listen together" aria-pressed={inspectorOpen && panelKind === "together"} onClick={() => togglePanel("together")}><UsersRound size={14} strokeWidth={1.65} /></button>
           <button
             type="button"
             className={`glass-circle-btn${inspectorOpen && panelKind === "inspector" ? " active" : ""}`}
@@ -4137,7 +4137,7 @@ export const App: React.FC = () => {
             aria-pressed={inspectorOpen && panelKind === "inspector"}
             onClick={() => togglePanel("inspector")}
           >
-            <ListMusic size={19} strokeWidth={1.8} />
+            <ListMusic size={14} strokeWidth={1.65} />
           </button>
 
           {config?.window_controls === "MacOsTrafficLights" ? (
