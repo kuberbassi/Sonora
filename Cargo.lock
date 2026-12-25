@@ -3335,7 +3335,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-audio-core"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "rubato",
  "serde",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-config"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3355,7 +3355,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-core"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3379,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-db"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -3389,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-dsp"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
@@ -3422,28 +3422,28 @@ dependencies = [
 
 [[package]]
 name = "sonora-mix"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "sonora-model"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "sonora-spatial"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "sonora-wasapi"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "ringbuf",
  "serde",
@@ -3457,7 +3457,7 @@ dependencies = [
 
 [[package]]
 name = "sonora-ytm"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "deunicode",
