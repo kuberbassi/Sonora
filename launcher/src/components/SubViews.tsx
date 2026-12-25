@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { EmptyState, PageHeader } from "./PageChrome";
+import { SonoraMark } from "../SonoraMark";
 import { WrappedMusic } from "../audio/WrappedMusic";
 import type {
   BrowsePage,
@@ -622,6 +623,10 @@ export const ReplayView: React.FC<{
             <div className="wrapped-story-scrim" />
 
             <div className="wrapped-story-top">
+              <div className="wrapped-story-brand" aria-hidden="true">
+                <SonoraMark size={18} />
+                <span>Sonora</span>
+              </div>
               <div className="wrapped-story-progress">
                 {Array.from({ length: storySlidesCount }, (_, i) => (
                   <button
@@ -763,26 +768,44 @@ export const ReplayView: React.FC<{
                   </div>
                   <div className="wrapped-summary-lists"><div><strong>Top artists</strong>{stats.top_artists.slice(0,5).map((entry,i)=><span key={entry.artist}>{i+1}. {entry.artist}</span>)}</div><div><strong>Top songs</strong>{stats.top_tracks.slice(0,5).map((entry,i)=><span key={entry.track.id}>{i+1}. {entry.track.title}</span>)}</div></div>
                   <div className="wrapped-summary-stats"><div><small>Minutes</small><strong>{totalMinutes.toLocaleString()}</strong></div><div><small>Listener</small><strong>{persona.archetype}</strong></div>{storyGenres[0] && <div><small>Top genre</small><strong>{storyGenres[0][0]}</strong></div>}</div>
-                  <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap", marginTop: 12 }}>
+                  <div className="wrapped-summary-actions">
                     <button
                       type="button"
                       className="pill-btn primary"
                       onClick={() => exportWrappedPosterPng(stats, daysLabel, persona.archetype)}
                     >
                       <Download size={14} />
-                      <span>Download poster PNG</span>
+                      <span>Save poster</span>
                     </button>
                     {tracksOnly.length > 0 && (
-                      <><button
-                        type="button"
-                        className="pill-btn"
-                        onClick={() => onPlayList(tracksOnly, 0)}
-                      >
-                        <Play size={14} fill="currentColor" />
-                        <span>Play {wrapped ? "Wrapped" : "Replay"} mix</span>
-                      </button><button type="button" className="pill-btn" onClick={() => { const shuffled = [...tracksOnly]; for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]; } onPlayList(shuffled, 0); }}>Shuffle mix</button></>
+                      <>
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          onClick={() => onPlayList(tracksOnly, 0)}
+                        >
+                          <Play size={14} fill="currentColor" />
+                          <span>Play</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          onClick={() => {
+                            const shuffled = [...tracksOnly];
+                            for (let i = shuffled.length - 1; i > 0; i--) {
+                              const j = Math.floor(Math.random() * (i + 1));
+                              [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+                            }
+                            onPlayList(shuffled, 0);
+                          }}
+                        >
+                          Shuffle
+                        </button>
+                      </>
                     )}
-                    <button type="button" className="pill-btn" onClick={() => { setStoryPaused(false); setSlideIdx(0); }}>Watch again</button>
+                    <button type="button" className="pill-btn" onClick={() => { setStoryPaused(false); setSlideIdx(0); }}>
+                      Replay
+                    </button>
                   </div>
                 </div>
               )}

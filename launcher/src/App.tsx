@@ -1553,7 +1553,21 @@ export const App: React.FC = () => {
         }
       },
       onEnded: () => {
-        if (activeRadioRef.current) { setPlaying(false); return; }
+        const liveStation = activeRadioRef.current;
+        if (liveStation) {
+          // Live streams (duration 0) can fire a premature ended event after a short chunk.
+          // Reconnect seamlessly instead of stopping at ~4 seconds.
+          const streamTarget =
+            proxyPort > 0
+              ? `http://127.0.0.1:${proxyPort}/radio?url=${encodeURIComponent(liveStation.stream_url)}`
+              : liveStation.stream_url;
+          engineRef.current?.loadAndPlay(streamTarget, 1.0).catch(() => {
+            if (activeRadioRef.current?.id === liveStation.id) {
+              setPlaying(false);
+            }
+          });
+          return;
+        }
         stepQueueRef.current(1, true);
       },
       onPlayState: (isPlaying) => {

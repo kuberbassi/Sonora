@@ -10691,3 +10691,45 @@ body:has(.immersive-player) .metal-shell-arcs {
   white-space: nowrap !important;
   flex-shrink: 0 !important;
 }
+
+/* ==========================================================================
+   WRAPPED POLISH: SONORA BRAND MARK, BORDERLESS ROWS, TABULAR COUNT-UP
+   & MINIMAL SINGLE-ROW SUMMARY ACTIONS
+   ========================================================================== */
+.wrapped-story-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(248, 250, 252, 0.88);
+  letter-spacing: -0.01em;
+  flex-shrink: 0;
+  margin-right: 6px;
+}
+
+.wrapped-story-minutes {
+  font-variant-numeric: tabular-nums !important;
+}
+
+.wrapped-story-line {
+  border: 0 !important;
+  background: rgba(255, 255, 255, 0.065) !important;
+  box-shadow: none !important;
+}
+
+.wrapped-summary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  margin-top: 12px;
+}
+
+.wrapped-summary-actions .pill-btn {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
