@@ -67,14 +67,60 @@ object RustCore {
         }
     }
 
+    private fun loadHostLibraryForSandbox(): Boolean {
+        val libPaths = System.getProperty("java.library.path").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
+        val mapped = System.mapLibraryName("sonora_core")
+        val src = libPaths.asSequence().map { File(it, mapped) }.firstOrNull { it.isFile } ?: return false
+        val ext = mapped.substringAfterLast('.', "so")
+        val copy = File(System.getProperty("java.io.tmpdir"), "sonora_core_${java.util.UUID.randomUUID()}.$ext")
+        return runCatching {
+            src.copyTo(copy, overwrite = true)
+            copy.deleteOnExit()
+            System.load(copy.absolutePath)
+            true
+        }.getOrDefault(false)
+    }
+
     val loaded: Boolean = run {
-        val coreOk = runCatching { System.loadLibrary("sonora_core") }.isSuccess
+        val hostJni = System.getProperty("sonora.host.jni") == "true"
+        val coreOk = runCatching { System.loadLibrary("sonora_core") }.fold(
+            onSuccess = { true },
+            onFailure = { err ->
+                hostJni && err is UnsatisfiedLinkError &&
+                    err.message?.contains("already loaded in another classloader") == true &&
+                    loadHostLibraryForSandbox()
+            },
+        )
+        // On Android, libsonora_core_jni.so bridges JNI; on host JVM tests, sonora_core exports JNI directly.
         val jniOk = runCatching { System.loadLibrary("sonora_core_jni") }.isSuccess
-        coreOk && jniOk && runCatching { nativeIsLoaded() }.getOrDefault(false)
+        coreOk && (jniOk || hostJni) &&
+            runCatching { nativeIsLoaded() }.getOrDefault(false)
+    }
+
+    private fun ensureReady(): Boolean {
+        if (!loaded) return false
+        if (nativeHandle.use { true } == true) return true
+        if (System.getProperty("sonora.host.jni") == "true") {
+            var openedFresh = false
+            val created = nativeHandle.open {
+                val dir = File(
+                    System.getProperty("java.io.tmpdir"),
+                    "sonora_jvm_rust_${java.util.UUID.randomUUID()}",
+                ).apply { mkdirs(); deleteOnExit() }
+                runCatching { nativeInit(dir.absolutePath) }.getOrDefault(0L).also {
+                    if (it != 0L) openedFresh = true
+                }
+            }
+            if (openedFresh) {
+                sessionMirror.update("set_ytm_session_cookie", """{"cookie":null}""")
+            }
+            return created != 0L
+        }
+        return false
     }
 
     val available: Boolean
-        get() = loaded && nativeHandle.use { true } == true
+        get() = ensureReady()
 
     @Serializable
     data class TrackPayload(
@@ -364,7 +410,7 @@ object RustCore {
     private data class QueryPayload(val query: String)
 
     @Serializable
-    private data class PodcastQueryPayload(val query: String, val country: String)
+    private data class PodcastQueryPayload(val query: String, val country: String? = null)
 
     @Serializable
     private data class VideoIdPayload(val video_id: String)
@@ -486,12 +532,12 @@ object RustCore {
     fun version(): String? = if (!loaded) null else runCatching { nativeVersion() }.getOrNull()
 
     fun snapshotJson(): String? {
-        if (!loaded) return null
+        if (!ensureReady()) return null
         return nativeHandle.use { h -> runCatching { nativeSnapshotJson(h) }.getOrNull() }
     }
 
     fun dispatchRaw(action: String, payloadJson: String = "{}"): String? {
-        if (!loaded || !sessionMirror.allows(action)) return null
+        if (!ensureReady() || !sessionMirror.allows(action)) return null
         return nativeHandle.use { h -> runCatching { nativeDispatchJson(h, action, payloadJson) }.getOrNull() }
     }
 
@@ -532,9 +578,10 @@ object RustCore {
     @Serializable private data class ConnectGuardPayload(val my_id: String, val msg_json: String)
     @Serializable private data class ConnectFitPayload(val secret: String, val msg_json: String, val limit: Int)
 
-    fun connectGuardReset() {
+    fun connectGuardReset(myId: String? = null) {
         if (!available) return
-        dispatchData("connect_guard_reset", "{}")
+        val payload = if (myId != null) buildJsonObject { put("my_id", JsonPrimitive(myId)) }.toString() else "{}"
+        dispatchData("connect_guard_reset", payload)
     }
 
     /** Returns "accept", "drop", "stale_leave", or null when native core is unavailable. */
@@ -746,7 +793,7 @@ object RustCore {
         )
     }
 
-    fun searchRssPodcasts(query: String, country: String): List<PodcastShow>? {
+    fun searchRssPodcasts(query: String, country: String? = null): List<PodcastShow>? {
         if (!available) return null
         val payload = json.encodeToString(PodcastQueryPayload(query = query, country = country))
         val data = dispatchData("search_rss_podcasts", payload) ?: return null

@@ -590,10 +590,16 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
             let imported = handle.core.migrate_android_history(&entries).map_err(|e| e.to_string())?;
             Ok(json!({ "imported": imported }))
         }
-        "connect_play_mail_author" | "connect_play_mail_seal" | "connect_play_mail_open" => {
+        "connect_play_mail_author" | "connect_play_mail_tag" | "connect_play_mail_seal" | "connect_play_mail_open" => {
             #[derive(Deserialize)]
             struct Args {
                 secret: String,
+                #[serde(default)]
+                device: Option<String>,
+                #[serde(default)]
+                day: Option<String>,
+                #[serde(default)]
+                part: Option<u32>,
                 #[serde(default)]
                 box_data: Option<crate::connect::PlaysBox>,
                 #[serde(default)]
@@ -605,6 +611,12 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
             let mail = crate::connect::PlayMail::from_encoded_secret(&args.secret).map_err(|e| e.to_string())?;
             match action {
                 "connect_play_mail_author" => Ok(json!(mail.author())),
+                "connect_play_mail_tag" => {
+                    let dev = args.device.ok_or("Missing Connect device")?;
+                    let day = args.day.ok_or("Missing Connect day")?;
+                    let part = args.part.ok_or("Missing Connect part")?;
+                    Ok(json!(mail.tag_for(&dev, &day, part).map_err(|e| e.to_string())?))
+                }
                 "connect_play_mail_seal" => {
                     let b = args.box_data.ok_or("Missing Connect box")?;
                     let event = mail.seal(&b, args.created_at.ok_or("Missing Connect timestamp")?).map_err(|e| e.to_string())?;
@@ -640,12 +652,22 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
             Ok(json!(event.verify().is_ok()))
         }
         "connect_guard_reset" => {
-            handle
+            #[derive(Deserialize, Default)]
+            struct Args {
+                #[serde(default)]
+                my_id: Option<String>,
+            }
+            let args: Args = serde_json::from_str(payload_str).unwrap_or_default();
+            let mut guards = handle
                 .core
-                .connect_guard
+                .connect_guards
                 .lock()
-                .map_err(|_| "connect guard lock poisoned".to_string())?
-                .reset();
+                .map_err(|_| "connect guard lock poisoned".to_string())?;
+            if let Some(id) = args.my_id.filter(|s| !s.is_empty()) {
+                guards.remove(&id);
+            } else {
+                guards.clear();
+            }
             Ok(json!({ "reset": true }))
         }
         "connect_guard_accept" => {
@@ -656,9 +678,11 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                 .ok_or_else(|| "Invalid Connect message".to_string())?;
             let decision = handle
                 .core
-                .connect_guard
+                .connect_guards
                 .lock()
                 .map_err(|_| "connect guard lock poisoned".to_string())?
+                .entry(args.my_id.clone())
+                .or_default()
                 .accept(&args.my_id, &msg);
             Ok(json!({ "decision": decision, "kind": msg.kind_name() }))
         }
@@ -1524,6 +1548,152 @@ pub extern "C" fn sonora_core_string_free(ptr: *mut c_char) {
         unsafe {
             drop(CString::from_raw(ptr));
         }
+    }
+}
+
+/// Direct host-JVM JNI entry points for Windows/Linux/macOS Gradle unit tests.
+/// On Android, `libsonora_core_jni.so` provides these symbols instead via NDK `dlopen`.
+#[cfg(not(target_os = "android"))]
+mod host_jvm_jni {
+    use super::*;
+    use std::ffi::c_void;
+
+    type JNIEnv = *mut *const *const c_void;
+    type JObject = *mut c_void;
+    type JString = *mut c_void;
+    type FnNewStringUTF = unsafe extern "system" fn(JNIEnv, *const c_char) -> JString;
+    type FnGetStringUTFChars = unsafe extern "system" fn(JNIEnv, JString, *mut u8) -> *const c_char;
+    type FnReleaseStringUTFChars = unsafe extern "system" fn(JNIEnv, JString, *const c_char);
+
+    const SLOT_NEW_STRING_UTF: usize = 167;
+    const SLOT_GET_STRING_UTF_CHARS: usize = 169;
+    const SLOT_RELEASE_STRING_UTF_CHARS: usize = 170;
+
+    unsafe fn jni_new_string(env: JNIEnv, c_str: *const c_char) -> JString {
+        if env.is_null() || c_str.is_null() {
+            return std::ptr::null_mut();
+        }
+        let table = unsafe { *env };
+        let func: FnNewStringUTF = unsafe { std::mem::transmute(*table.add(SLOT_NEW_STRING_UTF)) };
+        unsafe { func(env, c_str) }
+    }
+
+    unsafe fn jni_consume_owned(env: JNIEnv, owned: *mut c_char) -> JString {
+        if owned.is_null() {
+            return std::ptr::null_mut();
+        }
+        let out = unsafe { jni_new_string(env, owned) };
+        sonora_core_string_free(owned);
+        out
+    }
+
+    struct BorrowedJString {
+        env: JNIEnv,
+        jstr: JString,
+        ptr: *const c_char,
+    }
+
+    impl BorrowedJString {
+        unsafe fn acquire(env: JNIEnv, jstr: JString) -> Option<Self> {
+            if env.is_null() || jstr.is_null() {
+                return None;
+            }
+            let table = unsafe { *env };
+            let get_fn: FnGetStringUTFChars =
+                unsafe { std::mem::transmute(*table.add(SLOT_GET_STRING_UTF_CHARS)) };
+            let ptr = unsafe { get_fn(env, jstr, std::ptr::null_mut()) };
+            if ptr.is_null() {
+                None
+            } else {
+                Some(Self { env, jstr, ptr })
+            }
+        }
+    }
+
+    impl Drop for BorrowedJString {
+        fn drop(&mut self) {
+            if !self.env.is_null() && !self.jstr.is_null() && !self.ptr.is_null() {
+                unsafe {
+                    let table = *self.env;
+                    let rel_fn: FnReleaseStringUTFChars =
+                        std::mem::transmute(*table.add(SLOT_RELEASE_STRING_UTF_CHARS));
+                    rel_fn(self.env, self.jstr, self.ptr);
+                }
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_com_sonora_core_RustCore_nativeIsLoaded(
+        _env: JNIEnv,
+        _thiz: JObject,
+    ) -> u8 {
+        1
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_com_sonora_core_RustCore_nativeVersion(
+        env: JNIEnv,
+        _thiz: JObject,
+    ) -> JString {
+        unsafe { jni_new_string(env, sonora_core_version()) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_com_sonora_core_RustCore_nativeInit(
+        env: JNIEnv,
+        _thiz: JObject,
+        data_dir: JString,
+    ) -> i64 {
+        let Some(dir) = (unsafe { BorrowedJString::acquire(env, data_dir) }) else {
+            return 0;
+        };
+        sonora_core_init(dir.ptr) as usize as i64
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_com_sonora_core_RustCore_nativeFree(
+        _env: JNIEnv,
+        _thiz: JObject,
+        handle: i64,
+    ) {
+        if handle != 0 {
+            sonora_core_free(handle as usize as *mut SonoraHandle);
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_com_sonora_core_RustCore_nativeSnapshotJson(
+        env: JNIEnv,
+        _thiz: JObject,
+        handle: i64,
+    ) -> JString {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        let owned = sonora_core_snapshot_json(handle as usize as *mut SonoraHandle);
+        unsafe { jni_consume_owned(env, owned) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_com_sonora_core_RustCore_nativeDispatchJson(
+        env: JNIEnv,
+        _thiz: JObject,
+        handle: i64,
+        action: JString,
+        payload_json: JString,
+    ) -> JString {
+        if handle == 0 {
+            return std::ptr::null_mut();
+        }
+        let Some(act) = (unsafe { BorrowedJString::acquire(env, action) }) else {
+            return std::ptr::null_mut();
+        };
+        let payload = unsafe { BorrowedJString::acquire(env, payload_json) };
+        let payload_ptr = payload.as_ref().map_or(std::ptr::null(), |b| b.ptr);
+        let owned =
+            sonora_core_dispatch_json(handle as usize as *mut SonoraHandle, act.ptr, payload_ptr);
+        unsafe { jni_consume_owned(env, owned) }
     }
 }
 

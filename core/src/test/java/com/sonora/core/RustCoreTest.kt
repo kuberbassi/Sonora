@@ -18,14 +18,12 @@ class RustCoreTest {
     }
 
     @Test
-    fun gracefullyFallsBackWhenNativeLibsAreAbsentOnJvm() {
-        assertFalse(RustCore.loaded)
-        assertFalse(RustCore.available)
-        assertNull(RustCore.version())
-        assertNull(RustCore.snapshotJson())
-        assertNull(RustCore.evaluateQueuePreload(unmetered = true, boost = false))
-        assertNull(RustCore.searchAutoEqEntries("sony", 10))
-        assertNull(RustCore.loadAutoEqProfile("Sony", "oratory1990", "./test"))
+    fun loadsSharedRustCoreOnHostJvmAndDispatchesCleanly() {
+        org.junit.Assert.assertTrue("Expected RustCore.loaded on host JVM", RustCore.loaded)
+        org.junit.Assert.assertTrue("Expected RustCore.available on host JVM", RustCore.available)
+        assertEquals("0.5.0", RustCore.version())
+        org.junit.Assert.assertNotNull(RustCore.snapshotJson())
+        org.junit.Assert.assertNotNull(RustCore.evaluateQueuePreload(unmetered = true, boost = false))
 
         val payload = RustCore.TrackPayload(
             id = "dQw4w9WgXcQ",

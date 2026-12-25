@@ -105,6 +105,14 @@ android {
         unitTests.isReturnDefaultValues = true
         // Robolectric tests (the media library) read the merged manifest and resources.
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            val rustLibPath = listOf(
+                rootProject.file("target/debug").absolutePath,
+                rootProject.file("target/release").absolutePath,
+            ).joinToString(File.pathSeparator)
+            it.systemProperty("java.library.path", rustLibPath)
+            it.systemProperty("sonora.host.jni", "true")
+        }
     }
 }
 

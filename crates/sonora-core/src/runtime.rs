@@ -109,7 +109,7 @@ pub struct SonoraCore {
     pub origin_stats: Mutex<OriginStats>,
     pub preload_budget: Mutex<AudioBudget>,
     pub readied_songs: Mutex<ReadiedSongs>,
-    pub connect_guard: Mutex<crate::connect_session::ConnectReplayGuard>,
+    pub connect_guards: Mutex<HashMap<String, crate::connect_session::ConnectReplayGuard>>,
 }
 
 impl SonoraCore {
@@ -141,7 +141,7 @@ impl SonoraCore {
             origin_stats: Mutex::new(OriginStats::default()),
             preload_budget: Mutex::new(AudioBudget::default()),
             readied_songs: Mutex::new(ReadiedSongs::default()),
-            connect_guard: Mutex::new(crate::connect_session::ConnectReplayGuard::default()),
+            connect_guards: Mutex::new(HashMap::new()),
         })
     }
 

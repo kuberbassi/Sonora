@@ -122,49 +122,47 @@ object Subsonic {
         RustCore.syncSubsonicConfig(null)
     }
 
-    suspend fun albums(type: String = "newest", size: Int = 40): List<Album> =
-        get("getAlbumList2", "type" to type, "size" to size.toString())["albumList2"].obj()["album"].list().map(::album)
-
-    suspend fun album(id: String): Pair<Album, List<Song>> {
-        val a = get("getAlbum", "id" to id)["album"].obj()
-        return album(a) to a["song"].list().map(::song)
+    suspend fun albums(type: String = "newest", size: Int = 40): List<Album> = withContext(Dispatchers.IO) {
+        RustCore.subsonicAlbums(type, size) ?: throw IOException("Could not load Subsonic albums")
     }
 
-    suspend fun artists(): List<Artist> =
-        get("getArtists")["artists"].obj()["index"].list().flatMap { it.obj()["artist"].list() }.map(::artist)
-
-    suspend fun artist(id: String): Pair<Artist, List<Album>> {
-        val a = get("getArtist", "id" to id)["artist"].obj()
-        return artist(a) to a["album"].list().map(::album)
+    suspend fun album(id: String): Pair<Album, List<Song>> = withContext(Dispatchers.IO) {
+        RustCore.subsonicAlbum(id) ?: throw IOException("Could not load Subsonic album $id")
     }
 
-    suspend fun playlists(): List<Playlist> =
-        get("getPlaylists")["playlists"].obj()["playlist"].list().map(::playlist)
-
-    suspend fun playlist(id: String): Pair<Playlist, List<Song>> {
-        val p = get("getPlaylist", "id" to id)["playlist"].obj()
-        return playlist(p) to p["entry"].list().map(::song)
+    suspend fun artists(): List<Artist> = withContext(Dispatchers.IO) {
+        RustCore.subsonicArtists() ?: throw IOException("Could not load Subsonic artists")
     }
 
-    suspend fun search(query: String): Results {
-        val r = get("search3", "query" to query, "artistCount" to "10", "albumCount" to "20", "songCount" to "50")["searchResult3"].obj()
-        return Results(r["artist"].list().map(::artist), r["album"].list().map(::album), r["song"].list().map(::song))
+    suspend fun artist(id: String): Pair<Artist, List<Album>> = withContext(Dispatchers.IO) {
+        RustCore.subsonicArtist(id) ?: throw IOException("Could not load Subsonic artist $id")
     }
 
-    suspend fun randomSongs(size: Int = 50): List<Song> =
-        get("getRandomSongs", "size" to size.toString())["randomSongs"].obj()["song"].list().map(::song)
+    suspend fun playlists(): List<Playlist> = withContext(Dispatchers.IO) {
+        RustCore.subsonicPlaylists() ?: throw IOException("Could not load Subsonic playlists")
+    }
+
+    suspend fun playlist(id: String): Pair<Playlist, List<Song>> = withContext(Dispatchers.IO) {
+        RustCore.subsonicPlaylist(id) ?: throw IOException("Could not load Subsonic playlist $id")
+    }
+
+    suspend fun search(query: String): Results = withContext(Dispatchers.IO) {
+        RustCore.subsonicSearch(query) ?: throw IOException("Could not search Subsonic server")
+    }
+
+    suspend fun randomSongs(size: Int = 50): List<Song> = withContext(Dispatchers.IO) {
+        RustCore.subsonicRandomSongs(size) ?: throw IOException("Could not load random Subsonic songs")
+    }
 
     /** Tells the server a song is playing ([submission] false) or was played. */
     suspend fun scrobble(songId: String, timeMs: Long, submission: Boolean) {
-        val id = songId.removePrefix(PREFIX)
-        runCatching { get("scrobble", "id" to id, "time" to timeMs.toString(), "submission" to submission.toString()) }
-            .onFailure { Log.w(TAG, "scrobble failed", it) }
+        RustCore.subsonicScrobble(songId, timeMs, submission)
     }
 
     /** The song's file as stored: no transcoding, so lossless stays lossless. */
     fun streamUrl(songId: String): String? {
-        val s = _server.value ?: return null
-        return url(s, "stream", "id" to songId.removePrefix(PREFIX), "format" to "raw").toString()
+        if (_server.value == null) return null
+        return RustCore.subsonicStreamUrl(songId)
     }
 
     /** A credential-free cover address for a [Song.thumbnailUrl]. */
@@ -175,19 +173,14 @@ object Subsonic {
     /** The real cover URL for a [coverRef], at [size] pixels, or the input unchanged. */
     fun resolveCover(url: String?, size: Int = 600): String? {
         if (!isCoverRef(url)) return url
-        val s = _server.value ?: return null
-        return url(s, "getCoverArt", "id" to url!!.removePrefix(COVER_PREFIX), "size" to size.toString()).toString()
+        if (_server.value == null) return null
+        return RustCore.subsonicResolveCoverUrl(url!!, size)
     }
 
     /** The configured server's host, the only one covers are fetched from besides YouTube's. */
     fun host(): String? = _server.value?.url?.toHttpUrlOrNull()?.host
 
     // ---- Requests ---------------------------------------------------------------
-
-    private suspend fun get(method: String, vararg params: Pair<String, String>): JsonObject = withContext(Dispatchers.IO) {
-        val s = _server.value ?: throw IOException("No music server connected")
-        call(s, method, *params)
-    }
 
     private fun call(s: Server, method: String, vararg params: Pair<String, String>): JsonObject {
         val request = Request.Builder().url(url(s, method, *params)).build()
@@ -256,38 +249,7 @@ object Subsonic {
         )
     }
 
-    private fun album(e: JsonElement): Album {
-        val o = e.obj()
-        return Album(
-            id = o["id"].string().orEmpty(),
-            name = o["name"].string() ?: o["title"].string().orEmpty(),
-            artist = o["artist"].string().orEmpty(),
-            artistId = o["artistId"].string(),
-            cover = coverRef(o["coverArt"].string()),
-            songCount = o["songCount"].int() ?: 0,
-            year = o["year"].int(),
-        )
-    }
-
-    private fun artist(e: JsonElement): Artist {
-        val o = e.obj()
-        return Artist(o["id"].string().orEmpty(), o["name"].string().orEmpty(), coverRef(o["coverArt"].string()), o["albumCount"].int() ?: 0)
-    }
-
-    private fun playlist(e: JsonElement): Playlist {
-        val o = e.obj()
-        return Playlist(o["id"].string().orEmpty(), o["name"].string().orEmpty(), o["songCount"].int() ?: 0, coverRef(o["coverArt"].string()))
-    }
-
     private fun JsonElement?.obj(): JsonObject = this as? JsonObject ?: JsonObject(emptyMap())
-
-    /** Subsonic's JSON gives a lone child as an object rather than a one-item list. */
-    private fun JsonElement?.list(): List<JsonElement> = when (this) {
-        is JsonArray -> this
-        is JsonObject -> listOf(this)
-        else -> emptyList()
-    }
-
     private fun JsonElement?.string(): String? = (this as? JsonPrimitive)?.contentOrNull
     private fun JsonElement?.int(): Int? = (this as? JsonPrimitive)?.intOrNull
     private fun JsonElement?.long(): Long? = (this as? JsonPrimitive)?.longOrNull

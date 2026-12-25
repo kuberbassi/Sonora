@@ -108,52 +108,23 @@ object Audiobooks {
     fun bookOf(chapterId: String): String = chapterId.removePrefix(PREFIX).substringBefore('/')
 
     /** Where a chapter plays from. */
-    fun urlOf(chapterId: String): String {
-        if (com.sonora.core.RustCore.available) {
-            com.sonora.core.RustCore.audiobookChapterUrl(chapterId)?.let { return it }
-        }
-        val rest = chapterId.removePrefix(PREFIX)
-        val item = rest.substringBefore('/')
-        val file = rest.substringAfter('/')
-        return "$ARCHIVE/download/${Uri.encode(item)}/${file.split('/').joinToString("/") { Uri.encode(it) }}"
-    }
+    fun urlOf(chapterId: String): String =
+        com.sonora.core.RustCore.audiobookChapterUrl(chapterId)
+            ?: error("Native Rust core unavailable for Audiobooks.urlOf")
 
     /** The most listened-to books, a page at a time. */
     suspend fun popular(page: Int = 1): List<Book> = search(null, page)
 
     /** Books whose title or author matches [query]; with no query, the most popular. */
     suspend fun search(query: String?, page: Int = 1): List<Book> = withContext(Dispatchers.IO) {
-        if (com.sonora.core.RustCore.available) {
-            com.sonora.core.RustCore.searchAudiobooks(query, page)?.let { return@withContext it }
-        }
-        val q = buildString {
-            append("collection:$COLLECTION AND mediatype:audio")
-            query?.trim()?.takeIf { it.isNotEmpty() }?.let { text ->
-                val clean = text.replace(Regex("""[^\p{L}\p{N}\s'-]"""), " ").trim()
-                if (clean.isNotEmpty()) append(" AND (title:($clean) OR creator:($clean))")
-            }
-        }
-        val url = "$ARCHIVE/advancedsearch.php".toHttpUrl().newBuilder()
-            .addQueryParameter("q", q)
-            .addQueryParameter("fl[]", "identifier").addQueryParameter("fl[]", "title")
-            .addQueryParameter("fl[]", "creator").addQueryParameter("fl[]", "runtime")
-            .addQueryParameter("sort[]", "downloads desc")
-            .addQueryParameter("rows", "$PAGE_SIZE").addQueryParameter("page", "$page")
-            .addQueryParameter("output", "json")
-            .build()
-        val docs = JSONObject(get(url.toString())).getJSONObject("response").getJSONArray("docs")
-        (0 until docs.length()).mapNotNull { i -> parseBook(docs.getJSONObject(i)) }
+        com.sonora.core.RustCore.searchAudiobooks(query, page)
+            ?: throw java.io.IOException("Could not load audiobooks from Internet Archive")
     }
 
     /** A book's details and its chapters, in order. */
     suspend fun book(id: String): BookPage = withContext(Dispatchers.IO) {
-        if (com.sonora.core.RustCore.available) {
-            com.sonora.core.RustCore.fetchAudiobook(id)?.let { return@withContext it }
-        }
-        val root = JSONObject(get("$ARCHIVE/metadata/${Uri.encode(id)}"))
-        val meta = root.getJSONObject("metadata")
-        val book = Book(id, clean(text(meta, "title")).ifEmpty { id }, cleanAuthor(text(meta, "creator")), text(meta, "runtime").ifEmpty { null })
-        BookPage(book, text(meta, "description").ifEmpty { null }?.let(::stripHtml), null, chapters(id, root.getJSONArray("files")))
+        com.sonora.core.RustCore.fetchAudiobook(id)
+            ?: throw java.io.IOException("Could not load audiobook $id")
     }
 
     internal fun chapters(id: String, files: JSONArray): List<Chapter> {
@@ -195,22 +166,6 @@ object Audiobooks {
 
     private fun clock(ms: Long): String = com.sonora.data.model.durationTextOf(ms)
 
-    private fun parseBook(doc: JSONObject): Book? {
-        val id = doc.optString("identifier").ifBlank { return null }
-        val title = clean(text(doc, "title")).ifBlank { return null }
-        return Book(id, title, cleanAuthor(text(doc, "creator")), text(doc, "runtime").ifEmpty { null })
-    }
-
-    /** A field that may be a string or a list of them. */
-    private fun text(o: JSONObject, key: String): String = when (val v = o.opt(key)) {
-        is JSONArray -> (0 until v.length()).joinToString(", ") { v.optString(it) }
-        null, JSONObject.NULL -> ""
-        else -> v.toString()
-    }
-
-    /** "Alice's Adventures in Wonderland, by Lewis Carroll": the title alone. */
-    private fun clean(title: String) = title.replace(Regex(""",?\s+by\s+[^,]+$""", RegexOption.IGNORE_CASE), "").trim()
-
     /** "Austen, Jane (1775-1817)" or "Jane Austen": "Jane Austen". */
     internal fun cleanAuthor(raw: String): String {
         val first = raw.split(';').first().replace(Regex("""\s*\(.*?\)"""), "").trim()
@@ -218,16 +173,6 @@ object Audiobooks {
         return if (parts.size == 2 && !parts[1].contains(' ')) "${parts[1]} ${parts[0]}" else first.ifEmpty { "LibriVox" }
     }
 
-    private fun stripHtml(html: String) = html.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("<[^>]+>"), "").replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").trim()
-
-    private fun get(url: String): String =
-        Http.client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-            check(r.isSuccessful) { com.sonora.i18n.Tr.f("The Internet Archive said {0}", r.code) }
-            r.body?.string().orEmpty()
-        }
-
-    private const val PAGE_SIZE = 30
     /** The MP3 forms an Archive LibriVox item carries, best first. */
     private val FORMATS = listOf("128Kbps MP3", "VBR MP3", "64Kbps MP3")
 }

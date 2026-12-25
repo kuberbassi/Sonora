@@ -60,25 +60,21 @@ object AutoEq {
             .toList()
     }
 
-    /** [entry]'s parametric correction (routed through shared Rust AutoEq when loaded). */
+    /** [entry]'s parametric correction executed directly in the shared Rust AutoEq core. */
     suspend fun load(entry: Entry): HeadphoneEq = withContext(Dispatchers.IO) {
-        if (com.sonora.core.RustCore.available) {
-            com.sonora.core.RustCore.loadAutoEqProfile(entry.name, entry.source, entry.path)?.let { prof ->
-                val filters = prof.bands.mapNotNull { band ->
-                    val ft = when (band.kind) {
-                        "Peaking" -> FilterType.PEAK
-                        "LowShelf" -> FilterType.LOW_SHELF
-                        "HighShelf" -> FilterType.HIGH_SHELF
-                        else -> null
-                    } ?: return@mapNotNull null
-                    ParametricFilter(ft, band.freq_hz.toFloat(), band.gain_db.toFloat(), band.q.toFloat())
-                }
-                if (filters.isNotEmpty()) {
-                    return@withContext HeadphoneEq(prof.name, prof.source, prof.preamp_db, filters)
-                }
-            }
+        val prof = com.sonora.core.RustCore.loadAutoEqProfile(entry.name, entry.source, entry.path)
+            ?: throw IOException("Could not load AutoEq profile for ${entry.name}")
+        val filters = prof.bands.mapNotNull { band ->
+            val ft = when (band.kind) {
+                "Peaking" -> FilterType.PEAK
+                "LowShelf" -> FilterType.LOW_SHELF
+                "HighShelf" -> FilterType.HIGH_SHELF
+                else -> null
+            } ?: return@mapNotNull null
+            ParametricFilter(ft, band.freq_hz.toFloat(), band.gain_db.toFloat(), band.q.toFloat())
         }
-        parseParametric(fetch(profileUrl(entry)), entry.name, entry.source)
+        if (filters.isEmpty()) throw IOException("No filters in the AutoEq profile")
+        HeadphoneEq(prof.name, prof.source, prof.preamp_db, filters)
     }
 
     /** `<path>/<model> ParametricEQ.txt`, each segment encoded properly. */

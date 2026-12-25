@@ -57,17 +57,9 @@ object PodcastFeeds {
     }
 
     /** Shows in Apple's directory for [query], each with its feed; [country] as a two-letter code. */
-    suspend fun search(query: String, country: String? = Innertube.currentRegion): List<PodcastShow> {
-        if (country?.length == 2 && RustCore.available) {
-            withContext(Dispatchers.IO) { RustCore.searchRssPodcasts(query, country) }?.let { return it }
-        }
-        val url = DIRECTORY.toHttpUrl().newBuilder()
-            .addQueryParameter("media", "podcast").addQueryParameter("entity", "podcast")
-            .addQueryParameter("limit", "30").addQueryParameter("term", query)
-            .apply { country?.takeIf { it.length == 2 }?.let { addQueryParameter("country", it.lowercase(Locale.ROOT)) } }
-            .build().toString()
-        return parseDirectory(get(url, 2L * 1024 * 1024) ?: return emptyList())
-    }
+    suspend fun search(query: String, country: String? = Innertube.currentRegion): List<PodcastShow> =
+        withContext(Dispatchers.IO) { RustCore.searchRssPodcasts(query, country?.takeIf { it.length == 2 }) }
+            ?: emptyList()
 
     /** The directory's answer: shows that have a feed, as feed shows. */
     internal fun parseDirectory(body: String): List<PodcastShow> {
@@ -92,20 +84,9 @@ object PodcastFeeds {
     suspend fun load(showId: String, fresh: Boolean = false): PodcastShowPage {
         val now = System.currentTimeMillis()
         loaded[showId]?.takeIf { !fresh && now - it.at < FRESH_MS }?.let { return it.page }
-        if (RustCore.available) {
-            withContext(Dispatchers.IO) { RustCore.browsePodcastShow(showId) }?.let {
-                // Rust currently caps the feed before sorting. Use the full Kotlin parser when
-                // that cap is reached so newer episodes beyond it are not silently omitted.
-                if (it.episodes.size < MAX_EPISODES) {
-                    val page = normalizeRustFeed(it)
-                    loaded[showId] = Loaded(page, now)
-                    return page
-                }
-            }
-        }
-        val url = feedUrlOf(showId)
-        val body = get(url, MAX_FEED_BYTES) ?: throw java.io.IOException("Couldn't read the feed at $url")
-        val page = parse(body, url) ?: throw java.io.IOException("$url isn't a podcast feed")
+        val raw = withContext(Dispatchers.IO) { RustCore.browsePodcastShow(showId) }
+            ?: throw java.io.IOException("Couldn't read podcast feed $showId")
+        val page = normalizeRustFeed(raw)
         loaded[showId] = Loaded(page, now)
         return page
     }
@@ -239,17 +220,5 @@ object PodcastFeeds {
         if (seconds <= 0) return null
         val minutes = ((seconds + 30) / 60).coerceAtLeast(1)
         return if (minutes >= 60) "${minutes / 60} hr ${minutes % 60} min" else "$minutes min"
-    }
-
-    private suspend fun get(url: String, max: Long): String? = runInterruptible(Dispatchers.IO) {
-        runCatching {
-            Http.client.newCall(Request.Builder().url(url).header("User-Agent", "Sonora/1.0 (Android; podcast and radio player)").build()).execute().use { r ->
-                if (!r.isSuccessful) return@use null
-                val source = r.body?.source() ?: return@use null
-                source.request(max + 1)
-                if (source.buffer.size > max) return@use null
-                source.readUtf8()
-            }
-        }.getOrNull()
     }
 }

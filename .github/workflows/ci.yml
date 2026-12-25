@@ -25,6 +25,9 @@ jobs:
         with:
           packages: platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1
       - uses: gradle/actions/setup-gradle@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build host Rust sonora-core for JVM unit tests
+        run: cargo build -p sonora-core
       - name: Library, Automix, add-on and Telegram regression tests
         run: >-
           ./gradlew --no-daemon :core:testDebugUnitTest

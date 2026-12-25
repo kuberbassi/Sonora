@@ -617,10 +617,14 @@ impl PlayMail {
         &self.author
     }
 
-    fn tag(&self, b: &PlaysBox) -> Result<String, ConnectError> {
+    pub fn tag_for(&self, device: &str, day: &str, part: u32) -> Result<String, ConnectError> {
         let mut ikm = self.salt.to_vec();
-        ikm.extend_from_slice(format!("plays/{}/{}/{}", b.device, b.day, b.part).as_bytes());
+        ikm.extend_from_slice(format!("plays/{device}/{day}/{part}").as_bytes());
         Ok(hex(&derive::<16>(&ikm, "sonora/plays/tag")?))
+    }
+
+    fn tag(&self, b: &PlaysBox) -> Result<String, ConnectError> {
+        self.tag_for(&b.device, &b.day, b.part)
     }
 
     pub fn seal(&self, b: &PlaysBox, created_at: u64) -> Result<NostrEvent, ConnectError> {

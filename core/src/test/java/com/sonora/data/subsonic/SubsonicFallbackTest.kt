@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -18,8 +19,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class)
 class SubsonicFallbackTest {
-    @Test fun savedServerAndDisconnectWorkWithoutRust() {
-        assertFalse(RustCore.available)
+    @Test fun savedServerStreamUrlAndDisconnectSyncThroughRustCore() {
+        assertTrue(RustCore.available)
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("subsonic", Context.MODE_PRIVATE).edit()
             .putString("url", "https://music.example")
@@ -29,13 +30,16 @@ class SubsonicFallbackTest {
             .commit()
         Subsonic.init(context, FakeSealer())
         assertEquals("alice", Subsonic.server.value?.user)
+        assertTrue(Subsonic.streamUrl("subsonic:42")!!.startsWith("https://music.example/rest/stream"))
+        assertTrue(Subsonic.resolveCover("subsonic://cover/al-9")!!.startsWith("https://music.example/rest/getCoverArt"))
         Subsonic.disconnect()
         assertNull(Subsonic.server.value)
+        assertNull(Subsonic.streamUrl("subsonic:42"))
         assertFalse(context.getSharedPreferences("subsonic", Context.MODE_PRIVATE).contains("url"))
     }
 
-    @Test fun connectsWithoutRust() = runBlocking {
-        assertFalse(RustCore.available)
+    @Test fun connectsAndMirrorsSessionToRustCore() = runBlocking {
+        assertTrue(RustCore.available)
         val context = ApplicationProvider.getApplicationContext<Context>()
         Subsonic.init(context, FakeSealer())
         val server = ServerSocket(0).apply { soTimeout = 5000 }

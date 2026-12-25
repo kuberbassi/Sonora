@@ -28,8 +28,8 @@ class PodcastFeedsTest {
         assertTrue(result.episodes.all { it.published != null && !it.published!!.contains("09:00") })
     }
 
-    @Test fun loadFallsBackToKotlinWithoutNativeCore() = runBlocking {
-        assertFalse(RustCore.available)
+    @Test fun loadsFeedThroughNativeRustCore() = runBlocking {
+        assertTrue(RustCore.available)
         val server = ServerSocket(0)
         val worker = thread {
             server.accept().use { socket ->

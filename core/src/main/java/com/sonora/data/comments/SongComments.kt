@@ -63,12 +63,8 @@ object SongComments {
      * Finds the comments for [videoId]: its own, or, when they're turned off, those of its
      * music video ([counterpartOf] tells which that is). Null when it couldn't be read.
      */
-    suspend fun open(videoId: String): Thread? {
-        if (RustCore.available) {
-            withContext(Dispatchers.IO) { RustCore.openCommentThread(videoId) }?.let { return it }
-        }
-        return open(videoId, ::musicVideoOf)
-    }
+    suspend fun open(videoId: String): Thread? =
+        withContext(Dispatchers.IO) { RustCore.openCommentThread(videoId) }
 
     suspend fun open(videoId: String, counterpartOf: suspend (String) -> String?): Thread? {
         val own = runCatching { section(Innertube.webNext(videoId), videoId, fromVideo = false) }
@@ -80,14 +76,8 @@ object SongComments {
         return if (video.first != null) video else own
     }
 
-    suspend fun page(token: String): Page? {
-        if (RustCore.available) {
-            withContext(Dispatchers.IO) { RustCore.fetchCommentPage(token) }?.let { return it }
-        }
-        return runCatching { parsePage(Innertube.webContinuation(token)) }
-            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; Log.w(TAG, "A page of comments didn't load", it) }
-            .getOrNull()
-    }
+    suspend fun page(token: String): Page? =
+        withContext(Dispatchers.IO) { RustCore.fetchCommentPage(token) }
 
     /** The replies to a comment, from its [Comment.repliesToken] (and then each page's [Page.next]). */
     suspend fun replies(token: String): Page? = page(token)

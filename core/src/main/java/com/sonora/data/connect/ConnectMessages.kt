@@ -141,34 +141,8 @@ sealed interface ConnectMsg {
         fun decode(text: String): ConnectMsg? = runCatching { json.decodeFromString(serializer(), text) }.getOrNull()
 
         /** [msg] sealed for [group], its queue cut from the end until it fits a relay's limit. */
-        fun fit(msg: ConnectMsg, group: ConnectGroup, limit: Int = MAX_SEALED): String {
-            if (com.sonora.core.RustCore.available) {
-                com.sonora.core.RustCore.connectFitMsg(group.encoded, encode(msg), limit)?.let { return it }
-            }
-            var m = trimmed(msg, MAX_QUEUE)
-            var sealed = group.seal(encode(m))
-            while (sealed.length > limit) {
-                val size = queueOf(m).size
-                if (size == 0) break
-                m = trimmed(m, size * 3 / 4)
-                sealed = group.seal(encode(m))
-            }
-            return sealed
-        }
-
-        private fun queueOf(m: ConnectMsg) = when (m) {
-            is State -> m.queue
-            is Transfer -> m.queue
-            is Command -> m.tracks
-            else -> emptyList()
-        }
-
-        private fun trimmed(m: ConnectMsg, max: Int): ConnectMsg = when {
-            m is State && m.queue.size > max -> m.copy(queue = m.queue.take(max))
-            // A transfer keeps the track it starts on.
-            m is Transfer && m.queue.size > max -> m.copy(queue = m.queue.drop(m.index).take(maxOf(max, 1)), index = 0)
-            m is Command && m.tracks.size > max -> m.copy(tracks = m.tracks.take(maxOf(max, 1)))
-            else -> m
-        }
+        fun fit(msg: ConnectMsg, group: ConnectGroup, limit: Int = MAX_SEALED): String =
+            com.sonora.core.RustCore.connectFitMsg(group.encoded, encode(msg), limit)
+                ?: error("Connect message sealing unavailable")
     }
 }

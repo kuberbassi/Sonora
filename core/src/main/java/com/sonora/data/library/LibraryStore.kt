@@ -517,10 +517,8 @@ object LibraryStore {
         var added = emptyList<SongRef>()
         editPlaylist(id) { p ->
             val indices = com.sonora.core.RustCore.playlistAppendIndices(p.songs.map { it.videoId }, songs.map { it.videoId })
-            added = if (indices != null) indices.map { SongRef.of(songs[it]) } else {
-                val have = p.songs.mapTo(HashSet()) { it.videoId }
-                songs.filter { have.add(it.videoId) }.map(SongRef::of)
-            }
+                ?: error("Native Rust core unavailable for playlistAppendIndices")
+            added = indices.map { SongRef.of(songs[it]) }
             p.copy(songs = p.songs + added)
         }
         mirror(id) { remote -> PlaylistEdit(PlaylistEdit.Kind.ADD, id, remote, videoIds = added.map { it.videoId }.filter(::isYouTubeId)) }

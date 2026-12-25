@@ -1,8 +1,6 @@
 package com.sonora.data.connect
 
-import com.sonora.data.together.gcmOpen
-import com.sonora.data.together.gcmSeal
-import com.sonora.data.together.toHex
+import com.sonora.core.RustCore
 import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
 import java.util.Base64
@@ -19,21 +17,18 @@ class ConnectGroup(val secret: ByteArray) {
 
     /** What relays file the group's messages under; reveals nothing about the secret. */
     val tag: String by lazy {
-        if (com.sonora.core.RustCore.available) com.sonora.core.RustCore.connectGroupCipher("connect_group_tag", encoded)
-            ?: error("Connect group unavailable")
-        else hkdf(secret, "sonora/connect/tag", 16).toHex()
+        RustCore.connectGroupCipher("connect_group_tag", encoded)
+            ?: error("Native Rust core unavailable for Connect group tag")
     }
-    private val key by lazy { SecretKeySpec(hkdf(secret, "sonora/connect/key", 32), "AES") }
 
     /** Encrypts [plain] as base64(iv || ciphertext), bound to this group's tag. */
-    fun seal(plain: String): String = if (com.sonora.core.RustCore.available) {
-        com.sonora.core.RustCore.connectGroupCipher("connect_group_seal", encoded, plain) ?: error("Connect sealing failed")
-    } else gcmSeal(key, tag, plain)
+    fun seal(plain: String): String =
+        RustCore.connectGroupCipher("connect_group_seal", encoded, plain)
+            ?: error("Connect sealing failed")
 
     /** The plain text of a [seal]ed message, or null if it isn't this group's. */
-    fun open(sealed: String): String? = if (com.sonora.core.RustCore.available) {
-        com.sonora.core.RustCore.connectGroupCipher("connect_group_open", encoded, sealed)
-    } else gcmOpen(key, tag, sealed)
+    fun open(sealed: String): String? =
+        RustCore.connectGroupCipher("connect_group_open", encoded, sealed)
 
     val encoded: String get() = Base64.getUrlEncoder().withoutPadding().encodeToString(secret)
 
@@ -66,7 +61,7 @@ class ConnectGroup(val secret: ByteArray) {
             return runCatching { ConnectGroup(Base64.getUrlDecoder().decode(raw)) }.getOrNull()
         }
 
-        /** HKDF-SHA256 (RFC 5869) with an empty salt. */
+        /** HKDF-SHA256 (RFC 5869) with an empty salt (used by WatchMail). */
         fun hkdf(ikm: ByteArray, info: String, length: Int): ByteArray {
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(ByteArray(32), "HmacSHA256"))

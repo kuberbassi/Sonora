@@ -77,7 +77,8 @@ pub fn plan_account_listens(
                         .as_deref()
                         .and_then(sonora_model::parse_duration_ms)
                 })
-                .unwrap_or(0);
+                .filter(|&ms| ms > 0)
+                .unwrap_or(180_000);
             out.push(PlayEntry {
                 track: track.clone(),
                 played_at_ms: at,
