@@ -1,23 +1,20 @@
-# Builds the Windows desktop app (Rust + Tauri v2) and attaches versioned installers
-# to a GitHub release, next to the Android APK. Follows each successful Release on main,
-# and can be run manually for an existing release tag.
+# Manual fallback workflow for rebuilding Windows desktop installers for an
+# existing release tag. Automatic releases for BOTH Android and Windows now run
+# together in .github/workflows/release.yml.
 #
 # Asset naming convention:
-#   Sonora-v0.0.1-windows-x64-setup.exe
-#   Sonora-v0.0.1-windows-x64.msi
-#   Sonora-v0.0.1-windows-x64-portable.exe
-#   Sonora-v0.0.1-desktop-SHA256SUMS.txt
+#   Sonora-{version}-windows-x64-setup.exe
+#   Sonora-{version}-windows-x64.msi
+#   Sonora-{version}-windows-x64-portable.exe
+#   checksums-sha256.txt
 # Re-running manually for the same tag replaces the assets.
-name: Desktop release
+name: Desktop release (manual)
 
 on:
-  workflow_run:
-    workflows: ["Release"]
-    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
-        description: Release to attach the desktop downloads to, e.g. v1.0.4
+        description: Release to attach the desktop downloads to, e.g. v0.5.1
         required: true
 
 permissions:
@@ -118,10 +115,10 @@ jobs:
         run: |
           $out = Join-Path $env:RUNNER_TEMP "desktop"
           New-Item -ItemType Directory -Force $out | Out-Null
-          $tag = $env:TAG
-          Copy-Item "target/release/bundle/msi/*.msi" "$out/Sonora-$tag-windows-x64.msi"
-          Copy-Item "target/release/bundle/nsis/*.exe" "$out/Sonora-$tag-windows-x64-setup.exe"
-          Copy-Item "target/release/sonora-launcher.exe" "$out/Sonora-$tag-windows-x64-portable.exe"
+          $ver = $env:TAG -replace '^v', ''
+          Copy-Item "target/release/bundle/msi/*.msi" "$out/Sonora-$ver-windows-x64.msi"
+          Copy-Item "target/release/bundle/nsis/*.exe" "$out/Sonora-$ver-windows-x64-setup.exe"
+          Copy-Item "target/release/sonora-launcher.exe" "$out/Sonora-$ver-windows-x64-portable.exe"
       - name: Sign the installers (Windows)
         if: env.WINDOWS_CERT_PFX_BASE64 != ''
         shell: pwsh

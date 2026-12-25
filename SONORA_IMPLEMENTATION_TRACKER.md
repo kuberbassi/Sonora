@@ -49,6 +49,14 @@
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
 
+### 2026-12-26 01:41 +0530 | Release Standard Integration (Uncommitted Local)
+- Added zero-dependency semver scripts `scripts/release/next-version.mjs` (anchors on `0.5.x` line so legacy upstream `v1.0.1..v1.2.0` tags never cause an accidental jump) and `scripts/release/set-version.mjs` (stamps `Cargo.toml`, `launcher/src-tauri/Cargo.toml`, `launcher/src-tauri/tauri.conf.json`, `launcher/package.json`, `app/build.gradle.kts` with monotonic `versionCode = X*1000000 + Y*1000 + Z`, and `SettingsView.tsx`).
+- Unified `.github/workflows/release.yml` to run `prepare -> tdlib + android + windows -> atomic release` with standardized artifact names (`Sonora-{version}-android-universal.apk`, `Sonora-{version}-windows-x64-setup.exe`, `Sonora-{version}-windows-x64.msi`, `Sonora-{version}-windows-x64-portable.exe`, `checksums-sha256.txt`) and `chore(release): vX.Y.Z [skip ci]` version-stamp commit back to `main`.
+- Converted `.github/workflows/desktop-release.yml` to `workflow_dispatch`-only manual fallback (removed duplicate `workflow_run` auto-trigger) and aligned its filenames to omit the `v` prefix.
+- Added `"windows": { "nsis": { "installMode": "currentUser" } }` in `launcher/src-tauri/tauri.conf.json` for UAC-free per-user NSIS installs.
+- Added `docs/RELEASING.md` covering pipeline behavior, artifact naming, required/optional secrets, and remaining updater/autostart gaps.
+- Left uncommitted per `RELEASE_STANDARD.md` section 7 (no commit, push, tag, or release triggered).
+
 ### 2026-12-26 01:41 +0530 | Documentation, Governance & Bug-Fix Checkpoint
 - `f5a712ac` (2026-12-26 01:41:23 +0530): Fixed 6 desktop/core bugs:
   1. **Live streams & YouTube-only audio:** `fetch_track_player_meta` checks `is_live` and duration before lossless/JioSaavn mirrors; skips external substitution on primary and fallback paths when live or duration unknown. Added pure-Rust `handle_hls_live_proxy` (audio playlist selection, live-edge polling, 188-byte MPEG-TS to ADTS AAC demuxer) and routed `LIVE` / `mpegurl` streams through WebAudio `<audio>` with debounced 1.2s epoch-guarded reconnect.
