@@ -4061,7 +4061,27 @@ export const App: React.FC = () => {
           }}
         />
       )}
-      <div className="metal-shell-arcs" aria-hidden="true" />
+      <div className={`metal-shell-arcs${currentSong?.thumbnail_url || activeRadio?.favicon ? " has-glow" : ""}`} aria-hidden="true">
+        {(currentSong?.thumbnail_url || activeRadio?.favicon) && (
+          <div className="wall-sconce-glow-field">
+            <img
+              key={currentSong?.thumbnail_url ?? activeRadio?.favicon ?? ""}
+              className="wall-sconce-glow-img"
+              src={upgradeThumbUrl(currentSong?.thumbnail_url ?? activeRadio?.favicon, 360) ?? (currentSong?.thumbnail_url ?? activeRadio?.favicon ?? "")}
+              alt=""
+              decoding="async"
+            />
+          </div>
+        )}
+        <div className="wall-sconce wall-sconce-primary">
+          <div className="wall-sconce-halo" />
+          <div className="wall-sconce-disc" />
+        </div>
+        <div className="wall-sconce wall-sconce-secondary">
+          <div className="wall-sconce-halo" />
+          <div className="wall-sconce-disc" />
+        </div>
+      </div>
 
       {/* Top Desktop Header Strip */}
       <header className="top-strip" data-tauri-drag-region>
