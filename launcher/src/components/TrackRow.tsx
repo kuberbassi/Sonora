@@ -208,7 +208,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       }}
       onDoubleClick={(e) => {
         const target = e.target as HTMLElement;
-        if (target.closest("button, a, .track-row-actions, .track-album-col") || (onOpenArtist && target.closest(".track-artist"))) return;
+        if (target.closest("button, a, .artist-link, .track-row-actions, .track-album-btn")) return;
         cancelPendingOpen();
         if (onSelect) return;
         setGlobalSelectedRow(rowUid);
@@ -313,12 +313,15 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       </div>
 
       {showAlbum && (
-        <div className="track-album-col" onClick={(e) => e.stopPropagation()}>
+        <div className="track-album-col">
           {album && albumId && onOpenAlbum ? (
             <button
               type="button"
               className="track-album-btn"
-              onClick={() => onOpenAlbum(album!, albumId!)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenAlbum(album!, albumId!);
+              }}
               title={album}
             >
               {album}
