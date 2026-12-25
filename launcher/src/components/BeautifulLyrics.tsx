@@ -148,7 +148,14 @@ export const BeautifulLyrics: React.FC<{
   }, [fallbackMs, playing, playbackRate, clockReady]);
 
   const synced = useMemo(() => [...(lyrics?.synced_lines ?? [])].sort((a,b) => a.start_ms - b.start_ms), [lyrics]);
-  const [localTarget, setTarget] = useState(() => localStorage.getItem("sonora:lyrics-translation") || "");
+  const [localTarget, setTarget] = useState(() => {
+    try {
+      const saved = localStorage.getItem("sonora:lyrics-translation");
+      return saved === null ? "romanize" : saved;
+    } catch {
+      return "romanize";
+    }
+  });
   const target = translationTarget ?? localTarget;
   const [translated, setTranslated] = useState<(string | null)[]>([]);
   const [translationStatus, setTranslationStatus] = useState<"idle" | "loading" | "error">("idle");
@@ -157,6 +164,11 @@ export const BeautifulLyrics: React.FC<{
     let current = true;
     setTranslated([]);
     if (!target || !sourceLines.length) { setTranslationStatus("idle"); return; }
+    // When Romanize is on by default, only call the API if lines contain non-Latin scripts.
+    if (target === "romanize" && !sourceLines.some((line) => /[^\u0000-\u024F\s\d\p{P}\p{S}]/u.test(line))) {
+      setTranslationStatus("idle");
+      return;
+    }
     setTranslationStatus("loading");
     getTranslation(sourceLines,target).then(lines => {
       if (current) { setTranslated(lines); setTranslationStatus("idle"); }

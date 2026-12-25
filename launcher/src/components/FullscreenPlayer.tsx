@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Download,
   Film,
+  GripVertical,
   Infinity as InfinityIcon,
   ListPlus,
   Mic2,
@@ -75,6 +76,7 @@ export const FullscreenPlayer: React.FC<{
   onToggleMute?: () => void;
   onSelectQueueIndex: (idx: number) => void;
   onRemoveQueueIndex?: (idx: number) => void;
+  onMoveQueueIndex?: (from: number, to: number) => void;
   onClearQueue?: () => void;
   onSaveQueuePlaylist?: () => void;
   onOpenArtist: (name: string, id?: string | null) => void;
@@ -117,11 +119,14 @@ export const FullscreenPlayer: React.FC<{
   onToggleMute,
   onSelectQueueIndex,
   onRemoveQueueIndex,
+  onMoveQueueIndex,
   onClearQueue,
   onSaveQueuePlaylist,
   onOpenArtist,
 }) => {
   const reduceMotion = useReducedMotion();
+  const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [selectedQueueRow, setSelectedQueueRow] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<"lyrics" | "queue" | "cinema">("lyrics");
   const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
@@ -221,19 +226,53 @@ export const FullscreenPlayer: React.FC<{
     <div
       key={t.queue_item_id ?? `${t.id}-fs-${idx}`}
       tabIndex={0}
-      className={`queue-row full${isActive ? " active" : ""}${selectedQueueRow === String(t.queue_item_id ?? `${idx}:${t.id}`) ? " is-selected" : ""}`}
+      draggable={!isActive && Boolean(onMoveQueueIndex)}
+      onDragStart={(e) => {
+        if (isActive || !onMoveQueueIndex) return;
+        setDragFromIdx(idx);
+        e.dataTransfer.effectAllowed = "move";
+        try { e.dataTransfer.setData("text/plain", String(idx)); } catch {}
+      }}
+      onDragOver={(e) => {
+        if (isActive || !onMoveQueueIndex || dragFromIdx === null || dragFromIdx === idx) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        if (dragOverIdx !== idx) setDragOverIdx(idx);
+      }}
+      onDragLeave={() => {
+        if (dragOverIdx === idx) setDragOverIdx(null);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (!isActive && onMoveQueueIndex && dragFromIdx !== null && dragFromIdx !== idx) {
+          onMoveQueueIndex(dragFromIdx, idx);
+        }
+        setDragFromIdx(null);
+        setDragOverIdx(null);
+      }}
+      onDragEnd={() => {
+        setDragFromIdx(null);
+        setDragOverIdx(null);
+      }}
+      className={`queue-row full${isActive ? " active" : ""}${selectedQueueRow === String(t.queue_item_id ?? `${idx}:${t.id}`) ? " is-selected" : ""}${dragFromIdx === idx ? " is-dragging" : ""}${dragOverIdx === idx ? " is-drop-target" : ""}`}
       onClick={() => setSelectedQueueRow(String(t.queue_item_id ?? `${idx}:${t.id}`))}
       onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("button, a")) onSelectQueueIndex(idx); }}
       onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === "Enter") { e.preventDefault(); onSelectQueueIndex(idx); } }}
     >
-      <span className="track-idx">{isActive ? <WaveformBars playing={playing} size="sm"/> : idx + 1}</span>
+      {!isActive && onMoveQueueIndex ? (
+        <span className="queue-drag-handle" title="Drag to reorder" aria-hidden="true">
+          <GripVertical size={14} />
+        </span>
+      ) : (
+        <span className="track-idx">{isActive ? <WaveformBars playing={playing} size="sm"/> : idx + 1}</span>
+      )}
       <CoverArt
         src={t.thumbnail_url}
         videoId={t.id}
         fallbackArtist={t.artist}
         title={t.title}
         className="queue-art"
-        sizePx={180}
+        sizePx={96}
       />
       <div className="queue-meta">
         <div className="track-title">{t.title}</div>

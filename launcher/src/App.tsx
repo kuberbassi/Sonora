@@ -2744,10 +2744,19 @@ export const App: React.FC = () => {
     [playFromList, showToast]
   );
 
+  const lastManualStepAtRef = useRef(0);
   const stepQueue = useCallback(
     async (delta: number, autoEnded = false) => {
       if (activeRadioRef.current) return;
       if (autoEnded && !audioReadyRef.current) return;
+      if (!autoEnded) {
+        const now = performance.now();
+        if (now - lastManualStepAtRef.current < 160) return;
+        lastManualStepAtRef.current = now;
+      } else {
+        // Disarm immediately so a duplicate ended/error event from the same song can never double-skip.
+        audioReadyRef.current = false;
+      }
       if (roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
         if (!autoEnded) roomRef.current.intercept({kind:delta >= 0 ? "next" : "previous"});
         return;
@@ -7588,6 +7597,7 @@ export const App: React.FC = () => {
           onToggleMute={toggleMute}
           onSelectQueueIndex={(idx) => void selectQueueIndex(idx)}
           onRemoveQueueIndex={removeQueueItem}
+          onMoveQueueIndex={moveQueueItem}
           onClearQueue={clearUpcoming}
           onSaveQueuePlaylist={saveQueuePlaylist}
           onOpenArtist={openArtist}

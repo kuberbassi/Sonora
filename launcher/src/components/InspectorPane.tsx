@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Clock, Infinity as InfinityIcon, ListPlus, Trash2, X } from "lucide-react";
+import { Clock, GripVertical, Infinity as InfinityIcon, ListPlus, Trash2, X } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration, type SonoraAudioEngine } from "../audio/AudioEngine";
 import type { LyricsBundle, PlayEntry, Track } from "../types";
@@ -81,6 +81,8 @@ export const InspectorPane: React.FC<{
   onOpenArtist,
   onContextMenu,
 }) => {
+  const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [selectedRow, setSelectedRow] = useState<string | null>(null);
   useEffect(() => setSelectedRow(null), [tab]);
   const rowSelection = (key: string, play: () => void) => ({
@@ -209,7 +211,34 @@ export const InspectorPane: React.FC<{
                   {upcomingTracks.slice(0, 48).map(({ track: t, index: i }) => (
                     <div
                       key={t.queue_item_id ?? `${t.id}-q-${i}`}
-                      className={`queue-row${selectedRow === `queue:${t.queue_item_id ?? `${i}:${t.id}`}` ? " is-selected" : ""}`}
+                      draggable
+                      onDragStart={(e) => {
+                        setDragFromIdx(i);
+                        e.dataTransfer.effectAllowed = "move";
+                        try { e.dataTransfer.setData("text/plain", String(i)); } catch {}
+                      }}
+                      onDragOver={(e) => {
+                        if (dragFromIdx === null || dragFromIdx === i) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        if (dragOverIdx !== i) setDragOverIdx(i);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverIdx === i) setDragOverIdx(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (dragFromIdx !== null && dragFromIdx !== i) {
+                          onMoveQueue(dragFromIdx, i);
+                        }
+                        setDragFromIdx(null);
+                        setDragOverIdx(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragFromIdx(null);
+                        setDragOverIdx(null);
+                      }}
+                      className={`queue-row${selectedRow === `queue:${t.queue_item_id ?? `${i}:${t.id}`}` ? " is-selected" : ""}${dragFromIdx === i ? " is-dragging" : ""}${dragOverIdx === i ? " is-drop-target" : ""}`}
                       {...rowSelection(`queue:${t.queue_item_id ?? `${i}:${t.id}`}`, () => onSelectIndex(i))}
                       onContextMenu={(e) => {
                         if (onContextMenu) {
@@ -218,6 +247,9 @@ export const InspectorPane: React.FC<{
                         }
                       }}
                     >
+                      <span className="queue-drag-handle" title="Drag to reorder" aria-hidden="true">
+                        <GripVertical size={14} />
+                      </span>
                       <CoverArt
                         src={t.thumbnail_url}
                         videoId={t.id}
@@ -241,26 +273,6 @@ export const InspectorPane: React.FC<{
                           (t.duration_ms ? formatDuration(Math.round(t.duration_ms / 1000)) : "")}
                       </span>
                       <div className="queue-row-btns" onClick={(e) => e.stopPropagation()}>
-                        {i > queueIndex + 1 && (
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title="Move up"
-                            onClick={() => onMoveQueue(i, i - 1)}
-                          >
-                            <ArrowUp size={15} />
-                          </button>
-                        )}
-                        {i < queue.length - 1 && (
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title="Move down"
-                            onClick={() => onMoveQueue(i, i + 1)}
-                          >
-                            <ArrowDown size={15} />
-                          </button>
-                        )}
                         <button
                           type="button"
                           className="icon-btn"

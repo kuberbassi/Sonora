@@ -10550,3 +10550,33 @@ body:has(.immersive-player) .metal-shell-arcs {
   background: linear-gradient(90deg, #f472b6, #f9a8d4);
   opacity: 0.88;
 }
+
+/* Drag-and-drop queue handles & drop indicator */
+.queue-drag-handle {
+  width: 18px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  color: rgba(244, 244, 241, 0.36);
+  cursor: grab;
+  flex-shrink: 0;
+  border-radius: 5px;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.queue-row:hover .queue-drag-handle {
+  color: rgba(244, 244, 241, 0.78);
+}
+
+.queue-drag-handle:active {
+  cursor: grabbing;
+}
+
+.queue-row.is-dragging {
+  opacity: 0.42 !important;
+}
+
+.queue-row.is-drop-target {
+  box-shadow: inset 0 2px 0 0 #38bdf8 !important;
+  background: rgba(56, 189, 248, 0.1) !important;
+}
