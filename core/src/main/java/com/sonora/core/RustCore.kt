@@ -21,11 +21,15 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /**
  * Thread-safe Kotlin bridge to the shared Rust `sonora_core` library (`libsonora_core.so`).
@@ -950,6 +954,69 @@ object RustCore {
         val payload = json.encodeToString(ChapterIdPayload(chapter_id = chapterId))
         val data = dispatchData("audiobook_chapter_url", payload)?.jsonObject ?: return null
         return data["url"]?.jsonPrimitive?.content
+    }
+
+    fun togetherValidCode(code: String): Boolean? {
+        if (!available) return null
+        val payload = buildJsonObject { put("code", JsonPrimitive(code)) }.toString()
+        val data = dispatchData("together_valid_code", payload)?.jsonObject ?: return null
+        return data["valid"]?.jsonPrimitive?.content?.toBooleanStrictOrNull()
+    }
+
+    fun togetherPackVoice(frames: List<ByteArray>): ByteArray? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("frames", kotlinx.serialization.json.JsonArray(frames.map { frame ->
+                kotlinx.serialization.json.JsonArray(frame.map { b -> JsonPrimitive(b.toInt() and 0xFF) })
+            }))
+        }.toString()
+        val data = dispatchData("together_pack_voice", payload)?.jsonObject ?: return null
+        val arr = data["packed"] as? kotlinx.serialization.json.JsonArray ?: return null
+        return ByteArray(arr.size) { idx -> arr[idx].jsonPrimitive.content.toInt().toByte() }
+    }
+
+    fun togetherUnpackVoice(bytes: ByteArray): List<ByteArray>? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("data", kotlinx.serialization.json.JsonArray(bytes.map { b -> JsonPrimitive(b.toInt() and 0xFF) }))
+        }.toString()
+        val data = dispatchData("together_unpack_voice", payload)?.jsonObject ?: return null
+        val frames = data["frames"] as? kotlinx.serialization.json.JsonArray ?: return null
+        return frames.map { el ->
+            val arr = el as? kotlinx.serialization.json.JsonArray ?: return null
+            ByteArray(arr.size) { idx -> arr[idx].jsonPrimitive.content.toInt().toByte() }
+        }
+    }
+
+    fun backupValidateDesktop(rawJson: String): JsonObject? {
+        if (!available) return null
+        return dispatchData("backup_validate", rawJson)?.jsonObject
+    }
+
+    fun parseMusicLink(url: String): JsonObject? {
+        if (!available) return null
+        val payload = buildJsonObject { put("url", JsonPrimitive(url)) }.toString()
+        return dispatchData("parse_music_link", payload)?.jsonObject
+    }
+
+    fun telegramParseId(id: String): Pair<Long, Long>? {
+        if (!available) return null
+        val payload = json.encodeToString(IdPayload(id = id))
+        val data = dispatchData("tg_parse_id", payload)?.jsonObject ?: return null
+        if (data["valid"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() != true) return null
+        val chatId = data["chat_id"]?.jsonPrimitive?.content?.toLongOrNull() ?: return null
+        val msgId = data["message_id"]?.jsonPrimitive?.content?.toLongOrNull() ?: return null
+        return chatId to msgId
+    }
+
+    fun telegramCacheFilename(fileUniqueId: String, ext: String): String? {
+        if (!available) return null
+        val payload = buildJsonObject {
+            put("file_unique_id", JsonPrimitive(fileUniqueId))
+            put("ext", JsonPrimitive(ext))
+        }.toString()
+        val data = dispatchData("tg_cache_filename", payload)?.jsonObject ?: return null
+        return data["filename"]?.jsonPrimitive?.content
     }
 
     @JvmStatic

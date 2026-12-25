@@ -550,6 +550,7 @@ private fun settingsSections(
     }
 
     var pendingImport by remember { mutableStateOf<Pair<kotlinx.serialization.json.JsonElement, com.sonora.data.backup.BackupPreviewSummary>?>(null) }
+    var confirmClearHistory by remember { mutableStateOf(false) }
 
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -584,6 +585,28 @@ private fun settingsSections(
                 message = com.sonora.i18n.Tr.f("Invalid backup: {0}", it.message)
             }
         }
+    }
+
+    if (confirmClearHistory) {
+        com.sonora.ui.components.FloatingDialog(
+            onDismissRequest = { confirmClearHistory = false },
+            title = { Text("Clear listening history?") },
+            text = { Text("This removes your Recents, Replay and Wrapped history on this device. Export a backup first if you may want it back.") },
+            confirmButton = {
+                com.sonora.ui.components.SheetButton(
+                    "Clear history",
+                    onClick = {
+                        confirmClearHistory = false
+                        History.clear()
+                        com.sonora.data.history.ListenedCollections.clear()
+                        message = "Listening history cleared."
+                    },
+                )
+            },
+            dismissButton = {
+                com.sonora.ui.components.SheetButton("Cancel", onClick = { confirmClearHistory = false }, closes = true)
+            },
+        )
     }
 
     pendingImport?.let { (doc, summary) ->
@@ -2144,7 +2167,7 @@ private fun settingsSections(
                     NavRow("Import data", { importer.launchSafely(context, arrayOf("application/json")) }, summary = "Previews Android or Desktop backups before restoring", icon = ImageVector.vectorResource(AppIcons.Download))
                 },
                 Entry("Clear listening history", "delete history") {
-                    NavRow("Clear listening history", { History.clear(); com.sonora.data.history.ListenedCollections.clear(); message = "Listening history cleared." }, summary = "Removes Recents and Replay data", icon = ImageVector.vectorResource(AppIcons.DeleteSweep))
+                    NavRow("Clear listening history", { confirmClearHistory = true }, summary = "Removes Recents and Replay data", icon = ImageVector.vectorResource(AppIcons.DeleteSweep))
                 },
             ),
         ),
