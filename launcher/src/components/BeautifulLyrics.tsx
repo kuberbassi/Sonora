@@ -242,7 +242,14 @@ export const BeautifulLyrics: React.FC<{
     window.clearTimeout(resumeTimer.current);
     resumeTimer.current = window.setTimeout(() => setFollowing(true), 3600);
   }, []);
-  useEffect(() => { setFollowing(true); return () => window.clearTimeout(resumeTimer.current); }, [lyrics]);
+  useEffect(() => {
+    setFollowing(true);
+    const startMs = clockReady && fallbackMs < 12_000 ? fallbackMs : 0;
+    anchor.current = { ms: startMs, wall: performance.now(), advancing: false };
+    setClockMs(startMs);
+    if (scrollRef.current) scrollRef.current.scrollTo({ top: 0, behavior: "auto" });
+    return () => window.clearTimeout(resumeTimer.current);
+  }, [lyrics]);
   useEffect(() => {
     if (!following) return;
     const scroller = scrollRef.current;
