@@ -2367,8 +2367,23 @@ export const App: React.FC = () => {
     const tail = curQ.slice(curIdx + 1);
     if (next) {
       unshuffledUpcomingRef.current = [...tail];
-      const priority = tail.filter(track => track.queue_item_id !== undefined && playNextItemsRef.current.includes(track.queue_item_id));
-      replaceQueue([active, ...priority, ...fisherYates(tail.filter(track => !priority.includes(track)))], 0);
+      const priority = tail.filter(
+        (track) =>
+          track.queue_item_id !== undefined &&
+          playNextItemsRef.current.includes(track.queue_item_id)
+      );
+      const prioritySet = new Set(priority);
+      const autoplayIds = autoplayIdsRef.current;
+      // Keep shuffle strictly scoped to the active playlist/album/artist tracks:
+      // never mix trailing AutoPlay songs into the middle of the shuffled context.
+      const contextTracks = tail.filter(
+        (track) => !prioritySet.has(track) && !autoplayIds.has(track.id)
+      );
+      const autoplayTail = tail.filter(
+        (track) => !prioritySet.has(track) && autoplayIds.has(track.id)
+      );
+      // Keep active first, priority "Play Next" next, shuffled context after, then autoplay tail.
+      replaceQueue([active, ...priority, ...fisherYates(contextTracks), ...autoplayTail], 0);
     } else {
       const saved = unshuffledUpcomingRef.current;
       if (saved && saved.length > 0) {
