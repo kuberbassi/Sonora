@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Download,
   Film,
+  Infinity as InfinityIcon,
   ListPlus,
   Mic2,
   Music,
@@ -323,7 +324,12 @@ export const FullscreenPlayer: React.FC<{
           {!showcase && <div className={`immersive-content${rightTab === "queue" ? " immersive-queue" : " immersive-lyrics"}`}>
             {rightTab === "lyrics" ? lyricPlayer : <div className="full-queue-shell">
               <div className="full-queue-header"><div className="full-queue-title">Up next</div><div className="queue-actions-bar">
-                {onToggleAutoPlay && <SquishSwitch checked={autoPlayRadio} onChange={onToggleAutoPlay} label="AutoPlay" width={40} height={22} ariaLabel="AutoPlay similar music"/>}
+                {onToggleAutoPlay && (
+                  <span className="autoplay-toggle-wrap">
+                    <InfinityIcon size={15} className={autoPlayRadio ? "is-active" : undefined} aria-hidden="true" />
+                    <SquishSwitch checked={autoPlayRadio} onChange={onToggleAutoPlay} label="AutoPlay" width={40} height={22} ariaLabel="AutoPlay similar music"/>
+                  </span>
+                )}
                 {queue.length > 0 && onSaveQueuePlaylist && <FuseButton size="sm" radius={10} label="Save" doneLabel="Saved" icon={<ListPlus size={15}/>} undoWindow={2000} onCommit={onSaveQueuePlaylist}/>}
                 {queue.length > 0 && onClearQueue && <HoldButton size="sm" radius={10} holdTime={550} doneLabel="Cleared" icon={<Trash2 size={15}/>} onHold={onClearQueue}>Clear</HoldButton>}
               </div></div>

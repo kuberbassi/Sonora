@@ -9197,3 +9197,56 @@ h2,
   background: var(--prism-line);
   box-shadow: 0 0 16px rgba(129, 140, 248, 0.44);
 }
+
+/* Inline playlist search & AutoPlay infinity icon */
+.playlist-inline-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  width: min(320px, 100%);
+  padding: 0 12px;
+  margin-bottom: 14px;
+  border-radius: 999px;
+  background: rgba(244, 244, 241, 0.06);
+  border: 1px solid rgba(244, 244, 241, 0.14);
+  color: var(--silver);
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+
+.playlist-inline-search:focus-within {
+  border-color: rgba(244, 244, 241, 0.36);
+  background: rgba(244, 244, 241, 0.09);
+  color: var(--offwhite);
+}
+
+.playlist-inline-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  color: var(--offwhite);
+}
+
+.playlist-inline-search input::placeholder {
+  color: var(--text-muted);
+}
+
+.playlist-inline-search button {
+  display: grid;
+  place-items: center;
+  color: var(--silver);
+}
+
+.autoplay-toggle-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.autoplay-toggle-wrap .is-active {
+  color: var(--offwhite);
+}

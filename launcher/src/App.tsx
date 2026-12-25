@@ -337,8 +337,29 @@ export const App: React.FC = () => {
   const playlistRemovalRef = useRef(false);
   const [playlistRemoving, setPlaylistRemoving] = useState(false);
   const [playlistSelectedPos, setPlaylistSelectedPos] = useState<number[]>([]);
-  const [playlistSortBy, setPlaylistSortBy] = useState<"custom" | "title" | "artist" | "album" | "duration">("custom");
-  const [playlistSortDesc, setPlaylistSortDesc] = useState(false);
+  const [playlistSearchDraft, setPlaylistSearchDraft] = useState("");
+  const [playlistSortBy, setPlaylistSortBy] = useState<"custom" | "title" | "artist" | "album" | "duration">(() => {
+    try {
+      const saved = localStorage.getItem("sonora:playlist-sort-by");
+      if (saved === "custom" || saved === "title" || saved === "artist" || saved === "album" || saved === "duration") {
+        return saved;
+      }
+    } catch {}
+    return "custom";
+  });
+  const [playlistSortDesc, setPlaylistSortDesc] = useState(() => {
+    try {
+      return localStorage.getItem("sonora:playlist-sort-desc") === "true";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("sonora:playlist-sort-by", playlistSortBy);
+      localStorage.setItem("sonora:playlist-sort-desc", String(playlistSortDesc));
+    } catch {}
+  }, [playlistSortBy, playlistSortDesc]);
   const [activeContext, setActiveContext] = useState<PlaybackContextRef | null>(null);
   const [recentContexts, setRecentContexts] = useState<PlaybackContextRef[]>(() => loadStoredContexts());
   const [remoteTargetId, setRemoteTargetId] = useState<string | null>(null);
@@ -3984,6 +4005,10 @@ export const App: React.FC = () => {
 
   const addTrackWithUndoToast = async (playlistId: string, playlistName: string, track: Track) => {
     const before = await api.getPlaylistTracks(playlistId).catch(() => []);
+    if (before.some((t) => t.id === track.id)) {
+      showToast(`Already in ${playlistName}`, "info");
+      return;
+    }
     const updated = await api.addTrackToPlaylist(playlistId, track);
     setPlaylists(updated);
     const removeIdx = before.length;
@@ -5868,6 +5893,27 @@ export const App: React.FC = () => {
                         return <details className="spotify-match-details"><summary>{missing} {missing === 1 ? "track needs" : "tracks need"} a catalogue match</summary>{link.unmatched_tracks?.length ? <ul>{link.unmatched_tracks.map((name, idx) => <li key={`${name}-${idx}`}>{name}</li>)}</ul> : null}<p className="settings-desc">Sync retries missing matches while preserving the existing playlist.</p></details>;
                       })()}
                 {activePlaylist.tracks.length > 0 && (
+                  <div className="playlist-inline-search">
+                    <Search size={14} />
+                    <input
+                      type="text"
+                      placeholder="Find in playlist"
+                      aria-label="Find in playlist"
+                      value={playlistSearchDraft}
+                      onChange={(e) => setPlaylistSearchDraft(e.target.value)}
+                    />
+                    {playlistSearchDraft && (
+                      <button
+                        type="button"
+                        aria-label="Clear playlist search"
+                        onClick={() => setPlaylistSearchDraft("")}
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {activePlaylist.tracks.length > 0 && (
                   <div className={`track-table-head is-sortable${compactRows ? " compact" : ""}${activePlaylist.summary.is_editable !== false ? " editable" : ""}`}>
                     <button
                       type="button"
@@ -5946,7 +5992,17 @@ export const App: React.FC = () => {
 
                 <div className="track-list">
                   {(() => {
-                    const indexed = activePlaylist.tracks.map((t, origIdx) => ({ t, origIdx }));
+                    const q = playlistSearchDraft.trim().toLowerCase();
+                    const indexed = activePlaylist.tracks
+                      .map((t, origIdx) => ({ t, origIdx }))
+                      .filter(({ t }) => {
+                        if (!q) return true;
+                        return (
+                          t.title.toLowerCase().includes(q) ||
+                          t.artist.toLowerCase().includes(q) ||
+                          (t.album_name ?? "").toLowerCase().includes(q)
+                        );
+                      });
                     if (playlistSortBy === "custom") {
                       if (playlistSortDesc) indexed.reverse();
                     } else {

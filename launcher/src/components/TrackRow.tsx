@@ -303,7 +303,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           <span className="track-title">{track.title}</span>
           {track.is_explicit && <span className="explicit-tag">E</span>}
         </div>
-        <div className="track-artist" onClick={onOpenArtist ? (e) => e.stopPropagation() : undefined}>
+        <div className="track-artist">
           {onOpenArtist ? <ArtistLinks
             artist={track.artist}
             artistId={track.artist_id}

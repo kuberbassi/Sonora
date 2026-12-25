@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Clock, ListPlus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Clock, Infinity as InfinityIcon, ListPlus, Trash2, X } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration, type SonoraAudioEngine } from "../audio/AudioEngine";
 import type { LyricsBundle, PlayEntry, Track } from "../types";
@@ -128,14 +128,17 @@ export const InspectorPane: React.FC<{
       {tab === "queue" && (
         <div className="inspector-body">
           <div className="queue-actions-bar">
-            <SquishSwitch
-              checked={autoPlayRadio}
-              onChange={() => onToggleAutoPlay()}
-              label="AutoPlay"
-              width={40}
-              height={22}
-              ariaLabel="AutoPlay similar radio when queue ends"
-            />
+            <span className="autoplay-toggle-wrap">
+              <InfinityIcon size={15} className={autoPlayRadio ? "is-active" : undefined} aria-hidden="true" />
+              <SquishSwitch
+                checked={autoPlayRadio}
+                onChange={() => onToggleAutoPlay()}
+                label="AutoPlay"
+                width={40}
+                height={22}
+                ariaLabel="AutoPlay similar radio when queue ends"
+              />
+            </span>
             {upcomingTracks.length > 0 && (
               <div style={{ display: "flex", gap: 6 }}>
                 <FuseButton
