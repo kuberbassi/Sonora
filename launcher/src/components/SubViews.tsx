@@ -1715,24 +1715,30 @@ function ListeningPortrait({stats, failed, onOpenArtist, artistItems, onPlayColl
   traits.sort((a,b)=>b.strength-a.strength);
   return <div className="listening-portrait">
     <section className="portrait-hero"><div className="detail-kind">Last 90 days</div><h2>{traits[0]?.name || "Your listening portrait"}</h2><p>{total < 30 ? `Your profile develops after 30 plays. ${total} so far.` : traits[0]?.description ?? "Built from the listening history available on your devices."}</p><div className="portrait-traits">{traits.map((entry)=><span className="quality-pill" key={entry.name} title={entry.description}>{entry.name}</span>)}</div></section>
-    <div className="stat-grid stat-grid-4">{[
-      [String(total),"Plays"],[String(stats.unique_tracks),"Songs"],[String(stats.unique_artists),"Artists"],[`${stats.active_days} / 90`,"Days with music"],
-      [String(h.sessions),"Listening sessions"],[`${h.sessions ? Math.round(h.measured_listening_ms/h.sessions/60000) : 0} min`,"Average measured session"],[`${(h.measured_listening_ms/3_600_000).toFixed(1)} h`,"Measured listening"],[`${h.sessions ? (total/h.sessions).toFixed(1) : "0"}`,"Songs per session"], ...(h.new_artists == null ? [] : [[String(h.new_artists),"New artists"]]),[`${stats.longest_streak_days} days`,"Longest streak"]
-    ].map(([value,label])=><div key={label} className="stat-card"><div className="stat-label">{label}</div><div className="stat-value">{value}</div></div>)}</div>
-    <div className="portrait-panels"><section className="together-card"><h2>Listening habits</h2>{habits.map((item)=><div key={item.name} className="portrait-meter"><div><span>{item.name}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${item.value*100}%`}}/></div></div>)}</section><section className="together-card"><h2>When you listen</h2><ListeningHourBars values={stats.hour_buckets} unit="plays"/>{parts.map((item)=><div key={item.label} className="portrait-meter"><div><span>{item.label}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${item.value*100}%`}}/></div></div>)}</section></div>
-    {stats.engine && <div className="portrait-panels">
-      <section className="together-card"><h2>Recommendation engine</h2><p className="settings-desc">How Sonora learns from what you play, finish and skip on this device.</p>
+    <div className="stat-grid stat-grid-4 portrait-stat-grid">{[
+      [String(total),"Plays","accent-rose"],
+      [String(stats.unique_tracks),"Songs","accent-sky"],
+      [String(stats.unique_artists),"Artists","accent-lilac"],
+      [`${stats.active_days} / 90`,"Days with music","accent-mint"],
+      [String(h.sessions),"Sessions","accent-sky"],
+      [`${h.sessions ? Math.round(h.measured_listening_ms/h.sessions/60000) : 0} min`,"Avg session","accent-lilac"],
+      [`${(h.measured_listening_ms/3_600_000).toFixed(1)} h`,"Measured time","accent-mint"],
+      [`${stats.longest_streak_days} days`,"Longest streak","accent-rose"],
+    ].map(([value,label,tone])=><div key={label} className={`stat-card portrait-stat-card ${tone}`}><div className="stat-label">{label}</div><div className="stat-value">{value}</div></div>)}</div>
+    <div className="portrait-panels"><section className="together-card portrait-plane"><h2>Listening habits</h2>{habits.map((item)=><div key={item.name} className="portrait-meter"><div><span>{item.name}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill is-mint" style={{width:`${item.value*100}%`}}/></div></div>)}</section><section className="together-card portrait-plane"><h2>When you listen</h2><ListeningHourBars values={stats.hour_buckets} unit="plays"/>{parts.map((item)=><div key={item.label} className="portrait-meter"><div><span>{item.label}</span><strong>{Math.round(item.value*100)}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill is-sky" style={{width:`${item.value*100}%`}}/></div></div>)}</section></div>
+    {stats.engine && <div className={`portrait-panels${stats.engine.analyzed_songs > 0 ? "" : " is-single"}`}>
+      <section className="together-card portrait-plane"><h2>Recommendation engine</h2><p className="settings-desc">How Sonora learns from what you play, finish and skip on this device.</p>
         <div className="portrait-engine-number"><strong>{stats.engine.learned_plays}</strong><span>Listening outcomes learned</span></div>
         <div className="portrait-shift"><span>Artists in your history</span><strong>{h.known_artists}</strong></div>
-        <div className="portrait-meter"><div><span>Discovery in AutoPlay</span><strong>{stats.engine.discovery_percent}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${stats.engine.discovery_percent}%`}}/></div></div>
+        <div className="portrait-meter"><div><span>Discovery in AutoPlay</span><strong>{stats.engine.discovery_percent}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill is-lilac" style={{width:`${stats.engine.discovery_percent}%`}}/></div></div>
         {stats.engine.learned_plays > 0 && <p className="settings-desc">New artist completion {stats.engine.new_artist_completion_percent}% · Familiar artist completion {stats.engine.known_artist_completion_percent}%</p>}
         {stats.engine.weight_shifts.map((shift)=><div className="portrait-shift" key={shift.feature}><span>{shift.feature}</span><strong>{shift.change_percent > 0 ? "+" : ""}{shift.change_percent}%</strong></div>)}
       </section>
-      <section className="together-card"><h2>Your sound</h2><p className="settings-desc">{stats.engine.analyzed_songs} songs with acoustic measurements in this period.</p>
-        {stats.engine.sound_energy_percent != null ? <div className="portrait-meter"><div><span>Energy</span><strong>{stats.engine.sound_energy_percent}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill" style={{width:`${stats.engine.sound_energy_percent}%`}}/></div></div> : <p className="settings-desc">Your sound profile fills in as Sonora gathers enough analyzed listening data.</p>}
+      {stats.engine.analyzed_songs > 0 && <section className="together-card portrait-plane"><h2>Your sound</h2><p className="settings-desc">{stats.engine.analyzed_songs} songs with acoustic measurements in this period.</p>
+        {stats.engine.sound_energy_percent != null && <div className="portrait-meter"><div><span>Energy</span><strong>{stats.engine.sound_energy_percent}%</strong></div><div className="podium-bar-track"><div className="podium-bar-fill is-rose" style={{width:`${stats.engine.sound_energy_percent}%`}}/></div></div>}
         {stats.engine.sound_bpm != null && <div className="portrait-shift"><span>Typical tempo</span><strong>{stats.engine.sound_bpm} BPM</strong></div>}
         {stats.engine.sound_minor_percent != null && <div className="portrait-shift"><span>Minor keys</span><strong>{stats.engine.sound_minor_percent}%</strong></div>}
-      </section>
+      </section>}
     </div>}
     <ShelfSection title="Your top artists">{stats.top_artists.slice(0,5).map((artist)=><ShelfCard key={artist.artist} title={artist.artist} subtitle={`${artist.play_count} plays`} coverUrl={artistItems[artist.artist]?.thumbnail_url ?? artist.thumbnail_url} round artistFallback onOpen={()=>onOpenArtist(artist.artist,artistItems[artist.artist]?.browse_id ?? artist.artist_id)} onPlay={()=>playReplayArtist(artist,artistItems,onPlayCollection)}/>)}</ShelfSection>
   </div>;

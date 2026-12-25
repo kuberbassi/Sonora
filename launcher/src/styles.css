@@ -10580,3 +10580,114 @@ body:has(.immersive-player) .metal-shell-arcs {
   box-shadow: inset 0 2px 0 0 #38bdf8 !important;
   background: rgba(56, 189, 248, 0.1) !important;
 }
+
+/* ==========================================================================
+   CARD-LESS BORDERLESS REFINEMENT, PLAIN DEEP GRAPHITE BASE
+   (NO BACKGROUND CIRCLES, SUBTLE DOMINANT-COLOR DEPTH WASH),
+   SINGLE-ROW EQ PRESETS & POLISHED "YOUR LISTENING" PAGE
+   ========================================================================== */
+
+/* Clean plain deep graphite base: remove background circles, keep subtle color depth wash */
+.wall-sconce-primary,
+.wall-sconce-secondary {
+  display: none !important;
+}
+
+.wall-sconce-glow-field {
+  top: -20% !important;
+  right: -12% !important;
+  left: -12% !important;
+  width: auto !important;
+  max-width: none !important;
+  height: 76vh !important;
+  max-height: none !important;
+  mask-image: radial-gradient(
+    ellipse 72% 68% at 62% 18%,
+    rgba(0, 0, 0, 0.8) 0%,
+    rgba(0, 0, 0, 0.34) 48%,
+    transparent 84%
+  ) !important;
+  -webkit-mask-image: radial-gradient(
+    ellipse 72% 68% at 62% 18%,
+    rgba(0, 0, 0, 0.8) 0%,
+    rgba(0, 0, 0, 0.34) 48%,
+    transparent 84%
+  ) !important;
+}
+
+.wall-sconce-glow-img {
+  filter: blur(72px) saturate(1.42) brightness(0.92) !important;
+  opacity: 0.24 !important;
+}
+
+/* Card-less borderless surfaces across Your listening, Replay & Sound panels */
+.portrait-hero {
+  border: 0 !important;
+  background: linear-gradient(135deg, rgba(167, 139, 250, 0.14) 0%, rgba(56, 189, 248, 0.08) 54%, rgba(255, 255, 255, 0.025) 100%) !important;
+  box-shadow: none !important;
+}
+
+.portrait-stat-card,
+.portrait-plane,
+.replay-figure-card,
+.stat-card {
+  border: 0 !important;
+  background: rgba(255, 255, 255, 0.04) !important;
+  box-shadow: none !important;
+}
+
+.portrait-stat-card.accent-rose::before,
+.portrait-stat-card.accent-sky::before,
+.portrait-stat-card.accent-lilac::before,
+.portrait-stat-card.accent-mint::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  opacity: 0.82;
+}
+
+.portrait-stat-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.portrait-stat-card.accent-rose::before { background: linear-gradient(90deg, #f472b6, #f9a8d4); }
+.portrait-stat-card.accent-sky::before { background: linear-gradient(90deg, #38bdf8, #7dd3fc); }
+.portrait-stat-card.accent-lilac::before { background: linear-gradient(90deg, #a78bfa, #c4b5fd); }
+.portrait-stat-card.accent-mint::before { background: linear-gradient(90deg, #2dd4bf, #5eead4); }
+
+.portrait-panels.is-single {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+.podium-bar-fill.is-mint { background: linear-gradient(90deg, #2dd4bf, #5eead4) !important; }
+.podium-bar-fill.is-sky { background: linear-gradient(90deg, #38bdf8, #7dd3fc) !important; }
+.podium-bar-fill.is-lilac { background: linear-gradient(90deg, #a78bfa, #c4b5fd) !important; }
+.podium-bar-fill.is-rose { background: linear-gradient(90deg, #f472b6, #f9a8d4) !important; }
+
+/* Card-less borderless Sound & Equalizer panel + single-row presets */
+.metal-eq-card,
+.metal-sound-card {
+  border: 0 !important;
+  background: rgba(255, 255, 255, 0.035) !important;
+  box-shadow: none !important;
+}
+
+.metal-eq-presets,
+.eq-presets {
+  flex-wrap: nowrap !important;
+  overflow-x: auto;
+  gap: 6px !important;
+}
+
+.metal-eq-presets .pill-btn,
+.eq-presets .pill-btn {
+  padding: 0 11px !important;
+  height: 30px !important;
+  font-size: 12px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
