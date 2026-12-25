@@ -55,12 +55,13 @@ impl DiscordIpc {
             let large_img = safe_discord_asset(artwork_url);
             let mut activity = json!({
                 "type": 2,
+                "status_display_type": 2,
                 "details": details,
                 "state": state,
                 "assets": {
                     "large_image": large_img,
                     "large_text": details,
-                    "small_image": "https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/icon-512.png",
+                    "small_image": "https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/img/sonora-logo-current.png",
                     "small_text": if playing { "Sonora Desktop" } else { "Paused" }
                 },
                 "buttons": [

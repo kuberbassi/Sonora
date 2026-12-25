@@ -10445,3 +10445,88 @@ body:has(.immersive-player) .metal-shell-arcs {
   opacity: 0 !important;
   pointer-events: none !important;
 }
+
+/* ==========================================================================
+   FULLSCREEN CLEARANCE ABOVE FLOATING CONTROLS,
+   BALANCED LISTENING CLOCK CARD & 4-CARD REPLAY FACTS GRID
+   ========================================================================== */
+
+/* Keep cover actions & Follow lyrics comfortably above the bottom hover controls */
+.immersive-player {
+  padding: 6px clamp(20px, 3vw, 44px) 92px !important;
+  gap: 0 !important;
+}
+
+.immersive-player .player-sheet-grid {
+  padding-top: 0 !important;
+  padding-bottom: 12px !important;
+  align-items: center !important;
+}
+
+.immersive-player .player-sheet-left {
+  align-self: start !important;
+  margin-top: clamp(6px, 1.5vh, 18px) !important;
+}
+
+.immersive-player .lyrics-follow-button {
+  bottom: 22px !important;
+  z-index: 42 !important;
+}
+
+/* Center Listening clock nicely so the bottom of the card never feels empty */
+.lastfm-clock-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.lastfm-clock-card .lastfm-clock-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+  padding: 8px 0 4px;
+}
+
+.lastfm-clock-card .lastfm-clock-svg {
+  width: 176px;
+  height: 176px;
+}
+
+.lastfm-clock-card .lastfm-clock-stats {
+  width: 100%;
+  flex-direction: row;
+  justify-content: center;
+  gap: 28px;
+}
+
+/* Balanced 2x2 / 4-across Replay Quick Facts grid with rose accent on 4th card */
+.replay-facts-4 {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 14px !important;
+}
+
+@media (max-width: 1120px) {
+  .replay-facts-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+.stat-card.accent-rose {
+  position: relative;
+  overflow: hidden;
+}
+
+.stat-card.accent-rose::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #f472b6, #f9a8d4);
+  opacity: 0.88;
+}
