@@ -9973,3 +9973,114 @@ h2,
     inset 0 1px 0 rgba(255, 255, 255, 0.2),
     0 24px 62px rgba(0, 0, 0, 0.48) !important;
 }
+
+/* ==========================================================================
+   120FPS PERFORMANCE TUNING, IDLE/TRAY FREEZE & COLLAPSIBLE FULLSCREEN PILL
+   ========================================================================== */
+
+/* Freeze all animations when window is hidden/minimized to taskbar or tray */
+:root[data-hidden="true"] *,
+:root[data-hidden="true"] *::before,
+:root[data-hidden="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+/* Fast GPU-friendly blur radii (eliminates lag from 120px+ multi-layer blurs) */
+.wall-sconce-glow-field {
+  animation: none !important;
+  will-change: auto !important;
+}
+
+.wall-sconce-glow-img {
+  filter: blur(44px) saturate(1.48) brightness(0.95) !important;
+  opacity: 0.34 !important;
+  transform: scale(1.18);
+  transition: opacity 280ms ease;
+}
+
+/* Never double-paint background sconces while fullscreen player is covering the viewport */
+body:has(.immersive-player) .metal-shell-arcs {
+  visibility: hidden !important;
+}
+
+/* Lightweight 2-orb fullscreen ambient backdrop (no mix-blend-mode: screen overhead) */
+.player-sheet-backdrop .backdrop-orb {
+  filter: blur(48px) saturate(1.55) brightness(0.84) !important;
+  mix-blend-mode: normal !important;
+}
+
+.player-sheet-backdrop .orb-c {
+  display: none !important;
+}
+
+.player-sheet-backdrop .orb-a {
+  opacity: 0.32 !important;
+}
+
+.player-sheet-backdrop .orb-b {
+  opacity: 0.24 !important;
+}
+
+/* Faster frosted glass blur on overlays and side panel */
+.inspector-pane,
+.floating-popover,
+.ctx-menu,
+.playlist-edit-modal,
+.search-suggest-menu,
+.eq-popover,
+.sleep-popover,
+.lyrics-lang-menu {
+  backdrop-filter: blur(16px) saturate(135%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(135%) !important;
+}
+
+/* Minimal collapsible fullscreen bottom pill: thin progress bar at rest, expands on hover */
+.immersive-transport {
+  padding: 6px 18px !important;
+  min-height: 36px !important;
+  max-height: 40px !important;
+  overflow: hidden;
+  border-radius: 999px !important;
+  gap: 0 !important;
+  background: rgba(235, 238, 244, 0.14) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  backdrop-filter: blur(16px) saturate(135%) !important;
+  transition:
+    max-height 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms ease,
+    box-shadow 220ms ease !important;
+}
+
+.immersive-transport:not(:hover):not(:focus-within) .dock-transport,
+.immersive-transport:not(:hover):not(:focus-within) .immersive-transport-volume,
+.immersive-transport:not(:hover):not(:focus-within) .immersive-transport-quality,
+.immersive-transport:not(:hover):not(:focus-within) .immersive-transport-track {
+  opacity: 0;
+  max-height: 0;
+  pointer-events: none;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.immersive-transport .dock-transport,
+.immersive-transport .immersive-transport-volume,
+.immersive-transport .immersive-transport-quality,
+.immersive-transport .immersive-transport-track {
+  transition: opacity 180ms ease;
+}
+
+.immersive-transport:hover,
+.immersive-transport:focus-within {
+  max-height: 120px !important;
+  padding: 12px 20px 10px !important;
+  border-radius: 26px !important;
+  gap: 8px !important;
+  background: linear-gradient(
+    115deg,
+    rgba(223, 226, 230, 0.84),
+    rgba(193, 197, 204, 0.80)
+  ) !important;
+  border-color: rgba(255, 255, 255, 0.56) !important;
+}

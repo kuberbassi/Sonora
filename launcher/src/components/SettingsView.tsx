@@ -1018,7 +1018,7 @@ export const SettingsView: React.FC<{
                 <div className="settings-desc">
                   {updateResult
                     ? `Latest release: ${updateResult.tag_name}`
-                    : "Official desktop client · Matt Brushed Metal edition"}
+                    : "Official desktop client"}
                 </div>
               </div>
               <div style={{ display: "flex", gap: 8 }}>

@@ -985,42 +985,18 @@ export const App: React.FC = () => {
     };
   }, [playlistPickerTrack, playlists]);
 
-  // Architectural rim specular tint and subtle audio-reactive pulse. (Scroll parallax removed for silky 120fps stability.)
-
+  // Pause CSS animations while minimized/hidden in taskbar or tray to keep idle CPU near zero.
   useEffect(() => {
-    const root = document.documentElement.style;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!playing || reduced) {
-      root.setProperty("--sconce-bass", "0");
-      return;
-    }
-    const bins = new Uint8Array(new ArrayBuffer(64));
-    let smooth = 0;
-    let raf = 0;
-    let lastWrite = 0;
-    const started = performance.now();
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
-      if (now - lastWrite < 48) return;
-      lastWrite = now;
-      let level = 0;
-      const engine = engineRef.current;
-      if (engine && engine.readFrequencyBars(bins)) {
-        // Low-frequency energy (sub-bass / kick bins 0..6)
-        let sum = 0;
-        for (let i = 0; i < 6; i += 1) sum += bins[i];
-        const norm = sum / (6 * 255);
-        level = Math.min(1, Math.max(0, (norm - 0.18) * 1.45));
-      } else {
-        // Subtle architectural breathing when hardware WASAPI bypasses WebAudio FFT.
-        level = 0.22 + 0.18 * Math.sin(((now - started) / 2800) * Math.PI * 2);
-      }
-      smooth += (level - smooth) * 0.22;
-      root.setProperty("--sconce-bass", smooth.toFixed(3));
+    const syncVisibility = () => {
+      document.documentElement.dataset.hidden = document.visibilityState === "hidden" ? "true" : "false";
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [playing]);
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", syncVisibility);
+      delete document.documentElement.dataset.hidden;
+    };
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement.style;
