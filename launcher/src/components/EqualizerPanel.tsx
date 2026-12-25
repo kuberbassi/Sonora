@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { Activity, RotateCcw } from "lucide-react";
 import { EQ_FREQUENCIES, EQ_PRESETS } from "../audio/AudioEngine";
 import type { AppConfig, NormalizationLevel, SpatialMode } from "../types";
@@ -162,20 +162,45 @@ export const EqualizerPanel: React.FC<{
     });
   };
 
+  const [panelMode, setPanelMode] = useState<"eq" | "remix">("eq");
+  const remixPresets: Array<{ label: string; speed: number; bassDb: number; spatial: SpatialMode; width: number }> = [
+    { label: "Normal", speed: 1.0, bassDb: 0, spatial: "Off", width: 1.0 },
+    { label: "Slowed + reverb", speed: 0.85, bassDb: 2.0, spatial: "StudioSpace", width: 1.25 },
+    { label: "Nightcore", speed: 1.25, bassDb: 1.0, spatial: "Off", width: 1.05 },
+    { label: "Sped up", speed: 1.18, bassDb: 0.5, spatial: "Off", width: 1.0 },
+    { label: "Daycore", speed: 0.9, bassDb: 1.5, spatial: "Crossfeed", width: 1.1 },
+    { label: "Vaporwave", speed: 0.78, bassDb: 3.0, spatial: "ConcertHall", width: 1.35 },
+    { label: "Bass boosted", speed: 1.0, bassDb: 7.0, spatial: "Off", width: 1.1 },
+    { label: "8D", speed: 1.0, bassDb: 1.0, spatial: "BinauralStage", width: 1.45 },
+    { label: "3D", speed: 1.0, bassDb: 1.0, spatial: "Wide", width: 1.5 },
+  ];
+
   return (
     <div className="metal-sound-panel">
       <div className="metal-sound-top">
         <div>
-          <div className="metal-sound-heading">Sound &amp; Equalizer</div>
+          <div className="metal-sound-heading">{panelMode === "remix" ? "Remix" : "Sound & Equalizer"}</div>
           <div className="metal-sound-sub">
             {config.dac_passthrough
               ? "Bit-perfect reference bypass active"
+              : panelMode === "remix"
+              ? `${(config.playback_speed || 1).toFixed(2)}x · ${config.spatial_mode || "Off"}`
               : eqEnabled
               ? `${config.eq_preset || "Custom"} curve · 10-band studio EQ`
               : "Equalizer bypassed (flat response)"}
           </div>
         </div>
         <div className="metal-sound-top-actions">
+          <RubberSegment<"eq" | "remix">
+            size="sm"
+            aria-label="Sound panel mode"
+            value={panelMode}
+            onChange={setPanelMode}
+            items={[
+              { value: "eq", label: "EQ" },
+              { value: "remix", label: "Remix" },
+            ]}
+          />
           {onOpenSignalPath && (
             <button
               type="button"
@@ -196,6 +221,105 @@ export const EqualizerPanel: React.FC<{
           />
         </div>
       </div>
+
+      {panelMode === "remix" && (
+        <div className="remix-sheet-body">
+          <div className="remix-preset-grid">
+            {remixPresets.map((preset) => {
+              const active =
+                Math.abs((config.playback_speed || 1) - preset.speed) < 0.02 &&
+                Math.abs((config.bass_boost_db || 0) - preset.bassDb) < 0.5 &&
+                (config.spatial_mode || "Off") === preset.spatial;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className={`remix-preset-chip${active ? " is-active" : ""}`}
+                  onClick={() =>
+                    onUpdateConfig({
+                      playback_speed: preset.speed,
+                      bass_boost_db: preset.bassDb,
+                      spatial_mode: preset.spatial,
+                      stereo_width: preset.width,
+                      dac_passthrough: false,
+                    })
+                  }
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="remix-slider-row">
+            <div className="remix-slider-head">
+              <span>Speed</span>
+              <strong>{(config.playback_speed || 1).toFixed(2)}x</strong>
+            </div>
+            <ElasticSlider
+              ariaLabel="Remix playback speed"
+              min={0.5}
+              max={1.75}
+              step={0.01}
+              wheelControl
+              value={config.playback_speed || 1}
+              formatValueBubble={(v) => `${v.toFixed(2)}x`}
+              onChange={(val) => onUpdateConfig({ playback_speed: Number(val.toFixed(2)), dac_passthrough: false })}
+            />
+          </div>
+          <div className="remix-slider-row">
+            <div className="remix-slider-head">
+              <span>Bass boost</span>
+              <strong>{Math.round(((config.bass_boost_db || 0) / 10) * 100)}%</strong>
+            </div>
+            <ElasticSlider
+              ariaLabel="Remix bass boost"
+              min={0}
+              max={10}
+              step={0.5}
+              wheelControl
+              value={config.bass_boost_db || 0}
+              formatValueBubble={(v) => `${Math.round((v / 10) * 100)}%`}
+              onChange={(val) => onUpdateConfig({ bass_boost_db: val, dac_passthrough: false })}
+            />
+          </div>
+          <div className="remix-slider-row">
+            <div className="remix-slider-head">
+              <span>Stereo width &amp; stage</span>
+              <strong>{Math.round((config.stereo_width || 1) * 100)}%</strong>
+            </div>
+            <ElasticSlider
+              ariaLabel="Remix stereo width"
+              min={0.5}
+              max={1.8}
+              step={0.05}
+              wheelControl
+              value={config.stereo_width || 1}
+              formatValueBubble={(v) => `${Math.round(v * 100)}%`}
+              onChange={(val) => onUpdateConfig({ stereo_width: val, dac_passthrough: false })}
+            />
+          </div>
+          <div className="remix-actions-row">
+            <button
+              type="button"
+              className="pill-btn"
+              onClick={() =>
+                onUpdateConfig({
+                  playback_speed: 1.0,
+                  bass_boost_db: 0,
+                  spatial_mode: "Off",
+                  stereo_width: 1.0,
+                })
+              }
+            >
+              <RotateCcw size={13} />
+              <span>Reset</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {panelMode === "eq" && (
+      <>
 
       <div className="metal-eq-presets-row">
         {Object.keys(EQ_PRESETS).map((name) => (
@@ -359,6 +483,8 @@ export const EqualizerPanel: React.FC<{
           />
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };

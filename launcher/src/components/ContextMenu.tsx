@@ -2,12 +2,14 @@ import { api } from "../api";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
+  Ban,
   Check,
   ChevronRight,
   Copy,
   Disc3,
   Download,
   ExternalLink,
+  EyeOff,
   Heart,
   ListEnd,
   ListPlus,
@@ -22,6 +24,7 @@ import {
   Radio,
   Shuffle,
   Smartphone,
+  ThumbsDown,
   Trash2,
   User,
 } from "lucide-react";
@@ -359,6 +362,60 @@ export const ContextMenu: React.FC<{
           <Heart size={14} fill={state.liked ? "currentColor" : "none"} />
           <span>{state.liked ? "Remove from Liked songs" : "Save to Liked songs"}</span>
         </button>
+        <div className="ctx-sep" />
+        <button
+          type="button"
+          className="ctx-item"
+          onClick={() => {
+            try {
+              const raw = localStorage.getItem("sonora:disliked-tracks");
+              const set = new Set<string>(raw ? (JSON.parse(raw) as string[]) : []);
+              set.add(track.id);
+              localStorage.setItem("sonora:disliked-tracks", JSON.stringify([...set]));
+            } catch {}
+            void api.recordListenOutcome(track, 5000, track.duration_ms ?? 180000, true, [], Date.now()).catch(() => {});
+            onClose();
+          }}
+        >
+          <ThumbsDown size={14} />
+          <span>Not for me (dislike)</span>
+        </button>
+        <button
+          type="button"
+          className="ctx-item"
+          onClick={() => {
+            try {
+              const raw = localStorage.getItem("sonora:disliked-tracks");
+              const set = new Set<string>(raw ? (JSON.parse(raw) as string[]) : []);
+              set.add(track.id);
+              localStorage.setItem("sonora:disliked-tracks", JSON.stringify([...set]));
+            } catch {}
+            void api.recordListenOutcome(track, 8000, track.duration_ms ?? 180000, true, [], Date.now()).catch(() => {});
+            onClose();
+          }}
+        >
+          <EyeOff size={14} />
+          <span>Not interested</span>
+        </button>
+        <button
+          type="button"
+          className="ctx-item danger"
+          onClick={() => {
+            const leadArtist = track.artist.split(",")[0]?.trim() || track.artist;
+            try {
+              const raw = localStorage.getItem("sonora:blocked-artists");
+              const set = new Set<string>(raw ? (JSON.parse(raw) as string[]) : []);
+              set.add(leadArtist.toLowerCase());
+              localStorage.setItem("sonora:blocked-artists", JSON.stringify([...set]));
+            } catch {}
+            void api.recordListenOutcome(track, 2000, track.duration_ms ?? 180000, true, [], Date.now()).catch(() => {});
+            onClose();
+          }}
+        >
+          <Ban size={14} />
+          <span>Don&apos;t play {track.artist.split(",")[0]?.trim() || track.artist}</span>
+        </button>
+        <div className="ctx-sep" />
         <button
           type="button"
           className="ctx-item"

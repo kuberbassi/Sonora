@@ -10733,3 +10733,84 @@ body:has(.immersive-player) .metal-shell-arcs {
   font-size: 12.5px;
   white-space: nowrap;
 }
+
+/* ==========================================================================
+   SINGLE-ROW EQ PRESETS + MOBILE-PARITY REMIX SHEET
+   ========================================================================== */
+.metal-eq-presets-row {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+  overflow-x: auto;
+}
+
+.metal-eq-presets-row .metal-eq-preset-pill {
+  padding: 0 11px !important;
+  height: 29px !important;
+  font-size: 12px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+.remix-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 6px 0 4px;
+}
+
+.remix-preset-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.remix-preset-chip {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(244, 244, 241, 0.86);
+  background: rgba(255, 255, 255, 0.065);
+  border: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.remix-preset-chip:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.remix-preset-chip.is-active {
+  background: #f4f4f1;
+  color: #14161b;
+  font-weight: 600;
+}
+
+.remix-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remix-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.remix-slider-head strong {
+  color: var(--offwhite);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.remix-actions-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
