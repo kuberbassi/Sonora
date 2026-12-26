@@ -577,8 +577,9 @@ private fun settingsSections(
         scope.launch {
             runCatching {
                 val doc = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { AppSettings.json.parseToJsonElement(it.readBytes().decodeToString()) }
-                } ?: error("Could not open the backup")
+                    val bytes = readBackupBounded(context.contentResolver.openInputStream(uri))
+                    AppSettings.json.parseToJsonElement(bytes.decodeToString())
+                }
                 val summary = com.sonora.data.backup.summarizeSonoraBackup(doc)
                 pendingImport = doc to summary
             }.getOrElse {

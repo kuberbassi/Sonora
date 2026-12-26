@@ -217,12 +217,17 @@ pub fn start(app: AppHandle) {
                             let _ = app.emit("sonora://connect-history-updated", recent);
                         }
                     }
-                    if let Ok(sync_report) = state
+                    match state
                         .core
                         .sync_library_and_settings(&enrollment.secret, &enrollment.device)
                         .await
                     {
-                        let _ = app.emit("sonora://sync-updated", sync_report);
+                        Ok(sync_report) => {
+                            let _ = app.emit("sonora://sync-updated", sync_report);
+                        }
+                        Err(err) => {
+                            let _ = app.emit("sonora://sync-error", err.to_string());
+                        }
                     }
                 } else {
                     sync_control_handle(&app, &state, None);
@@ -465,18 +470,38 @@ pub fn preview_backup_file(
     state.core.preview_backup_import(&raw).map_err(err_str)
 }
 
-/// Returns a dated default path for exporting a BackupDocument v2 JSON file.
+/// Builds a non-overwriting timestamped backup path inside `dir`.
+fn unique_backup_path(dir: &std::path::Path, ts_ms: i64) -> std::path::PathBuf {
+    let secs = (ts_ms / 1_000).max(0);
+    let day = secs / 86_400;
+    let sec_of_day = secs % 86_400;
+    let base = format!("Sonora-backup-v2-{day}-{sec_of_day:05}");
+    let first = dir.join(format!("{base}.json"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..10_000u32 {
+        let candidate = dir.join(format!("{base}-{n}.json"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{base}-{ts_ms}.json"))
+}
+
+/// Returns a unique, non-overwriting path for exporting a BackupDocument v2 JSON file.
 #[tauri::command]
 pub fn default_backup_path(state: State<'_, AppState>) -> String {
-    let day = now_ms() / 86_400_000;
-    let file_name = format!("Sonora-backup-v2-{day}.json");
+    let ts = now_ms();
     if let Some(profile) = std::env::var_os("USERPROFILE") {
         let downloads = std::path::PathBuf::from(profile).join("Downloads");
         if downloads.is_dir() {
-            return downloads.join(file_name).to_string_lossy().to_string();
+            return unique_backup_path(&downloads, ts).to_string_lossy().to_string();
         }
     }
-    state.core.data_dir.join("backups").join(file_name).to_string_lossy().to_string()
+    unique_backup_path(&state.core.data_dir.join("backups"), ts)
+        .to_string_lossy()
+        .to_string()
 }
 
 /// Validates and previews a raw backup JSON string (e.g. from the native file picker)
@@ -545,5 +570,19 @@ mod tests {
         assert_eq!(first.device, second.device);
         assert_eq!(first.since_ms, second.since_ms);
         assert!(open("bad").is_err());
+    }
+
+    #[test]
+    fn default_backup_path_avoids_overwriting_existing_file() {
+        let dir = std::env::temp_dir().join(format!("sonora_backup_name_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ts = 1_800_000_000_000_i64;
+        let first = unique_backup_path(&dir, ts);
+        std::fs::write(&first, b"{}").unwrap();
+        let second = unique_backup_path(&dir, ts);
+        assert_ne!(first, second);
+        assert!(second.file_name().unwrap().to_string_lossy().ends_with("-2.json"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

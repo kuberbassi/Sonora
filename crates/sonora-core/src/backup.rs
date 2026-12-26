@@ -412,19 +412,25 @@ pub fn estimate_wrapped_minutes(rows: &[PlayHistoryRow]) -> i64 {
     total_ms / 60_000
 }
 
-/// Writes bytes to a sibling temporary file, fsyncs it, and atomically replaces `path`.
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Writes bytes to a unique sibling temporary file, fsyncs it, and atomically replaces `path`.
 pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).map_err(|e| format!("Could not create backup directory: {e}"))?;
     }
-    let tmp_name = format!(
-        ".{}.tmp-{}",
-        path.file_name().and_then(|s| s.to_str()).unwrap_or("sonora-backup"),
-        std::process::id()
-    );
-    let tmp_path = path.with_file_name(tmp_name);
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let base_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("sonora-backup");
+    let tag = format!("{}-{seq}-{nanos}", std::process::id());
+    let tmp_path = path.with_file_name(format!(".{base_name}.tmp-{tag}"));
     {
         let mut file = std::fs::File::create(&tmp_path)
             .map_err(|e| format!("Could not create temporary backup file: {e}"))?;
@@ -433,11 +439,7 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         file.sync_all()
             .map_err(|e| format!("Could not flush temporary backup file: {e}"))?;
     }
-    let bak_path = path.with_file_name(format!(
-        ".{}.bak-{}",
-        path.file_name().and_then(|s| s.to_str()).unwrap_or("sonora-backup"),
-        std::process::id()
-    ));
+    let bak_path = path.with_file_name(format!(".{base_name}.bak-{tag}"));
     let had_existing = path.exists();
     if had_existing {
         if bak_path.exists() {
@@ -673,5 +675,53 @@ mod tests {
         write_file_atomic(&target, b"second").unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "second");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_handles_empty_and_large_multi_year_datasets() {
+        let empty = BackupDocument {
+            format: BACKUP_FORMAT_MARKER.into(),
+            schema_version: BACKUP_SCHEMA_VERSION,
+            exported_at_ms: 1_800_000_000_000,
+            liked: Vec::new(),
+            liked_timestamps: BTreeMap::new(),
+            folders: Vec::new(),
+            playlists: Vec::new(),
+            followed_artists: Vec::new(),
+            play_history: Vec::new(),
+            spotify_syncs: Vec::new(),
+            settings: Map::new(),
+            checksum_sha256: None,
+        };
+        let empty_json = serialize_backup(&empty).unwrap();
+        let empty_parsed = parse_and_validate_backup(&empty_json).unwrap();
+        let empty_summary = validate_backup_document(&empty_parsed).unwrap();
+        assert!(empty_summary.checksum_verified);
+        assert_eq!(empty_summary.play_history_count, 0);
+        assert_eq!(estimate_wrapped_minutes(&empty_parsed.play_history), 0);
+
+        let track = sample_track("vid00000099", "Marathon Track", "4:00");
+        let rows: Vec<PlayHistoryRow> = (0..5_000)
+            .map(|i| PlayHistoryRow {
+                track: track.clone(),
+                played_at_ms: 1_650_000_000_000 + i * 60_000,
+                heard_ms: Some(120_000),
+                origin_device: None,
+                from_account: false,
+            })
+            .collect();
+        let large = BackupDocument {
+            play_history: rows,
+            ..empty
+        };
+        let large_json = serialize_backup(&large).unwrap();
+        let large_parsed = parse_and_validate_backup(&large_json).unwrap();
+        let large_summary = validate_backup_document(&large_parsed).unwrap();
+        assert!(large_summary.checksum_verified);
+        assert_eq!(large_summary.play_history_count, 5_000);
+        assert_eq!(estimate_wrapped_minutes(&large_parsed.play_history), 10_000);
+
+        // Truncating mid-stream must always fail integrity parsing.
+        assert!(parse_and_validate_backup(&large_json[..large_json.len() / 2]).is_err());
     }
 }

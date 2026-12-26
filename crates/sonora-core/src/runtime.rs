@@ -2490,10 +2490,12 @@ impl SonoraCore {
 
         let mut received_chunks = 0usize;
         let mut pushed_events = 0usize;
+        let mut relays_reachable = 0usize;
         for &relay in crate::connect_session::DEFAULT_CONTROL_RELAYS {
             if let Ok((remote_docs, accepted)) =
                 crate::sync::exchange_sync_chunks(relay, &mail, &outgoing).await
             {
+                relays_reachable += 1;
                 pushed_events = pushed_events.max(accepted.len());
                 received_chunks += remote_docs.len();
                 for remote in remote_docs {
@@ -2502,6 +2504,12 @@ impl SonoraCore {
                     }
                 }
             }
+        }
+        if relays_reachable == 0 {
+            return Err(CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "No sync relays reachable; local changes preserved",
+            )));
         }
 
         // Apply winning remote records conservatively into SQLite/config.
@@ -2559,19 +2567,36 @@ impl SonoraCore {
                             v.get("id").and_then(serde_json::Value::as_str),
                             v.get("name").and_then(serde_json::Value::as_str),
                         ) {
-                            let _ = db.create_playlist(id, name);
+                            let existing = db.list_playlists().ok().and_then(|list| {
+                                list.into_iter().find(|p| p.id == id)
+                            });
+                            if existing.is_none() {
+                                let _ = db.create_playlist(id, name);
+                            }
                             let desc = v.get("description").and_then(serde_json::Value::as_str);
                             let cover = v.get("cover_url").and_then(serde_json::Value::as_str);
-                            let _ = db.update_playlist_details(id, Some(name), desc, cover, now_ms());
+                            let meta_changed = existing.as_ref().is_none_or(|p| {
+                                p.name != name
+                                    || (desc.is_some() && p.description.as_deref() != desc)
+                                    || (cover.is_some() && p.cover_url.as_deref() != cover)
+                            });
+                            if meta_changed {
+                                let _ = db.update_playlist_details(id, Some(name), desc, cover, now_ms());
+                            }
                             if let Some(folder_val) = v.get("folder_id") {
-                                let _ = db.move_playlist_to_folder(
-                                    id,
-                                    folder_val.as_str(),
-                                    now_ms(),
-                                );
+                                let target_folder = folder_val.as_str();
+                                if existing.as_ref().is_none_or(|p| p.folder_id.as_deref() != target_folder) {
+                                    let _ = db.move_playlist_to_folder(
+                                        id,
+                                        target_folder,
+                                        now_ms(),
+                                    );
+                                }
                             }
                             if let Some(pinned) = v.get("pinned").and_then(serde_json::Value::as_bool) {
-                                let _ = db.set_playlist_pinned(id, pinned, now_ms());
+                                if existing.as_ref().is_none_or(|p| p.pinned != pinned) {
+                                    let _ = db.set_playlist_pinned(id, pinned, now_ms());
+                                }
                             }
                             if let Some(tracks_val) = v.get("tracks") {
                                 if let Ok(tracks) =
@@ -3143,7 +3168,11 @@ mod tests {
         assert_eq!(report.spotify_syncs_applied, 1);
         assert_eq!(report.wrapped_minutes_before, 0);
         assert_eq!(report.wrapped_minutes_after, 12);
-        assert!(report.pre_restore_snapshot.is_some());
+        let snap_path = report.pre_restore_snapshot.clone().expect("pre-restore snapshot");
+        assert!(std::path::Path::new(&snap_path).is_file());
+        let snap_db = sonora_db::SonoraDb::open(std::path::Path::new(&snap_path)).unwrap();
+        snap_db.verify_integrity().unwrap();
+        drop(snap_db);
         assert_eq!(dst.get_config().await.country_code, "IN");
 
         // Verify exact playlist track order, metadata, folder, pinning, and history

@@ -1,8 +1,8 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-27 01:31 +0530
-**Current version:** v0.5.0
-**Latest pushed commit:** `03dd9b22` (`origin/main`)
+**Last updated:** 2026-12-27 01:58 +0530
+**Current version:** v0.5.1 (latest pushed release commit `a0a76667`)
+**Latest pushed commit:** `a0a76667` (`origin/main`, prior to this push)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
 
 > Related documents:
@@ -89,21 +89,21 @@
 - Verify explicit exit codes and exact output byte counts instead of inferring success from partial output.
 - Always separate: local vs CI test results, fresh reruns vs historical baselines, emulator vs physical-device evidence, and canceled/incomplete runs (never report canceled runs as passed).
 
-## Current Verified Release-Security State (2026-12-26 22:39 +0530)
+## Current Verified Release-Security State (2026-12-27 01:48 +0530)
 
 ### Android Signing
 - `SONORA_KEYSTORE_SHA256` is configured in GitHub Actions Secrets (`2026-12-26T16:55:39Z`):
   `5f8470fa7ee60fae0728c610daec0527b9eaf5f3ef4c87b51d14329387e41a29`
 - Extracted via `apksigner verify --print-certs` from official CI-signed artifact `Sonora-preview-signed` (`id=17771264378`, run `51593970069`, `CN=Sonora, OU=App, O=Kuber Bassi, L=IN, ST=IN, C=IN`; not debug-signed).
-- Both `.github/workflows/release.yml` and `.github/workflows/preview.yml` enforce mandatory pinning (fail fast on missing/malformed pin, loop over every generated APK, reject `CN=Android Debug`, verify `package='com.sonora'` and expected version, clean up temp keystore under `if: always()`).
+- Both `.github/workflows/release.yml` and `.github/workflows/preview.yml` enforce mandatory pinning (committed and pushed in `5a82d494`: fail fast on missing/malformed pin, loop over every generated APK, reject `CN=Android Debug`, verify `package='com.sonora'` and expected version, clean up temp keystore under `if: always()`).
 - Local validation: 7/7 pin matrix cases passed; structural YAML checks passed.
-- Still open: physical phone's installed certificate (`26630a25` partial hash) has not yet been independently recomputed/rechecked while disconnected; workflow edits are uncommitted locally pending approval. No Android key rotation or device installation occurred.
+- Still open: physical phone's installed certificate (`26630a25` partial hash) has not yet been independently recomputed/rechecked while disconnected. No Android key rotation or device installation occurred.
 
 ### Windows Ed25519 Signing
-- Public key recovered from `f0af50d5` at `keys/desktop-update-ed25519.pem` (113 B LF / 116 B CRLF, `af:a3:5d:47:44:1a:db:10:e1:59:e8:95:25:16:5f:7b:33:e3:fb:bc:bf:29:e7:b2:39:04:08:e6:d9:32:26:6b`); **currently untracked (`??`) in Git** (`git ls-files keys/` is empty, must be staged when committing); private key remains in GitHub secret `DESKTOP_UPDATE_SIGNING_KEY`.
+- Public key recovered from `f0af50d5` at `keys/desktop-update-ed25519.pem` (113 B LF / 116 B CRLF, `af:a3:5d:47:44:1a:db:10:e1:59:e8:95:25:16:5f:7b:33:e3:fb:bc:bf:29:e7:b2:39:04:08:e6:d9:32:26:6b`); **committed and tracked in Git** (`5a82d494`); private key remains in GitHub secret `DESKTOP_UPDATE_SIGNING_KEY`.
 - Verified cryptographically locally (2026-12-26 22:37 +0530) against the live `v0.5.0` GitHub Release detached signature (`Sonora-v0.5.0-desktop-SHA256SUMS.txt` + `.sig`, signed `2026-12-25T14:40:49Z`): `Signature Verified Successfully` (`VERIFY_EC=0`).
-- Fail-closed enforcement added locally in `scripts/release/sign-update-sums.sh` (8/8 tests passed), `.github/workflows/release.yml` (fails hard if private or public key is missing/invalid/mismatched), and `launcher/src-tauri/build.rs` (release builds panic if key is missing/empty/malformed; `cargo test updater` 4/4 passed; `EMBEDDED_IN_RELEASE_EXE=True`).
-- Still NOT declared production-ready yet: all local changes remain uncommitted/unpushed, live CI release run has not yet validated the hardened workflow (nor populated Robolectric cache after run `51974347660`), and manual audible desktop + physical Android `0.5.x` acceptance matrices remain pending.
+- Fail-closed enforcement committed and pushed in `5a82d494` (`scripts/release/sign-update-sums.sh`, `.github/workflows/release.yml`, `.github/workflows/desktop-release.yml`, `launcher/src-tauri/build.rs`, `launcher/src-tauri/src/updater.rs`, `Updater.kt`); fresh local `target/release/sonora-launcher.exe` (`32,727,040` B, `2026-12-26T20:16:51Z`) embeds the key (`EMBEDDED_PEM_RAW=True`, `EMBEDDED_PEM_CRLF=True`, `EMBEDDED_PUBKEY_BODY=True`).
+- Release run `52001048950` (`5a80ba0f`) **succeeded** end-to-end and published `Sonora v0.5.1` (`https://github.com/kuberbassi/Sonora/releases/tag/v0.5.1`) with all 6 standardized assets (`Sonora-0.5.1-android-universal.apk`, `Sonora-0.5.1-windows-x64-setup.exe`, `Sonora-0.5.1-windows-x64.msi`, `Sonora-0.5.1-windows-x64-portable.exe`, `checksums-sha256.txt`, `checksums-sha256.txt.sig`) and stamped `a0a76667` (`chore(release): v0.5.1 [skip ci]`). `Website` run `52003881953` also succeeded. Manual audible desktop + physical Android acceptance matrices remain pending.
 
 ---
 
@@ -134,16 +134,18 @@ Sorted by priority and dependency. Status values: `confirmed`, `implemented`, `u
 ### P0 - Release blockers
 | Issue / Task | Status | Evidence | Required Next Action | Dependencies |
 |---|---|---|---|---|
-| Commit & push hardened release-security edits + `keys/desktop-update-ed25519.pem` | blocked | `git ls-files keys/` is empty (`??`); `release.yml`, `preview.yml`, `desktop-release.yml`, `sign-update-sums.sh`, `build.rs`, `updater.rs`, and `Updater.kt` remain uncommitted locally | User reviews and approves Commit A (including `keys/desktop-update-ed25519.pem`), Commit B (perf), and Commit C (docs/tracker) | User approval |
-| Live CI release pipeline verification (Android Robolectric cache + hardened workflows) | unverified | Prior CI run `51974347660` (`03dd9b22`) passed `prepare`, `tdlib`, and `windows` (0 `RustCore` failures) but failed `android` on 59 `MavenArtifactFetcher` errors from unpopulated Robolectric cache | After pushing approved commits, run/observe CI to populate Robolectric cache and verify all release jobs end-to-end | Commit & push |
-| Rebuild local Windows release exe with latest Space-bar/recovery/lyrics fixes | unverified | Installed exe (`<LOCALAPPDATA>\Sonora\sonora-launcher.exe`, `30,929,920` B, `2026-12-25 20:19 +05:30`) is `v0.5.0` prerelease `d255013a` (17 commits behind HEAD); `target/release/sonora-launcher.exe` (`32,748,544` B) is from `2026-12-26 22:45 +05:30` before this pass | Run `cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline` when ready for manual testing | None |
+| Commit & push hardened release-security edits + `keys/desktop-update-ed25519.pem` + backup/sync consolidation | implemented | `5a82d494..230e0d27` already pushed; the 6 backup/sync consolidation edits + tracker update are being committed and pushed per user approval | Verify the push-triggered `Release` workflow builds fresh desktop + APK artifacts cleanly | GitHub Actions completion |
+| Live CI release pipeline verification | implemented | `Release` run `52001048950` (`5a80ba0f`) **succeeded** and published `Sonora v0.5.1` (`6` assets + Ed25519 `.sig`); `Website` run `52003881953` succeeded. Prior manual `preview.yml` (`52002977008`, `230e0d27`) `apk=in_progress`; `ci.yml` (`52002980321`, `230e0d27`) `android-ui=success`, `tdlib=success`, `rust-core=in_progress`, `build=failure` (logs pending completion) | Monitor the new push-triggered `Release` run for fresh desktop + APK builds and inspect `ci.yml` `build` failure logs once complete | GitHub Actions completion |
+| Rebuild local Windows release exe with latest fixes | implemented | Fresh `target/release/sonora-launcher.exe` built (`32,727,040` B, `2026-12-26T20:16:51.2389659Z`, `ProductVersion=0.5.0`, `EMBEDDED_PEM_RAW=True`, `EMBEDDED_PEM_CRLF=True`, `EMBEDDED_PUBKEY_BODY=True`); includes all 6 consolidation edits. Installed `<LOCALAPPDATA>\Sonora\sonora-launcher.exe` (PID `22780`, `30,929,920` B, `d255013a`) left untouched | Close PID `22780` manually before testing the new exe or installer | User action |
 
 ### P1 - Runtime reliability
 | Issue / Task | Status | Evidence | Required Next Action | Dependencies |
 |---|---|---|---|---|
-| Desktop Space-bar re-minimizing window, tray restore, `mediaSession` toggle, and per-tick listener churn | implemented | Fixed in `App.tsx` (window-control `blur()` on click + `focus` restore, `e.repeat` guard, explicit `mediaSession` play/pause, mount-only `shortcutCtxRef` listener effect with `disposed` guard) and `tray.rs` (`unminimize()` + `should_hide_on_tray_click`); `contract.test.mjs` `15/15`, `tray::tests` `3/3` | Manually test all 9 rapid minimize/restore/focus/Space/media-key scenarios in a real window once rebuilt | Rebuild local release exe |
-| Bounded playback failure recovery & auto-skip avoidance | implemented | Added `launcher/src/audio/recoveryPolicy.ts` (`expired_url` 2x, `transient` 3x, `permanent` 0x, `live` 5x, 15s healthy-advance reset) and wired into `App.tsx` `onEnded`, `onError`, `activeVideoKey` catch, `nativeAudio` EOF, and Repeat One; `contract.test.mjs` `15/15` | Reproduce network drop, expired URL, and live radio flaps in isolated runtime test | Rebuild local release exe |
-| Cross-platform lyrics normalization, EOF clear, and Hindi/Hinglish default alignment | implemented | Fixed `crates/sonora-ytm/src/lyrics.rs` (`[offset:±ms]`, `secs < 60` + ASCII-digit guard, gap marker handling, duration cap, `plain_lyrics` tag strip, untimed all-zero demotion, QRC cleaning, Android-aligned shift thresholds, deterministic tie-break, `detect_lyrics_script`, `active_lyric_index`) and `BeautifulLyrics.tsx` (default `""`, `trackKey` reset, removed `< 12_000` cap, EOF clear); `sonora-ytm` `69/69`, Android lyrics `137/137` | Wire remaining shared provider selection & disk cache ownership into `sonora-core` so Android and Windows query the exact same ranked provider set | P3 RustCore migration |
+| Desktop Space-bar re-minimizing window, tray restore, `mediaSession` toggle, and per-tick listener churn | implemented | Pushed in `d35f83c1` (`App.tsx`, `tray.rs`); `launcher/src-tauri` tests `19/19` and `npm --prefix launcher test` `15/15` pass | Manually test all 9 rapid minimize/restore/focus/Space/media-key scenarios in a real window | Manual acceptance |
+| Bounded playback failure recovery & auto-skip avoidance | implemented | Pushed in `d35f83c1` (`launcher/src/audio/recoveryPolicy.ts` wired into `App.tsx`); `npm --prefix launcher test` `15/15` pass | Reproduce network drop, expired URL, and live radio flaps in isolated runtime test | Manual acceptance |
+| Backup v2 & sync hardening (unique atomic temp/paths, bounded Android import, offline relay error, playlist metadata diff) | implemented | 6 uncommitted local edits (`backup.rs`, `runtime.rs`, `device_connect.rs`, `BackupWrite.kt`, `SettingsScreen.kt`, `BackupWriteTest.kt`); `sonora-core` `73/73`, `sonora-db` `13/13`, `launcher/src-tauri` `19/19`, Android `:core` backup/sync `163/163`, `BackupWriteTest` `4/4` | User approval to commit/push; wire `"sonora://sync-error"` banner in `App.tsx` (manual **Sync now** already surfaces errors) | User approval |
+| Cross-platform backup schema asymmetry (Desktop v2 vs Android v1 `LibraryDocument`) | confirmed | `normalizeBackupForAndroid` preserves playlists, likes, and full play history when importing Desktop v2; `folders`, `spotify_syncs`, `followed_artists`, and `liked_timestamps` are not in Android's v1 schema | Extend Android `LibraryDocument` restore schema when full folder/Spotify-link parity is scheduled | P3 schema alignment |
+| Cross-platform lyrics normalization, EOF clear, and Hindi/Hinglish default alignment | implemented | Pushed in `d35f83c1` (`crates/sonora-ytm/src/lyrics.rs`, `BeautifulLyrics.tsx`); `sonora-ytm` `69/69`, Android lyrics `137/137` | Wire remaining shared provider selection & disk cache ownership into `sonora-core` | P3 RustCore migration |
 | Android vs Windows lyrics provider-set divergence (4 Rust vs 12 Kotlin providers) | confirmed | `crates/sonora-ytm/src/lyrics.rs` queries 4 providers (+ YTM fallback); `LyricsRepository.kt` queries 12 providers with user-ordered settings & `LyricsQuality.wordsTrusted` | Align provider list, user source order, and variant/script selection behind `sonora-core` FFI (with `RustCore.kt` wiring and live provider parity tests) | Shared contract design |
 | `check_app_update` manual metadata path lacks Ed25519 signature check | deferred | `launcher/src-tauri/src/integrations.rs:1176` returns GitHub metadata link only; unattended install strictly uses `updater.rs` (Ed25519 + SHA-256 verified) | Decide whether manual notification UI should surface signature status from `updater.rs` | None |
 
@@ -151,30 +153,59 @@ Sorted by priority and dependency. Status values: `confirmed`, `implemented`, `u
 | Issue / Task | Status | Evidence | Required Next Action | Dependencies |
 |---|---|---|---|---|
 | Vite single large frontend chunk | confirmed | `npm --prefix launcher run build` emits warning: `dist/assets/index-BDKjQf6N.js` is `909.97 kB` (`271.90 kB` gzip) | Code-split heavy views via dynamic `import()` / `manualChunks` in a dedicated pass | None |
-| Live populated-library memory/CPU profiling | unverified | Idle baseline recorded (`2026-12-26 22:07 +0530`: ~70 MB WS idle isolated vs ~695 MB WS live tree on old `d255013a` PID `22780`); `rAF` pause + N+1 query + cache caps implemented | Profile populated library, 30m+ playback, hidden tray, and fullscreen `Aurora` + lyrics | Rebuild local release exe |
+| Live populated-library memory/CPU profiling | unverified | Idle baseline recorded (`2026-12-26 22:07 +0530`: ~70 MB WS idle isolated vs ~695 MB WS live tree on old `d255013a` PID `22780`); `rAF` pause + N+1 query + cache caps implemented | Profile populated library, 30m+ playback, hidden tray, and fullscreen `Aurora` + lyrics | Manual acceptance |
 
 ### P3 - Maintenance and engineering improvements
 | Issue / Task | Status | Evidence | Required Next Action | Dependencies |
 |---|---|---|---|---|
-| Keep separate multi-app docs clean (`RELEASE_STANDARD.md`, `RELEASE_INTEGRATION_GUIDE.md`) | deferred | `RELEASE_STANDARD.md` (`M`, 1 em dash line 44) and `RELEASE_INTEGRATION_GUIDE.md` (`??`, 2 em dashes lines 1, 133) kept untouched | Keep separate from Sonora code commits; clean em dashes if committing | User decision |
-| Local `app/build.gradle.kts:62` debug-signing fallback & older gitignored APKs | confirmed | Local `assembleRelease` falls back to debug cert without `SONORA_KEYSTORE` (blocked in CI by `SONORA_KEYSTORE_SHA256` + debug rejection); older `0.0.1` debug-signed APKs remain in gitignored `build/` and `app/build/outputs/apk/` | Add optional `-PrequireReleaseSigning=true` guard and avoid distributing local `build/` APKs | None |
+| `ci.yml` `build` job omits Rust host/Android ABI compilation | confirmed | `.github/workflows/ci.yml` `android-ui` builds host `sonora-core` and `preview.yml`/`release.yml` build Android ABIs + host lib, whereas `ci.yml` `build` runs `testDebugUnitTest` / `assembleRelease` without building Rust `.so` libs | Add Rust host/ABI steps to `ci.yml` `build` if that job fails on `RustCoreTest` or packaging | Observe `52002980321` |
+| Multi-app release standard docs (`RELEASE_STANDARD.md`, `RELEASE_INTEGRATION_GUIDE.md`) | implemented | Em dashes removed; committed and pushed in `230e0d27` | None | None |
+| Local `app/build.gradle.kts:62` debug-signing fallback & older gitignored APKs | confirmed | Local `assembleRelease` falls back to debug cert without `SONORA_KEYSTORE` (blocked in CI by `SONORA_KEYSTORE_SHA256` + debug rejection); local `:app:assembleRelease` also blocked without `third_party/tdlib/out/jniLibs` | Add optional `-PrequireReleaseSigning=true` guard and avoid distributing local `build/` APKs | None |
 | `launcher/package-lock.json` root version metadata drift (`0.0.1` vs `0.5.0`) | deferred | `npm ci` passes (lockfileVersion 3 checks dep specs); `Cargo.lock` already `0.5.0` | Optionally sync root version in future cleanup | None |
-| Rust CI caching (`swatinem/rust-cache@v2`), Clippy/ESLint/Detekt gates, `actionlint` | deferred | No workflow currently uses `swatinem/rust-cache@v2`; all non-reusable jobs now have `timeout-minutes`; `PyYAML`/`actionlint` absent locally | Add only after hardened pipeline passes clean CI baseline | P0 live CI pass |
+| Rust CI caching (`swatinem/rust-cache@v2`), Clippy/ESLint/Detekt gates, `actionlint` | deferred | No workflow currently uses `swatinem/rust-cache@v2`; all non-reusable jobs have `timeout-minutes`; `PyYAML`/`actionlint`/`gitleaks`/`cargo-audit`/`syft` absent locally | Add only after hardened pipeline passes clean CI baseline | P0 live CI pass |
 | Oversized file decomposition & Wave 3+ Kotlin fallback removal | deferred | `App.tsx` (~8.7k lines), `PlaybackService.kt`, `integrations.rs`, `sonora-db/src/lib.rs`, and remaining Kotlin providers | Execute incrementally in dedicated milestones with regression tests | P1 stability |
 | Pre-existing tracked `.env.secrets.example` machine-path comment | deferred | Contains example Windows path comment (no secrets); `git diff` has `0` machine paths | Replace with `<USER_HOME>` placeholder when next editing example env | None |
 
 ### P4 - Manual acceptance and external verification
 | Issue / Task | Status | Evidence | Required Next Action | Dependencies |
 |---|---|---|---|---|
-| Manual audible desktop acceptance test (`0.5.0` local exe) | unverified | Prior isolated test verified tray/SQLite only; acoustic mute, Space/window restore, live HLS/radio, and recovery need real output | Close installed PID `22780` first, then run full audible + keyboard + tray + streaming acceptance matrix on rebuilt exe | P0 rebuild local exe |
+| Manual audible desktop acceptance test (`0.5.0` local exe) | unverified | Prior isolated test verified tray/SQLite only; acoustic mute, Space/window restore, live HLS/radio, and recovery need real output | Close installed PID `22780` first, then run full audible + keyboard + tray + streaming acceptance matrix on rebuilt `target/release/sonora-launcher.exe` | User action |
 | Physical Android certificate pin re-check (`26630a25`) & `0.5.x` hardware matrix | blocked | `SONORA_KEYSTORE_SHA256` (`5f8470fa...`) configured from official CI `Sonora-preview-signed` (`51593970069`); phone disconnected during checks | Reconnect phone (do not uninstall/clear data) and verify `apksigner` cert match, Bluetooth/USB-DAC, PoToken, live HLS, Connect, and Listen Together voice | Physical device attached |
-| Live two-device Connect, Listen Together & cross-platform lyrics provider verification | unverified | Unit/fixture tests pass (`sonora-ytm` `69/69`, Android lyrics `137/137`), but live Hindi/Hinglish provider responses on Windows vs Android need side-by-side testing | Verify same track across Windows + Android live providers, Connect handoff/volume, and fMP4 live stations | P0 rebuild + physical device |
+| Live two-device Connect, Listen Together & cross-platform lyrics provider verification | unverified | Unit/fixture tests pass (`sonora-ytm` `69/69`, Android lyrics `137/137`, backup/sync suites green), but live Hindi/Hinglish provider responses and real-relay sync need two-device testing | Verify same track across Windows + Android live providers, Connect handoff/volume, full-history sync, and fMP4 live stations | Physical device + rebuilt exe |
 
 ---
 
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-27 01:58 +0530 | Commit & Push Consolidation Fixes for Fresh v0.5.2 Desktop + APK Builds
+- Confirmed `Release` run `52001048950` (`5a80ba0f`) completed with `success` and published `Sonora v0.5.1` (`https://github.com/kuberbassi/Sonora/releases/tag/v0.5.1`) with all 6 standardized assets (`Sonora-0.5.1-android-universal.apk` `128,265,397` B, `Sonora-0.5.1-windows-x64-setup.exe` `8,126,350` B, `Sonora-0.5.1-windows-x64.msi` `11,710,464` B, `Sonora-0.5.1-windows-x64-portable.exe` `32,586,240` B, `checksums-sha256.txt` `401` B, `checksums-sha256.txt.sig` `88` B), stamping `a0a76667` (`chore(release): v0.5.1 [skip ci]`), followed by `Website` run `52003881953` (`success`).
+- Also noted on manual `CI` run `52002980321` (`230e0d27`): `android-ui=success`, `tdlib / build=success`, `rust-core=in_progress`, `build=failure` (logs unavailable until completion).
+- Per user approval, committing the 6 backup/sync consolidation edits plus this tracker update, rebasing onto `origin/main` (`a0a76667`), and pushing to trigger fresh GitHub Actions desktop + APK builds (`release.yml`).
+
+### 2026-12-27 01:48 +0530 | Final Consolidation Pass: Backup/Sync Hardening, Release Exe Rebuild & CI Builds Triggered (6 Uncommitted Local Edits)
+- Commits `5a82d494`, `d35f83c1`, `730fd3e9`, `5a80ba0f`, and `230e0d27` are pushed on `origin/main` (including `keys/desktop-update-ed25519.pem`, release hardening, Space-bar/tray/recovery/lyrics fixes, Discord RPC alignment, and `RELEASE_STANDARD.md` / `RELEASE_INTEGRATION_GUIDE.md`). No new commits, pushes, tags, releases, installs, or uninstalls were performed in this pass.
+- Applied 6 targeted uncommitted local consolidation fixes:
+  - `crates/sonora-core/src/backup.rs`: unique sibling temp/backup names (`PID + AtomicU64 seq + subsec_nanos`) in `write_file_atomic`; added `backup_handles_empty_and_large_multi_year_datasets` (empty round-trip, 5,000 play-history rows with checksum + exact 10,000 min Wrapped total, mid-stream truncation rejection).
+  - `crates/sonora-core/src/runtime.rs`: `sync_library_and_settings` tracks `relays_reachable` and returns `CoreError::Io(ErrorKind::NotConnected, ...)` without advancing `last_sync_ms` when no relay is reachable; playlist merge diffs `name`, `description`, `cover_url`, `folder_id`, and `pinned` before writing so unchanged rows preserve ordering; strengthened `backup_v2_exports_restores_clean_and_merges_idempotently_with_wrapped_totals` to open and `verify_integrity()` on the pre-restore SQLite snapshot.
+  - `launcher/src-tauri/src/device_connect.rs`: background sync failure now emits `"sonora://sync-error"`; `default_backup_path` uses `unique_backup_path(dir, ts_ms)` (`Sonora-backup-v2-{day}-{sec_of_day:05}.json`, appending `-2`, `-3`, ... on collision) + unit test `default_backup_path_avoids_overwriting_existing_file`.
+  - `app/src/main/java/com/sonora/ui/settings/BackupWrite.kt`, `SettingsScreen.kt`, `BackupWriteTest.kt`: added `MAX_BACKUP_IMPORT_BYTES` (64 MiB) and chunked `readBackupBounded(input, maxBytes)` wired into the Android backup import picker, plus `boundedReaderAcceptsValidBackupAndRejectsOversizedOrMissing`.
+- Fresh local verification executed:
+  - `cargo test -p sonora-db --offline`: 13 passed, 0 failed, 0 ignored.
+  - `cargo test -p sonora-ytm --offline`: 69 passed, 0 failed, 1 ignored.
+  - `cargo test -p sonora-core --offline`: 73 passed, 0 failed, 0 ignored.
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib`: 19 passed, 0 failed, 1 ignored.
+  - `cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline`: passed (`target/release/sonora-launcher.exe`, `32,727,040` B, `2026-12-26T20:16:51.2389659Z`, `ProductVersion=0.5.0`, `EMBEDDED_PEM_RAW=True`, `EMBEDDED_PEM_CRLF=True`, `EMBEDDED_PUBKEY_BODY=True`). Installed `<LOCALAPPDATA>\Sonora\sonora-launcher.exe` (PID `22780`, `30,929,920` B, `d255013a`) untouched.
+  - `npm --prefix launcher test`: 15 passed, 0 failed.
+  - `npm --prefix launcher run build`: passed (`index-BDKjQf6N.js` `909.97 kB` / `271.90 kB` gzip, pre-existing Vite chunk warning).
+  - Android Gradle backup/sync tests (`--offline --no-daemon --console=plain`): `:core:testDebugUnitTest` 22 suites / 163 tests passed, 0 failed, 0 skipped; `:app:testDebugUnitTest` (`BackupWriteTest`) 4 passed, 0 failed, 0 skipped.
+  - `git diff --check`: exit 0; Python em-dash/secret/machine-path scan on the 6 modified files: clean.
+- GitHub Actions builds (non-publishing runs triggered against `230e0d27`, so they do NOT include the 6 uncommitted local edits):
+  - `Test APK (no release)` (`preview.yml`): run `52002977008` (`https://github.com/kuberbassi/Sonora/actions/runs/52002977008`), `tdlib / build=success`, `apk=queued` (artifact `Sonora-v0.5.0-preview-android`).
+  - `CI` (`ci.yml`): run `52002980321` (`https://github.com/kuberbassi/Sonora/actions/runs/52002980321`), `android-ui`/`tdlib / build`/`rust-core` `in_progress` (Windows artifact `sonora-tauri-windows`).
+  - Prior push-triggered `Release` run `52001048950` (`5a80ba0f`, `https://github.com/kuberbassi/Sonora/actions/runs/52001048950`): `prepare=success`, `tdlib / build=success` (`tdlib-android` `28,387,419` B), `windows=success` (`release-windows` `31,393,816` B), `android=in_progress`.
+- Known gaps: `:app:lintDebug` not re-run locally; local `:app:assembleRelease` blocked by absent `third_party/tdlib/out/jniLibs`; `ci.yml` `build` job omits Rust host/ABI build steps; Android `LibraryDocument` restore schema omits desktop-only `folders`, `spotify_syncs`, `followed_artists`, and `liked_timestamps`; `App.tsx` lacks a dedicated background `"sonora://sync-error"` banner; physical phone (`26630a25`) and manual audible desktop acceptance remain pending.
 
 ### 2026-12-27 01:31 +0530 | Align Discord Rich Presence Across Android & Web Desktop (Uncommitted Local)
 - Removed `large_text` from `core/src/main/java/com/sonora/data/discord/DiscordRpc.kt` and `web/desktop/src/main/discord.ts` (matching Windows `discord_ipc.rs`; `web/extension/lib/discord.ts` already sent `large_text: null`).
