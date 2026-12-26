@@ -28,7 +28,7 @@ const RETRY_MS = 15_000;
 const SITE = 'https://sonora.kuberbassi.com/';
 const APP_NAME = 'Sonora';
 /** The app's mark, as the phone's card carries it. */
-export const LOGO_URL = 'https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/icon-512.png';
+export const LOGO_URL = 'https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/img/sonora-logo-current.png';
 
 export const BUILD_APP_ID: string = typeof __DISCORD_APP_ID__ === 'string' && APP_ID.test(__DISCORD_APP_ID__) ? __DISCORD_APP_ID__ : '';
 
@@ -89,7 +89,6 @@ export function activityOf(track: DiscordNowPlaying, options: DiscordPresenceOpt
     // The cover, with the app's mark on its corner; with no cover, the mark alone.
     assets: {
       large_image: image ?? LOGO_URL,
-      large_text: line(track.album ?? track.title),
       ...(image && { small_image: LOGO_URL, small_text: name }),
     },
     ...(buttons.length && { buttons }),

@@ -26,6 +26,7 @@ class DiscordRpcTest {
         assertEquals(0, a.getInt("status_display_type"))
         assertEquals("Labon Ko", a.getString("details"))
         assertEquals("Pritam", a.getString("state"))
+        assertTrue(a.getJSONObject("assets").isNull("large_text"))
         val t = a.getJSONObject("timestamps")
         // Started a minute ago, ends three minutes from now.
         assertTrue(t.getLong("start") in before - 61_000..before - 58_000)

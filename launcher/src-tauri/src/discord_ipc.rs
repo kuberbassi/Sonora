@@ -24,6 +24,73 @@ fn safe_discord_asset(url: Option<&str>) -> String {
     "https://sonora.kuberbassi.com/icon-512.png".to_string()
 }
 
+fn build_presence_payload(
+    title: Option<&str>,
+    artist: Option<&str>,
+    artwork_url: Option<&str>,
+    playing: bool,
+    elapsed_ms: u64,
+    duration_ms: u64,
+    video_id: Option<&str>,
+    pid: u32,
+) -> Value {
+    if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+        let details = clamp_discord_text(t, "Listening on Sonora");
+        let state_raw = artist.unwrap_or("Sonora").trim();
+        let state = if !playing {
+            format!("{} (Paused)", clamp_discord_text(state_raw, "Sonora"))
+                .chars()
+                .take(124)
+                .collect()
+        } else {
+            clamp_discord_text(state_raw, "Sonora")
+        };
+        let large_img = safe_discord_asset(artwork_url);
+        let mut activity = json!({
+            "type": 2,
+            "status_display_type": 2,
+            "details": details,
+            "state": state,
+            "assets": {
+                "large_image": large_img,
+                "small_image": "https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/img/sonora-logo-current.png",
+                "small_text": if playing { "Sonora Desktop" } else { "Paused" }
+            },
+            "buttons": [
+                {
+                    "label": if video_id.is_some() { "Listen on Sonora" } else { "Open Sonora" },
+                    "url": video_id
+                        .map(|v| format!("https://sonora.kuberbassi.com/player/#/song/{v}"))
+                        .unwrap_or_else(|| "https://sonora.kuberbassi.com/".to_string())
+                }
+            ]
+        });
+        if playing && duration_ms > 0 {
+            let now_s = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let start_s = now_s.saturating_sub(elapsed_ms / 1000);
+            let end_s = start_s + (duration_ms / 1000).max(1);
+            activity["timestamps"] = json!({ "start": start_s, "end": end_s });
+        }
+        json!({
+            "cmd": "SET_ACTIVITY",
+            "args": {
+                "pid": pid,
+                "activity": activity
+            },
+            "nonce": format!("sonora-{pid}")
+        })
+    } else {
+        json!({
+            "cmd": "SET_ACTIVITY",
+            "args": { "pid": pid },
+            "nonce": format!("sonora-clear-{pid}")
+        })
+    }
+}
+
 impl DiscordIpc {
     pub fn update_presence(
         &mut self,
@@ -44,59 +111,16 @@ impl DiscordIpc {
             return;
         }
 
-        let payload = if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
-            let details = clamp_discord_text(t, "Listening on Sonora");
-            let state_raw = artist.unwrap_or("Sonora").trim();
-            let state = if !playing {
-                format!("{} (Paused)", clamp_discord_text(state_raw, "Sonora")).chars().take(124).collect()
-            } else {
-                clamp_discord_text(state_raw, "Sonora")
-            };
-            let large_img = safe_discord_asset(artwork_url);
-            let mut activity = json!({
-                "type": 2,
-                "status_display_type": 2,
-                "details": details,
-                "state": state,
-                "assets": {
-                    "large_image": large_img,
-                    "large_text": details,
-                    "small_image": "https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/img/sonora-logo-current.png",
-                    "small_text": if playing { "Sonora Desktop" } else { "Paused" }
-                },
-                "buttons": [
-                    {
-                        "label": if video_id.is_some() { "Listen on Sonora" } else { "Open Sonora" },
-                        "url": video_id
-                            .map(|v| format!("https://sonora.kuberbassi.com/player/#/song/{v}"))
-                            .unwrap_or_else(|| "https://sonora.kuberbassi.com/".to_string())
-                    }
-                ]
-            });
-            if playing && duration_ms > 0 {
-                let now_s = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let start_s = now_s.saturating_sub(elapsed_ms / 1000);
-                let end_s = start_s + (duration_ms / 1000).max(1);
-                activity["timestamps"] = json!({ "start": start_s, "end": end_s });
-            }
-            json!({
-                "cmd": "SET_ACTIVITY",
-                "args": {
-                    "pid": std::process::id(),
-                    "activity": activity
-                },
-                "nonce": format!("sonora-{}", std::process::id())
-            })
-        } else {
-            json!({
-                "cmd": "SET_ACTIVITY",
-                "args": { "pid": std::process::id() },
-                "nonce": format!("sonora-clear-{}", std::process::id())
-            })
-        };
+        let payload = build_presence_payload(
+            title,
+            artist,
+            artwork_url,
+            playing,
+            elapsed_ms,
+            duration_ms,
+            video_id,
+            std::process::id(),
+        );
 
         if self.send_frame(1, &payload).is_err() {
             self.disconnect();
@@ -161,5 +185,33 @@ impl DiscordIpc {
             std::io::ErrorKind::NotConnected,
             "Discord IPC unavailable",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_presence_payload;
+
+    #[test]
+    fn presence_payload_omits_duplicate_large_text() {
+        let payload = build_presence_payload(
+            Some("Crazy Habibi Vs Decent Munda"),
+            Some("Guru Randhawa, Benny Dayal"),
+            Some("https://i.ytimg.com/vi/abc12345678/hqdefault.jpg"),
+            true,
+            119_000,
+            183_000,
+            Some("abc12345678"),
+            42,
+        );
+        let activity = &payload["args"]["activity"];
+        assert_eq!(activity["type"], 2);
+        assert_eq!(activity["details"], "Crazy Habibi Vs Decent Munda");
+        assert_eq!(activity["state"], "Guru Randhawa, Benny Dayal");
+        assert!(activity["assets"].get("large_text").is_none());
+        assert!(activity["assets"]["large_image"].as_str().is_some());
+        assert!(activity["assets"]["small_image"].as_str().is_some());
+        assert!(activity["timestamps"]["start"].as_u64().is_some());
+        assert!(activity["timestamps"]["end"].as_u64().is_some());
     }
 }

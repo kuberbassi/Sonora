@@ -71,7 +71,7 @@ object DiscordRpc {
      * resolves https URLs in the image slots, while Rich Presence asset keys
      * are not resolved for a gateway presence and render as a broken badge.
      */
-    private const val LOGO_URL = "https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/icon-512.png"
+    private const val LOGO_URL = "https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/img/sonora-logo-current.png"
     private const val LABEL_MAX = 32
     private const val TEXT_MAX = 128
     private const val MIN_RETRY_MS = 1_000L
@@ -273,7 +273,6 @@ object DiscordRpc {
                     put("small_image", externalAsset(token, LOGO_URL) ?: LOGO_URL)
                     put("small_text", APP_NAME)
                 }
-                if (now.playing) now.album?.takeIf { it.isNotBlank() }?.let { put("large_text", fit(it, TEXT_MAX)) }
             })
         // The timestamps are the card's clock: Discord runs the bar and the
         // counter from them. A song that is not playing — paused, or loading —

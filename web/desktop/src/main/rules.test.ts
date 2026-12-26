@@ -126,6 +126,7 @@ test('discord: the activity, its timestamps and buttons', () => {
   // The app's mark on the cover's corner, and alone when there's no cover.
   assert.equal(a.assets.small_image, LOGO_URL);
   assert.equal(a.assets.small_text, 'Sonora');
+  assert.equal(a.assets.large_text, undefined);
   const bare = activityOf({ ...TRACK, artworkUrl: null }, OPTIONS, true, now) as Record<string, any>;
   assert.equal(bare.assets.large_image, LOGO_URL);
   assert.equal(bare.assets.small_image, undefined);
