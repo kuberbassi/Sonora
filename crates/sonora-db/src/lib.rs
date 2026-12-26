@@ -1982,12 +1982,25 @@ impl SonoraDb {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
-        if dest.exists() {
-            let _ = std::fs::remove_file(dest);
+        let bak = dest.with_extension(format!("bak-{}", std::process::id()));
+        let had_existing = dest.exists();
+        if had_existing {
+            if bak.exists() {
+                let _ = std::fs::remove_file(&bak);
+            }
+            std::fs::rename(dest, &bak).inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })?;
         }
         if let Err(e) = std::fs::rename(&tmp, dest) {
+            if had_existing {
+                let _ = std::fs::rename(&bak, dest);
+            }
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
+        }
+        if had_existing {
+            let _ = std::fs::remove_file(&bak);
         }
         Ok(())
     }

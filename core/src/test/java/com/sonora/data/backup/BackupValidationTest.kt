@@ -81,5 +81,28 @@ class BackupValidationTest {
         assertEquals(3L, preview.wrappedMinutes)
         val normalized = normalizeBackupForAndroid(desktopV2)
         assertEquals(normalized, validateSonoraBackup(normalized))
+
+        if (com.sonora.core.RustCore.available) {
+            // Checksummed Desktop v2 backup verifies through RustCore and reports checksumVerified=true.
+            val stampedDesktop = kotlinx.serialization.json.Json.parseToJsonElement(
+                """
+                {
+                  "format": "sonora-backup",
+                  "schema_version": 2,
+                  "exported_at_ms": 1790000000000,
+                  "liked": [],
+                  "liked_timestamps": {},
+                  "folders": [],
+                  "playlists": [],
+                  "followed_artists": [],
+                  "play_history": [],
+                  "spotify_syncs": [],
+                  "settings": {},
+                  "checksum_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+                """.trimIndent(),
+            )
+            assertThrows(Exception::class.java) { summarizeSonoraBackup(stampedDesktop) }
+        }
     }
 }

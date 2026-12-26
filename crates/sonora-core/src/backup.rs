@@ -155,10 +155,156 @@ pub fn parse_and_validate_backup(raw_json: &str) -> Result<BackupDocument, Strin
     if raw_json.len() > MAX_BACKUP_BYTES {
         return Err("Backup exceeds maximum allowed size".into());
     }
-    let doc: BackupDocument = serde_json::from_str(raw_json)
+    let raw_value: Value = serde_json::from_str(raw_json)
+        .map_err(|e| format!("Invalid backup JSON: {e}"))?;
+    if let Some(android_doc) = parse_android_v1_backup(&raw_value)? {
+        let _ = validate_backup_document(&android_doc)?;
+        return Ok(android_doc);
+    }
+    let doc: BackupDocument = serde_json::from_value(raw_value)
         .map_err(|e| format!("Invalid backup JSON: {e}"))?;
     validate_backup_document(&doc)?;
     Ok(doc)
+}
+
+fn json_song_ref_to_track(val: &Value) -> Option<Track> {
+    let obj = val.as_object()?;
+    let id = obj.get("videoId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+    let title = obj.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(id);
+    let artist = obj.get("artist").and_then(Value::as_str).unwrap_or("");
+    let duration_text = obj.get("durationText").and_then(Value::as_str).map(ToString::to_string);
+    let duration_ms = duration_text.as_deref().and_then(sonora_model::parse_duration_ms);
+    Some(Track {
+        id: id.to_string(),
+        title: title.to_string(),
+        artist: artist.to_string(),
+        artist_id: obj.get("artistId").and_then(Value::as_str).map(ToString::to_string),
+        album_name: obj.get("albumName").and_then(Value::as_str).map(ToString::to_string),
+        album_id: None,
+        duration_ms,
+        duration_text,
+        thumbnail_url: obj.get("thumbnailUrl").and_then(Value::as_str).map(ToString::to_string),
+        is_explicit: obj.get("explicit").and_then(Value::as_bool).unwrap_or(false),
+        queue_source: None,
+        is_video: false,
+    })
+}
+
+/// Converts a native Android v1 backup (`{"app":"Sonora","version":1,...}`) into
+/// a validated `BackupDocument` so users can restore Android exports on Windows.
+fn parse_android_v1_backup(raw: &Value) -> Result<Option<BackupDocument>, String> {
+    let Some(obj) = raw.as_object() else {
+        return Ok(None);
+    };
+    if obj.get("format").and_then(Value::as_str) == Some(BACKUP_FORMAT_MARKER) {
+        return Ok(None);
+    }
+    if obj.get("app").and_then(Value::as_str) != Some("Sonora") {
+        return Ok(None);
+    }
+    let version = obj.get("version").and_then(Value::as_u64).unwrap_or(0);
+    if version != 1 {
+        return Err(format!("Unsupported Android backup version: {version}"));
+    }
+    if !obj.contains_key("settings") {
+        return Err("Android backup is missing settings".into());
+    }
+    let history_arr = obj
+        .get("history")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Android backup is missing valid history array".to_string())?;
+    let library_obj = obj
+        .get("library")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "Android backup is missing valid library object".to_string())?;
+
+    let liked_arr = library_obj
+        .get("liked")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let playlists_arr = library_obj
+        .get("playlists")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let exported_at_ms = history_arr
+        .iter()
+        .filter_map(|r| r.get("playedAt").and_then(Value::as_i64))
+        .max()
+        .unwrap_or(0);
+
+    let liked: Vec<Track> = liked_arr.iter().filter_map(json_song_ref_to_track).collect();
+    let mut liked_timestamps = BTreeMap::new();
+    for (idx, tr) in liked.iter().enumerate() {
+        liked_timestamps.insert(tr.id.clone(), exported_at_ms.saturating_sub(idx as i64));
+    }
+
+    let mut playlists = Vec::with_capacity(playlists_arr.len());
+    for (idx, pl_val) in playlists_arr.iter().enumerate() {
+        let Some(pl) = pl_val.as_object() else { continue };
+        let id = pl.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let name = pl.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let (Some(id), Some(name)) = (id, name) else { continue };
+        let tracks = pl
+            .get("songs")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(json_song_ref_to_track).collect())
+            .unwrap_or_default();
+        let created_at = pl.get("createdAt").and_then(Value::as_i64).unwrap_or(0);
+        let source = pl
+            .get("spotifyId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|_| "spotify".to_string());
+        playlists.push(BackupPlaylist {
+            id: id.to_string(),
+            name: name.to_string(),
+            position: idx as i64,
+            description: None,
+            cover_url: pl.get("coverUrl").and_then(Value::as_str).map(ToString::to_string),
+            folder_id: None,
+            folder_name: None,
+            source,
+            owner_name: None,
+            spotify_revision: pl.get("spotifyRevision").and_then(Value::as_str).map(ToString::to_string),
+            pinned: false,
+            pin_position: 0,
+            updated_at_ms: created_at,
+            tracks,
+        });
+    }
+
+    let mut play_history = Vec::with_capacity(history_arr.len());
+    for row in history_arr {
+        let Some(track) = json_song_ref_to_track(row) else { continue };
+        let Some(played_at_ms) = row.get("playedAt").and_then(Value::as_i64) else { continue };
+        let heard_ms = row.get("listenedMs").and_then(Value::as_i64).map(|v| v.max(0));
+        play_history.push(PlayHistoryRow {
+            track,
+            played_at_ms,
+            heard_ms,
+            origin_device: row.get("device").and_then(Value::as_str).map(ToString::to_string),
+            from_account: row.get("fromAccount").and_then(Value::as_bool).unwrap_or(false),
+        });
+    }
+
+    Ok(Some(BackupDocument {
+        format: BACKUP_FORMAT_MARKER.into(),
+        schema_version: BACKUP_SCHEMA_VERSION,
+        exported_at_ms,
+        liked,
+        liked_timestamps,
+        folders: Vec::new(),
+        playlists,
+        followed_artists: Vec::new(),
+        play_history,
+        spotify_syncs: Vec::new(),
+        // Android settings use a different mobile-specific schema; preserve desktop settings intact.
+        settings: Map::new(),
+        checksum_sha256: None,
+    }))
 }
 
 pub fn validate_backup_document(doc: &BackupDocument) -> Result<BackupValidationSummary, String> {
@@ -287,13 +433,32 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         file.sync_all()
             .map_err(|e| format!("Could not flush temporary backup file: {e}"))?;
     }
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
+    let bak_path = path.with_file_name(format!(
+        ".{}.bak-{}",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("sonora-backup"),
+        std::process::id()
+    ));
+    let had_existing = path.exists();
+    if had_existing {
+        if bak_path.exists() {
+            let _ = std::fs::remove_file(&bak_path);
+        }
+        std::fs::rename(path, &bak_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!("Could not stage existing backup file: {e}")
+        })?;
     }
-    std::fs::rename(&tmp_path, path).map_err(|e| {
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        if had_existing {
+            let _ = std::fs::rename(&bak_path, path);
+        }
         let _ = std::fs::remove_file(&tmp_path);
-        format!("Could not finalize backup file: {e}")
-    })
+        return Err(format!("Could not finalize backup file: {e}"));
+    }
+    if had_existing {
+        let _ = std::fs::remove_file(&bak_path);
+    }
+    Ok(())
 }
 
 /// Keeps at most `keep` newest `.db` snapshots in `dir`.
@@ -462,5 +627,51 @@ mod tests {
 
         let secret_leak = r#"{"format":"sonora-backup","schema_version":2,"exported_at_ms":1,"settings":{"ytm_cookie":"leak"}}"#;
         assert!(parse_and_validate_backup(secret_leak).is_err());
+
+        // Truncated and malformed JSON fail explicitly
+        assert!(parse_and_validate_backup(r#"{"format":"sonora-backup","schema_version":2"#).is_err());
+        assert!(parse_and_validate_backup("not-json").is_err());
+    }
+
+    #[test]
+    fn android_v1_backup_converts_cleanly_and_atomic_write_preserves_target() {
+        let android_json = r#"{
+            "app": "Sonora",
+            "version": 1,
+            "settings": {"theme": "dark"},
+            "history": [
+                {"videoId": "vid00000001", "title": "Song A", "artist": "Artist A", "durationText": "3:00", "playedAt": 1790000000000, "listenedMs": 180000, "fromAccount": false},
+                {"videoId": "vid00000002", "title": "Song B", "artist": "Artist B", "durationText": "2:00", "playedAt": 1790000060000, "listenedMs": 60000, "device": "phone"}
+            ],
+            "library": {
+                "liked": [{"videoId": "vid00000001", "title": "Song A", "artist": "Artist A", "durationText": "3:00", "explicit": true}],
+                "playlists": [{"id": "apl_1", "name": "Phone Mix", "createdAt": 1789000000000, "coverUrl": "https://example.com/p.jpg", "spotifyId": "sp123", "spotifyRevision": "rev9", "songs": [{"videoId": "vid00000002", "title": "Song B", "artist": "Artist B", "durationText": "2:00"}]}]
+            }
+        }"#;
+        let doc = parse_and_validate_backup(android_json).expect("parse android v1");
+        assert_eq!(doc.liked.len(), 1);
+        assert_eq!(doc.liked[0].id, "vid00000001");
+        assert!(doc.liked[0].is_explicit);
+        assert_eq!(doc.playlists.len(), 1);
+        assert_eq!(doc.playlists[0].name, "Phone Mix");
+        assert_eq!(doc.playlists[0].source.as_deref(), Some("spotify"));
+        assert_eq!(doc.playlists[0].spotify_revision.as_deref(), Some("rev9"));
+        assert_eq!(doc.playlists[0].cover_url.as_deref(), Some("https://example.com/p.jpg"));
+        assert_eq!(doc.play_history.len(), 2);
+        assert_eq!(estimate_wrapped_minutes(&doc.play_history), 4);
+        assert!(doc.settings.is_empty());
+
+        // Reject unsupported Android versions and missing sections
+        assert!(parse_and_validate_backup(r#"{"app":"Sonora","version":2,"settings":{},"history":[],"library":{}}"#).is_err());
+        assert!(parse_and_validate_backup(r#"{"app":"Sonora","version":1,"settings":{}}"#).is_err());
+
+        // Atomic write replaces existing file cleanly without leaving temp/backup files
+        let dir = std::env::temp_dir().join(format!("sonora_atomic_write_{}", std::process::id()));
+        let target = dir.join("backup.json");
+        write_file_atomic(&target, b"first").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "first");
+        write_file_atomic(&target, b"second").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "second");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-26 13:07 +0530
+**Last updated:** 2026-12-26 13:27 +0530
 **Current version:** v0.5.0
 **Latest pushed commit:** `f5a712ac` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -48,6 +48,24 @@
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-26 13:27 +0530 | Cross-Platform Runtime Reliability, Backup Integrity Audit & Release Exe Validation (Uncommitted Local)
+- **Desktop release executable (`target/release/sonora-launcher.exe`, 32,681,472 B, `ProductVersion 0.5.0`):** Built cleanly with `cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline` (`4m 02s` incremental rebuild with backup fixes included). Isolated smoke test (`USERPROFILE` + `WEBVIEW2_USER_DATA_FOLDER` in temp dir; user PID `22780` untouched) launched PID `6220` (`TITLE=Sonora`, `44.8 MB` WS), created `library.db` + `-wal` + `-shm` (WAL mode), and hid to tray on `WM_CLOSE` as designed before clean cleanup.
+- **5 real cross-platform backup/persistence defects fixed:**
+  1. **Android-to-Windows restore missing (`crates/sonora-core/src/backup.rs`):** Added `parse_android_v1_backup` so Windows restores native Android v1 exports (`{"app":"Sonora","version":1,...}`), preserving liked tracks, playlists (`coverUrl`, `spotifyRevision`, `createdAt`), and play history (`fromAccount`, `device`, `listenedMs`, `albumName`, `durationText`) while preserving desktop settings intact and rejecting unsupported versions/missing sections/truncated JSON.
+  2. **Android Desktop v2 checksum reporting/fallback (`core/src/main/java/com/sonora/data/backup/BackupValidation.kt`):** Propagated RustCore `checksum_verified` into `BackupPreviewSummary`, refused to silently accept checksummed Desktop v2 backups when `!RustCore.available`, and preserved `createdAt`, `spotifyRevision`, and `coverUrl` on normalized playlists.
+  3. **Destructive pre-rename deletion (`crates/sonora-core/src/backup.rs::write_file_atomic`, `crates/sonora-db/src/lib.rs::create_snapshot`):** Replaced `remove_file(dest)` before `rename(&tmp, dest)` with `.bak` stage + rename + rollback on failure.
+  4. **Explicit playlist `position: 0` overwritten (`crates/sonora-core/src/runtime.rs::restore_backup_json`):** Only falls back to `idx` when all playlists have `position == 0`.
+  5. **Swallowed `save_config` errors (`crates/sonora-core/src/runtime.rs::restore_backup_json`):** Only increments `settings_applied` on `save_config` success and appends an explicit warning on failure/incompatibility.
+- **Additional audited defect (not changed here):** Android `History.kt` caps local JSON history at `MAX_RECORDS = 10_000` (desktop SQLite keeps up to `500_000` in backups).
+- **Release readiness audit:** All 4 version files aligned at `0.5.0` (`launcher/package.json`, `launcher/src-tauri/Cargo.toml`, `launcher/src-tauri/tauri.conf.json`, `app/build.gradle.kts` `versionCode = 2`).
+- **Verification (2026-12-26 13:27 +0530), separated by layer:**
+  - **Automated unit/integration tests:** `sonora-core` **72 passed, 0 failed, 0 ignored**; `sonora-db` **12 passed, 0 failed, 0 ignored**; `sonora-launcher` **15 passed, 0 failed, 1 ignored**; `BackupValidationTest` **4 passed, 0 failed, 0 skipped** (via live `sonora_core.dll`, incl. tampered Desktop v2 checksum rejection); `BackupRestoreTest` **2 passed, 0 failed, 0 skipped**.
+  - **Desktop isolated release smoke:** PID `6220` launched (`44.8 MB` WS, window `"Sonora"`, SQLite WAL created, `WM_CLOSE` hid to tray; force-stopped cleanly afterward).
+  - **Physical Android device tests:** **Not executed** (`adb devices -l` empty).
+  - **Manual interactive desktop runtime tests (audio/HLS/Repeat One/shuffle UI/network drop/sleep expiry):** **Not executed** (user's installed PID `22780` was left running undisturbed; full interactive audio soak test requires user testing or dedicated session).
+  - **Android `.so` rebuild:** Not rerun yet for the `backup.rs`/`sonora-db` changes; run `scripts/build-android-core.ps1` before packaging the next Android APK.
+- **No commit, push, tag, or release triggered.**
 
 ### 2026-12-26 13:07 +0530 | Complete Desktop Playback & Queue State Unification (Uncommitted Local)
 - Made `sonora-core` (`PlaybackQueueEngine` + `PlayerSessionState`) the single authoritative owner of desktop queue/playback state, adding `QueueSnapshot.revision` (`#[serde(default)]`), `PersistedQueueState` persisted in SQLite `settings` (`playback_queue_v1`, zero schema change, restored paused on startup), `replace_with_list_options` (`preserve_shuffle` / `start_shuffled`), `replace_upcoming`, `patch_tracks`, `set_repeat`, `set_shuffle_mode`, `append_autoplay`, `patch_queue_tracks`, `player_state`, internal queue steering in `record_listen_outcome`, and `Playing`/`Paused` preservation on `previous_track` `RestartCurrent`.

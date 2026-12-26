@@ -107,11 +107,16 @@ fun normalizeBackupForAndroid(element: JsonElement): JsonObject {
     if (!isDesktopBackup(doc)) return validateSonoraBackup(doc)
     val ver = doc["schema_version"]?.jsonPrimitive?.intOrNull ?: 0
     require(ver in 1..2) { "Unsupported desktop backup schema version: $ver" }
+    var rustChecksumVerified = false
     if (com.sonora.core.RustCore.available) {
         val raw = doc.toString()
-        requireNotNull(com.sonora.core.RustCore.dispatchData("backup_validate", raw)) {
+        val summaryEl = requireNotNull(com.sonora.core.RustCore.dispatchData("backup_validate", raw)) {
             "Desktop backup failed RustCore validation"
         }
+        rustChecksumVerified = (summaryEl as? JsonObject)
+            ?.get("checksum_verified")?.jsonPrimitive?.booleanOrNull == true
+    } else if (!doc["checksum_sha256"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) {
+        error("Cannot verify desktop backup checksum without RustCore")
     }
     val json = Json { ignoreUnknownKeys = true }
     val likedRefs = (doc["liked"] as? JsonArray).orEmpty().mapNotNull(::desktopTrackToSongRef)
@@ -120,7 +125,15 @@ fun normalizeBackupForAndroid(element: JsonElement): JsonObject {
         val id = pl["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val name = pl["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val songs = (pl["tracks"] as? JsonArray).orEmpty().mapNotNull(::desktopTrackToSongRef)
-        LocalPlaylist(id = id, name = name, songs = songs)
+        val createdAt = pl["updated_at_ms"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L } ?: System.currentTimeMillis()
+        LocalPlaylist(
+            id = id,
+            name = name,
+            songs = songs,
+            createdAt = createdAt,
+            spotifyRevision = pl["spotify_revision"]?.jsonPrimitive?.contentOrNull,
+            coverUrl = pl["cover_url"]?.jsonPrimitive?.contentOrNull,
+        )
     }
     val historyRecords = (doc["play_history"] as? JsonArray).orEmpty().mapNotNull { rowEl ->
         val row = rowEl as? JsonObject ?: return@mapNotNull null
@@ -148,6 +161,7 @@ fun normalizeBackupForAndroid(element: JsonElement): JsonObject {
         put("settings", AppSettings.exportJson())
         put("history", json.encodeToJsonElement(ListSerializer(PlayRecord.serializer()), historyRecords))
         put("library", json.encodeToJsonElement(LibraryDocument.serializer(), library))
+        if (rustChecksumVerified) put("_desktop_checksum_verified", true)
     }
 }
 
@@ -180,15 +194,16 @@ private fun qualifiedMinutes(records: List<PlayRecord>): Long {
 fun summarizeSonoraBackup(element: JsonElement): BackupPreviewSummary {
     val doc = element as? JsonObject ?: error("Not a Sonora export")
     val json = Json { ignoreUnknownKeys = true }
-    val checksumVerified = if (!isDesktopBackup(doc)) verifyOptionalChecksum(doc) else false
     val warnings = mutableListOf<String>()
     val source: String
     val version: Int
     val normalized: JsonObject
+    val checksumVerified: Boolean
     if (isDesktopBackup(doc)) {
         source = "Desktop"
         version = doc["schema_version"]?.jsonPrimitive?.intOrNull ?: 0
         normalized = normalizeBackupForAndroid(doc)
+        checksumVerified = normalized["_desktop_checksum_verified"]?.jsonPrimitive?.booleanOrNull == true
         if (version == 1) {
             warnings += "Legacy desktop v1 backup: play history was not included."
         }
@@ -196,6 +211,7 @@ fun summarizeSonoraBackup(element: JsonElement): BackupPreviewSummary {
     } else {
         source = "Android"
         version = doc["version"]?.jsonPrimitive?.intOrNull ?: 0
+        checksumVerified = verifyOptionalChecksum(doc)
         normalized = validateSonoraBackup(doc)
         warnings += "Provider logins and downloaded audio files stay local."
     }

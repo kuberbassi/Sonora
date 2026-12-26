@@ -2769,6 +2769,7 @@ impl SonoraCore {
             })
             .collect();
 
+        let all_positions_zero = doc.playlists.iter().all(|p| p.position == 0);
         let playlist_rows: Vec<sonora_db::RestorePlaylistRecord> = doc
             .playlists
             .iter()
@@ -2776,7 +2777,7 @@ impl SonoraCore {
             .map(|(idx, pl)| sonora_db::RestorePlaylistRecord {
                 id: pl.id.clone(),
                 name: pl.name.clone(),
-                position: if pl.position != 0 { pl.position } else { idx as i64 },
+                position: if all_positions_zero { idx as i64 } else { pl.position },
                 description: pl.description.clone(),
                 cover_url: pl.cover_url.clone(),
                 folder_id: pl.folder_id.clone(),
@@ -2822,22 +2823,28 @@ impl SonoraCore {
             )
         };
 
+        let mut warnings = summary.warnings;
         let mut settings_applied = 0usize;
         if !doc.settings.is_empty() {
             let current_cfg = self.config.read().await.clone();
             if let Ok(mut val) = serde_json::to_value(&current_cfg)
                 && let Some(obj) = val.as_object_mut()
             {
+                let mut candidate_count = 0usize;
                 for (k, v) in &doc.settings {
                     if crate::sync::is_syncable_setting(k) {
                         obj.insert(k.clone(), v.clone());
-                        settings_applied += 1;
+                        candidate_count += 1;
                     }
                 }
-                if settings_applied > 0
-                    && let Ok(updated) = serde_json::from_value::<AppConfig>(val)
-                {
-                    let _ = self.save_config(updated).await;
+                if candidate_count > 0 {
+                    match serde_json::from_value::<AppConfig>(val) {
+                        Ok(updated) => match self.save_config(updated).await {
+                            Ok(_) => settings_applied = candidate_count,
+                            Err(e) => warnings.push(format!("Library restored, but settings could not be saved: {e}")),
+                        },
+                        Err(e) => warnings.push(format!("Library restored, but imported settings were incompatible: {e}")),
+                    }
                 }
             }
         }
@@ -2856,7 +2863,7 @@ impl SonoraCore {
             pre_restore_snapshot,
             wrapped_minutes_before,
             wrapped_minutes_after,
-            warnings: summary.warnings,
+            warnings,
         })
     }
 }
@@ -3208,5 +3215,79 @@ mod tests {
         assert_eq!(snap.player.position_ms, 45_000);
         assert!(snap.queue.epoch >= 1);
         assert!(snap.queue.revision >= 1);
+    }
+
+    #[tokio::test]
+    async fn android_backup_restores_on_windows_and_corrupt_backup_leaves_db_untouched() {
+        let dir = std::env::temp_dir().join(format!(
+            "sonora_android_to_win_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = SonoraCore::open(&dir).expect("open core");
+
+        let android_backup = r#"{
+            "app": "Sonora",
+            "version": 1,
+            "settings": {"theme": "dark"},
+            "history": [
+                {"videoId": "vid00000010", "title": "Night Drive", "artist": "Artist X", "durationText": "3:00", "playedAt": 1790000000000, "listenedMs": 180000, "fromAccount": false}
+            ],
+            "library": {
+                "liked": [{"videoId": "vid00000010", "title": "Night Drive", "artist": "Artist X", "durationText": "3:00"}],
+                "playlists": [
+                    {"id": "apl_mix", "name": "Mobile Mix", "createdAt": 1789000000000, "songs": [{"videoId": "vid00000010", "title": "Night Drive", "artist": "Artist X", "durationText": "3:00"}]}
+                ]
+            }
+        }"#;
+
+        let report = core.restore_backup_json(android_backup, true).await.expect("restore android");
+        assert_eq!(report.liked_applied, 1);
+        assert_eq!(report.playlists_applied, 1);
+        assert_eq!(report.play_history_applied, 1);
+        assert_eq!(report.wrapped_minutes_after, 3);
+
+        // Tampered or truncated backup must fail without touching existing restored data.
+        assert!(core.restore_backup_json(r#"{"app":"Sonora","version":1"#, true).await.is_err());
+        let db = core.db.lock().unwrap();
+        assert_eq!(db.liked_ids().unwrap().len(), 1);
+        assert_eq!(db.list_playlists().unwrap().len(), 1);
+        assert_eq!(db.list_all_play_history().unwrap().len(), 1);
+        drop(db);
+
+        // Repeated merge is idempotent (zero duplicate rows).
+        let merge = core.restore_backup_json(android_backup, false).await.expect("merge android");
+        assert_eq!(merge.liked_applied, 0);
+        assert_eq!(merge.play_history_applied, 0);
+        assert_eq!(merge.wrapped_minutes_after, 3);
+
+        // Explicit playlist position 0 must survive when other playlists have non-zero positions.
+        let mut exported_doc = core.export_backup_document().await.unwrap();
+        exported_doc.playlists.push(crate::backup::BackupPlaylist {
+            id: "apl_two".into(),
+            name: "Second".into(),
+            position: 2,
+            description: None,
+            cover_url: None,
+            folder_id: None,
+            folder_name: None,
+            source: None,
+            owner_name: None,
+            spotify_revision: None,
+            pinned: false,
+            pin_position: 0,
+            updated_at_ms: 1789000000001,
+            tracks: vec![],
+        });
+        exported_doc.playlists[0].position = 0;
+        let stamped = crate::backup::serialize_backup(&exported_doc).unwrap();
+        core.restore_backup_json(&stamped, true).await.unwrap();
+        let restored_pls = core.db.lock().unwrap().list_playlists().unwrap();
+        let p0 = restored_pls.iter().find(|p| p.id == "apl_mix").unwrap();
+        let p2 = restored_pls.iter().find(|p| p.id == "apl_two").unwrap();
+        assert_eq!(p0.position, 0);
+        assert_eq!(p2.position, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
