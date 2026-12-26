@@ -90,6 +90,92 @@ fn get_eq_presets() -> std::collections::BTreeMap<String, [f32; 10]> {
 }
 
 #[tauri::command]
+async fn core_playback_snapshot(state: State<'_, AppState>) -> Result<sonora_core::CoreSnapshot, String> {
+    state.core.snapshot_async().await.map_err(err_str)
+}
+
+#[tauri::command]
+fn core_play_tracks(
+    state: State<'_, AppState>,
+    tracks: Vec<Track>,
+    start_index: Option<usize>,
+    origin_playlist_id: Option<String>,
+    smart_available: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let (active, queue) = state
+        .core
+        .play_tracks(
+            tracks,
+            start_index.unwrap_or(0),
+            origin_playlist_id,
+            smart_available.unwrap_or(false),
+        )
+        .map_err(err_str)?;
+    Ok(serde_json::json!({ "active": active, "queue": queue }))
+}
+
+#[tauri::command]
+fn core_next_track(
+    state: State<'_, AppState>,
+    auto_advance: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let (track, queue) = state
+        .core
+        .next_track(auto_advance.unwrap_or(false))
+        .map_err(err_str)?;
+    Ok(serde_json::json!({ "track": track, "queue": queue }))
+}
+
+#[tauri::command]
+fn core_previous_track(
+    state: State<'_, AppState>,
+    position_ms: u64,
+) -> Result<serde_json::Value, String> {
+    let (outcome, queue) = state.core.previous_track(position_ms).map_err(err_str)?;
+    let restarted = matches!(outcome, sonora_core::StepPreviousOutcome::RestartCurrent(_));
+    let track = match outcome {
+        sonora_core::StepPreviousOutcome::RestartCurrent(t)
+        | sonora_core::StepPreviousOutcome::Switched(_, t) => Some(t),
+        sonora_core::StepPreviousOutcome::Empty => None,
+    };
+    Ok(serde_json::json!({ "restarted": restarted, "track": track, "queue": queue }))
+}
+
+#[tauri::command]
+fn core_cycle_repeat(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let (repeat, queue) = state.core.cycle_repeat().map_err(err_str)?;
+    Ok(serde_json::json!({ "repeat": repeat, "queue": queue }))
+}
+
+#[tauri::command]
+fn core_toggle_shuffle(
+    state: State<'_, AppState>,
+    seed: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    let s = seed.unwrap_or_else(|| now_ms().unsigned_abs());
+    let (shuffle_mode, queue) = state.core.toggle_shuffle(s).map_err(err_str)?;
+    Ok(serde_json::json!({ "shuffle_mode": shuffle_mode, "queue": queue }))
+}
+
+#[tauri::command]
+fn core_set_playback_status(
+    state: State<'_, AppState>,
+    status: sonora_core::PlaybackStatus,
+    position_ms: Option<u64>,
+) -> Result<sonora_core::PlayerSessionState, String> {
+    state
+        .core
+        .set_playback_status(status, position_ms)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn core_clear_upcoming(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let (removed, queue) = state.core.clear_upcoming().map_err(err_str)?;
+    Ok(serde_json::json!({ "removed": removed, "queue": queue }))
+}
+
+#[tauri::command]
 async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
     let config = state.config.read().await.clone();
     let db = state.db.lock().map_err(|_| "db lock poisoned".to_string())?;
@@ -835,6 +921,14 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_core_contract,
             get_eq_presets,
+            core_playback_snapshot,
+            core_play_tracks,
+            core_next_track,
+            core_previous_track,
+            core_cycle_repeat,
+            core_toggle_shuffle,
+            core_set_playback_status,
+            core_clear_upcoming,
             get_bootstrap,
             save_config,
             set_ytm_cookie,

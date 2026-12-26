@@ -156,3 +156,15 @@ test("Desktop playbackSync reconciles PlayerSessionState and rejects stale epoch
   assert.equal(nextTrack.durationSec, 180);
   assert.equal(nextTrack.currentSec, 0);
 });
+
+test("Desktop api.ts exposes every core_* playback Tauri command", () => {
+  const libRs = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src-tauri/src/lib.rs"),
+    "utf8",
+  );
+  const apiTs = fs.readFileSync(path.resolve(import.meta.dirname, "./api.ts"), "utf8");
+  const coreCmds = [...new Set([...libRs.matchAll(/^\s+(core_[a-z0-9_]+),/gm)].map((m) => m[1]))].sort();
+  assert.ok(coreCmds.length >= 8, `Expected >= 8 core_* commands, got ${coreCmds.length}`);
+  const missing = coreCmds.filter((cmd) => !apiTs.includes(`"${cmd}"`));
+  assert.deepEqual(missing, [], `core_* commands missing in api.ts: ${missing.join(", ")}`);
+});

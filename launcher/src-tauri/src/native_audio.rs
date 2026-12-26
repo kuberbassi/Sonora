@@ -69,46 +69,63 @@ impl LoopbackRangeSource {
 
         let (bytes, discovered_total) = tokio::task::block_in_place(|| {
             self.runtime.block_on(async move {
-                let resp = http
-                    .get(&url)
-                    .header("Range", format!("bytes={start}-{end}"))
-                    .send()
-                    .await
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-
-                let status = resp.status();
-                if !status.is_success() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        format!("loopback HTTP {status}"),
-                    ));
-                }
-
-                let total_from_cr = resp
-                    .headers()
-                    .get("content-range")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.rsplit('/').next())
-                    .and_then(|n| n.trim().parse::<u64>().ok());
-
-                let clen = resp
-                    .headers()
-                    .get("content-length")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|n| n.trim().parse::<u64>().ok());
-
-                let data = resp
-                    .bytes()
-                    .await
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-                let total = total_from_cr.or_else(|| {
-                    if status.as_u16() == 200 && start == 0 {
-                        clen.or(Some(data.len() as u64))
-                    } else {
-                        None
+                let mut last_err: Option<std::io::Error> = None;
+                for attempt in 0..3u32 {
+                    if attempt > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(120 * u64::from(attempt))).await;
                     }
-                });
-                Ok((data.to_vec(), total))
+                    let resp = match http
+                        .get(&url)
+                        .header("Range", format!("bytes={start}-{end}"))
+                        .send()
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            last_err = Some(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()));
+                            continue;
+                        }
+                    };
+
+                    let status = resp.status();
+                    if !status.is_success() {
+                        last_err = Some(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            format!("loopback HTTP {status}"),
+                        ));
+                        continue;
+                    }
+
+                    let total_from_cr = resp
+                        .headers()
+                        .get("content-range")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.rsplit('/').next())
+                        .and_then(|n| n.trim().parse::<u64>().ok());
+
+                    let clen = resp
+                        .headers()
+                        .get("content-length")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|n| n.trim().parse::<u64>().ok());
+
+                    let data = match resp.bytes().await {
+                        Ok(d) => d,
+                        Err(e) => {
+                            last_err = Some(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()));
+                            continue;
+                        }
+                    };
+                    let total = total_from_cr.or_else(|| {
+                        if status.as_u16() == 200 && start == 0 {
+                            clen.or(Some(data.len() as u64))
+                        } else {
+                            None
+                        }
+                    });
+                    return Ok((data.to_vec(), total));
+                }
+                Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "loopback chunk failed")))
             })
         })?;
 

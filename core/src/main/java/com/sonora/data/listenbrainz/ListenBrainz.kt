@@ -115,8 +115,20 @@ object ListenBrainz {
         val token = token() ?: return
         if (song.artist.isBlank()) return
         scope.launch {
-            runCatching { submit(token, "playing_now", listOf(listenOf(song, 0, durationMs))) }
-                .onFailure { Log.w(TAG, "playing now failed", it) }
+            runCatching {
+                if (com.sonora.core.RustCore.available) {
+                    val trackJson = com.sonora.core.RustCore.trackJson(song, durationMs)
+                    val ok = com.sonora.core.RustCore.listenBrainzSubmit(
+                        token = token,
+                        trackJson = trackJson,
+                        timestampS = null,
+                        durationMs = durationMs.takeIf { it > 0L },
+                    )
+                    if (!ok) throw IOException("ListenBrainz playing_now rejected by RustCore")
+                } else {
+                    submit(token, "playing_now", listOf(listenOf(song, 0, durationMs)))
+                }
+            }.onFailure { Log.w(TAG, "playing now failed", it) }
         }
     }
 
@@ -134,7 +146,25 @@ object ListenBrainz {
                 while (true) {
                     val batch = pending().take(BATCH)
                     if (batch.isEmpty()) break
-                    val sent = runCatching { submit(token, if (batch.size == 1) "single" else "import", batch) }
+                    val sent = runCatching {
+                        if (com.sonora.core.RustCore.available && batch.size == 1) {
+                            val item = batch.first()
+                            val trackJson = com.sonora.core.RustCore.trackJson(
+                                Song(item.videoId.orEmpty(), item.track, item.artist, null, albumName = item.album),
+                                item.durationMs ?: 0L,
+                            )
+                            check(
+                                com.sonora.core.RustCore.listenBrainzSubmit(
+                                    token = token,
+                                    trackJson = trackJson,
+                                    timestampS = item.listenedAt,
+                                    durationMs = item.durationMs,
+                                ),
+                            ) { "ListenBrainz single submit rejected by RustCore" }
+                        } else {
+                            submit(token, if (batch.size == 1) "single" else "import", batch)
+                        }
+                    }
                         .onFailure { Log.w(TAG, "submit failed; ${batch.size} kept for later", it) }
                         .isSuccess
                     if (!sent) break

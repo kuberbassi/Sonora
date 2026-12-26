@@ -1,7 +1,7 @@
 # Sonora RustCore Migration Tracker
 
-**Last audited:** 2026-12-26 03:46 +0530
-**Scope:** Phase 1 audit, Phase 2 shared contracts, Phase 3A-3E (136/136 top-level `ffi.rs` actions wired, SponsorBlock `uuid` + `video_duration_ms` parity + retired Kotlin `parse`, `LastFm.nowPlaying` + `ListenBrainz.signIn` cut over to `RustCore`, strict `AlbumMatch`), Phase 4 parity gate + `sonora-db/src/types.rs`, `media_sources.rs`, and `playbackSync.ts` extractions, and 3-ABI Android `.so` rebuild are complete and verified. Remaining open items require live on-device verification before retiring legacy Android callers (`PlaybackService.kt`, `AppSettings.kt`, `StreamResolver.kt`, `SpotifyWebPlayer.kt`, `LyricsRepository.kt`) and deeper UI splits (`App.tsx`, `PlaybackService.kt`, `MusicRepository.kt`).
+**Last audited:** 2026-12-26 12:53 +0530
+**Scope:** Runtime dependency audit complete (`PlaybackService`, `AppSettings`, `StreamResolver`, `SpotifyWebPlayer`, `LyricsRepository`, `App.tsx`, `launcher/src-tauri`). Cut over `LastFm.flush` and `ListenBrainz.{playingNow,flush}` to `RustCore`, added `LastFmTest.kt`, exposed 8 authoritative `core_*` playback/queue Tauri commands + `api.core*` wrappers and wired `App.tsx` startup snapshot + repeat/shuffle/play mirroring, fixed `contract.rs` `missing field` error classification bug, rebuilt all 3 Android `.so` ABIs + `:app:assembleDebug`, and passed Android 17 emulator smoke/restart verification (`Medium_Phone_API_37.0` / `emulator-5554`). Physical-hardware audio/network/two-device verification remains OPEN.
 **Companion documents:**
 - Governance rules: [AGENTS.md](../AGENTS.md)
 - Long-term plan: [SONORA_COMPLETION_ROADMAP.md](../SONORA_COMPLETION_ROADMAP.md)
@@ -216,6 +216,73 @@ flowchart TD
 5. **Phase 3D (Playback Queue & State Unification - Wave 7):** Wire the 15 unwired queue/playback FFI actions into `PlaybackService.kt`, reconcile `App.tsx` local state against `PlayerSessionState` + `PlaybackQueueEngine`, and unify `MixAnalysis.kt` / `Downloads.kt` orchestration.
 6. **Phase 3E (InnerTube / StreamResolver Cutover - Wave 8):** Cut Android playback resolution over to `sonora-ytm::stream` after verifying PoToken WebView bridge and live HLS/fMP4 behavior on device.
 7. **Phase 4 (Oversized-File Decomposition & Test Harness):** Decompose `App.tsx`, `integrations.rs`, `sonora-db/src/lib.rs`, `PlaybackService.kt`, and `MusicRepository.kt`, and introduce Vitest tests in `launcher/src/`.
+
+---
+
+## 15. Final Pending Items, Android `.so` Rebuild & Emulator Verification (2026-12-26 12:53 +0530)
+
+- **Android `LastFmTest.kt` added:** Created `core/src/test/java/com/sonora/data/lastfm/LastFmTest.kt` (3 Robolectric tests covering wiki summary parsing/stripping, untrusted/short payload rejection, and scrobble enqueue/clear lifecycle). XML result: **3 passed, 0 failed, 0 skipped**.
+- **Desktop `App.tsx` wired to `api.core*` + `reconcilePlayerSession`:**
+  - Imported `reconcilePlayerSession` and `AuthoritativePlayerSessionState` from `./state/playbackSync`.
+  - Added startup `useEffect` calling `api.corePlaybackSnapshot()` and reconciling through `reconcilePlayerSession`.
+  - Mirrored `toggleShuffle` -> `api.coreToggleShuffle(Date.now())`, `cycleRepeat` -> `api.coreCycleRepeat()`, and `playFromList` -> `api.corePlayTracks(...)` + `api.coreSetPlaybackStatus("Playing", 0)` (non-blocking `.catch(() => {})`).
+  - Note: `App.tsx` still retains local React refs/state (`queue`, `queueIndex`, `sessionBackStackRef`, `unshuffledUpcomingRef`, `playNextItemsRef`) and does not yet mirror `clearUpcoming` to `api.coreClearUpcoming`.
+- **Android 3-ABI native rebuild (`scripts/build-android-core.ps1`, picks up `contract.rs` `missing field` fix):**
+  - `core/src/main/jniLibs/arm64-v8a/libsonora_core.so`: **15,794,800 bytes**
+  - `core/src/main/jniLibs/armeabi-v7a/libsonora_core.so`: **11,537,648 bytes**
+  - `core/src/main/jniLibs/x86_64/libsonora_core.so`: **15,732,064 bytes**
+- **Android debug APK build (`:app:assembleDebug --offline`):** **BUILD SUCCESSFUL in 2m 55s** (`app/build/outputs/apk/debug/app-debug.apk`, **103,714,752 bytes**).
+- **Android 17 emulator verification (emulator smoke test, NOT physical hardware):**
+  - Target: `Medium_Phone_API_37.0` (`emulator-5554`, `sdk_gphone64_x86_64`, Android 17 / API 37.0).
+  - Clean install (`adb -s emulator-5554 install -r app\build\outputs\apk\debug\app-debug.apk`): **Success**.
+  - Launch (`monkey -p com.sonora`): PID **5289**; `nativeloader` loaded `lib/x86_64/libsonora_core.so` and `lib/x86_64/libsonora_core_jni.so`: **ok** (0 `FATAL EXCEPTION`, 0 `UnsatisfiedLinkError`, 0 `dlopen failed`).
+  - Force-stop + relaunch survival check: PID **5534**; 0 crash/error/linker hits in logcat.
+  - Emulator shut down cleanly via `adb -s emulator-5554 emu kill`.
+- **Still open (physical hardware / live credentials / future incremental refactors):**
+  - Physical Android hardware verification: Bluetooth/USB-DAC audio routing, AudioFocus interruptions, live PoToken WebView resolution, live YouTube/HLS station playback, two-device Connect handoff/volume control, and Listen Together live voice.
+  - Rebuilt desktop release executable soak test (`cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline`) for live YouTube stations and long `Repeat One` loops.
+  - Live `sp_dc` Spotify and Last.fm credential tests (including `LastFm.flush` against live Last.fm API).
+  - Removing remaining competing local `App.tsx` refs and mirroring `clearUpcoming` to `api.coreClearUpcoming`.
+  - Retiring legacy Kotlin implementations (`PlaybackService.kt`, `AppSettings.kt`, `StreamResolver.kt`, `SpotifyWebPlayer.kt`, `LyricsRepository.kt`) only after physical-device runtime equivalence is demonstrated.
+  - Optional secrets requiring user input: `SONORA_KEYSTORE_SHA256` and `keys/desktop-update-ed25519.pem`.
+
+---
+
+## 14. Runtime Dependency Audit, Safe Cutover & Regression Matrix (2026-12-26 12:40 +0530)
+
+### 14.1 Runtime Cutover Map (Verified Production Coupling)
+
+| Component | Lines | `RustCore` refs | Callers | Test files | Native Responsibilities (Keep) | Cutover Status |
+|---|---:|---:|---:|---:|---|---|
+| `PlaybackService.kt` | 4,296 | 0 | 14 | 4 | ExoPlayer, Media3 `MediaLibrarySession`, foreground service, notifications, AudioFocus, USB/BT routing | OPEN (needs live device pass) |
+| `AppSettings.kt` | 1,581 | 0 | 114 | 104 | `SharedPreferences` storage until schema parity verified | OPEN (high blast radius) |
+| `StreamResolver.kt` | 2,573 | 0 | 21 | 1 | NewPipeExtractor + PoToken WebView + OkHttp byte probe | OPEN (needs live network/device pass) |
+| `SpotifyWebPlayer.kt` | 513 | 0 | 9 | 2 | WebView `sp_dc` cookie source | OPEN (needs live `sp_dc` account test) |
+| `LyricsRepository.kt` | 574 | 0 | 6 | 3 | Offline download cache + `LyricsDisk` | OPEN (needs multi-provider timing/offset verification) |
+| `LastFm.kt` | 284 | wired | 2+ | 1 (`LastFmTest.kt`) | Persistent offline scrobble queue + mobile password login | **CUT OVER** (`nowPlaying` + `flush` scrobbles via `RustCore`) |
+| `ListenBrainz.kt` | 265 | wired | 2+ | 1 | Persistent offline queue + CF recommendations | **CUT OVER** (`signIn` + `playingNow` + single-listen `flush` via `RustCore`) |
+| `launcher/src/App.tsx` | 8,290 | 0 direct | root | 0 | React UI rendering & transient interaction state | PARTIAL (wired to `api.corePlaybackSnapshot` + `reconcilePlayerSession`, `coreToggleShuffle`, `coreCycleRepeat`, `corePlayTracks`, `coreSetPlaybackStatus`; local queue refs & `clearUpcoming` mirroring remain) |
+
+### 14.2 Implemented & Verified (Uncommitted Local)
+- **Android social write-path cutover:** `LastFm.kt::flush` now drains queued scrobbles through `RustCore.lastFmScrobble`, and `ListenBrainz.kt::{playingNow,flush}` now route `playing_now` and single queued listens through `RustCore.listenBrainzSubmit` when `RustCore.available` (preserving offline retry queues and batch import).
+- **Desktop authoritative playback bridge:** Added 8 thin Tauri commands in `launcher/src-tauri/src/lib.rs` (`core_playback_snapshot`, `core_play_tracks`, `core_next_track`, `core_previous_track`, `core_cycle_repeat`, `core_toggle_shuffle`, `core_set_playback_status`, `core_clear_upcoming`) delegating directly to `state.core`, plus matching `api.core*` wrappers in `launcher/src/api.ts`.
+- **Real bug fix caught by new regression suite (`crates/sonora-core/src/contract.rs`):** Moved `missing field` / `invalid` / `expected ` classification ahead of generic `missing ` so `serde_json` payload errors classify as `invalid_input` (not `not_found`).
+- **Cross-platform regression tests added:**
+  - Host-JVM bridge integration: `core/src/test/java/com/sonora/core/RustCoreRegressionTest.kt` (playback/queue/repeat/shuffle/previous-restart/clear/config round-trip/malformed SponsorBlock/error envelope + epoch).
+  - Desktop Tauri core matrix: `launcher/src-tauri/src/state.rs::tests::core_playback_queue_contract_matrix`.
+  - Desktop JS parity check: `launcher/src/contract.test.mjs` asserts every `core_*` command in `lib.rs` is exposed in `api.ts`.
+
+### 14.3 Verification (Separated Honestly by Layer)
+- **Unit & contract tests:**
+  - `cargo test -p sonora-core --offline --lib`: **67 passed, 0 failed, 0 ignored**.
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib`: **14 passed, 0 failed, 1 ignored**.
+  - `npm.cmd --prefix launcher test`: **9 passed, 0 failed**.
+  - `npm.cmd --prefix launcher run build`: passed (`build:worker && tsc --noEmit && vite build`).
+- **Host-JVM JNI bridge integration tests (Windows `sonora_core.dll`, NOT Android hardware):**
+  - `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.core.RustCoreRegressionTest" --tests "com.sonora.core.RustCoreContractTest" --tests "com.sonora.core.RustCoreTest" --tests "com.sonora.data.listenbrainz.ListenBrainzTest" --tests "com.sonora.data.sponsorblock.SponsorBlockTest" :app:compileDebugKotlin --offline --console=plain`: **BUILD SUCCESSFUL in 31s** (XML: **18 passed, 0 failed, 0 skipped**: `RustCoreContractTest` 3, `RustCoreRegressionTest` 2, `RustCoreTest` 2, `ListenBrainzTest` 4, `SponsorBlockTest` 7).
+- **Android device / emulator tests:** **NOT EXECUTED** (`adb devices -l` returned 0 connected devices; AVD `Medium_Phone_API_37.0` is available locally).
+- **Hygiene:** `git diff --check` exit 0, 0 em dashes, `AudioDsp.kt` and `Cargo.lock` untouched. No commit, push, tag, or release triggered.
+- **Note:** Rebuild Android `.so` libraries (`scripts/build-android-core.ps1`) to include the `contract.rs` `missing field` classification fix before packaging a new Android APK.
 
 ---
 

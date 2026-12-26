@@ -51,6 +51,10 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { shouldReportYouTubePlay } from "./audio/historyThreshold";
+import {
+  reconcilePlayerSession,
+  type AuthoritativePlayerSessionState,
+} from "./state/playbackSync";
 import { ArtistLinks } from "./ArtistLinks";
 import { SonoraMark } from "./SonoraMark";
 import {
@@ -558,6 +562,34 @@ export const App: React.FC = () => {
   const pendingSeekRef = useRef<number | null>(null);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [streamBuffering, setStreamBuffering] = useState(false);
+
+  // Sync authoritative RustCore PlayerSessionState snapshot once on startup.
+  useEffect(() => {
+    let alive = true;
+    api
+      .corePlaybackSnapshot()
+      .then((snap) => {
+        if (!alive || !snap || typeof snap !== "object") return;
+        const player = (snap as { player?: AuthoritativePlayerSessionState }).player;
+        if (!player || typeof player.epoch !== "number") return;
+        const reconciled = reconcilePlayerSession(
+          {
+            epoch: playbackEpochRef.current,
+            isPlaying: playingRef.current,
+            isBuffering: false,
+            currentSec: currentSecRef.current,
+            durationSec: durationSecRef.current,
+            error: null,
+          },
+          player,
+        );
+        if (reconciled.error) setPlaybackError(reconciled.error);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [, setBio] = useState<SongBio | null>(null);
   const [skipSegments, setSkipSegments] = useState<SkipSegment[]>([]);
   const [tasteTracks, setTasteTracks] = useState<Track[]>([]);
@@ -1652,6 +1684,37 @@ export const App: React.FC = () => {
           }, 1200);
           return;
         }
+        // Guard against premature EOF mid-song (e.g. expired signed URL or network hiccup):
+        // refresh the stream URL and resume at currentSec instead of skipping or restarting.
+        const eofSong = currentSongRef.current;
+        const eofDur = durationSecRef.current;
+        const eofCur = currentSecRef.current;
+        if (
+          eofSong &&
+          eofDur >= 15 &&
+          eofCur > 0.5 &&
+          eofCur < eofDur - 5 &&
+          streamRetryRef.current !== eofSong.id
+        ) {
+          streamRetryRef.current = eofSong.id;
+          const recoverEpoch = playbackEpochRef.current;
+          api
+            .resolveStreamInfo(eofSong.id, eofSong.title, eofSong.artist, true)
+            .then(async (fresh) => {
+              if (recoverEpoch !== playbackEpochRef.current || currentSongRef.current?.id !== eofSong.id) return;
+              setStreamInfo(fresh);
+              await engineRef.current?.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
+              if (recoverEpoch !== playbackEpochRef.current) return;
+              engineRef.current?.seek(eofCur);
+              if (!playingRef.current) engineRef.current?.pause();
+              audioReadyRef.current = true;
+              setAudioReady(true);
+            })
+            .catch(() => {
+              if (recoverEpoch === playbackEpochRef.current) stepQueueRef.current(1, true);
+            });
+          return;
+        }
         stepQueueRef.current(1, true);
       },
       onPlayState: (isPlaying) => {
@@ -2165,6 +2228,40 @@ export const App: React.FC = () => {
         }
 
         if (st.ended) {
+          // Guard against premature native EOF mid-song (expired URL / chunk hiccup):
+          // refresh and resume at current position instead of skipping or restarting on Repeat One.
+          const isPremature =
+            Boolean(song) && dur >= 15 && cur > 0.5 && cur < dur - 5 && streamRetryRef.current !== song!.id;
+          if (isPremature && song) {
+            streamRetryRef.current = song.id;
+            const recoverEpoch = playbackEpochRef.current;
+            const resumeSec = cur;
+            api
+              .resolveStreamInfo(song.id, song.title, song.artist, true)
+              .then(async (fresh) => {
+                if (!alive || recoverEpoch !== playbackEpochRef.current || currentSongRef.current?.id !== song.id) return;
+                setStreamInfo(fresh);
+                await api.audioStartTrack({
+                  videoId: song.id,
+                  streamUrl: fresh.stream_url,
+                  mimeType: fresh.mime_type,
+                  bitrateKbps: fresh.bitrate_kbps,
+                  sourceLabel: fresh.source_label,
+                  loudnessDb: fresh.loudness_db ?? null,
+                  volume: volumeRef.current / 100,
+                });
+                if (!alive || recoverEpoch !== playbackEpochRef.current) return;
+                await api.audioControl("seek", resumeSec * 1000).catch(() => {});
+                if (!playingRef.current) await api.audioControl("pause").catch(() => {});
+              })
+              .catch(() => {
+                if (!alive || recoverEpoch !== playbackEpochRef.current) return;
+                nativeAudioActiveRef.current = false;
+                setNativeAudioActive(false);
+                stepQueueRef.current(1, true);
+              });
+            return;
+          }
           const isRepeatOne = repeatModeRef.current === "one";
           if (isRepeatOne) {
             // Keep nativeAudioActiveRef true briefly so stepQueue knows to restart the native WASAPI track cleanly.
@@ -2440,6 +2537,7 @@ export const App: React.FC = () => {
     const next = !shuffledRef.current;
     shuffledRef.current = next;
     setShuffled(next);
+    api.coreToggleShuffle(Date.now()).catch(() => {});
     const curQ = queueRef.current;
     const curIdx = queueIndexRef.current;
     if (curQ.length <= 1 || curIdx < 0 || curIdx >= curQ.length) return;
@@ -2501,6 +2599,7 @@ export const App: React.FC = () => {
       return;
     }
     setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"));
+    api.coreCycleRepeat().catch(() => {});
   }, [remoteStateParsed]);
 
   const applyVolume01 = useCallback(
@@ -2655,6 +2754,8 @@ export const App: React.FC = () => {
       currentSongRef.current = song;
       currentSecRef.current = 0;
       replaceQueue([song, ...upcoming], 0);
+      api.corePlayTracks([song, ...upcoming], 0, opts?.context?.id ?? null, false).catch(() => {});
+      api.coreSetPlaybackStatus("Playing", 0).catch(() => {});
       setPlaySeq((s) => s + 1);
       setCurrentSec(0);
       setDurationSec(song.duration_ms ? song.duration_ms / 1000 : parseDurationTextSec(song.duration_text) ?? 0);
@@ -2925,6 +3026,7 @@ export const App: React.FC = () => {
       const currentSong = queue[queueIndex] ?? null;
       if (autoEnded && repeatMode === "one") {
         reportCompletedListen();
+        streamRetryRef.current = null;
         scrobbledCurrentRef.current = null;
         ytmReportedRef.current = null;
         playStartWallRef.current = Date.now();
@@ -7493,7 +7595,9 @@ export const App: React.FC = () => {
                             ? "Lossless"
                             : streamInfo.offline
                               ? "Offline"
-                              : "Hi-Res"}
+                              : streamInfo.source_label.startsWith("LIVE") || streamInfo.mime_type.toLowerCase().includes("mpegurl")
+                                ? "Live"
+                                : "Hi-Res"}
                         </span>
                       </button>
                     )

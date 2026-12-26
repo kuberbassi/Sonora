@@ -78,6 +78,50 @@ mod tests {
         assert_eq!(mapped.code, CoreErrorCode::InvalidInput);
         assert!(!mapped.retryable);
     }
+
+    #[test]
+    fn core_playback_queue_contract_matrix() {
+        let dir = std::env::temp_dir().join(format!("sonora_tauri_matrix_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = sonora_core::SonoraCore::open(&dir).expect("open core");
+
+        let mk = |id: &str| -> sonora_model::Track {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "title": format!("Track {id}"),
+                "artist": "Artist",
+                "duration_ms": 180_000,
+                "is_explicit": false,
+            }))
+            .expect("valid track")
+        };
+
+        let (active, snap) = core.play_tracks(vec![mk("a"), mk("b"), mk("c")], 0, None, false).unwrap();
+        assert_eq!(active.unwrap().id, "a");
+        assert_eq!(snap.items.len(), 3);
+
+        let (outcome, _) = core.previous_track(12_000).unwrap();
+        assert!(matches!(outcome, sonora_core::StepPreviousOutcome::RestartCurrent(_)));
+
+        let (r1, _) = core.cycle_repeat().unwrap();
+        let (r2, _) = core.cycle_repeat().unwrap();
+        let (r3, _) = core.cycle_repeat().unwrap();
+        assert_ne!(r1, r2);
+        assert_ne!(r2, r3);
+
+        let (s1, _) = core.toggle_shuffle(42).unwrap();
+        let (s2, _) = core.toggle_shuffle(42).unwrap();
+        assert_ne!(s1, s2);
+
+        let st = core.set_playback_status(sonora_core::PlaybackStatus::Paused, Some(12_000)).unwrap();
+        assert_eq!(st.status, sonora_core::PlaybackStatus::Paused);
+        assert_eq!(st.position_ms, 12_000);
+
+        let (removed, _) = core.clear_upcoming().unwrap();
+        assert_eq!(removed, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 pub fn sync_proxy_settings(state: &AppState) {

@@ -327,7 +327,7 @@ export const FullscreenPlayer: React.FC<{
     <WarmTooltip label={liked ? "Remove from Liked" : "Save to Liked"}><PulseHeart liked={liked} onToggle={onToggleLike} size={20} compactInline label={liked ? "Unlike" : "Like"} /></WarmTooltip>
     <WarmTooltip label="Add to playlist"><button type="button" className="glass-circle-btn" onClick={onAddToPlaylist} aria-label="Add to playlist"><ListPlus size={19}/></button></WarmTooltip>
     <WarmTooltip label={downloaded ? "Downloaded" : "Download offline"}><button type="button" className={`glass-circle-btn${downloaded ? " active" : ""}`} onClick={onDownload} aria-label="Download offline"><Download size={19}/></button></WarmTooltip>
-    {streamInfo && <button type="button" className={`audio-tier-tag${streamInfo.lossless ? " is-lossless" : ""}`} onClick={onOpenSignalPath} aria-label="Inspect audio signal path">{streamInfo.lossless && <LosslessWaveMark size={12}/>} {streamInfo.lossless ? "Lossless" : streamInfo.offline ? "Offline" : "Hi-Res"}</button>}
+    {streamInfo && <button type="button" className={`audio-tier-tag${streamInfo.lossless ? " is-lossless" : ""}`} onClick={onOpenSignalPath} aria-label="Inspect audio signal path">{streamInfo.lossless && <LosslessWaveMark size={12}/>} {streamInfo.lossless ? "Lossless" : streamInfo.offline ? "Offline" : streamInfo.source_label.startsWith("LIVE") || streamInfo.mime_type.toLowerCase().includes("mpegurl") ? "Live" : "Hi-Res"}</button>}
   </div>;
 
   return (

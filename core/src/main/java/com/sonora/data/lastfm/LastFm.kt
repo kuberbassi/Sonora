@@ -168,21 +168,44 @@ object LastFm {
                 while (true) {
                     val batch = pending().take(50)
                     if (batch.isEmpty()) break
-                    val params = mutableMapOf("method" to "track.scrobble")
-                    batch.forEachIndexed { i, s ->
-                        params["artist[$i]"] = s.artist
-                        params["track[$i]"] = s.track
-                        params["timestamp[$i]"] = s.timestamp.toString()
-                        s.album?.let { params["album[$i]"] = it }
-                        s.durationS?.let { params["duration[$i]"] = it.toString() }
+                    val ok = if (com.sonora.core.RustCore.available) {
+                        var sent = 0
+                        for (s in batch) {
+                            val track = com.sonora.core.RustCore.trackJson(
+                                Song("", s.track, s.artist, null, albumName = s.album),
+                                (s.durationS ?: 0L) * 1000L,
+                            )
+                            val oneOk = com.sonora.core.RustCore.lastFmScrobble(
+                                apiKey = apiKey,
+                                secret = secret,
+                                sessionKey = session,
+                                trackJson = track,
+                                timestampS = s.timestamp,
+                                durationS = s.durationS,
+                            )
+                            if (!oneOk) break
+                            sent += 1
+                        }
+                        if (sent > 0) savePending(pending().drop(sent))
+                        sent == batch.size
+                    } else {
+                        val params = mutableMapOf("method" to "track.scrobble")
+                        batch.forEachIndexed { i, s ->
+                            params["artist[$i]"] = s.artist
+                            params["track[$i]"] = s.track
+                            params["timestamp[$i]"] = s.timestamp.toString()
+                            s.album?.let { params["album[$i]"] = it }
+                            s.durationS?.let { params["duration[$i]"] = it.toString() }
+                        }
+                        val sentBatch = runCatching { call(params, apiKey, secret, session) }
+                            .onFailure { Log.w(TAG, "scrobble failed; ${batch.size} kept for later", it) }
+                            .getOrNull()
+                            ?.let { it["scrobbles"] != null }
+                            ?: false
+                        if (sentBatch) savePending(pending().drop(batch.size))
+                        sentBatch
                     }
-                    val ok = runCatching { call(params, apiKey, secret, session) }
-                        .onFailure { Log.w(TAG, "scrobble failed; ${batch.size} kept for later", it) }
-                        .getOrNull()
-                        ?.let { it["scrobbles"] != null }
-                        ?: false
                     if (!ok) break
-                    savePending(pending().drop(batch.size))
                 }
             }
         }

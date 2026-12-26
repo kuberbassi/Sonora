@@ -109,6 +109,14 @@ impl ContractError {
             || lower.contains("not signed in")
         {
             CoreErrorCode::Unauthorized
+        } else if lower.contains("unknown sonora-core action")
+            || lower.contains("missing field")
+            || lower.contains("invalid")
+            || lower.contains("null handle")
+            || lower.contains("null string")
+            || lower.contains("expected ")
+        {
+            CoreErrorCode::InvalidInput
         } else if lower.contains("not found") || lower.contains("404") || lower.contains("missing ") {
             CoreErrorCode::NotFound
         } else if lower.contains("timeout")
@@ -119,14 +127,6 @@ impl ContractError {
             || lower.contains("offline")
         {
             CoreErrorCode::Network
-        } else if lower.contains("unknown sonora-core action")
-            || lower.contains("invalid")
-            || lower.contains("null handle")
-            || lower.contains("null string")
-            || lower.contains("expected ")
-            || lower.contains("missing field")
-        {
-            CoreErrorCode::InvalidInput
         } else if lower.contains("database") || lower.contains("sqlite") || lower.contains("migration") {
             CoreErrorCode::Database
         } else if lower.contains("config") {
@@ -316,6 +316,10 @@ mod tests {
     fn classifies_common_errors_consistently() {
         assert_eq!(
             ContractError::from_message("unknown sonora-core action: foo").code,
+            CoreErrorCode::InvalidInput
+        );
+        assert_eq!(
+            ContractError::from_message("missing field `video_id` at line 1 column 2").code,
             CoreErrorCode::InvalidInput
         );
         assert_eq!(

@@ -49,6 +49,28 @@ import type {
 
 export const api = {
   getCoreContract: () => invoke<ContractDescriptor>("get_core_contract"),
+  getEqPresets: () => invoke<Record<string, number[]>>("get_eq_presets"),
+  corePlaybackSnapshot: () => invoke<Record<string, unknown>>("core_playback_snapshot"),
+  corePlayTracks: (tracks: Track[], startIndex = 0, originPlaylistId?: string | null, smartAvailable = false) =>
+    invoke<Record<string, unknown>>("core_play_tracks", {
+      tracks,
+      startIndex,
+      originPlaylistId: originPlaylistId ?? null,
+      smartAvailable,
+    }),
+  coreNextTrack: (autoAdvance = false) =>
+    invoke<Record<string, unknown>>("core_next_track", { autoAdvance }),
+  corePreviousTrack: (positionMs: number) =>
+    invoke<Record<string, unknown>>("core_previous_track", { positionMs }),
+  coreCycleRepeat: () => invoke<Record<string, unknown>>("core_cycle_repeat"),
+  coreToggleShuffle: (seed?: number) =>
+    invoke<Record<string, unknown>>("core_toggle_shuffle", { seed: seed ?? null }),
+  coreSetPlaybackStatus: (status: string, positionMs?: number) =>
+    invoke<Record<string, unknown>>("core_set_playback_status", {
+      status,
+      positionMs: positionMs ?? null,
+    }),
+  coreClearUpcoming: () => invoke<Record<string, unknown>>("core_clear_upcoming"),
   browsePodcastShow: (showId: string) => invoke<PodcastShowPage>("browse_podcast_show", { showId }),
   searchRssPodcasts: (query: string) => invoke<PodcastShow[]>("search_rss_podcasts", { query }),
   openCommentThread: (videoId: string) => invoke<CommentThread>("open_comment_thread", { videoId }),

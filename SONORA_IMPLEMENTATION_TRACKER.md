@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-26 03:46 +0530
+**Last updated:** 2026-12-26 12:53 +0530
 **Current version:** v0.5.0
 **Latest pushed commit:** `f5a712ac` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -48,6 +48,47 @@
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-26 12:53 +0530 | `LastFmTest`, `App.tsx` Core Bridge Wiring, 3-ABI Android `.so` Rebuild & Android 17 Emulator Smoke Check (Uncommitted Local)
+- Added `core/src/test/java/com/sonora/data/lastfm/LastFmTest.kt` (3 Robolectric tests covering wiki summary parsing/stripping, untrusted/short payload rejection, and scrobble queue lifecycle).
+- Wired `launcher/src/App.tsx` to `reconcilePlayerSession` + `api.corePlaybackSnapshot()` on startup and mirrored `toggleShuffle` (`api.coreToggleShuffle`), `cycleRepeat` (`api.coreCycleRepeat`), and `playFromList` (`api.corePlayTracks` + `api.coreSetPlaybackStatus("Playing", 0)`).
+- Rebuilt all 3 Android native ABIs via `scripts/build-android-core.ps1` so Android includes the `contract.rs` `missing field` classification fix (`arm64-v8a` 15,794,800 B, `armeabi-v7a` 11,537,648 B, `x86_64` 15,732,064 B).
+- Built `:app:assembleDebug --offline` (`app/build/outputs/apk/debug/app-debug.apk`, 103,714,752 B) and verified on Android 17 emulator `Medium_Phone_API_37.0` (`emulator-5554`, `sdk_gphone64_x86_64`, API 37.0).
+- **Verification (2026-12-26 12:53 +0530):**
+  - `LastFmTest` XML: **3 passed, 0 failed, 0 skipped**.
+  - `npm.cmd --prefix launcher test`: **9 passed, 0 failed**; `npm.cmd --prefix launcher run build`: passed (`build:worker && tsc --noEmit && vite build`).
+  - `scripts/build-android-core.ps1`: passed for `arm64-v8a`, `armeabi-v7a`, `x86_64`.
+  - `:app:assembleDebug --offline`: **BUILD SUCCESSFUL in 2m 55s**.
+  - Emulator smoke & restart (`emulator-5554`): install **Success**; initial launch PID **5289** loaded `lib/x86_64/libsonora_core.so` and `lib/x86_64/libsonora_core_jni.so` (`ok`, 0 fatal/linker errors); force-stop + relaunch PID **5534** (0 crash/error/linker hits); shut down cleanly via `adb -s emulator-5554 emu kill`.
+  - `git diff --check`: exit 0; 0 em dashes; `AudioDsp.kt` and `Cargo.lock` untouched. No commit, push, tag, or release triggered.
+- **Still unverified / open:** Physical Android hardware checks (real audio playback, Bluetooth/USB-DAC, AudioFocus, live PoToken WebView, live HLS/YouTube stations, two-device Connect, Listen Together live talk), rebuilt desktop release exe soak test for live stations and long `Repeat One` loops, live `sp_dc` Spotify and Last.fm credential tests, full removal of remaining local `App.tsx` queue refs (`clearUpcoming` mirroring included), retirement of legacy Kotlin subsystems after hardware verification, and optional `SONORA_KEYSTORE_SHA256` / `keys/desktop-update-ed25519.pem`.
+
+### 2026-12-26 12:45 +0530 | Fix Mid-Song Loop Restarts, Random Skips, Live HLS Stall & Live Badge (Uncommitted Local)
+- **Mid-song loop restarts & random mid-song skips:**
+  - `launcher/src-tauri/src/audio_proxy.rs`: lowered `CACHE_TTL` from 30 min to 15 min (prevents stale signed URLs during long `Repeat One` loops) and added a 2nd backoff retry (120 ms, 350 ms) before attempting mid-stream URL refresh.
+  - `launcher/src-tauri/src/native_audio.rs`: added 3-attempt retry with backoff (120 ms, 240 ms) in `LoopbackRangeSource::fetch_page` instead of immediately failing with `UnexpectedEof`.
+  - `launcher/src/App.tsx`: added premature-EOF recovery in both WebAudio `onEnded` and native WASAPI `st.ended` (`dur >= 15 && cur > 0.5 && cur < dur - 5` refreshes stream URL and resumes at `cur` instead of restarting/skipping), and reset `streamRetryRef` on clean `Repeat One` loops.
+- **Live stations stuck buffering at `0:00 / 0:00` + wrong `HI-RES` badge:**
+  - `launcher/src-tauri/src/audio_proxy.rs`: upgraded `handle_hls_live_proxy` to walk candidate media playlists (audio-only first, then lowest-bandwidth muxed variant), detect fMP4/CMAF (`#EXT-X-MAP` init segment + `ftyp`/`moof`/`styp` -> `audio/mp4`) vs ADTS AAC (`audio/aac`), retain PAT/PMT PIDs across segments via `TsDemuxState`, stop forwarding raw MPEG-TS garbage when zero ADTS frames are found, and fetch the first live-edge audio segment **before** writing `HTTP/1.1 200 OK` (fail fast with `502` instead of hanging WebView2 forever).
+  - `launcher/src/App.tsx` and `launcher/src/components/FullscreenPlayer.tsx`: display `"Live"` instead of hardcoded `"Hi-Res"` for `LIVE` / `mpegurl` streams.
+- **Verification (2026-12-26 12:45 +0530):**
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib`: **15 passed, 0 failed, 1 ignored** (includes new `hls_fmp4_and_candidate_fallback_helpers_work`; removed unused `demux_ts_to_adts_aac` test helper afterward).
+  - `npm.cmd --prefix launcher test`: **9/9 passed**; `npm.cmd --prefix launcher run build`: passed (`build:worker && tsc --noEmit && vite build`).
+  - `git diff --check`: exit 0; 0 em dashes; `AudioDsp.kt` and `Cargo.lock` untouched.
+- **Unverified / Next:** Live YouTube station stream test (e.g. "The Romantic Station by Bruno Mars") and long-loop desktop playback still require running a rebuilt release exe (`cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline`). No commit, push, tag, or release triggered.
+
+### 2026-12-26 12:40 +0530 | Runtime Dependency Audit, Social Cutover, Core Playback Tauri Bridge & Contract Bug Fix (Uncommitted Local)
+- Audited production coupling of `PlaybackService.kt` (4,296 lines, 0 `RustCore` refs), `AppSettings.kt` (1,581 lines, 114 callers, 104 tests), `StreamResolver.kt` (2,573 lines, 21 callers), `SpotifyWebPlayer.kt` (513 lines, 9 callers), `LyricsRepository.kt` (574 lines, 6 callers), `launcher/src/App.tsx` (8,290 lines, 0 `playbackSync` refs), and `launcher/src-tauri/src/` (0 prior `PlaybackQueueEngine`/`PlayerSessionState` refs). Full map in `docs/SONORA_MIGRATION_TRACKER.md`.
+- Cut over `LastFm.kt::flush` scrobbles and `ListenBrainz.kt::{playingNow,flush}` single listens to `RustCore` when available (preserving offline retry queues and batch import).
+- Exposed 8 authoritative `core_*` playback/queue Tauri commands in `launcher/src-tauri/src/lib.rs` and `api.core*` wrappers in `launcher/src/api.ts`.
+- Fixed real error-classification bug in `crates/sonora-core/src/contract.rs`: `missing field` payload errors matched `missing ` (`not_found`) before `invalid_input`.
+- Added `core/src/test/java/com/sonora/core/RustCoreRegressionTest.kt` (host-JVM JNI bridge matrix), `state::tests::core_playback_queue_contract_matrix`, and `core_*` command parity test in `launcher/src/contract.test.mjs`.
+- **Verification (2026-12-26 12:40 +0530):**
+  - Unit/contract: `sonora-core` **67/67**, `sonora-launcher` **14/14 (1 ignored)**, `npm.cmd --prefix launcher test` **9/9**, `npm.cmd --prefix launcher run build` passed.
+  - Host-JVM JNI bridge integration (`sonora_core.dll`, NOT Android hardware): **18 passed, 0 failed, 0 skipped** (`RustCoreContractTest` 3, `RustCoreRegressionTest` 2, `RustCoreTest` 2, `ListenBrainzTest` 4, `SponsorBlockTest` 7) + `:app:compileDebugKotlin` succeeded.
+  - Android device/emulator tests: **not executed** (`adb devices -l` empty; `Medium_Phone_API_37.0` AVD present).
+  - `git diff --check`: exit 0; 0 em dashes; `AudioDsp.kt` and `Cargo.lock` untouched. No commit, push, tag, or release triggered.
+- **Next:** Rebuild Android `.so` (`scripts/build-android-core.ps1`) for the `contract.rs` fix, run live checks on `Medium_Phone_API_37.0` / hardware, then incrementally switch `App.tsx` handlers onto `api.core*` + `reconcilePlayerSession`.
 
 ### 2026-12-26 03:46 +0530 | SkipSegment Parity, Social Cutover, Modular Splits & Push to `origin/main`
 - Extended `sonora-model::SkipSegment` with optional `uuid` and `video_duration_ms`, populated them in `crates/sonora-ytm/src/lyrics.rs`, and retired Kotlin's JSON parser in `SponsorBlock.kt::parse` in favor of `RustCore.sponsorblockParsePrefix`.
