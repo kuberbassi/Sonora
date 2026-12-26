@@ -62,10 +62,29 @@ jobs:
       - name: Prepare signed test build
         env:
           KEYSTORE_BASE64: ${{ secrets.SONORA_KEYSTORE_BASE64 }}
+          KS_PASSWORD: ${{ secrets.SONORA_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.SONORA_KEY_ALIAS }}
+          KS_KEY_PASSWORD: ${{ secrets.SONORA_KEY_PASSWORD }}
+          EXPECTED_SHA256: ${{ secrets.SONORA_KEYSTORE_SHA256 }}
         run: |
           set -euo pipefail
-          test -n "$KEYSTORE_BASE64" || { echo "::error::Release signing key is required for an installable update."; exit 1; }
+          missing=0
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::Missing SONORA_KEYSTORE_BASE64."; missing=1; fi
+          if [ -z "$KS_PASSWORD" ]; then echo "::error::Missing SONORA_KEYSTORE_PASSWORD."; missing=1; fi
+          if [ -z "$KS_ALIAS" ]; then echo "::error::Missing SONORA_KEY_ALIAS."; missing=1; fi
+          if [ -z "$KS_KEY_PASSWORD" ]; then echo "::error::Missing SONORA_KEY_PASSWORD."; missing=1; fi
+          if [ -z "$EXPECTED_SHA256" ]; then echo "::error::Missing required SONORA_KEYSTORE_SHA256 certificate pin."; missing=1; fi
+          if [ "$missing" -ne 0 ]; then exit 1; fi
+          normalized_expected="$(printf '%s' "$EXPECTED_SHA256" | tr -d ':[:space:]' | tr 'A-F' 'a-f')"
+          if ! printf '%s' "$normalized_expected" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error::SONORA_KEYSTORE_SHA256 must be a 64-character hex SHA-256 digest."
+            exit 1
+          fi
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/preview.keystore"
+          if [ ! -s "$RUNNER_TEMP/preview.keystore" ]; then
+            echo "::error::Decoded preview keystore is empty."
+            exit 1
+          fi
           echo "SONORA_KEYSTORE=$RUNNER_TEMP/preview.keystore" >> "$GITHUB_ENV"
           sed -i 's/versionName = "\([^"]*\)"/versionName = "\1-preview"/' app/build.gradle.kts
           grep -m1 versionName app/build.gradle.kts
@@ -87,15 +106,48 @@ jobs:
           EXPECTED_SHA256: ${{ secrets.SONORA_KEYSTORE_SHA256 }}
         run: |
           set -euo pipefail
-          mkdir -p dist
-          src_apk="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
-          test -n "$src_apk" || { echo "::error::No release APK produced."; exit 1; }
-          cp "$src_apk" "dist/$APK_NAME"
-          certificate="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "dist/$APK_NAME")"
-          if [ -n "${EXPECTED_SHA256:-}" ]; then
-            printf '%s\n' "$certificate" | grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_SHA256"
+          shopt -s nullglob
+          if [ -z "${EXPECTED_SHA256:-}" ]; then
+            echo "::error::Missing required SONORA_KEYSTORE_SHA256 certificate pin."
+            exit 1
           fi
-          (cd dist && sha256sum "$APK_NAME" > "Sonora-v${VER}-preview-SHA256SUMS.txt")
+          normalized_expected="$(printf '%s' "$EXPECTED_SHA256" | tr -d ':[:space:]' | tr 'A-F' 'a-f')"
+          if ! printf '%s' "$normalized_expected" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error::SONORA_KEYSTORE_SHA256 must be a 64-character hex SHA-256 digest."
+            exit 1
+          fi
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "::error::No release APK produced."
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            certificate="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")"
+            printf '%s\n' "$certificate"
+            if printf '%s\n' "$certificate" | grep -Fq "CN=Android Debug"; then
+              echo "::error::Refusing preview APK ($apk) signed with the Android Debug certificate."
+              exit 1
+            fi
+            actual_sha256="$(printf '%s\n' "$certificate" | sed -n 's/^Signer #1 certificate SHA-256 digest: \([0-9a-fA-F]\{64\}\)$/\1/p' | head -n 1 | tr 'A-F' 'a-f')"
+            if [ -z "$actual_sha256" ]; then
+              echo "::error::Could not extract Signer #1 SHA-256 digest for $apk."
+              exit 1
+            fi
+            if [ "$actual_sha256" != "$normalized_expected" ]; then
+              echo "::error::Preview APK ($apk) Signer #1 SHA-256 ($actual_sha256) does not match SONORA_KEYSTORE_SHA256 ($normalized_expected)."
+              exit 1
+            fi
+            "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | sed -n '1p' > "$RUNNER_TEMP/apk-version.txt"
+            grep -F "package: name='com.sonora'" "$RUNNER_TEMP/apk-version.txt"
+            grep -Eq "versionName='[^']*-preview'" "$RUNNER_TEMP/apk-version.txt"
+          done
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 preview APK to stage, found ${#apks[@]}."
+            exit 1
+          fi
+          mkdir -p dist
+          cp "${apks[0]}" "dist/$APK_NAME"
+          (cd dist && sha256sum "$APK_NAME" > "Sonora-v${VER}-preview-SHA256SUMS.txt" && sha256sum -c "Sonora-v${VER}-preview-SHA256SUMS.txt")
           ls -lh dist/
           cat "dist/Sonora-v${VER}-preview-SHA256SUMS.txt"
 
@@ -106,6 +158,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Remove temporary key
+      - name: Remove signing material
         if: always()
-        run: rm -f "$RUNNER_TEMP/preview.keystore"
+        run: rm -f "$RUNNER_TEMP/preview.keystore" "$RUNNER_TEMP/apk-version.txt"

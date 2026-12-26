@@ -4,12 +4,19 @@
 //! - Checks ~10s after startup and every 6h while running.
 //! - Uses strict 3-part semver comparison against `CARGO_PKG_VERSION`.
 //! - Restricts downloads to `https://github.com/kuberbassi/Sonora/releases/download/...`.
-//! - Requires SHA-256 verification (GitHub asset `digest` or `checksums-sha256.txt`).
+//! - Requires detached Ed25519 signature verification over `checksums-sha256.txt`
+//!   using `keys/desktop-update-ed25519.pem` embedded at build time, plus SHA-256
+//!   verification (cross-checked against GitHub asset `digest` when present).
+//!   Builds without an embedded public key refuse unattended silent install and
+//!   direct the user to the official release page.
 //! - Downloads to `.part` with timeout, retry, cancellation, and atomic rename.
 //! - Launches NSIS installer with `/S /UPDATE /R` and exits cleanly so user data is preserved.
 //! - Deletes stale downloaded installers on startup.
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use ring::digest::{Context as DigestContext, SHA256};
+use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -25,6 +32,14 @@ const TRUSTED_TAG_PREFIX: &str = "/kuberbassi/Sonora/releases/tag/";
 const STARTUP_DELAY: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_DOWNLOAD_RETRIES: u32 = 3;
+const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+/// Standard ASN.1 DER SubjectPublicKeyInfo prefix for a 32-byte Ed25519 public key.
+const ED25519_SPKI_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+/// PEM-encoded Ed25519 public key embedded from `keys/desktop-update-ed25519.pem` at build time.
+/// Empty when the key has not been committed yet (unattended installs are refused in that case).
+pub const UPDATE_PUBLIC_KEY_PEM: &str = include_str!(concat!(env!("OUT_DIR"), "/update_pubkey.pem"));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectedAsset {
@@ -42,6 +57,7 @@ pub struct ReleaseInfo {
     pub notes: String,
     pub installer: Option<SelectedAsset>,
     pub checksums: Option<SelectedAsset>,
+    pub checksums_sig: Option<SelectedAsset>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +69,8 @@ pub struct UpdaterSnapshot {
     pub notes: Option<String>,
     pub progress: f32,
     pub error: Option<String>,
+    pub signature_key_present: bool,
+    pub signature_verified: bool,
 }
 
 impl Default for UpdaterSnapshot {
@@ -65,6 +83,8 @@ impl Default for UpdaterSnapshot {
             notes: None,
             progress: 0.0,
             error: None,
+            signature_key_present: !UPDATE_PUBLIC_KEY_PEM.trim().is_empty(),
+            signature_verified: false,
         }
     }
 }
@@ -173,26 +193,109 @@ fn parse_digest_sha256(val: Option<&str>) -> Option<String> {
     }
 }
 
-pub fn parse_expected_sha256(sums_text: &str, filename: &str) -> Option<String> {
+pub fn parse_ed25519_public_key_pem(pem: &str) -> Result<[u8; 32], String> {
+    let trimmed = pem.trim();
+    if trimmed.is_empty() {
+        return Err("No embedded Ed25519 update public key".into());
+    }
+    let body = trimmed
+        .strip_prefix("-----BEGIN PUBLIC KEY-----")
+        .and_then(|rest| rest.strip_suffix("-----END PUBLIC KEY-----"))
+        .ok_or_else(|| "Update public key is not a valid PEM SubjectPublicKeyInfo block".to_string())?;
+    let compact: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let der = BASE64_STANDARD
+        .decode(compact.as_bytes())
+        .map_err(|_| "Update public key PEM contains invalid base64".to_string())?;
+    if der.len() != ED25519_SPKI_PREFIX.len() + 32
+        || der[..ED25519_SPKI_PREFIX.len()] != ED25519_SPKI_PREFIX
+    {
+        return Err("Update public key is not a valid Ed25519 SPKI key".into());
+    }
+    let mut raw = [0u8; 32];
+    raw.copy_from_slice(&der[ED25519_SPKI_PREFIX.len()..]);
+    Ok(raw)
+}
+
+pub fn verify_checksum_signature(
+    sums_bytes: &[u8],
+    sig_text: &str,
+    public_key_pem: &str,
+) -> Result<(), String> {
+    let raw_key = parse_ed25519_public_key_pem(public_key_pem)?;
+    let sig_compact = sig_text.trim();
+    if sig_compact.is_empty() {
+        return Err("Detached update signature is empty".into());
+    }
+    let sig_bytes = BASE64_STANDARD
+        .decode(sig_compact.as_bytes())
+        .map_err(|_| "Detached update signature is not valid base64".to_string())?;
+    if sig_bytes.len() != 64 {
+        return Err("Detached update signature has invalid length".into());
+    }
+    UnparsedPublicKey::new(&ED25519, &raw_key)
+        .verify(sums_bytes, &sig_bytes)
+        .map_err(|_| "Detached Ed25519 signature verification failed".to_string())
+}
+
+pub fn parse_expected_sha256_strict(sums_text: &str, filename: &str) -> Result<String, String> {
+    let mut found: Option<String> = None;
     for line in sums_text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         let mut iter = trimmed.split_whitespace();
-        let hash = iter.next()?;
-        let name = iter.next()?.trim_start_matches('*');
-        if name.eq_ignore_ascii_case(filename)
-            && hash.len() == 64
-            && hash.chars().all(|c| c.is_ascii_hexdigit())
-        {
-            return Some(hash.to_ascii_lowercase());
+        let Some(hash) = iter.next() else { continue };
+        let Some(name_raw) = iter.next() else { continue };
+        let name = name_raw.trim_start_matches('*');
+        if !name.eq_ignore_ascii_case(filename) {
+            continue;
+        }
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("Invalid SHA-256 entry for {filename}"));
+        }
+        let normalized = hash.to_ascii_lowercase();
+        if let Some(ref prev) = found {
+            if prev != &normalized {
+                return Err(format!("Conflicting SHA-256 entries for {filename}"));
+            }
+        } else {
+            found = Some(normalized);
         }
     }
-    None
+    found.ok_or_else(|| format!("No SHA-256 entry found for {filename}"))
+}
+
+#[cfg(test)]
+pub fn parse_expected_sha256(sums_text: &str, filename: &str) -> Option<String> {
+    parse_expected_sha256_strict(sums_text, filename).ok()
+}
+
+pub fn resolve_verified_manifest_sha256(
+    sums_bytes: &[u8],
+    sig_text: &str,
+    public_key_pem: &str,
+    filename: &str,
+    github_digest_sha256: Option<&str>,
+) -> Result<String, String> {
+    verify_checksum_signature(sums_bytes, sig_text, public_key_pem)?;
+    let sums_text = std::str::from_utf8(sums_bytes)
+        .map_err(|_| "Signed checksum manifest is not valid UTF-8".to_string())?;
+    let manifest_sha = parse_expected_sha256_strict(sums_text, filename)?;
+    if let Some(gh_sha) = github_digest_sha256 {
+        if !manifest_sha.eq_ignore_ascii_case(gh_sha) {
+            return Err("GitHub asset digest disagrees with signed checksum manifest".into());
+        }
+    }
+    Ok(manifest_sha)
 }
 
 pub fn parse_github_release(body: &Value) -> Option<ReleaseInfo> {
+    if body.get("draft").and_then(Value::as_bool) == Some(true)
+        || body.get("prerelease").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
     let tag_name = body.get("tag_name").and_then(Value::as_str)?.trim().to_string();
     let version = tag_name.strip_prefix('v').unwrap_or(&tag_name).to_string();
     parse_semver(&version)?;
@@ -216,6 +319,7 @@ pub fn parse_github_release(body: &Value) -> Option<ReleaseInfo> {
 
     let mut installer: Option<SelectedAsset> = None;
     let mut checksums: Option<SelectedAsset> = None;
+    let mut checksums_sig: Option<SelectedAsset> = None;
     for a in assets {
         let Some(name) = a.get("name").and_then(Value::as_str) else {
             continue;
@@ -247,6 +351,23 @@ pub fn parse_github_release(body: &Value) -> Option<ReleaseInfo> {
                 size_bytes,
                 digest_sha256: None,
             });
+        } else if checksums_sig.is_none()
+            && (name.eq_ignore_ascii_case("checksums-sha256.txt.sig")
+                || name.ends_with("-desktop-SHA256SUMS.txt.sig")
+                || name.eq_ignore_ascii_case("SHA256SUMS.txt.sig"))
+        {
+            checksums_sig = Some(SelectedAsset {
+                name: name.to_string(),
+                url: url.to_string(),
+                size_bytes,
+                digest_sha256: None,
+            });
+        }
+    }
+
+    if let (Some(sums), Some(sig)) = (&checksums, &checksums_sig) {
+        if !sig.name.eq_ignore_ascii_case(&format!("{}.sig", sums.name)) {
+            checksums_sig = None;
         }
     }
 
@@ -257,6 +378,7 @@ pub fn parse_github_release(body: &Value) -> Option<ReleaseInfo> {
         notes,
         installer,
         checksums,
+        checksums_sig,
     })
 }
 
@@ -343,36 +465,68 @@ pub async fn fetch_latest_release(client: &reqwest::Client, endpoint: &str) -> R
     Ok(parse_github_release(&body))
 }
 
-async fn resolve_expected_sha256(
+async fn fetch_small_bytes(
     client: &reqwest::Client,
-    release: &ReleaseInfo,
-    installer: &SelectedAsset,
-) -> Result<String, String> {
-    if let Some(ref d) = installer.digest_sha256 {
-        return Ok(d.clone());
-    }
-    let Some(ref sums) = release.checksums else {
-        return Err("Release has no SHA-256 checksum; refusing unverified install".into());
-    };
-    if !is_trusted_download_url(&sums.url) {
-        return Err("Untrusted checksum URL".into());
+    url: &str,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if !is_trusted_download_url(url) {
+        return Err(format!("Untrusted {label} URL"));
     }
     let resp = client
-        .get(&sums.url)
+        .get(url)
         .timeout(Duration::from_secs(15))
         .header("User-Agent", format!("Sonora-Desktop/{}", env!("CARGO_PKG_VERSION")))
         .send()
         .await
-        .map_err(|e| format!("Could not fetch checksums: {e}"))?;
+        .map_err(|e| format!("Could not fetch {label}: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("Checksum download returned HTTP {}", resp.status().as_u16()));
+        return Err(format!("{label} download returned HTTP {}", resp.status().as_u16()));
     }
-    let text = resp
-        .text()
+    let bytes = resp
+        .bytes()
         .await
-        .map_err(|e| format!("Could not read checksums: {e}"))?;
-    parse_expected_sha256(&text, &installer.name)
-        .ok_or_else(|| format!("No SHA-256 entry found for {}", installer.name))
+        .map_err(|e| format!("Could not read {label}: {e}"))?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(format!("{label} exceeded maximum allowed size"));
+    }
+    Ok(bytes.to_vec())
+}
+
+async fn resolve_expected_sha256(
+    client: &reqwest::Client,
+    release: &ReleaseInfo,
+    installer: &SelectedAsset,
+    public_key_pem: &str,
+) -> Result<String, String> {
+    if public_key_pem.trim().is_empty() {
+        return Err(
+            "This build has no embedded Ed25519 update public key; refusing unattended install. Download from the release page."
+                .into(),
+        );
+    }
+    let sums = release
+        .checksums
+        .as_ref()
+        .ok_or_else(|| "Release has no checksums-sha256.txt manifest; refusing unverified install".to_string())?;
+    let sig = release
+        .checksums_sig
+        .as_ref()
+        .ok_or_else(|| "Release has no detached Ed25519 signature; refusing unverified install".to_string())?;
+    if !sig.name.eq_ignore_ascii_case(&format!("{}.sig", sums.name)) {
+        return Err("Signature asset name does not match checksum manifest".into());
+    }
+    let sums_bytes = fetch_small_bytes(client, &sums.url, "checksums").await?;
+    let sig_bytes = fetch_small_bytes(client, &sig.url, "checksum signature").await?;
+    let sig_text = std::str::from_utf8(&sig_bytes)
+        .map_err(|_| "Detached update signature is not valid UTF-8".to_string())?;
+    resolve_verified_manifest_sha256(
+        &sums_bytes,
+        sig_text,
+        public_key_pem,
+        &installer.name,
+        installer.digest_sha256.as_deref(),
+    )
 }
 
 async fn download_and_verify(
@@ -392,7 +546,8 @@ async fn download_and_verify(
         .map_err(|e| format!("Could not create update cache folder: {e}"))?;
     cleanup_old_installers(&c.cache_dir);
 
-    let expected_sha = resolve_expected_sha256(client, release, installer).await?;
+    let expected_sha = resolve_expected_sha256(client, release, installer, UPDATE_PUBLIC_KEY_PEM).await?;
+    set_status(app, c, |s| s.signature_verified = true);
     let part_path = c.cache_dir.join(format!("{}.part", installer.name));
     let final_path = c.cache_dir.join(&installer.name);
 
@@ -544,6 +699,8 @@ pub async fn check_and_maybe_install(
             s.latest_version = Some(release.version.clone());
             s.release_url = Some(release.html_url.clone());
             s.notes = Some(release.notes.clone());
+            s.signature_key_present = !UPDATE_PUBLIC_KEY_PEM.trim().is_empty();
+            s.signature_verified = false;
         });
         if install_if_available && cfg!(windows) {
             let path = download_and_verify(app, &c, client, &release).await?;
@@ -645,6 +802,11 @@ mod tests {
                     "name": "checksums-sha256.txt",
                     "browser_download_url": "https://github.com/kuberbassi/Sonora/releases/download/v0.5.1/checksums-sha256.txt",
                     "size": 90
+                },
+                {
+                    "name": "checksums-sha256.txt.sig",
+                    "browser_download_url": "https://github.com/kuberbassi/Sonora/releases/download/v0.5.1/checksums-sha256.txt.sig",
+                    "size": 88
                 }
             ]
         });
@@ -654,8 +816,124 @@ mod tests {
         assert!(inst.url.starts_with("https://github.com/kuberbassi/Sonora/releases/download/"));
         assert_eq!(inst.digest_sha256.as_deref(), Some(valid_sha.as_str()));
         assert_eq!(rel.checksums.unwrap().name, "checksums-sha256.txt");
+        assert_eq!(rel.checksums_sig.unwrap().name, "checksums-sha256.txt.sig");
         assert!(!is_trusted_download_url("https://user:pass@github.com/kuberbassi/Sonora/releases/download/v0.5.1/x.exe"));
         assert!(!is_trusted_download_url("http://github.com/kuberbassi/Sonora/releases/download/v0.5.1/x.exe"));
+
+        let mut draft = payload.clone();
+        draft["draft"] = json!(true);
+        assert!(parse_github_release(&draft).is_none());
+        let mut prerelease = payload;
+        prerelease["prerelease"] = json!(true);
+        assert!(parse_github_release(&prerelease).is_none());
+    }
+
+    #[test]
+    fn verifies_ed25519_signatures_and_rejects_tampered_manifests_or_keys() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        fn to_spki_pem(raw_pub: &[u8]) -> String {
+            let mut der = Vec::with_capacity(ED25519_SPKI_PREFIX.len() + raw_pub.len());
+            der.extend_from_slice(&ED25519_SPKI_PREFIX);
+            der.extend_from_slice(raw_pub);
+            let b64 = BASE64_STANDARD.encode(&der);
+            format!("-----BEGIN PUBLIC KEY-----\n{b64}\n-----END PUBLIC KEY-----\n")
+        }
+
+        let rng = SystemRandom::new();
+        let kp = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref(),
+        )
+        .unwrap();
+        let other = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref(),
+        )
+        .unwrap();
+        let pub_pem = to_spki_pem(kp.public_key().as_ref());
+        let other_pem = to_spki_pem(other.public_key().as_ref());
+
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let other_hash = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let file = "Sonora-0.5.1-windows-x64-setup.exe";
+        let manifest = format!("{hash}  {file}\n");
+        let sig_b64 = BASE64_STANDARD.encode(kp.sign(manifest.as_bytes()).as_ref());
+
+        // Valid signed manifest + matching GitHub digest passes.
+        assert_eq!(
+            resolve_verified_manifest_sha256(
+                manifest.as_bytes(),
+                &sig_b64,
+                &pub_pem,
+                file,
+                Some(hash),
+            )
+            .unwrap(),
+            hash
+        );
+        // Tampered manifest bytes rejected.
+        let tampered_manifest = format!("{other_hash}  {file}\n");
+        assert!(resolve_verified_manifest_sha256(
+            tampered_manifest.as_bytes(),
+            &sig_b64,
+            &pub_pem,
+            file,
+            None,
+        )
+        .is_err());
+        // Tampered signature rejected.
+        let mut sig_bytes = BASE64_STANDARD.decode(&sig_b64).unwrap();
+        sig_bytes[0] ^= 0xff;
+        let bad_sig = BASE64_STANDARD.encode(&sig_bytes);
+        assert!(verify_checksum_signature(manifest.as_bytes(), &bad_sig, &pub_pem).is_err());
+        // Wrong key rejected.
+        assert!(verify_checksum_signature(manifest.as_bytes(), &sig_b64, &other_pem).is_err());
+        // Missing/empty/malformed public key or signature rejected.
+        assert!(verify_checksum_signature(manifest.as_bytes(), &sig_b64, "").is_err());
+        assert!(verify_checksum_signature(manifest.as_bytes(), "", &pub_pem).is_err());
+        assert!(verify_checksum_signature(manifest.as_bytes(), "not-base64!!!", &pub_pem).is_err());
+        assert!(verify_checksum_signature(manifest.as_bytes(), &BASE64_STANDARD.encode([0u8; 32]), &pub_pem).is_err());
+        assert!(parse_ed25519_public_key_pem("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----").is_err());
+        // Malformed SHA-256 value inside validly signed manifest rejected.
+        let bad_hash_manifest = format!("not-a-sha256  {file}\n");
+        let bad_hash_sig = BASE64_STANDARD.encode(kp.sign(bad_hash_manifest.as_bytes()).as_ref());
+        assert!(resolve_verified_manifest_sha256(
+            bad_hash_manifest.as_bytes(),
+            &bad_hash_sig,
+            &pub_pem,
+            file,
+            None,
+        )
+        .is_err());
+        // Embedded production public key from keys/desktop-update-ed25519.pem matches f0af50d5.
+        let embedded_raw = parse_ed25519_public_key_pem(UPDATE_PUBLIC_KEY_PEM).unwrap();
+        let expected_raw: [u8; 32] = [
+            0xaf, 0xa3, 0x5d, 0x47, 0x44, 0x1a, 0xdb, 0x10,
+            0xe1, 0x59, 0xe8, 0x95, 0x25, 0x16, 0x5f, 0x7b,
+            0x33, 0xe3, 0xfb, 0xbc, 0xbf, 0x29, 0xe7, 0xb2,
+            0x39, 0x04, 0x08, 0xe6, 0xd9, 0x32, 0x26, 0x6b,
+        ];
+        assert_eq!(embedded_raw, expected_raw);
+        // GitHub digest disagreeing with signed manifest rejected.
+        assert!(resolve_verified_manifest_sha256(
+            manifest.as_bytes(),
+            &sig_b64,
+            &pub_pem,
+            file,
+            Some(other_hash),
+        )
+        .is_err());
+        // Conflicting duplicate manifest entries rejected even if validly signed.
+        let dup_manifest = format!("{hash}  {file}\n{other_hash}  {file}\n");
+        let dup_sig = BASE64_STANDARD.encode(kp.sign(dup_manifest.as_bytes()).as_ref());
+        assert!(resolve_verified_manifest_sha256(
+            dup_manifest.as_bytes(),
+            &dup_sig,
+            &pub_pem,
+            file,
+            None,
+        )
+        .is_err());
     }
 
     #[test]

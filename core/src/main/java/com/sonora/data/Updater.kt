@@ -83,11 +83,25 @@ object Updater {
         if (dir.usableSpace in 1 until minFreeBytes) {
             throw IOException("Not enough free space to download the update")
         }
-        // Resolve the expected SHA-256 up front; refuse unverified APKs.
-        val expectedHash = apk.digest ?: release.sums?.let { sums ->
+        // Resolve the expected SHA-256 up front; cross-check GitHub digest and checksum manifest when both exist.
+        val sumsHash = release.sums?.let { sums ->
             if (!isTrustedDownloadUrl(sums.url)) throw IOException("Refusing to fetch checksums from untrusted source")
             listedSum(sums, apk.name)
-        } ?: throw IOException("This release has no SHA-256 checksum; refusing unverified install")
+        }
+        val expectedHash = when {
+            apk.digest != null && sumsHash != null -> {
+                if (!apk.digest.equals(sumsHash, ignoreCase = true)) {
+                    throw IOException("Release checksum mismatch between GitHub digest and manifest")
+                }
+                sumsHash
+            }
+            apk.digest != null -> apk.digest
+            sumsHash != null -> sumsHash
+            else -> throw IOException("This release has no SHA-256 checksum; refusing unverified install")
+        }
+        if (expectedHash.length != 64 || !expectedHash.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            throw IOException("Invalid SHA-256 checksum; refusing unverified install")
+        }
         // Only this release's APK is worth keeping.
         dir.listFiles().orEmpty().filter { it.name != apk.name }.forEach { it.delete() }
         val target = File(dir, apk.name)
@@ -141,7 +155,7 @@ object Updater {
     private fun listedSum(sums: UpdateCheck.Asset, fileName: String): String? =
         Http.client.newCall(Request.Builder().url(sums.url).build()).execute().use { r ->
             if (!r.isSuccessful) throw IOException("Couldn't fetch the checksums (${r.code})")
-            expectedSum(r.body?.string().orEmpty(), fileName)
+            expectedSha256(r.body?.string().orEmpty(), fileName)
         }
 
     private fun sha256(file: File): String {
@@ -164,6 +178,24 @@ object Updater {
         sums.lineSequence().map { it.trim().split(Regex("\\s+"), limit = 2) }
             .firstOrNull { it.size == 2 && it[1].removePrefix("*") == fileName }
             ?.get(0)
+
+    /** Strict 64-hex SHA-256 lookup rejecting malformed hashes and conflicting duplicate entries. */
+    internal fun expectedSha256(sums: String, fileName: String): String? {
+        var found: String? = null
+        for (line in sums.lineSequence()) {
+            val parts = line.trim().split(Regex("\\s+"), limit = 2)
+            if (parts.size != 2) continue
+            if (!parts[1].removePrefix("*").equals(fileName, ignoreCase = true)) continue
+            val hash = parts[0]
+            if (hash.length != 64 || !hash.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                return null
+            }
+            val normalized = hash.lowercase()
+            if (found != null && found != normalized) return null
+            found = normalized
+        }
+        return found
+    }
 
     /** Starts installing [apk]; attempts unattended update on Android 12+ when permitted, else shows system prompt. */
     fun install(context: Context, apk: File) {

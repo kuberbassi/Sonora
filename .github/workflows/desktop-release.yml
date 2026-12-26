@@ -6,7 +6,8 @@
 #   Sonora-{version}-windows-x64-setup.exe
 #   Sonora-{version}-windows-x64.msi
 #   Sonora-{version}-windows-x64-portable.exe
-#   checksums-sha256.txt
+#   Sonora-{tag}-desktop-SHA256SUMS.txt
+#   Sonora-{tag}-desktop-SHA256SUMS.txt.sig
 # Re-running manually for the same tag replaces the assets.
 name: Desktop release (manual)
 
@@ -31,6 +32,7 @@ jobs:
       ${{ github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.find.outputs.tag }}
       ref: ${{ steps.find.outputs.ref }}
@@ -47,25 +49,36 @@ jobs:
           set -euo pipefail
           tag="${INPUT_TAG:-v$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -n 1)}"
           git fetch --tags --force --quiet
+          release_exists=true
           if ! gh release view "$tag" > /dev/null 2>&1; then
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              ref="${{ github.sha }}"
-              echo "::notice::Creating prerelease $tag at ${ref:0:7} for desktop installers."
-              gh release create "$tag" --target "$ref" --prerelease --title "Sonora $tag" --notes "Production desktop build for Windows x64."
-            else
+            release_exists=false
+            if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
               echo "::notice::No release $tag to attach desktop downloads to."
               exit 0
             fi
           fi
           # Release also runs on later pushes to main, skipping a version already out. Those don't
           # rebuild a release's desktop files; running this by hand does, and replaces them.
-          if [ -z "$INPUT_TAG" ] && gh release view "$tag" --json assets -q '.assets[].name' | grep -q -- '-windows-x64-setup\.exe$'; then
+          if [ -z "$INPUT_TAG" ] && [ "$release_exists" = "true" ] && gh release view "$tag" --json assets -q '.assets[].name' | grep -q -- '-windows-x64-setup\.exe$'; then
             echo "::notice::$tag already has its desktop downloads."
             exit 0
           fi
-          git fetch --tags --force --quiet
           # Built from the commit the release's tag points at (or HEAD if newly created).
           ref="$(git rev-list -n 1 "$tag" 2>/dev/null || echo "${{ github.sha }}")"
+          # Fail fast before creating a prerelease or starting the Windows runner if the target commit
+          # lacks a valid Ed25519 public verification key for update manifests.
+          if ! pub_pem="$(git show "${ref}:keys/desktop-update-ed25519.pem" 2>/dev/null)" || [ -z "${pub_pem// }" ]; then
+            echo "::error::Target commit ${ref:0:7} is missing keys/desktop-update-ed25519.pem."
+            exit 1
+          fi
+          if ! printf '%s\n' "$pub_pem" | openssl pkey -pubin -text -noout 2>/dev/null | grep -q "ED25519 Public-Key"; then
+            echo "::error::keys/desktop-update-ed25519.pem at ${ref:0:7} is not a valid Ed25519 SPKI PEM key."
+            exit 1
+          fi
+          if [ "$release_exists" = "false" ]; then
+            echo "::notice::Creating prerelease $tag at ${ref:0:7} for desktop installers."
+            gh release create "$tag" --target "$ref" --prerelease --title "Sonora $tag" --notes "Production desktop build for Windows x64."
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "Desktop downloads for $tag from ${ref:0:7}"
@@ -175,6 +188,7 @@ jobs:
     needs: [release, desktop]
     if: needs.release.outputs.tag != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       TAG: ${{ needs.release.outputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -186,9 +200,21 @@ jobs:
       - name: SHA256SUMS for the desktop files
         run: |
           set -euo pipefail
+          ver="${TAG#v}"
           mkdir sums && cd sums
-          gh release download "$TAG" --repo "${{ github.repository }}" --pattern "Sonora-$TAG-*.sha256"
-          cat ./*.sha256 | sort -k2 > "Sonora-$TAG-desktop-SHA256SUMS.txt"
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern "Sonora-${ver}-*.sha256"
+          expected=(
+            "Sonora-${ver}-windows-x64-setup.exe.sha256"
+            "Sonora-${ver}-windows-x64.msi.sha256"
+            "Sonora-${ver}-windows-x64-portable.exe.sha256"
+          )
+          for f in "${expected[@]}"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Missing or empty checksum sidecar: $f"
+              exit 1
+            fi
+          done
+          cat "${expected[@]}" | sort -k2 > "Sonora-$TAG-desktop-SHA256SUMS.txt"
           cat "Sonora-$TAG-desktop-SHA256SUMS.txt"
       - name: Sign the list for in-app updates
         env:

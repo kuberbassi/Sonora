@@ -94,4 +94,14 @@ class UpdateCheckTest {
         assertFalse(Updater.isTrustedDownloadUrl("https://evil.example/Sonora-0.5.1-android-universal.apk"))
         assertFalse(Updater.isTrustedDownloadUrl("http://github.com/kuberbassi/Sonora/releases/download/v0.5.1/Sonora-0.5.1-android-universal.apk"))
     }
+
+    @Test fun validatesStrictSha256ManifestAndRejectsConflicts() {
+        val h1 = "a".repeat(64)
+        val h2 = "b".repeat(64)
+        val name = "Sonora-0.5.1-android-universal.apk"
+        assertEquals(h1, Updater.expectedSha256("${h1.uppercase()}  $name\n", name))
+        assertNull(Updater.expectedSha256("0f1e2d3c  $name\n", name))
+        assertNull(Updater.expectedSha256("$h1  $name\n$h2  $name\n", name))
+        assertEquals(h1, Updater.expectedSha256("$h1  $name\n$h1 *$name\n", name))
+    }
 }

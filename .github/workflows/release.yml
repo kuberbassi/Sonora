@@ -54,6 +54,7 @@ jobs:
        !contains(github.event.head_commit.message, '[skip deploy]') &&
        !contains(github.event.head_commit.message, 'chore(release)')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
@@ -147,6 +148,7 @@ jobs:
           KS_PASSWORD: ${{ secrets.SONORA_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
           KS_ALIAS: ${{ secrets.SONORA_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
           KS_KEY_PASSWORD: ${{ secrets.SONORA_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_SHA256: ${{ secrets.SONORA_KEYSTORE_SHA256 }}
         run: |
           set -euo pipefail
           missing=0
@@ -154,8 +156,18 @@ jobs:
           if [ -z "$KS_PASSWORD" ]; then echo "::error::Missing SONORA_KEYSTORE_PASSWORD (or ANDROID_KEYSTORE_PASSWORD)."; missing=1; fi
           if [ -z "$KS_ALIAS" ]; then echo "::error::Missing SONORA_KEY_ALIAS (or ANDROID_KEY_ALIAS)."; missing=1; fi
           if [ -z "$KS_KEY_PASSWORD" ]; then echo "::error::Missing SONORA_KEY_PASSWORD (or ANDROID_KEY_PASSWORD)."; missing=1; fi
+          if [ -z "$EXPECTED_SHA256" ]; then echo "::error::Missing required SONORA_KEYSTORE_SHA256 certificate pin."; missing=1; fi
           if [ "$missing" -ne 0 ]; then exit 1; fi
+          normalized_expected="$(printf '%s' "$EXPECTED_SHA256" | tr -d ':[:space:]' | tr 'A-F' 'a-f')"
+          if ! printf '%s' "$normalized_expected" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error::SONORA_KEYSTORE_SHA256 must be a 64-character hex SHA-256 digest."
+            exit 1
+          fi
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          if [ ! -s "$RUNNER_TEMP/release.keystore" ]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
+          fi
           echo "SONORA_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
       - name: Build and test release APK
         env:
@@ -172,26 +184,58 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
+          if [ -z "${EXPECTED_SHA256:-}" ]; then
+            echo "::error::Missing required SONORA_KEYSTORE_SHA256 certificate pin."
+            exit 1
+          fi
+          normalized_expected="$(printf '%s' "$EXPECTED_SHA256" | tr -d ':[:space:]' | tr 'A-F' 'a-f')"
+          if ! printf '%s' "$normalized_expected" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error::SONORA_KEYSTORE_SHA256 must be a 64-character hex SHA-256 digest."
+            exit 1
+          fi
           apks=(app/build/outputs/apk/release/*.apk)
           if [ "${#apks[@]}" -eq 0 ]; then
-            echo "::error::No release APK found in app/build/outputs/apk/release/"
+            echo "::error::No release APK found in app/build/outputs/apk/release/."
             exit 1
           fi
           for apk in "${apks[@]}"; do
             certificate="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")"
-            if [ -n "${EXPECTED_SHA256:-}" ]; then
-              printf '%s\n' "$certificate" | grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_SHA256"
+            printf '%s\n' "$certificate"
+            if printf '%s\n' "$certificate" | grep -Fq "CN=Android Debug"; then
+              echo "::error::Refusing release APK ($apk) signed with the Android Debug certificate."
+              exit 1
             fi
+            actual_sha256="$(printf '%s\n' "$certificate" | sed -n 's/^Signer #1 certificate SHA-256 digest: \([0-9a-fA-F]\{64\}\)$/\1/p' | head -n 1 | tr 'A-F' 'a-f')"
+            if [ -z "$actual_sha256" ]; then
+              echo "::error::Could not extract Signer #1 SHA-256 digest from apksigner output for $apk."
+              exit 1
+            fi
+            if [ "$actual_sha256" != "$normalized_expected" ]; then
+              echo "::error::APK ($apk) Signer #1 SHA-256 ($actual_sha256) does not match SONORA_KEYSTORE_SHA256 ($normalized_expected)."
+              exit 1
+            fi
+            {
+              echo "### Android Release APK Identity"
+              echo "- APK: \`$(basename "$apk")\`"
+              echo "- Version: \`$VERSION\`"
+              echo "- Signer #1 SHA-256: \`$actual_sha256\`"
+            } >> "$GITHUB_STEP_SUMMARY"
             "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | sed -n '1p' > "$RUNNER_TEMP/apk-version.txt"
+            grep -F "package: name='com.sonora'" "$RUNNER_TEMP/apk-version.txt"
             grep -F "versionName='$VERSION'" "$RUNNER_TEMP/apk-version.txt"
+            echo "Verified $apk (package=com.sonora, version=$VERSION, sha256=$actual_sha256)."
           done
       - name: Stage standardized APK
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/android-dist"
-          src_apk="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
-          test -n "$src_apk" || { echo "::error::No release APK produced."; exit 1; }
-          cp "$src_apk" "$RUNNER_TEMP/android-dist/Sonora-${VERSION}-android-universal.apk"
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 release APK to stage, found ${#apks[@]}."
+            exit 1
+          fi
+          cp "${apks[0]}" "$RUNNER_TEMP/android-dist/Sonora-${VERSION}-android-universal.apk"
           ls -lh "$RUNNER_TEMP/android-dist/"
       - uses: actions/upload-artifact@v4
         with:
@@ -200,7 +244,7 @@ jobs:
           if-no-files-found: error
       - name: Remove signing material
         if: always()
-        run: rm -f "$RUNNER_TEMP/release.keystore"
+        run: rm -f "$RUNNER_TEMP/release.keystore" "$RUNNER_TEMP/apk-version.txt"
 
   windows:
     needs: prepare
@@ -296,6 +340,7 @@ jobs:
     needs: [prepare, android, windows]
     if: needs.prepare.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -319,18 +364,36 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum Sonora-* | sort -k2 > checksums-sha256.txt
+          expected=(
+            "Sonora-${VERSION}-android-universal.apk"
+            "Sonora-${VERSION}-windows-x64-setup.exe"
+            "Sonora-${VERSION}-windows-x64.msi"
+            "Sonora-${VERSION}-windows-x64-portable.exe"
+          )
+          for f in "${expected[@]}"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Missing or empty expected release artifact: $f"
+              exit 1
+            fi
+          done
+          sha256sum "${expected[@]}" | sort -k2 > checksums-sha256.txt
+          sha256sum -c checksums-sha256.txt
           cat checksums-sha256.txt
-      - name: Sign checksums for in-app updates (optional)
+      - name: Sign checksums for in-app updates
         env:
           DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          if [ -n "${DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
-            bash scripts/release/sign-update-sums.sh "dist/checksums-sha256.txt" .
-          else
-            echo "::notice::DESKTOP_UPDATE_SIGNING_KEY not set; skipping detached signature."
+          if [ -z "${DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "::error::Missing required DESKTOP_UPDATE_SIGNING_KEY secret."
+            exit 1
           fi
+          if [ ! -s keys/desktop-update-ed25519.pem ]; then
+            echo "::error::Missing required public key at keys/desktop-update-ed25519.pem."
+            exit 1
+          fi
+          bash scripts/release/sign-update-sums.sh "dist/checksums-sha256.txt" .
+          test -s dist/checksums-sha256.txt.sig
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

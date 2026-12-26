@@ -418,6 +418,8 @@ export interface UpdaterSnapshot {
   notes: string | null;
   progress: number;
   error: string | null;
+  signature_key_present: boolean;
+  signature_verified: boolean;
 }
 
 export type ThemeMode = "System" | "Light" | "Dark";
