@@ -1296,7 +1296,7 @@ export const SettingsView: React.FC<{
           <div className="settings-group">
             <div className="settings-row">
               <div>
-                <div className="settings-title">Sonora Desktop 0.5.0</div>
+                <div className="settings-title">Sonora Desktop 0.5.1</div>
                 <div className="settings-desc">
                   {updateResult
                     ? `Latest release: ${updateResult.tag_name}`
