@@ -159,7 +159,7 @@ impl YtmClient {
             .chain(refs.clone())
             .collect();
 
-        if let Some(mut best) = all.into_iter().max_by_key(bundle_rank) {
+        if let Some(mut best) = all.into_iter().max_by_key(bundle_sort_key) {
             // Align constant intro/cut offset against exact videoId/LRCLIB references (e.g. MV vs audio cut)
             for reference in &refs {
                 if reference.source != best.source && align_constant_shift(&mut best, reference) {
@@ -173,7 +173,7 @@ impl YtmClient {
         if let Some(vid) = video_id.map(str::trim).filter(|s| s.len() == 11) {
             if let Some((lrc_opt, plain)) = self.fetch_ytm_native_lyrics(vid).await {
                 if let Some(lrc_raw) = lrc_opt {
-                    let lines = parse_lrc(&lrc_raw);
+                    let lines = parse_lrc_with_duration(&lrc_raw, effective_duration.map(|s| s * 1000));
                     if !lines.is_empty() {
                         return Ok(clean_bundle(
                             LyricsBundle {
@@ -280,8 +280,10 @@ impl YtmClient {
                         source: source_name.to_string(),
                         instrumental: false,
                     };
-                    if best.as_ref().is_none_or(|b| bundle_rank(&cand) > bundle_rank(b)) {
-                        best = Some(cand);
+                    if let Some(cleaned) = clean_bundle(cand, duration_s) {
+                        if best.as_ref().is_none_or(|b| bundle_sort_key(&cleaned) > bundle_sort_key(b)) {
+                            best = Some(cleaned);
+                        }
                     }
                 }
             }
@@ -639,6 +641,139 @@ fn bundle_rank(b: &LyricsBundle) -> u8 {
     } else {
         0
     }
+}
+
+/// Deterministic tie-breaker matching the canonical source priority order across platforms.
+fn canonical_source_priority(source: &str) -> u8 {
+    match source {
+        "Better Lyrics" => 6,
+        "LyricsPlus" => 5,
+        "SimpMusic" => 4,
+        "LRCLIB" => 3,
+        "YouTube Captions" => 2,
+        "YouTube Music" => 1,
+        _ => 0,
+    }
+}
+
+fn bundle_sort_key(b: &LyricsBundle) -> (u8, u8) {
+    (bundle_rank(b), canonical_source_priority(&b.source))
+}
+
+/// Identifies the dominant writing script so Hindi (Devanagari), Hinglish (Latin),
+/// and other variants remain distinguishable instead of being silently conflated.
+pub fn detect_lyrics_script(text: &str) -> &'static str {
+    let mut latin = 0usize;
+    let mut devanagari = 0usize;
+    let mut cjk = 0usize;
+    let mut hangul = 0usize;
+    let mut arabic = 0usize;
+    let mut cyrillic = 0usize;
+    let mut other = 0usize;
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        match c as u32 {
+            0x0041..=0x024F => latin += 1,
+            0x0900..=0x097F => devanagari += 1,
+            0x3040..=0x30FF | 0x4E00..=0x9FFF => cjk += 1,
+            0xAC00..=0xD7AF | 0x1100..=0x11FF => hangul += 1,
+            0x0600..=0x06FF => arabic += 1,
+            0x0400..=0x04FF => cyrillic += 1,
+            _ => other += 1,
+        }
+    }
+    let total = latin + devanagari + cjk + hangul + arabic + cyrillic + other;
+    if total == 0 {
+        return "none";
+    }
+    let buckets = [
+        ("latin", latin),
+        ("devanagari", devanagari),
+        ("cjk", cjk),
+        ("hangul", hangul),
+        ("arabic", arabic),
+        ("cyrillic", cyrillic),
+    ];
+    let (dom_name, dom_count) = buckets.into_iter().max_by_key(|(_, n)| *n).unwrap_or(("other", 0));
+    if dom_count * 10 >= total * 7 {
+        dom_name
+    } else {
+        "mixed"
+    }
+}
+
+/// Canonical active-line lookup matching playback clock and clearing highlight past final line / EOF.
+pub fn active_lyric_index(
+    lines: &[LyricLine],
+    position_ms: u64,
+    offset_ms: i64,
+    duration_ms: Option<u64>,
+) -> Option<usize> {
+    if lines.is_empty() {
+        return None;
+    }
+    let effective = if offset_ms >= 0 {
+        position_ms.saturating_add(offset_ms as u64)
+    } else {
+        position_ms.saturating_sub(offset_ms.unsigned_abs())
+    };
+    if let Some(dur) = duration_ms.filter(|&d| d > 0) {
+        if position_ms >= dur {
+            return None;
+        }
+    }
+    let last = lines.last()?;
+    let last_end = last.end_ms.max(last.start_ms + 80);
+    if effective > last_end.saturating_add(2_000) {
+        return None;
+    }
+    let mut lo = 0usize;
+    let mut hi = lines.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if lines[mid].start_ms <= effective {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo.checked_sub(1)
+}
+
+fn strip_plain_time_tags(text: &str) -> String {
+    let mut out_lines = Vec::new();
+    let mut prev_blank = false;
+    for raw in text.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+        let mut s = raw;
+        let mut cleaned = String::with_capacity(s.len());
+        while let Some(open) = s.find('[') {
+            cleaned.push_str(&s[..open]);
+            let after = &s[open + 1..];
+            if let Some(close) = after.find(']') {
+                let inside = &after[..close];
+                if parse_lrc_timestamp(inside).is_some() {
+                    s = &after[close + 1..];
+                    continue;
+                }
+            }
+            cleaned.push('[');
+            s = after;
+        }
+        cleaned.push_str(s);
+        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            if !prev_blank && !out_lines.is_empty() {
+                out_lines.push(String::new());
+            }
+            prev_blank = true;
+        } else {
+            out_lines.push(collapsed);
+            prev_blank = false;
+        }
+    }
+    while out_lines.last().is_some_and(String::is_empty) {
+        out_lines.pop();
+    }
+    out_lines.join("\n")
 }
 
 fn parse_lyrics_plus(root: &Value, duration_s: Option<u64>) -> Option<LyricsBundle> {
@@ -1117,12 +1252,13 @@ fn is_cue_or_placeholder(text: &str) -> bool {
     false
 }
 
-/// Cleans HTML entities, strips cue labels/duplicates, and validates synced timings against track duration.
+/// Cleans HTML entities, strips cue labels/duplicates, demotes untimed all-zero synced blocks,
+/// and validates synced timings against track duration.
 fn clean_bundle(mut bundle: LyricsBundle, expected_s: Option<u64>) -> Option<LyricsBundle> {
     bundle.plain_lyrics = bundle
         .plain_lyrics
         .take()
-        .map(|p| decode_xml_entities(p.trim()))
+        .map(|p| strip_plain_time_tags(&decode_xml_entities(p.trim())))
         .filter(|p| !p.is_empty());
 
     let mut cleaned_lines: Vec<LyricLine> = Vec::with_capacity(bundle.synced_lines.len());
@@ -1152,9 +1288,27 @@ fn clean_bundle(mut bundle: LyricsBundle, expected_s: Option<u64>) -> Option<Lyr
         cleaned_lines.push(line);
     }
 
+    // Demote fake-synced lyrics where every line carries timestamp 0 to plain lyrics.
+    if cleaned_lines.len() >= 2 && cleaned_lines.iter().all(|l| l.start_ms == 0) {
+        if bundle.plain_lyrics.is_none() {
+            let joined = cleaned_lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            bundle.plain_lyrics = Some(joined).filter(|s| !s.is_empty());
+        }
+        cleaned_lines.clear();
+    }
+
     if let Some(dur_s) = expected_s.filter(|&d| d > 20) {
         let dur_ms = dur_s * 1000;
-        if cleaned_lines.len() >= 4 {
+        let last_start_too_late = cleaned_lines
+            .last()
+            .is_some_and(|l| l.start_ms > dur_ms.saturating_add(1_500));
+        if last_start_too_late {
+            cleaned_lines.clear();
+        } else if cleaned_lines.len() >= 4 {
             let first_ms = cleaned_lines[0].start_ms;
             let late_count = cleaned_lines
                 .iter()
@@ -1271,8 +1425,9 @@ fn normalize_lyric_key(s: &str) -> String {
 }
 
 /// Computes a constant offset against a same-recording reference (`delta = ref - target`) and shifts timestamps when consistent.
+/// Thresholds match Android `LyricsQuality` (`MIN_SHIFT_MS=700`, `MAX_SHIFT_MS=10_000`, `MAX_SPREAD_MS=350`, `MIN_MATCHED=5`).
 fn align_constant_shift(target: &mut LyricsBundle, reference: &LyricsBundle) -> bool {
-    if target.synced_lines.len() < 4 || reference.synced_lines.len() < 4 {
+    if target.synced_lines.len() < 5 || reference.synced_lines.len() < 5 {
         return false;
     }
     let mut ref_by_key = std::collections::HashMap::new();
@@ -1289,17 +1444,17 @@ fn align_constant_shift(target: &mut LyricsBundle, reference: &LyricsBundle) -> 
             deltas.push(ref_ms as i64 - line.start_ms as i64);
         }
     }
-    if deltas.len() < 4 {
+    if deltas.len() < 5 {
         return false;
     }
     deltas.sort_unstable();
     let median = deltas[deltas.len() / 2];
-    if median.abs() < 400 || median.abs() > 12_000 {
+    if median.abs() < 700 || median.abs() > 10_000 {
         return false;
     }
     let q1 = deltas[deltas.len() / 4];
     let q3 = deltas[(deltas.len() * 3) / 4];
-    if (q3 - q1) > 400 {
+    if (q3 - q1) > 350 {
         return false;
     }
     let shift_ms = |ms: u64| -> u64 {
@@ -1351,7 +1506,7 @@ fn parse_lrclib_entry(v: &Value, expected_s: Option<u64>) -> Option<LyricsBundle
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let synced_lines = parse_lrc(synced_raw);
+    let synced_lines = parse_lrc_with_duration(synced_raw, expected_s.map(|s| s * 1000));
     if !instrumental && synced_lines.is_empty() && plain_raw.is_none() {
         return None;
     }
@@ -1363,11 +1518,21 @@ fn parse_lrclib_entry(v: &Value, expected_s: Option<u64>) -> Option<LyricsBundle
     })
 }
 
-/// Parses standard `[mm:ss.xx]` LRC lines (plus optional inline `<mm:ss.xx>` Enhanced LRC words).
+/// Parses standard `[mm:ss.xx]` LRC lines (plus `[offset:±ms]` and optional inline `<mm:ss.xx>` Enhanced LRC words).
 pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
+    parse_lrc_with_duration(lrc, None)
+}
+
+/// Parses LRC with optional track duration clamping on the final line, matching Android `LrcParser.parse`.
+pub fn parse_lrc_with_duration(lrc: &str, duration_ms: Option<u64>) -> Vec<LyricLine> {
+    let mut offset_ms: i64 = 0;
     let mut rows: Vec<(u64, String)> = Vec::new();
-    for raw_line in lrc.lines() {
+    for raw_line in lrc.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
         let line = raw_line.trim();
+        if let Some(off) = parse_lrc_offset(line) {
+            offset_ms = off;
+            continue;
+        }
         let mut cursor = line;
         let mut stamps = Vec::new();
         while cursor.starts_with('[') {
@@ -1388,33 +1553,74 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
             }
         }
     }
-    rows.sort_by_key(|(ms, _)| *ms);
+    let apply_offset = |ms: u64| -> u64 {
+        if offset_ms >= 0 {
+            ms.saturating_sub(offset_ms as u64)
+        } else {
+            ms.saturating_add(offset_ms.unsigned_abs())
+        }
+    };
+    let mut shifted: Vec<(u64, String)> = rows
+        .into_iter()
+        .map(|(ms, text)| (apply_offset(ms), text))
+        .collect();
+    shifted.sort_by_key(|(ms, _)| *ms);
 
-    let mut out = Vec::with_capacity(rows.len());
-    for i in 0..rows.len() {
-        let (start_ms, raw_text) = &rows[i];
-        let end_ms = rows.get(i + 1).map(|(next, _)| *next).unwrap_or(start_ms + 5000);
-        let words = parse_enhanced_lrc_words(raw_text, end_ms);
+    let mut out = Vec::with_capacity(shifted.len());
+    for i in 0..shifted.len() {
+        let (start_ms, raw_text) = &shifted[i];
+        if raw_text.trim().is_empty() {
+            continue;
+        }
+        let next_start = shifted.get(i + 1).map(|(next, _)| *next);
+        let end_ms = match (next_start, duration_ms.filter(|&d| d > *start_ms)) {
+            (Some(next), _) => next,
+            (None, Some(dur)) => dur.min(start_ms.saturating_add(10_000)),
+            (None, None) => start_ms.saturating_add(5_000),
+        };
+        let words = parse_enhanced_lrc_words(raw_text, end_ms, offset_ms);
         let clean_text = if !words.is_empty() {
             words.iter().map(|w| w.text.as_str()).collect::<String>().trim().to_string()
         } else {
             raw_text.clone()
         };
-        out.push(LyricLine {
-            start_ms: *start_ms,
-            end_ms: end_ms.max(*start_ms),
-            text: clean_text,
-            word_synced: !words.is_empty(),
-            words,
-        });
+        if !clean_text.is_empty() {
+            out.push(LyricLine {
+                start_ms: *start_ms,
+                end_ms: end_ms.max(*start_ms),
+                text: clean_text,
+                word_synced: !words.is_empty(),
+                words,
+            });
+        }
     }
     out
 }
 
-fn parse_enhanced_lrc_words(line: &str, line_end_ms: u64) -> Vec<LyricWord> {
+fn parse_lrc_offset(line: &str) -> Option<i64> {
+    let trimmed = line.trim();
+    let rest = trimmed
+        .strip_prefix('[')?
+        .strip_suffix(']')?
+        .trim();
+    let (key, val) = rest.split_once(':')?;
+    if !key.trim().eq_ignore_ascii_case("offset") {
+        return None;
+    }
+    val.trim().parse::<i64>().ok()
+}
+
+fn parse_enhanced_lrc_words(line: &str, line_end_ms: u64, offset_ms: i64) -> Vec<LyricWord> {
     if !line.contains('<') || !line.contains('>') {
         return Vec::new();
     }
+    let apply_offset = |ms: u64| -> u64 {
+        if offset_ms >= 0 {
+            ms.saturating_sub(offset_ms as u64)
+        } else {
+            ms.saturating_add(offset_ms.unsigned_abs())
+        }
+    };
     let mut staged: Vec<(u64, String)> = Vec::new();
     let mut rest = line;
     while let Some(lt) = rest.find('<') {
@@ -1426,7 +1632,7 @@ fn parse_enhanced_lrc_words(line: &str, line_end_ms: u64) -> Vec<LyricWord> {
         let word = &tail[..next_lt];
         if let Some(ms) = parse_lrc_timestamp(stamp_str) {
             if !word.is_empty() {
-                staged.push((ms, word.to_string()));
+                staged.push((apply_offset(ms), word.to_string()));
             }
         }
         rest = &tail[next_lt..];
@@ -1446,20 +1652,34 @@ fn parse_enhanced_lrc_words(line: &str, line_end_ms: u64) -> Vec<LyricWord> {
 
 fn parse_lrc_timestamp(s: &str) -> Option<u64> {
     let (min_s, sec_part) = s.split_once(':')?;
-    let mins: u64 = min_s.trim().parse().ok()?;
+    let min_trim = min_s.trim();
+    if min_trim.is_empty() || !min_trim.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mins: u64 = min_trim.parse().ok()?;
     let (sec_s, frac_s) = match sec_part.split_once('.').or_else(|| sec_part.split_once(':')) {
         Some((a, b)) => (a, b),
         None => (sec_part, "0"),
     };
-    let secs: u64 = sec_s.trim().parse().ok()?;
+    let sec_trim = sec_s.trim();
+    if sec_trim.is_empty() || !sec_trim.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let secs: u64 = sec_trim.parse().ok()?;
+    if secs >= 60 {
+        return None;
+    }
     let frac_trim = frac_s.trim();
+    if !frac_trim.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let ms = match frac_trim.len() {
         0 => 0,
         1 => frac_trim.parse::<u64>().ok()? * 100,
         2 => frac_trim.parse::<u64>().ok()? * 10,
         _ => frac_trim[..3].parse::<u64>().ok()?,
     };
-    Some(mins * 60_000 + secs * 1_000 + ms)
+    Some(mins.saturating_mul(60_000).saturating_add(secs * 1_000 + ms))
 }
 
 fn parse_google_romanize_json(json: &Value) -> Option<String> {
@@ -1572,7 +1792,7 @@ mod tests {
 
         let mut target = LyricsBundle {
             synced_lines: parse_lrc(
-                "[00:10.00] First line here\n[00:14.00] Second line here\n[00:18.00] Third line here\n[00:22.00] Fourth line here",
+                "[00:10.00] First line here\n[00:14.00] Second line here\n[00:18.00] Third line here\n[00:22.00] Fourth line here\n[00:26.00] Fifth line here",
             ),
             plain_lyrics: None,
             source: "Better Lyrics".to_string(),
@@ -1580,7 +1800,7 @@ mod tests {
         };
         let reference = LyricsBundle {
             synced_lines: parse_lrc(
-                "[00:12.50] First line here\n[00:16.50] Second line here\n[00:20.50] Third line here\n[00:24.50] Fourth line here",
+                "[00:12.50] First line here\n[00:16.50] Second line here\n[00:20.50] Third line here\n[00:24.50] Fourth line here\n[00:28.50] Fifth line here",
             ),
             plain_lyrics: None,
             source: "SimpMusic".to_string(),
@@ -1588,6 +1808,109 @@ mod tests {
         };
         assert!(align_constant_shift(&mut target, &reference));
         assert_eq!(target.synced_lines[0].start_ms, 12_500);
-        assert_eq!(target.synced_lines[3].start_ms, 24_500);
+        assert_eq!(target.synced_lines[4].start_ms, 28_500);
+    }
+
+    #[test]
+    fn canonical_lyrics_fixtures_cover_scripts_offsets_invalid_and_eof() {
+        // 1-3. Hindi, Hinglish, and English script differentiation
+        assert_eq!(detect_lyrics_script("आजा पिया तोहे प्यार दूँ"), "devanagari");
+        assert_eq!(detect_lyrics_script("Aaja piya tohe pyaar doon"), "latin");
+        assert_eq!(detect_lyrics_script("Blinding lights in the city"), "latin");
+        assert_eq!(detect_lyrics_script("Hello दुनिया नमस्ते"), "mixed");
+
+        // 4. Multi-line paragraphs / plain lyrics with stray timestamps & CRLF
+        let plain = LyricsBundle {
+            synced_lines: Vec::new(),
+            plain_lyrics: Some("[00:10.00] Line one\r\n\r\n\r\nLine two   here\n[00:20.50]Line three".to_string()),
+            source: "LRCLIB".to_string(),
+            instrumental: false,
+        };
+        let cleaned_plain = clean_bundle(plain, Some(180)).unwrap();
+        assert!(cleaned_plain.synced_lines.is_empty());
+        assert_eq!(
+            cleaned_plain.plain_lyrics.as_deref(),
+            Some("Line one\n\nLine two here\nLine three")
+        );
+
+        // 5-6. Valid synced LRC with gap marker capping previous line; missing timestamps stay empty
+        let synced = parse_lrc_with_duration("[00:05.00] First\n[00:08.00]\n[00:15.00] Last", Some(20_000));
+        assert_eq!(synced.len(), 2);
+        assert_eq!(synced[0].end_ms, 8_000);
+        assert_eq!(synced[1].end_ms, 20_000);
+        assert!(parse_lrc("Just plain words\nNo timestamps here").is_empty());
+
+        // 7. Invalid timestamps (seconds >= 60, non-numeric, non-ASCII fraction) never panic or parse
+        assert!(parse_lrc_timestamp("01:75.00").is_none());
+        assert!(parse_lrc_timestamp("xx:12.00").is_none());
+        assert!(parse_lrc_timestamp("00:10.२३").is_none());
+
+        // 8. Multiple timestamps per line and duplicate collapse
+        let multi = parse_lrc("[00:10.00][00:40.00] Chorus line\n[00:10.01] Chorus line");
+        assert_eq!(multi.len(), 3);
+        let dedup = clean_bundle(
+            LyricsBundle {
+                synced_lines: multi,
+                plain_lyrics: None,
+                source: "LRCLIB".to_string(),
+                instrumental: false,
+            },
+            Some(90),
+        )
+        .unwrap();
+        assert_eq!(dedup.synced_lines.len(), 2);
+        assert_eq!(dedup.synced_lines[0].start_ms, 10_000);
+        assert_eq!(dedup.synced_lines[1].start_ms, 40_000);
+
+        // 9. [offset:+1500] and [offset:-1000]
+        let pos_off = parse_lrc("[offset:+1500]\n[00:10.00] Later line");
+        assert_eq!(pos_off[0].start_ms, 8_500);
+        let neg_off = parse_lrc("[offset:-1000]\n[00:10.00] Earlier line");
+        assert_eq!(neg_off[0].start_ms, 11_000);
+
+        // 10. Empty / unavailable & fake all-zero synced demotion to plain
+        assert!(clean_bundle(
+            LyricsBundle {
+                synced_lines: Vec::new(),
+                plain_lyrics: Some("   \n  ".to_string()),
+                source: "LRCLIB".to_string(),
+                instrumental: false,
+            },
+            Some(120)
+        )
+        .is_none());
+        let untimed = clean_bundle(
+            LyricsBundle {
+                synced_lines: parse_lrc("[00:00.00] Line A\n[00:00.00] Line B"),
+                plain_lyrics: None,
+                source: "LRCLIB".to_string(),
+                instrumental: false,
+            },
+            Some(120),
+        )
+        .unwrap();
+        assert!(untimed.synced_lines.is_empty());
+        assert_eq!(untimed.plain_lyrics.as_deref(), Some("Line A\nLine B"));
+
+        // Active line progression, seek, final line, and EOF clearing
+        assert_eq!(active_lyric_index(&synced, 2_000, 0, Some(20_000)), None);
+        assert_eq!(active_lyric_index(&synced, 5_000, 0, Some(20_000)), Some(0));
+        assert_eq!(active_lyric_index(&synced, 16_000, 0, Some(20_000)), Some(1));
+        assert_eq!(active_lyric_index(&synced, 20_000, 0, Some(20_000)), None);
+        assert_eq!(active_lyric_index(&synced, 22_500, 0, None), None);
+        // Deterministic source tie-breaking favors Better Lyrics over LyricsPlus on equal rank
+        let bl = LyricsBundle {
+            synced_lines: synced.clone(),
+            plain_lyrics: None,
+            source: "Better Lyrics".to_string(),
+            instrumental: false,
+        };
+        let lp = LyricsBundle {
+            synced_lines: synced,
+            plain_lyrics: None,
+            source: "LyricsPlus".to_string(),
+            instrumental: false,
+        };
+        assert!(bundle_sort_key(&bl) > bundle_sort_key(&lp));
     }
 }

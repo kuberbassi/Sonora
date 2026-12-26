@@ -281,6 +281,8 @@ export const api = {
     invoke<PlayEntry[]>("record_play", { track, heardMs: heardMs ?? null, playedAtMs: playedAtMs ?? null }),
   getPlaylistTracks: (playlistId: string) =>
     invoke<Track[]>("get_playlist_tracks", { playlistId }),
+  listPlaylistsForTrack: (trackId: string) =>
+    invoke<string[]>("list_playlists_for_track", { trackId }),
   createPlaylist: (name: string) => invoke<PlaylistSummary[]>("create_playlist", { name }),
   deletePlaylist: (playlistId: string) => invoke<PlaylistSummary[]>("delete_playlist", { playlistId }),
   renamePlaylist: (playlistId: string, name: string) =>

@@ -344,6 +344,10 @@ export const Aurora: React.FC<AuroraProps> = ({
         rgb = [r / 255, g / 255, b / 255];
       }
       cache.set(value, rgb);
+      if (cache.size > 128) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
       return rgb;
     };
     const palette = new Float32Array(MAX_STOPS * 3);

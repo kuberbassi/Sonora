@@ -39,6 +39,7 @@ export const InspectorPane: React.FC<{
   nativeAudioActive?: boolean;
   playbackRate?: number;
   positionMs: number;
+  durationMs?: number;
   lyrics: LyricsBundle | null;
   lyricsLoading: boolean;
   clockReady: boolean;
@@ -66,6 +67,7 @@ export const InspectorPane: React.FC<{
   nativeAudioActive = false,
   playbackRate = 1,
   positionMs,
+  durationMs,
   lyrics,
   lyricsLoading,
   clockReady,
@@ -360,6 +362,8 @@ export const InspectorPane: React.FC<{
 
       {tab === "lyrics" && (
         <BeautifulLyrics
+          trackKey={currentSong?.id}
+          durationMs={durationMs}
           clockReady={clockReady}
           lyrics={lyrics}
           loading={lyricsLoading}

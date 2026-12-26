@@ -164,7 +164,8 @@ export const CoverArt: React.FC<{
 
   const resolvedAvailable = resolvedCoverCache.has(lookupKey) || resolved?.key === lookupKey;
   const verified = shouldResolve ? resolvedCoverCache.get(lookupKey) ?? (resolved?.key === lookupKey ? resolved.url : null) : null;
-  const waiting = shouldResolve && !resolvedAvailable;
+  // Render an already-available thumbnail immediately (e.g. YouTube hqdefault) while upgrading in the background.
+  const waiting = shouldResolve && !raw && !resolvedAvailable;
   const rejected = failed.key === lookupKey ? failed.urls : [];
   const sources = [upgradeThumbUrl(verified, sizePx), upgradeThumbUrl(raw, sizePx), raw, fallback];
   const activeSrc = waiting ? null : sources.find((url): url is string => Boolean(url && !deadCoverUrls.has(url) && !rejected.includes(url))) ?? null;

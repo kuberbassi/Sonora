@@ -165,7 +165,8 @@ impl SonoraDb {
         Self::ensure_columns(&conn, "spotify_sync_links", &["source_count"], "INTEGER")?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS plays_by_record ON plays(id, at DESC, origin_device);
-             CREATE INDEX IF NOT EXISTS playlist_songs_by_track ON playlist_songs(playlist, id);"
+             CREATE INDEX IF NOT EXISTS playlist_songs_by_track ON playlist_songs(playlist, id);
+             CREATE INDEX IF NOT EXISTS playlist_songs_by_id ON playlist_songs(id);"
         )?;
 
         {
@@ -852,6 +853,15 @@ impl SonoraDb {
              ORDER BY ps.position ASC",
         )?;
         let rows = stmt.query_map(params![playlist_id], row_to_track)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Single indexed lookup returning every playlist ID that already contains `track_id`.
+    pub fn list_playlist_ids_containing_track(&self, track_id: &str) -> DbResult<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT playlist FROM playlist_songs WHERE id = ?1",
+        )?;
+        let rows = stmt.query_map(params![track_id], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -2765,5 +2775,36 @@ mod tests {
         assert_eq!(p1_after.folder_id.as_deref(), Some("f_root"));
         assert_eq!(p1_after.folder_name.as_deref(), Some("Root Folder"));
         assert_eq!(db.list_playlist_folders().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lists_playlist_ids_containing_track_without_full_playlist_scan() {
+        let mut db = SonoraDb::open_in_memory().unwrap();
+        db.create_playlist("p1", "One").unwrap();
+        db.create_playlist("p2", "Two").unwrap();
+        db.create_playlist("p3", "Three").unwrap();
+        let t1 = sample_track("t1", "Song One");
+        let t2 = sample_track("t2", "Song Two");
+        db.add_tracks_to_playlist("p1", &[t1.clone()], true, 1000).unwrap();
+        db.add_tracks_to_playlist("p3", &[t1], true, 1000).unwrap();
+        db.add_tracks_to_playlist("p2", &[t2], true, 1000).unwrap();
+
+        let mut ids = db.list_playlist_ids_containing_track("t1").unwrap();
+        ids.sort();
+        assert_eq!(ids, vec!["p1".to_string(), "p3".to_string()]);
+        assert_eq!(
+            db.list_playlist_ids_containing_track("t2").unwrap(),
+            vec!["p2".to_string()]
+        );
+        assert!(
+            db.list_playlist_ids_containing_track("missing")
+                .unwrap()
+                .is_empty()
+        );
+        db.remove_from_playlist("p1", 0).unwrap();
+        assert_eq!(
+            db.list_playlist_ids_containing_track("t1").unwrap(),
+            vec!["p3".to_string()]
+        );
     }
 }

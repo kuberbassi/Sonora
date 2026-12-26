@@ -214,6 +214,16 @@ fn glyph_quit() -> Image<'static> {
     })
 }
 
+fn should_hide_on_tray_click(is_visible: bool, is_minimized: bool) -> bool {
+    is_visible && !is_minimized
+}
+
+fn restore_main_window(win: &tauri::WebviewWindow) {
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
 pub fn build_tray(app: &mut App) -> tauri::Result<()> {
     let play_icon = glyph_play();
     let pause_icon = glyph_pause();
@@ -265,8 +275,7 @@ pub fn build_tray(app: &mut App) -> tauri::Result<()> {
             }
             "show" => {
                 if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.set_focus();
+                    restore_main_window(&win);
                 }
             }
             "quit" => {
@@ -282,11 +291,12 @@ pub fn build_tray(app: &mut App) -> tauri::Result<()> {
             } = event
             {
                 if let Some(win) = tray.app_handle().get_webview_window("main") {
-                    if win.is_visible().unwrap_or(false) {
+                    let visible = win.is_visible().unwrap_or(false);
+                    let minimized = win.is_minimized().unwrap_or(false);
+                    if should_hide_on_tray_click(visible, minimized) {
                         let _ = win.hide();
                     } else {
-                        let _ = win.show();
-                        let _ = win.set_focus();
+                        restore_main_window(&win);
                     }
                 }
             }
@@ -301,6 +311,14 @@ pub fn build_tray(app: &mut App) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_click_restores_hidden_or_minimized_window() {
+        assert!(should_hide_on_tray_click(true, false));
+        assert!(!should_hide_on_tray_click(true, true));
+        assert!(!should_hide_on_tray_click(false, false));
+        assert!(!should_hide_on_tray_click(false, true));
+    }
 
     #[test]
     fn tray_formats_concise_single_line_without_em_dash() {

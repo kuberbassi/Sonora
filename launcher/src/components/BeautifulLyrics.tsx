@@ -122,6 +122,8 @@ const LyricRow = memo(function LyricRow({ line, segments, active, distance, past
 });
 
 export const BeautifulLyrics: React.FC<{
+  trackKey?: string;
+  durationMs?: number;
   lyrics: LyricsBundle | null;
   loading: boolean;
   clockReady: boolean;
@@ -133,33 +135,53 @@ export const BeautifulLyrics: React.FC<{
   compact?: boolean;
   translationTarget?: string;
   onSeekMs: (ms: number) => void;
-}> = ({ lyrics, loading, clockReady, engine, nativeActive = false, playbackRate = 1, playing, fallbackMs, compact = false, translationTarget, onSeekMs }) => {
-  const [clockMs, setClockMs] = useState(fallbackMs);
+}> = ({ trackKey, durationMs, lyrics, loading, clockReady, engine, nativeActive = false, playbackRate = 1, playing, fallbackMs, compact = false, translationTarget, onSeekMs }) => {
+  const [clockMs, setClockMs] = useState(clockReady ? fallbackMs : 0);
   const [following, setFollowing] = useState(true);
-  const anchor = useRef({ ms: fallbackMs, wall: performance.now(), advancing: false });
+  const anchor = useRef({ ms: clockReady ? fallbackMs : 0, wall: performance.now(), advancing: false });
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const resumeTimer = useRef<number | undefined>(undefined);
+  const lastTrackKeyRef = useRef<string | undefined>(trackKey);
   const seekRef = useRef(onSeekMs);
   seekRef.current = onSeekMs;
 
   useEffect(() => {
-    anchor.current = { ms: fallbackMs, wall: performance.now(), advancing: clockReady && playing && fallbackMs > anchor.current.ms };
-    setClockMs(clockReady ? fallbackMs : 0);
+    const safeMs = clockReady ? Math.max(0, fallbackMs) : 0;
+    anchor.current = { ms: safeMs, wall: performance.now(), advancing: clockReady && playing };
+    setClockMs(safeMs);
   }, [fallbackMs, playing, playbackRate, clockReady]);
 
   const synced = useMemo(() => [...(lyrics?.synced_lines ?? [])].sort((a,b) => a.start_ms - b.start_ms), [lyrics]);
   const [localTarget, setTarget] = useState(() => {
     try {
-      const saved = localStorage.getItem("sonora:lyrics-translation");
-      return saved === null ? "romanize" : saved;
+      // Default to original provider script so desktop and Android stay consistent
+      // unless the user explicitly enables Romanization or translation.
+      return localStorage.getItem("sonora:lyrics-translation") ?? "";
     } catch {
-      return "romanize";
+      return "";
     }
   });
   const target = translationTarget ?? localTarget;
   const [translated, setTranslated] = useState<(string | null)[]>([]);
   const [translationStatus, setTranslationStatus] = useState<"idle" | "loading" | "error">("idle");
-  const sourceLines = useMemo(() => synced.length ? synced.map(line=>line.text) : (lyrics?.plain_lyrics?.split("\n") ?? []), [synced, lyrics?.plain_lyrics]);
+  const plainLines = useMemo(() => {
+    if (!lyrics?.plain_lyrics) return [];
+    const out: string[] = [];
+    let prevBlank = false;
+    for (const raw of lyrics.plain_lyrics.replace(/\r\n?/g, "\n").split("\n")) {
+      const cleaned = raw.replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, "").replace(/\s+/g, " ").trim();
+      if (!cleaned) {
+        if (!prevBlank && out.length > 0) out.push("");
+        prevBlank = true;
+      } else {
+        out.push(cleaned);
+        prevBlank = false;
+      }
+    }
+    while (out.length > 0 && out[out.length - 1] === "") out.pop();
+    return out;
+  }, [lyrics?.plain_lyrics]);
+  const sourceLines = useMemo(() => synced.length ? synced.map(line=>line.text) : plainLines, [synced, plainLines]);
   useEffect(() => {
     let current = true;
     setTranslated([]);
@@ -194,6 +216,8 @@ export const BeautifulLyrics: React.FC<{
     let activeRow: Element | null = null;
     let words: HTMLElement[] = [];
     const tick = (now: number) => {
+      frame = 0;
+      if (document.hidden) return;
       frame = requestAnimationFrame(tick);
       const nativePosition = anchor.current.ms + (anchor.current.advancing ? Math.min(320, Math.max(0, now - anchor.current.wall)) * playbackRate : 0);
       const position = nativeActive || !engine ? nativePosition : engine.getPreciseTimeMs();
@@ -235,15 +259,24 @@ export const BeautifulLyrics: React.FC<{
         span.classList.toggle("sung", progress >= 1);
       });
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    const onVisibility = () => {
+      if (!document.hidden && !frame) frame = requestAnimationFrame(tick);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (!document.hidden) frame = requestAnimationFrame(tick);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (frame) cancelAnimationFrame(frame);
+    };
   }, [playing, loading, prepared, engine, nativeActive, playbackRate, clockReady]);
 
+  const lastPreparedEnd = prepared.length > 0 ? Math.max(prepared[prepared.length - 1].end, prepared[prepared.length - 1].line.start_ms + 80) : 0;
+  const atTrackEnd = Boolean(prepared.length > 0 && ((durationMs && durationMs > 0 && clockMs >= durationMs) || clockMs > lastPreparedEnd + 2000));
   let lo = 0, hi = synced.length;
   while (lo < hi) { const middle = (lo + hi) >>> 1; if (synced[middle].start_ms <= clockMs) lo = middle + 1; else hi = middle; }
-  const activeIndex = lo - 1;
-  const activeLine = prepared[activeIndex];
-  const intro = activeIndex < 0 && prepared.length > 0 && prepared[0].line.start_ms > 4500;
+  const activeIndex = atTrackEnd ? -1 : lo - 1;
+  const activeLine = activeIndex >= 0 ? prepared[activeIndex] : undefined;
+  const intro = !atTrackEnd && activeIndex < 0 && prepared.length > 0 && clockMs < prepared[0].line.start_ms && prepared[0].line.start_ms > 4500;
   const interlude = Boolean(activeLine && activeLine.gap > 4500 && clockMs > activeLine.end && clockMs < synced[activeIndex+1]?.start_ms);
 
   const seek = useCallback((ms: number) => {
@@ -259,13 +292,17 @@ export const BeautifulLyrics: React.FC<{
     resumeTimer.current = window.setTimeout(() => setFollowing(true), 3600);
   }, []);
   useEffect(() => {
+    const trackChanged = lastTrackKeyRef.current !== trackKey;
+    lastTrackKeyRef.current = trackKey;
     setFollowing(true);
-    const startMs = clockReady && fallbackMs < 12_000 ? fallbackMs : 0;
+    const startMs = trackChanged ? 0 : (clockReady ? Math.max(0, fallbackMs) : 0);
     anchor.current = { ms: startMs, wall: performance.now(), advancing: false };
     setClockMs(startMs);
-    if (scrollRef.current) scrollRef.current.scrollTo({ top: 0, behavior: "auto" });
+    if (trackChanged || startMs === 0) {
+      if (scrollRef.current) scrollRef.current.scrollTo({ top: 0, behavior: "auto" });
+    }
     return () => window.clearTimeout(resumeTimer.current);
-  }, [lyrics]);
+  }, [trackKey, lyrics]);
   useEffect(() => {
     if (!following) return;
     const scroller = scrollRef.current;
@@ -298,7 +335,9 @@ export const BeautifulLyrics: React.FC<{
         {intro && <div data-active="true"><InterludeDots progress={clamp01(clockMs / prepared[0].line.start_ms)}/></div>}
         {prepared.map(({ line, end, segments, gap }, index) => {
           const active = index === activeIndex && !interlude;
-          return <React.Fragment key={`${line.start_ms}-${index}`}><LyricRow line={line} segments={segments} active={active} distance={Math.max(-6, Math.min(6, index-Math.max(0,activeIndex)))} past={index<activeIndex || (index===activeIndex && interlude)} clockMs={active ? clockMs : 0} compact={compact} translation={translated[index]} onSeek={seek}/>
+          const past = atTrackEnd || (activeIndex >= 0 && (index < activeIndex || (index === activeIndex && interlude)));
+          const distance = atTrackEnd ? 0 : Math.max(-6, Math.min(6, index - Math.max(0, activeIndex)));
+          return <React.Fragment key={`${trackKey ?? "track"}-${line.start_ms}-${index}`}><LyricRow line={line} segments={segments} active={active} distance={distance} past={past} clockMs={active ? clockMs : 0} compact={compact} translation={translated[index]} onSeek={seek}/>
             {index===activeIndex && interlude && <div data-active="true"><InterludeDots progress={clamp01((clockMs-end)/Math.max(1,gap))}/></div>}
           </React.Fragment>;
         })}

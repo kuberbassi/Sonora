@@ -79,6 +79,12 @@ import {
   SonoraAudioEngine,
   formatDuration,
 } from "./audio/AudioEngine";
+import {
+  createRecoveryState,
+  nextRecoveryAction,
+  recordHealthyPlaybackProgress,
+  type PlaybackRecoveryState,
+} from "./audio/recoveryPolicy";
 import { CoverArt, upgradeThumbUrl } from "./components/CoverArt";
 import { ConnectDevicesCard } from "./components/ConnectDevicesCard";
 import { CollectionContextMenu, ContextMenu, type CollectionContextState, type TrackContextState } from "./components/ContextMenu";
@@ -693,7 +699,20 @@ export const App: React.FC = () => {
   const playHeardMsRef = useRef<number>(0);
   const lastTickWallMsRef = useRef<number>(0);
   const autoplayIdsRef = useRef<Set<string>>(new Set());
-  const streamRetryRef = useRef<string | null>(null);
+  const recoveryStateRef = useRef<PlaybackRecoveryState>(createRecoveryState());
+  const recoveryTimerRef = useRef<number | null>(null);
+  const recoveryInFlightRef = useRef<boolean>(false);
+  const clearRecoveryTimer = useCallback(() => {
+    if (recoveryTimerRef.current !== null) {
+      window.clearTimeout(recoveryTimerRef.current);
+      recoveryTimerRef.current = null;
+    }
+  }, []);
+  const resetPlaybackRecovery = useCallback((trackId: string | null = null) => {
+    clearRecoveryTimer();
+    recoveryInFlightRef.current = false;
+    recoveryStateRef.current = createRecoveryState(trackId);
+  }, [clearRecoveryTimer]);
   const [playSeq, setPlaySeq] = useState<number>(0);
 
   const localSong = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
@@ -1071,21 +1090,15 @@ export const App: React.FC = () => {
     }
     let cancelled = false;
     const targetId = playlistPickerTrack.id;
-    Promise.all(
-      playlists.map(async (p) => {
-        try {
-          const tracks = await api.getPlaylistTracks(p.id);
-          return tracks.some((t) => t.id === targetId) ? p.id : null;
-        } catch {
-          return null;
-        }
+    api
+      .listPlaylistsForTrack(targetId)
+      .then((hits) => {
+        if (cancelled) return;
+        setPickerExistingIds(new Set(hits));
       })
-    ).then((hits) => {
-      if (cancelled) return;
-      const next = new Set<string>();
-      for (const id of hits) if (id) next.add(id);
-      setPickerExistingIds(next);
-    });
+      .catch(() => {
+        if (!cancelled) setPickerExistingIds(new Set());
+      });
     return () => {
       cancelled = true;
     };
@@ -1673,6 +1686,14 @@ export const App: React.FC = () => {
           const deltaMs = nowWall - lastTickWallMsRef.current;
           if (deltaMs > 0 && deltaMs < 2500) {
             playHeardMsRef.current += Math.min(deltaMs, (cur - previousPosition) * 1000 / Math.max(.25, configRef.current?.playback_speed || 1));
+            const curSongId = currentSongRef.current?.id;
+            if (curSongId) {
+              recoveryStateRef.current = recordHealthyPlaybackProgress(
+                recoveryStateRef.current,
+                curSongId,
+                deltaMs,
+              );
+            }
           }
         }
         lastHeardPosition.current = cur;
@@ -1717,17 +1738,33 @@ export const App: React.FC = () => {
       onEnded: () => {
         const liveStation = activeRadioRef.current;
         if (liveStation) {
-          // Live streams (duration 0) can fire a premature ended event after a short chunk.
-          // Reconnect seamlessly instead of stopping at ~4 seconds.
+          // Bounded backoff reconnect so flaky live radio EOF never spins in a 0ms loop.
+          const decision = nextRecoveryAction(
+            recoveryStateRef.current,
+            `radio:${liveStation.id}`,
+            "live stream ended",
+            { isLive: true },
+          );
+          recoveryStateRef.current = decision.nextState;
+          if (!decision.shouldRetry) {
+            setPlaying(false);
+            showToast(`Station disconnected: ${liveStation.name}`);
+            return;
+          }
+          clearRecoveryTimer();
           const streamTarget =
             proxyPort > 0
               ? `http://127.0.0.1:${proxyPort}/radio?url=${encodeURIComponent(liveStation.stream_url)}`
               : liveStation.stream_url;
-          engineRef.current?.loadAndPlay(streamTarget, 1.0).catch(() => {
-            if (activeRadioRef.current?.id === liveStation.id) {
-              setPlaying(false);
-            }
-          });
+          recoveryTimerRef.current = window.setTimeout(() => {
+            recoveryTimerRef.current = null;
+            if (activeRadioRef.current?.id !== liveStation.id) return;
+            engineRef.current?.loadAndPlay(streamTarget, 1.0).catch(() => {
+              if (activeRadioRef.current?.id === liveStation.id) {
+                setPlaying(false);
+              }
+            });
+          }, decision.delayMs);
           return;
         }
         // Guard YouTube live stations (e.g. "Listen together") played as track items.
@@ -1736,9 +1773,23 @@ export const App: React.FC = () => {
           activeInfo?.source_label?.startsWith("LIVE") ||
           activeInfo?.mime_type?.toLowerCase().includes("mpegurl")
         ) {
-          const liveSongId = currentSongRef.current?.id;
+          const liveSong = currentSongRef.current;
+          const liveSongId = liveSong?.id ?? "live";
           const liveEpoch = playbackEpochRef.current;
           const liveGuard = streamGuardRef.current;
+          const decision = nextRecoveryAction(
+            recoveryStateRef.current,
+            liveSongId,
+            "live stream ended",
+            { isLive: true },
+          );
+          recoveryStateRef.current = decision.nextState;
+          if (!decision.shouldRetry) {
+            setPlaying(false);
+            api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
+            showToast("Live stream paused after repeated drops");
+            return;
+          }
           if (liveReconnectTimerRef.current !== null) {
             window.clearTimeout(liveReconnectTimerRef.current);
           }
@@ -1757,46 +1808,75 @@ export const App: React.FC = () => {
                 api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
               }
             });
-          }, 1200);
+          }, decision.delayMs);
           return;
         }
         // Guard against premature EOF mid-song (e.g. expired signed URL or network hiccup):
-        // refresh the stream URL and resume at currentSec instead of skipping or restarting.
+        // classify, apply bounded backoff, refresh the stream URL, and resume at eofCur.
         const eofSong = currentSongRef.current;
         const eofDur = durationSecRef.current;
         const eofCur = currentSecRef.current;
-        if (
-          eofSong &&
-          eofDur >= 15 &&
-          eofCur > 0.5 &&
-          eofCur < eofDur - 5 &&
-          streamRetryRef.current !== eofSong.id
-        ) {
-          streamRetryRef.current = eofSong.id;
-          const recoverEpoch = playbackEpochRef.current;
-          const recoverGuard = streamGuardRef.current;
-          api
-            .resolveStreamInfo(eofSong.id, eofSong.title, eofSong.artist, true)
-            .then(async (fresh) => {
+        if (eofSong && eofDur >= 15 && eofCur > 0.5 && eofCur < eofDur - 5) {
+          if (recoveryInFlightRef.current) return;
+          const decision = nextRecoveryAction(
+            recoveryStateRef.current,
+            eofSong.id,
+            "premature EOF",
+            { isPrematureEof: true },
+          );
+          recoveryStateRef.current = decision.nextState;
+          if (decision.shouldRetry) {
+            recoveryInFlightRef.current = true;
+            const recoverEpoch = playbackEpochRef.current;
+            const recoverGuard = streamGuardRef.current;
+            clearRecoveryTimer();
+            recoveryTimerRef.current = window.setTimeout(() => {
+              recoveryTimerRef.current = null;
               if (
                 recoverEpoch !== playbackEpochRef.current ||
                 recoverGuard !== streamGuardRef.current ||
                 currentSongRef.current?.id !== eofSong.id
-              ) return;
-              setStreamInfo(fresh);
-              await engineRef.current?.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
-              if (recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
-              engineRef.current?.seek(eofCur);
-              if (!playingRef.current) engineRef.current?.pause();
-              audioReadyRef.current = true;
-              setAudioReady(true);
-            })
-            .catch(() => {
-              if (recoverEpoch === playbackEpochRef.current && recoverGuard === streamGuardRef.current) {
-                stepQueueRef.current(1, true);
+              ) {
+                recoveryInFlightRef.current = false;
+                return;
               }
-            });
-          return;
+              api
+                .resolveStreamInfo(eofSong.id, eofSong.title, eofSong.artist, decision.refreshUrl)
+                .then(async (fresh) => {
+                  if (
+                    recoverEpoch !== playbackEpochRef.current ||
+                    recoverGuard !== streamGuardRef.current ||
+                    currentSongRef.current?.id !== eofSong.id
+                  ) return;
+                  setStreamInfo(fresh);
+                  await engineRef.current?.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
+                  if (recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
+                  engineRef.current?.seek(eofCur);
+                  if (!playingRef.current) engineRef.current?.pause();
+                  audioReadyRef.current = true;
+                  setAudioReady(true);
+                })
+                .catch(() => {
+                  if (recoverEpoch === playbackEpochRef.current && recoverGuard === streamGuardRef.current) {
+                    const retryAgain = nextRecoveryAction(
+                      recoveryStateRef.current,
+                      eofSong.id,
+                      "premature EOF retry failed",
+                      { isPrematureEof: true },
+                    );
+                    if (!retryAgain.shouldRetry) {
+                      showToast(`Skipped "${eofSong.title}": stream unavailable`);
+                      stepQueueRef.current(1, true);
+                    }
+                  }
+                })
+                .finally(() => {
+                  recoveryInFlightRef.current = false;
+                });
+            }, decision.delayMs);
+            return;
+          }
+          showToast(`Skipped "${eofSong.title}": stream could not recover`);
         }
         stepQueueRef.current(1, true);
       },
@@ -1821,26 +1901,51 @@ export const App: React.FC = () => {
         const song = currentSongRef.current;
         const epoch = playbackEpochRef.current;
         const guard = streamGuardRef.current;
-        if (song && streamRetryRef.current !== song.id) {
-          streamRetryRef.current = song.id;
-          const resumePosition = pendingSeekRef.current ?? currentSecRef.current;
-          audioReadyRef.current = false;
-          setAudioReady(false);
-          engine.stopImmediate();
-          try {
-            const fresh = await api.resolveStreamInfo(song.id, song.title, song.artist, true);
-            if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current || currentSongRef.current?.id !== song.id) return;
-            setStreamInfo(fresh);
-            await engine.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
-            if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
-            engine.seek(pendingSeekRef.current ?? resumePosition);
-            pendingSeekRef.current = null;
-            if (!playingRef.current) engine.pause();
-            audioReadyRef.current = true;
-            setAudioReady(true);
+        if (song && !recoveryInFlightRef.current) {
+          const decision = nextRecoveryAction(recoveryStateRef.current, song.id, msg);
+          recoveryStateRef.current = decision.nextState;
+          if (decision.shouldRetry) {
+            recoveryInFlightRef.current = true;
+            const resumePosition = pendingSeekRef.current ?? currentSecRef.current;
+            audioReadyRef.current = false;
+            setAudioReady(false);
+            engine.stopImmediate();
+            clearRecoveryTimer();
+            recoveryTimerRef.current = window.setTimeout(async () => {
+              recoveryTimerRef.current = null;
+              try {
+                if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current || currentSongRef.current?.id !== song.id) return;
+                const fresh = await api.resolveStreamInfo(song.id, song.title, song.artist, decision.refreshUrl);
+                if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current || currentSongRef.current?.id !== song.id) return;
+                setStreamInfo(fresh);
+                await engine.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
+                if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
+                engine.seek(pendingSeekRef.current ?? resumePosition);
+                pendingSeekRef.current = null;
+                if (!playingRef.current) engine.pause();
+                audioReadyRef.current = true;
+                setAudioReady(true);
+                setPlaybackError(null);
+              } catch (retryErr) {
+                if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
+                const errText = String(retryErr);
+                const exhausted = !nextRecoveryAction(recoveryStateRef.current, song.id, errText).shouldRetry;
+                if (exhausted) {
+                  engine.pause();
+                  audioReadyRef.current = false;
+                  setAudioReady(false);
+                  setStreamBuffering(false);
+                  setPlaybackError(errText);
+                  playingRef.current = false;
+                  setPlaying(false);
+                  api.coreSetPlaybackStatus("Error", Math.round(currentSecRef.current * 1000)).catch(() => {});
+                  showToast(errText);
+                }
+              } finally {
+                recoveryInFlightRef.current = false;
+              }
+            }, decision.delayMs);
             return;
-          } catch {
-            // fall through to toast
           }
         }
         if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
@@ -1858,7 +1963,10 @@ export const App: React.FC = () => {
     engine.setVolume(volumeRef.current / 100);
     engine.setMuted(mutedRef.current);
     engineRef.current = engine;
-    return () => engine.destroy();
+    return () => {
+      clearRecoveryTimer();
+      engine.destroy();
+    };
   }, []);
 
   // Sleep timer countdown (exact one-shot timeout so expiry never overshoots by 10s,
@@ -1941,7 +2049,7 @@ export const App: React.FC = () => {
       }
       scrobbledCurrentRef.current = null;
       ytmReportedRef.current = null;
-      streamRetryRef.current = null;
+      resetPlaybackRecovery(currentSong.id);
       playStartWallRef.current = Date.now();
       playHeardMsRef.current = 0;
       lastHeardPosition.current = null;
@@ -2092,14 +2200,23 @@ export const App: React.FC = () => {
         } catch (e) {
           const msg = String(e);
           if (stale() || msg.includes("AbortError")) return;
-          if (streamRetryRef.current === currentSong.id) return;
-          streamRetryRef.current = currentSong.id;
+          const decision = nextRecoveryAction(recoveryStateRef.current, currentSong.id, msg);
+          recoveryStateRef.current = decision.nextState;
+          if (!decision.shouldRetry) {
+            setPlaying(false);
+            playingRef.current = false;
+            setPlaybackError(msg);
+            setStreamBuffering(false);
+            setAudioReady(false);
+            showToast(`Playback failed: ${msg}`);
+            return;
+          }
           try {
             const retryInfo = await api.resolveStreamInfo(
               currentSong.id,
               currentSong.title,
               currentSong.artist,
-              true
+              decision.refreshUrl
             );
             if (stale()) return;
             setStreamInfo(retryInfo);
@@ -2239,6 +2356,13 @@ export const App: React.FC = () => {
           const deltaMs = nowWall - lastTickWallMsRef.current;
           if (deltaMs > 0 && deltaMs < 2500) {
             playHeardMsRef.current += Math.min(deltaMs, (cur - previousPosition) * 1000);
+            if (song) {
+              recoveryStateRef.current = recordHealthyPlaybackProgress(
+                recoveryStateRef.current,
+                song.id,
+                deltaMs,
+              );
+            }
           }
         }
         lastHeardPosition.current = cur;
@@ -2304,7 +2428,14 @@ export const App: React.FC = () => {
               ) {
                 return;
               }
-              gaplessNextStreamMapRef.current.set(nextTrack.id, nextInfo);
+              const nextMap = gaplessNextStreamMapRef.current;
+              nextMap.delete(nextTrack.id);
+              nextMap.set(nextTrack.id, nextInfo);
+              while (nextMap.size > 4) {
+                const oldest = nextMap.keys().next().value;
+                if (oldest === undefined) break;
+                nextMap.delete(oldest);
+              }
               await api.audioQueueNext({
                 videoId: nextTrack.id,
                 streamUrl: nextInfo.stream_url,
@@ -2335,44 +2466,79 @@ export const App: React.FC = () => {
 
         if (st.ended) {
           // Guard against premature native EOF mid-song (expired URL / chunk hiccup):
-          // refresh and resume at current position instead of skipping or restarting on Repeat One.
-          const isPremature =
-            Boolean(song) && dur >= 15 && cur > 0.5 && cur < dur - 5 && streamRetryRef.current !== song!.id;
+          // apply bounded recovery policy before skipping or restarting.
+          const isPremature = Boolean(song) && dur >= 15 && cur > 0.5 && cur < dur - 5;
           if (isPremature && song) {
-            streamRetryRef.current = song.id;
-            const recoverEpoch = playbackEpochRef.current;
-            const recoverGuard = streamGuardRef.current;
-            const resumeSec = cur;
-            api
-              .resolveStreamInfo(song.id, song.title, song.artist, true)
-              .then(async (fresh) => {
+            if (recoveryInFlightRef.current) return;
+            const decision = nextRecoveryAction(
+              recoveryStateRef.current,
+              song.id,
+              "premature EOF",
+              { isPrematureEof: true },
+            );
+            recoveryStateRef.current = decision.nextState;
+            if (decision.shouldRetry) {
+              recoveryInFlightRef.current = true;
+              const recoverEpoch = playbackEpochRef.current;
+              const recoverGuard = streamGuardRef.current;
+              const resumeSec = cur;
+              clearRecoveryTimer();
+              recoveryTimerRef.current = window.setTimeout(() => {
+                recoveryTimerRef.current = null;
                 if (
                   !alive ||
                   recoverEpoch !== playbackEpochRef.current ||
                   recoverGuard !== streamGuardRef.current ||
                   currentSongRef.current?.id !== song.id
-                ) return;
-                setStreamInfo(fresh);
-                await api.audioStartTrack({
-                  videoId: song.id,
-                  streamUrl: fresh.stream_url,
-                  mimeType: fresh.mime_type,
-                  bitrateKbps: fresh.bitrate_kbps,
-                  sourceLabel: fresh.source_label,
-                  loudnessDb: fresh.loudness_db ?? null,
-                  volume: effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
-                });
-                if (!alive || recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
-                await api.audioControl("seek", resumeSec * 1000).catch(() => {});
-                if (!playingRef.current) await api.audioControl("pause").catch(() => {});
-              })
-              .catch(() => {
-                if (!alive || recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
-                nativeAudioActiveRef.current = false;
-                setNativeAudioActive(false);
-                stepQueueRef.current(1, true);
-              });
-            return;
+                ) {
+                  recoveryInFlightRef.current = false;
+                  return;
+                }
+                api
+                  .resolveStreamInfo(song.id, song.title, song.artist, decision.refreshUrl)
+                  .then(async (fresh) => {
+                    if (
+                      !alive ||
+                      recoverEpoch !== playbackEpochRef.current ||
+                      recoverGuard !== streamGuardRef.current ||
+                      currentSongRef.current?.id !== song.id
+                    ) return;
+                    setStreamInfo(fresh);
+                    await api.audioStartTrack({
+                      videoId: song.id,
+                      streamUrl: fresh.stream_url,
+                      mimeType: fresh.mime_type,
+                      bitrateKbps: fresh.bitrate_kbps,
+                      sourceLabel: fresh.source_label,
+                      loudnessDb: fresh.loudness_db ?? null,
+                      volume: effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
+                    });
+                    if (!alive || recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
+                    await api.audioControl("seek", resumeSec * 1000).catch(() => {});
+                    if (!playingRef.current) await api.audioControl("pause").catch(() => {});
+                  })
+                  .catch(() => {
+                    if (!alive || recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
+                    const nextCheck = nextRecoveryAction(
+                      recoveryStateRef.current,
+                      song.id,
+                      "native premature EOF retry failed",
+                      { isPrematureEof: true },
+                    );
+                    if (!nextCheck.shouldRetry) {
+                      nativeAudioActiveRef.current = false;
+                      setNativeAudioActive(false);
+                      showToast(`Skipped "${song.title}": stream unavailable`);
+                      stepQueueRef.current(1, true);
+                    }
+                  })
+                  .finally(() => {
+                    recoveryInFlightRef.current = false;
+                  });
+              }, decision.delayMs);
+              return;
+            }
+            showToast(`Skipped "${song.title}": stream could not recover`);
           }
           const isRepeatOne = repeatModeRef.current === "one";
           if (isRepeatOne) {
@@ -3132,7 +3298,7 @@ export const App: React.FC = () => {
       // Repeat One on natural track completion: advance RustCore epoch cleanly & restart audio.
       if (autoEnded && repeatModeRef.current === "one") {
         reportCompletedListen();
-        streamRetryRef.current = null;
+        resetPlaybackRecovery(activeSong?.id ?? null);
         scrobbledCurrentRef.current = null;
         ytmReportedRef.current = null;
         playStartWallRef.current = Date.now();
@@ -3350,27 +3516,88 @@ export const App: React.FC = () => {
     }
   }, [nativeAudioActive, repeatMode, shuffled, queue, queueIndex, currentSong?.id]);
 
-  // Taskbar / SMTC Media Events & Keyboard Shortcuts
+  // Keep dynamic playback/UI state in a ref so Tauri media listeners, MediaSession,
+  // and keyboard shortcuts register once on mount without per-second teardown races.
+  const shortcutCtxRef = useRef({
+    togglePlay,
+    stepQueue,
+    currentSong,
+    handleToggleLike,
+    fullscreenOpen,
+    ctxMenu,
+    navigate,
+    seekSecSynced,
+    inspectorTab,
+    panelKind,
+    playFromList,
+    applyVolume01,
+    commitLocalVolumeState,
+    effectiveCurrentSec,
+    effectiveDurationSec,
+    effectiveVolume,
+    remoteStateParsed,
+    appendToQueue,
+    insertPlayNext,
+    selectQueueIndex,
+    removeQueueItem,
+    moveQueueItem,
+    showToast,
+    toggleMute,
+    toggleShuffle,
+    cycleRepeat,
+  });
+  shortcutCtxRef.current = {
+    togglePlay,
+    stepQueue,
+    currentSong,
+    handleToggleLike,
+    fullscreenOpen,
+    ctxMenu,
+    navigate,
+    seekSecSynced,
+    inspectorTab,
+    panelKind,
+    playFromList,
+    applyVolume01,
+    commitLocalVolumeState,
+    effectiveCurrentSec,
+    effectiveDurationSec,
+    effectiveVolume,
+    remoteStateParsed,
+    appendToQueue,
+    insertPlayNext,
+    selectQueueIndex,
+    removeQueueItem,
+    moveQueueItem,
+    showToast,
+    toggleMute,
+    toggleShuffle,
+    cycleRepeat,
+  };
+
+  // Taskbar / SMTC Media Events & Keyboard Shortcuts (registered once; zero per-tick churn)
   useEffect(() => {
+    let disposed = false;
     const unlistenPromise = listen<string>("sonora://media-action", (event) => {
+      const ctx = shortcutCtxRef.current;
       switch (event.payload) {
         case "play":
-          if (!playingRef.current) togglePlay();
+          if (!playingRef.current) ctx.togglePlay();
           break;
         case "pause":
-          if (playingRef.current) togglePlay();
+          if (playingRef.current) ctx.togglePlay();
           break;
         case "toggle":
-          togglePlay();
+          ctx.togglePlay();
           break;
         case "previous":
-          stepQueue(-1);
+          ctx.stepQueue(-1);
           break;
         case "next":
-          stepQueue(1);
+          ctx.stepQueue(1);
           break;
         case "like":
-          if (currentSong) handleToggleLike(currentSong);
+          if (ctx.currentSong) ctx.handleToggleLike(ctx.currentSong);
           break;
       }
     });
@@ -3386,32 +3613,33 @@ export const App: React.FC = () => {
       track?: ConnectCTrack | null;
       tracks?: ConnectCTrack[];
     }>("sonora://connect-command", async (event) => {
+      const ctx = shortcutCtxRef.current;
       const cmd = event.payload;
       if (!cmd?.action) return;
       let ok = true;
       let reason: string | null = null;
       try {
-        if (remoteStateParsed) throw new Error("Playback is on another device");
+        if (ctx.remoteStateParsed) throw new Error("Playback is on another device");
         switch (cmd.action) {
           case "play":
-            if (!playingRef.current) togglePlay();
+            if (!playingRef.current) ctx.togglePlay();
             break;
           case "pause":
-            if (playingRef.current) togglePlay();
+            if (playingRef.current) ctx.togglePlay();
             break;
           case "toggle":
-            togglePlay();
+            ctx.togglePlay();
             break;
           case "next":
-            void stepQueue(1);
+            void ctx.stepQueue(1);
             break;
           case "previous":
           case "prev":
-            stepQueue(-1);
+            ctx.stepQueue(-1);
             break;
           case "seek":
             if (typeof cmd.pos === "number") {
-              seekSecSynced(Math.max(0, cmd.pos / 1000));
+              ctx.seekSecSynced(Math.max(0, cmd.pos / 1000));
             }
             break;
           case "volume":
@@ -3421,11 +3649,11 @@ export const App: React.FC = () => {
                 { volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current },
                 pct,
               );
-              commitLocalVolumeState(next, false);
+              ctx.commitLocalVolumeState(next, false);
             }
             break;
           case "shuffle":
-            if (shuffledRef.current !== (Number(cmd.value) > .5)) toggleShuffle();
+            if (shuffledRef.current !== (Number(cmd.value) > .5)) ctx.toggleShuffle();
             break;
           case "repeat":
             if (cmd.mode !== "off" && cmd.mode !== "all" && cmd.mode !== "one") throw new Error("Invalid repeat mode");
@@ -3436,15 +3664,15 @@ export const App: React.FC = () => {
             break;
           case "playTrack":
             if (!cmd.track || !/^[A-Za-z0-9_-]{11}$/.test(cmd.track.id)) throw new Error("Track unavailable");
-            await playFromList([localTrack(cmd.track)],0,{forceLocal:true});
+            await ctx.playFromList([localTrack(cmd.track)],0,{forceLocal:true});
             break;
           case "addToQueue":
           case "playNext": {
             const tracks = (cmd.tracks ?? []).filter(track=>/^[A-Za-z0-9_-]{11}$/.test(track.id));
             if (!tracks.length) throw new Error("No playable tracks received");
             for (const track of tracks) {
-              if (cmd.action === "playNext") insertPlayNext(localTrack(track));
-              else appendToQueue(localTrack(track));
+              if (cmd.action === "playNext") ctx.insertPlayNext(localTrack(track));
+              else ctx.appendToQueue(localTrack(track));
             }
             break;
           }
@@ -3454,12 +3682,12 @@ export const App: React.FC = () => {
             const index = queueIndexRef.current + 1 + Number(cmd.pos);
             const track = queueRef.current[index];
             if (!Number.isInteger(index) || index <= queueIndexRef.current || !track || track.id !== cmd.track?.id) throw new Error("Queue changed; try again");
-            if (cmd.action === "jump") await selectQueueIndex(index);
-            else if (cmd.action === "remove") await removeQueueItem(index);
+            if (cmd.action === "jump") await ctx.selectQueueIndex(index);
+            else if (cmd.action === "remove") await ctx.removeQueueItem(index);
             else {
               const destination = queueIndexRef.current + 1 + Number(cmd.value);
               if (!Number.isInteger(destination) || destination <= queueIndexRef.current || destination >= queueRef.current.length) throw new Error("Queue changed; try again");
-              await moveQueueItem(index,destination);
+              await ctx.moveQueueItem(index,destination);
             }
             break;
           }
@@ -3480,6 +3708,7 @@ export const App: React.FC = () => {
       transfer?: { queue?: ConnectCTrack[]; index?: number | null; playing?: boolean; from?: string; id?: string };
       adjusted_pos_ms?: number;
     }>("sonora://connect-transfer", async (event) => {
+      const ctx = shortcutCtxRef.current;
       const tr = event.payload?.transfer;
       if (!tr?.queue || tr.queue.length === 0) return;
       const mapped: Track[] = tr.queue.map((ct) => ({
@@ -3503,12 +3732,13 @@ export const App: React.FC = () => {
       };
       setRemoteTargetId(null);
       setRemoteOptimistic(null);
-      await playFromList(mapped, idx, { forceLocal: true });
+      await ctx.playFromList(mapped, idx, { forceLocal: true });
       if (tr.from && tr.id) api.connectAckCommand(tr.from, tr.id, true).catch(() => {});
-      showToast(`Switched "${mapped[idx].title}" to desktop`);
+      ctx.showToast(`Switched "${mapped[idx].title}" to desktop`);
     });
 
     const unlistenConnectYield = listen<unknown>("sonora://connect-yield", () => {
+      const ctx = shortcutCtxRef.current;
       if (playingRef.current) {
         if (nativeAudioActiveRef.current) {
           api.audioControl("pause").catch(() => {});
@@ -3516,18 +3746,31 @@ export const App: React.FC = () => {
           engineRef.current?.pause();
         }
         setPlaying(false);
-        showToast("Playback moved to another device");
+        ctx.showToast("Playback moved to another device");
       }
     });
 
     if ("mediaSession" in navigator) {
-      navigator.mediaSession.setActionHandler("play", () => togglePlay());
-      navigator.mediaSession.setActionHandler("pause", () => togglePlay());
-      navigator.mediaSession.setActionHandler("previoustrack", () => stepQueue(-1));
-      navigator.mediaSession.setActionHandler("nexttrack", () => stepQueue(1));
+      navigator.mediaSession.setActionHandler("play", () => {
+        if (!playingRef.current) shortcutCtxRef.current.togglePlay();
+      });
+      navigator.mediaSession.setActionHandler("pause", () => {
+        if (playingRef.current) shortcutCtxRef.current.togglePlay();
+      });
+      navigator.mediaSession.setActionHandler("previoustrack", () => shortcutCtxRef.current.stepQueue(-1));
+      navigator.mediaSession.setActionHandler("nexttrack", () => shortcutCtxRef.current.stepQueue(1));
     }
 
+    // Clear sticky focus left on titlebar window controls after minimize/restore so Space plays/pauses.
+    const onWindowFocus = () => {
+      const active = document.activeElement as HTMLElement | null;
+      if (active?.closest(".win-btn, .mac-dot")) {
+        active.blur();
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      const ctx = shortcutCtxRef.current;
       const target = e.target as HTMLElement | null;
       const typing = target?.closest("input, textarea, select, [contenteditable=true], [role=textbox]");
       const mod = e.ctrlKey || e.metaKey;
@@ -3539,7 +3782,7 @@ export const App: React.FC = () => {
       }
       if (mod && k === "k") {
         e.preventDefault();
-        navigate("search");
+        ctx.navigate("search");
         setTimeout(() => searchInputRef.current?.focus(), 40);
         return;
       }
@@ -3548,95 +3791,70 @@ export const App: React.FC = () => {
 
       if (e.code === "Space") {
         e.preventDefault();
-        togglePlay();
+        if (!e.repeat) ctx.togglePlay();
       } else if ((mod || e.altKey) && e.key === "ArrowRight") {
         e.preventDefault();
-        stepQueue(1);
+        ctx.stepQueue(1);
       } else if ((mod || e.altKey) && e.key === "ArrowLeft") {
         e.preventDefault();
-        stepQueue(-1);
+        ctx.stepQueue(-1);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        if (effectiveDurationSec > 0) seekSecSynced(Math.min(effectiveDurationSec, effectiveCurrentSec + 5));
+        if (ctx.effectiveDurationSec > 0) ctx.seekSecSynced(Math.min(ctx.effectiveDurationSec, ctx.effectiveCurrentSec + 5));
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        if (effectiveDurationSec > 0) seekSecSynced(Math.max(0, effectiveCurrentSec - 5));
+        if (ctx.effectiveDurationSec > 0) ctx.seekSecSynced(Math.max(0, ctx.effectiveCurrentSec - 5));
       } else if (mod && e.key === "ArrowUp") {
         e.preventDefault();
-        const base = remoteStateParsed ? effectiveVolume : volumeRef.current;
-        applyVolume01(Math.min(100, base + 5) / 100);
+        const base = ctx.remoteStateParsed ? ctx.effectiveVolume : volumeRef.current;
+        ctx.applyVolume01(Math.min(100, base + 5) / 100);
       } else if (mod && e.key === "ArrowDown") {
         e.preventDefault();
-        const base = remoteStateParsed ? effectiveVolume : volumeRef.current;
-        applyVolume01(Math.max(0, base - 5) / 100);
-      } else if (k === "m") {
+        const base = ctx.remoteStateParsed ? ctx.effectiveVolume : volumeRef.current;
+        ctx.applyVolume01(Math.max(0, base - 5) / 100);
+      } else if (k === "m" && !e.repeat) {
         e.preventDefault();
-        toggleMute();
+        ctx.toggleMute();
       } else if (mod && k === "s") {
         e.preventDefault();
-        toggleShuffle();
+        ctx.toggleShuffle();
       } else if (mod && k === "r") {
         e.preventDefault();
-        cycleRepeat();
+        ctx.cycleRepeat();
       } else if (mod && e.shiftKey && k === "l") {
         e.preventDefault();
-        if (currentSong) handleToggleLike(currentSong);
-      } else if (k === "l") {
+        if (ctx.currentSong) ctx.handleToggleLike(ctx.currentSong);
+      } else if (k === "l" && !e.repeat) {
         e.preventDefault();
         setInspectorTab("lyrics");
-        setInspectorOpen((o) => (panelKind === "inspector" && inspectorTab === "lyrics" ? !o : true));
+        setInspectorOpen((o) => (ctx.panelKind === "inspector" && ctx.inspectorTab === "lyrics" ? !o : true));
         setPanelKind("inspector");
-      } else if (k === "q") {
+      } else if (k === "q" && !e.repeat) {
         e.preventDefault();
         setInspectorTab("queue");
-        setInspectorOpen((o) => (panelKind === "inspector" && inspectorTab === "queue" ? !o : true));
+        setInspectorOpen((o) => (ctx.panelKind === "inspector" && ctx.inspectorTab === "queue" ? !o : true));
         setPanelKind("inspector");
-      } else if (k === "f") {
+      } else if (k === "f" && !e.repeat) {
         e.preventDefault();
-        if (currentSong) setFullscreenOpen((o) => !o);
+        if (ctx.currentSong) setFullscreenOpen((o) => !o);
       } else if (e.key === "Escape") {
-        if (ctxMenu) setCtxMenu(null);
-        else if (fullscreenOpen) setFullscreenOpen(false);
+        if (ctx.ctxMenu) setCtxMenu(null);
+        else if (ctx.fullscreenOpen) setFullscreenOpen(false);
       }
     };
+    window.addEventListener("focus", onWindowFocus);
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
-      unlistenPromise.then((u) => u());
-      unlistenConnectCmd.then((u) => u());
-      unlistenConnectTransfer.then((u) => u());
-      unlistenConnectYield.then((u) => u());
+      disposed = true;
+      void unlistenPromise.then((u) => { if (disposed) u(); });
+      void unlistenConnectCmd.then((u) => { if (disposed) u(); });
+      void unlistenConnectTransfer.then((u) => { if (disposed) u(); });
+      void unlistenConnectYield.then((u) => { if (disposed) u(); });
+      window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [
-    togglePlay,
-    stepQueue,
-    currentSong,
-    handleToggleLike,
-    fullscreenOpen,
-    ctxMenu,
-    navigate,
-    seekSecSynced,
-    currentSec,
-    durationSec,
-    volume,
-    inspectorTab,
-    panelKind,
-    playing,
-    playFromList,
-    applyVolume01,
-    commitLocalVolumeState,
-    effectiveCurrentSec,
-    effectiveDurationSec,
-    effectiveVolume,
-    remoteStateParsed,
-    appendToQueue,
-    insertPlayNext,
-    selectQueueIndex,
-    removeQueueItem,
-    moveQueueItem,
-    showToast,
-  ]);
+  }, []);
 
   // Report local playback state to Your devices (Connect) when enrolled
   useEffect(() => {
@@ -4058,16 +4276,21 @@ export const App: React.FC = () => {
     }
   };
 
+  const searchRequestRef = useRef(0);
   const runSearch = async (q: string) => {
     if (!q.trim()) return;
+    const request = ++searchRequestRef.current;
     setSearching(true);
     navigate("search");
     try {
-      setSearchBundle(await api.searchAll(q));
+      const bundle = await api.searchAll(q);
+      if (request !== searchRequestRef.current) return;
+      setSearchBundle(bundle);
     } catch (e) {
+      if (request !== searchRequestRef.current) return;
       showToast(String(e));
     } finally {
-      setSearching(false);
+      if (request === searchRequestRef.current) setSearching(false);
     }
   };
 
@@ -4662,7 +4885,7 @@ export const App: React.FC = () => {
                 type="button"
                 className="mac-dot zoom"
                 title="Maximize"
-                onClick={() => appWindow.toggleMaximize()}
+                onClick={(e) => { e.currentTarget.blur(); void appWindow.toggleMaximize(); }}
               >
                 +
               </button>
@@ -4670,7 +4893,7 @@ export const App: React.FC = () => {
                 type="button"
                 className="mac-dot min"
                 title="Minimize"
-                onClick={() => appWindow.minimize()}
+                onClick={(e) => { e.currentTarget.blur(); void appWindow.minimize(); }}
               >
                 −
               </button>
@@ -4678,21 +4901,21 @@ export const App: React.FC = () => {
                 type="button"
                 className="mac-dot close"
                 title="Close"
-                onClick={() => appWindow.close()}
+                onClick={(e) => { e.currentTarget.blur(); void appWindow.close(); }}
               >
                 ×
               </button>
             </div>
           ) : (
             <div className="win-buttons">
-              <button type="button" className="win-btn" title="Minimize" onClick={() => appWindow.minimize()}>
+              <button type="button" className="win-btn" title="Minimize" onClick={(e) => { e.currentTarget.blur(); void appWindow.minimize(); }}>
                 <Minus size={14} />
               </button>
               <button
                 type="button"
                 className="win-btn"
                 title="Maximize"
-                onClick={() => appWindow.toggleMaximize()}
+                onClick={(e) => { e.currentTarget.blur(); void appWindow.toggleMaximize(); }}
               >
                 <Square size={12} />
               </button>
@@ -4700,7 +4923,7 @@ export const App: React.FC = () => {
                 type="button"
                 className="win-btn close"
                 title="Close"
-                onClick={() => appWindow.close()}
+                onClick={(e) => { e.currentTarget.blur(); void appWindow.close(); }}
               >
                 <X size={14} />
               </button>
@@ -7585,6 +7808,7 @@ export const App: React.FC = () => {
             nativeAudioActive={!remoteStateParsed && nativeAudioActive}
             playbackRate={config?.playback_speed ?? 1}
             positionMs={effectiveCurrentSec * 1000}
+            durationMs={effectiveDurationSec > 0 ? effectiveDurationSec * 1000 : undefined}
             lyrics={lyrics}
             lyricsLoading={lyricsLoading}
             clockReady={Boolean(remoteStateParsed) || audioReady}

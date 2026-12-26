@@ -42,6 +42,15 @@ import { TrackRow } from "./TrackRow";
 import { TransportPlayGlyph, WaveformBars } from "./TransportGlyphs";
 
 const replayArtistCache = new Map<string, ShelfItem>();
+const MAX_REPLAY_ARTIST_CACHE = 200;
+function rememberReplayArtist(name: string, item: ShelfItem) {
+  replayArtistCache.delete(name);
+  replayArtistCache.set(name, item);
+  if (replayArtistCache.size > MAX_REPLAY_ARTIST_CACHE) {
+    const oldest = replayArtistCache.keys().next().value;
+    if (oldest !== undefined) replayArtistCache.delete(oldest);
+  }
+}
 
 function useReplayArtists(stats: ReplayStats | null) {
   const [items, setItems] = useState<Record<string, ShelfItem>>({});
@@ -53,7 +62,7 @@ function useReplayArtists(stats: ReplayStats | null) {
         if (canceled) break;
         const item = replayArtistCache.get(name) ?? await api.resolveArtist(name).catch(() => null);
         if (!item?.browse_id) continue;
-        replayArtistCache.set(name, item);
+        rememberReplayArtist(name, item);
         if (!canceled) setItems((previous) => ({ ...previous, [name]: item }));
       }
     };

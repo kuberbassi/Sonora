@@ -1313,6 +1313,14 @@ impl SonoraCore {
         Ok(self.db.lock().map_err(|_| CoreError::LockPoisoned)?.list_playlist_tracks(id)?)
     }
 
+    pub fn playlist_ids_for_track(&self, track_id: &str) -> CoreResult<Vec<String>> {
+        Ok(self
+            .db
+            .lock()
+            .map_err(|_| CoreError::LockPoisoned)?
+            .list_playlist_ids_containing_track(track_id)?)
+    }
+
     fn random_local_id(prefix: &str) -> CoreResult<String> {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         use ring::rand::{SecureRandom, SystemRandom};

@@ -526,6 +526,14 @@ async fn get_playlist_tracks(
 }
 
 #[tauri::command]
+async fn list_playlists_for_track(
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<Vec<String>, String> {
+    state.core.playlist_ids_for_track(&track_id).map_err(err_str)
+}
+
+#[tauri::command]
 async fn create_playlist(
     state: State<'_, AppState>,
     name: String,
@@ -1118,6 +1126,7 @@ pub fn run() {
             list_liked,
             record_play,
             get_playlist_tracks,
+            list_playlists_for_track,
             create_playlist,
             delete_playlist,
             sync_ytm_history,

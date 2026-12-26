@@ -322,7 +322,7 @@ export const FullscreenPlayer: React.FC<{
   const showingVideo = rightTab === "lyrics" && hasVideoChoice && mediaMode === "video";
   const showcase = !showingVideo && rightTab === "lyrics" && (!lyricsEnabled || (!hasLyrics && !lyricsLoading));
   const cinema = !showingVideo && rightTab === "cinema";
-  const lyricPlayer = <BeautifulLyrics lyrics={lyrics} loading={lyricsLoading} clockReady={clockReady} engine={engine} nativeActive={nativeAudioActive}
+  const lyricPlayer = <BeautifulLyrics trackKey={song.id} durationMs={durationSec > 0 ? durationSec * 1000 : undefined} lyrics={lyrics} loading={lyricsLoading} clockReady={clockReady} engine={engine} nativeActive={nativeAudioActive}
     playing={playing} playbackRate={config.playback_speed || 1} fallbackMs={currentSec * 1000} translationTarget={translationTarget} onSeekMs={(ms) => onSeekSec(ms / 1000)} />;
   const artistLinks = <ArtistLinks artist={song.artist} artistId={song.artist_id} onOpenArtist={(name, id) => { onClose(); onOpenArtist(name, id); }} />;
   const trackActions = <div className="stage-track-actions">
