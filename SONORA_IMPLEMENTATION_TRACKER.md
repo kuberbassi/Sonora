@@ -1,8 +1,8 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-26 13:58 +0530
+**Last updated:** 2026-12-26 14:37 +0530
 **Current version:** v0.5.0
-**Latest pushed commit:** `f5a712ac` (`origin/main`)
+**Latest pushed commit:** `41c28ad1` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
 
 > Related documents:
@@ -48,6 +48,73 @@
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-26 14:37 +0530 | GitHub Actions Release Pipeline Repairs (Uncommitted Local)
+- **Changes in `.github/workflows/release.yml` (+4/-1 lines, zero app code modified, nothing committed/pushed/tagged/released):**
+  1. **Bug 1 (`windows` job `Stamp version`, line 218):** added `shell: pwsh` and changed `"$VERSION"` to `"$env:VERSION"`, matching every other `windows` step. Previously ran under `pwsh` with empty `$VERSION`, causing `Invalid version ''. Expected strict 3-part semver X.Y.Z.`
+  2. **Bug 2 (`android` job, line 136):** added `Build Rust sonora-core host JNI library` running `cargo build -p sonora-core --offline` right after `bash scripts/build-android-core.sh`. Previously cross-compiled only Android NDK ABIs without building host Linux `target/debug/libsonora_core.so`, causing 106 `RustCore`-backed test failures in `:core:testDebugUnitTest` (`core/build.gradle.kts:69-74` sets `sonora.host.jni=true` and `java.library.path=target/debug:target/release`).
+  - Dependency-tree check confirmed `x86_64-unknown-linux-gnu` and `aarch64-linux-android` resolve identical 206 crates for `sonora-core`, so `--offline` after `scripts/build-android-core.sh` has zero missing Linux-only crates. `ffi.rs:1839` gates host JNI exports with `#[cfg(not(target_os = "android"))]`.
+- **Job dependency graph verified:** `tdlib` (`needs: prepare`), `android` (`needs: [prepare, tdlib]`), `windows` (`needs: prepare`), `release` (`needs: [prepare, android, windows]`). Both `android` and `windows` gate publishing atomically.
+- **Local validation executed:**
+  - Structural YAML check (stdlib Python; `PyYAML` and `actionlint` not installed locally): 348 lines, 0 tabs, 0 odd indents, balanced `${{ }}`, valid `needs:` graph, 0 em dashes.
+  - `scripts/release/set-version.mjs` with `pwsh` `$env:VERSION="0.5.1"`: `--dry-run` exit `0`; isolated `--root` real stamp exit `0` aligned `Cargo.toml`, `launcher/src-tauri/Cargo.toml`, `launcher/src-tauri/tauri.conf.json`, `launcher/package.json`, `app/build.gradle.kts` (`versionCode = 5001`, `versionName = "0.5.1"`), and `launcher/src/components/SettingsView.tsx`; invalid inputs `""`, `"0.5"`, `"0.5.1-beta"`, `"abc"` all exited `1`.
+  - `cargo build -p sonora-core --offline`: **passed** (`46.35s`, `target/debug/sonora_core.dll` `21,852,160` B, mtime `2026-12-26 14:16:51`).
+  - Android NDK ABIs verified intact (`core/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libsonora_core.so`: `15,830,320` / `11,681,848` / `15,781,192` B from `2026-12-26 14:08-14:10`; not recompiled since no Rust sources changed).
+  - Full `.\gradlew.bat testDebugUnitTest --offline --console=plain`:
+    - `:core:testDebugUnitTest`: **1,576 tests, 0 failures, 0 errors, 1 skipped** (271 XML suites; confirms host RustCore JNI bridge works, vs 106 failures on CI run `51921046716`).
+    - `:app:testDebugUnitTest`: **1,133 tests, 2 failures, 14 skipped** (251 XML suites):
+      1. `SeekBarTouchTest.thickLineHandleMeetsTheFillWithoutARoundedShoulder` (`SeekBarTouchTest.kt:68`): fill pixel assertion failed; likely to also fail on Linux CI unless fixed.
+      2. `ImportedFontsTest.copiesARealFontAndDoesNotDependOnTheOriginalDocument` (`ImportedFonts.kt:21-22`): `.take(100)` truncates long Windows temp `uri.lastPathSegment` before `.ttf` (platform-specific path length).
+  - `:shared` prior XML check: 3 suites, 12/12 passing (`AlbumMatchTest` 4, `VideoThumbnailTest` 6, `RoomKeyTest` 2).
+  - `:app:checkTdlibLibraries --offline --console=plain`: failed as expected because `third_party/tdlib/out/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libtdjsonjava.so` is not built locally, so local `:app:assembleRelease` cannot complete (CI downloads `tdlib-android` artifact).
+- **CI run `51922170582` (`41c28ad1`) confirmed completed/failed:** `windows` failed at `Stamp version` (`Invalid version ''`); `android` failed with `1282 tests completed, 137 failed, 1 skipped` (same `RustCore` failures plus transient Robolectric `MavenArtifactFetcher` / `HttpURLConnection` fetch error on `ubuntu-latest`).
+- **Remaining workflow risks / missing optional signing values:**
+  - `SeekBarTouchTest.thickLineHandleMeetsTheFillWithoutARoundedShoulder` may fail on CI once `:core:testDebugUnitTest` goes green.
+  - Robolectric `android-all` downloads into `~/.m2` are not cached by `gradle/actions/setup-gradle`, leaving transient Maven Central flakiness possible.
+  - `release` job `git push origin HEAD:main` for `chore(release): vX.Y.Z [skip ci]` can hit non-fast-forward rejection if `main` advances during the build.
+  - Optional missing signing items: `SONORA_KEYSTORE_SHA256` secret (fingerprint pinning skipped during `apksigner` check), `keys/desktop-update-ed25519.pem` (clients cannot verify detached signature even though `DESKTOP_UPDATE_SIGNING_KEY` secret is present), and `WINDOWS_CERT_PFX_BASE64` / `WINDOWS_CERT_PASSWORD` (Windows Authenticode signing intentionally skipped). All 4 required Android keystore secrets remain present.
+  - Running desktop process PID `22780` and physical phone `3C15B4007BH00000` were left completely untouched.
+
+### 2026-12-26 14:11 +0530 | Release Candidate Validation: Android Packaging, Debug APK Verification & GitHub Actions Audit (Uncommitted Tracker Update Only)
+- **Overall verdict: NOT release-ready yet** (two confirmed CI failures in `.github/workflows/release.yml`, unexecuted manual audible desktop checks, and unexecuted physical Android `0.5.0` hardware checks). No commit, push, tag, or release triggered.
+- **Phase 1 (Source & build audit):**
+  - Only `SONORA_IMPLEMENTATION_TRACKER.md` modified; `core/src/main/java/com/sonora/playback/dsp/AudioDsp.kt` and `Cargo.lock` untouched.
+  - Version alignment confirmed at `0.5.0` across `launcher/package.json`, `launcher/src-tauri/Cargo.toml`, `launcher/src-tauri/tauri.conf.json`, and `app/build.gradle.kts` (`versionCode = 2`).
+  - Release exe confirmed: `target/release/sonora-launcher.exe` (`32,396,800` B, mtime `2026-12-26 14:04:26`, `ProductVersion=0.5.0`).
+  - User's installed desktop process left untouched: PID `22780` (`C:\Users\me\AppData\Local\Sonora\sonora-launcher.exe`, started `2026-12-26 12:09:53`).
+- **Phase 3 (Android Rust `.so` rebuild, tests, debug APK verification; phone untouched):**
+  - `powershell -ExecutionPolicy Bypass -File scripts/build-android-core.ps1`: **passed** (`2m 1s`), all 3 gitignored ABIs rebuilt:
+    - `core/src/main/jniLibs/arm64-v8a/libsonora_core.so`: `15,830,320` B (`2026-12-26 14:08:50`)
+    - `core/src/main/jniLibs/armeabi-v7a/libsonora_core.so`: `11,681,848` B (`2026-12-26 14:09:29`)
+    - `core/src/main/jniLibs/x86_64/libsonora_core.so`: `15,781,192` B (`2026-12-26 14:10:07`)
+  - Gradle `:core:testDebugUnitTest` (7 targeted classes) + `:app:assembleDebug --offline --console=plain`: **BUILD SUCCESSFUL** (`1m 3s`, 18 executed / 67 up-to-date). Note `stripDebugDebugSymbols` packaged `libsonora_core.so` unstripped as-is.
+  - Exact XML counts (`core/build/test-results/testDebugUnitTest/TEST-*.xml`, mtime `14:10:56`): **25/25 passed, 0 failures, 0 errors, 0 skipped** (`RustCoreContractTest` 3, `RustCoreRegressionTest` 2, `BackupRestoreTest` 2, `BackupValidationTest` 4, `LastFmTest` 3, `ListenBrainzTest` 4, `SponsorBlockTest` 7).
+  - Debug APK verified read-only (`app/build/outputs/apk/debug/app-debug.apk`, `135,350,305` B, mtime `2026-12-26 14:11:18`):
+    - `aapt dump badging`: `package='com.sonora'`, `versionCode='2'`, `versionName='0.5.0'`, `minSdkVersion='26'`, `compileSdkVersion='37'`.
+    - Packaged native libs inside APK zip match rebuilt sizes verbatim (`lib/arm64-v8a/libsonora_core.so` `15,830,320` B, `lib/armeabi-v7a/libsonora_core.so` `11,681,848` B, `lib/x86_64/libsonora_core.so` `15,781,192` B).
+    - `apksigner verify --print-certs`: `CN=Android Debug`, SHA-256 `8569cac77f9748c3d16c58f033a8624149f5bb742ab9297bad35b6c612f7f4db` (debug cert, NOT release keystore).
+  - Attached physical phone `3C15B4007BH00000` left completely untouched: `com.sonora` `versionName=0.0.1-preview`, `versionCode=1`, `lastUpdateTime=2026-12-24 19:25:48`, `signatures=[26630a25]`. In-place upgrade without clearing data requires matching signing certificate `26630a25` (release-signed APK, not debug-signed) plus explicit backup and user approval.
+- **Phase 4 (GitHub Actions workflow audit; read-only, no fixes pushed or runs triggered):**
+  - 8 repo secrets confirmed present (names only): `DESKTOP_UPDATE_SIGNING_KEY`, `DISCORD_APP_ID`, `LASTFM_API_KEY`, `LASTFM_API_SECRET`, `SONORA_KEYSTORE_BASE64`, `SONORA_KEYSTORE_PASSWORD`, `SONORA_KEY_ALIAS`, `SONORA_KEY_PASSWORD`. Optional `SONORA_KEYSTORE_SHA256` and `keys/desktop-update-ed25519.pem` remain absent.
+  - Latest 5 completed `Release` runs all failed (`51921046716` on `23a9a9cb`, `51919494082` on `74c236e9`, `51916642955` on `b98d3ea8`, `51915353334` on `dc3b17c3`, `51856205657` on `62c3126e`). Latest run `51922170582` on `41c28ad1` had `prepare` and `tdlib / build` succeed, `windows` fail at `Stamp version`, and `android` still `in_progress` at inspection time.
+  - **Root cause 1 (`.github/workflows/release.yml:215`, `windows` job `Stamp version`):** runs `node scripts/release/set-version.mjs "$VERSION"` under `pwsh` on `windows-latest`, where `$VERSION` is empty. Exact error from run `51921046716`: `Invalid version ''. Expected strict 3-part semver X.Y.Z.` Fix: set `shell: bash` or use `$env:VERSION`.
+  - **Root cause 2 (`.github/workflows/release.yml:134-156`, `android` job `Build and test release APK`):** only cross-compiles Android NDK ABIs (`bash scripts/build-android-core.sh`) and never builds host Linux `target/debug/libsonora_core.so`, while `core/build.gradle.kts:69-74` sets `sonora.host.jni=true` and `java.library.path=target/debug:target/release`. Exact result from run `51921046716`: `1576 tests completed, 106 failed, 1 skipped` (`RustCore`-backed unit tests failing with `IllegalStateException`). Fix: build host `libsonora_core.so` (`cargo build -p sonora-core`) on Linux before `./gradlew ... testDebugUnitTest assembleRelease`.
+
+### 2026-12-26 14:06 +0530 | Final Desktop Release Build & Isolated Acceptance Smoke Tests (Uncommitted Tracker Update Only)
+- **Status: NOT release-ready yet** (pending manual audible desktop acceptance matrix + physical Android `0.5.0` acceptance matrix).
+- **Latest desktop release executable built (from `41c28ad1`):**
+  - `cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline`: **passed** (`1m 28s`, 0 warnings, 0 errors).
+  - Binary: `target/release/sonora-launcher.exe` (`32,396,800` B, built `2026-12-26 14:04:26`; embeds `launcher/dist/assets/index-CUg3CsCP.js`, `901,854` B).
+- **Isolated desktop runtime acceptance tests (user's installed PID `22780` and `C:\Users\me\.sonora` left untouched):**
+  - **Test A (`close_to_tray = true` default):** PID `19624`, `TITLE=Sonora`, `48.0 MB` WS, `SQLite format 3` created, `CloseMainWindow()` hid to tray (`EXITED_AFTER_CLOSE=False`).
+  - **Test B (`close_to_tray = false`, pre-seeded `volume_pct: 0, muted: true`):** PID `24016`, `TITLE=Sonora`, `47.8 MB` WS, `CloseMainWindow()` triggered `shutdown_cleanly` and exited cleanly (`EXITED_AFTER_CLOSE=True`, `EXIT_CODE=0`), `config.json` preserved `volume_pct=0, muted=True, close_to_tray=False`, `DB_HEADER=SQLite format 3`.
+- **Read-only physical Android inspection (`3C15B4007BH00000`, `CPH2707`, Android 17 / SDK 37, `arm64-v8a`):**
+  - Installed package is older `com.sonora` `versionName=0.0.1-preview` (`versionCode=1`, installed `2026-12-24 19:25:48`, not running, 0 recent crash lines in logcat). Left completely untouched per device-safety rules.
+- **Automated test baseline (verified in `41c28ad1`, no source edits since):** `sonora-config` **2/2**, `sonora-wasapi` **7/7**, `sonora-db` **12/12**, `sonora-core` **72/72**, `sonora-launcher` **15/15 (+1 ignored)**, `npm test` **13/13**, `npm run build` passed, Android host-JVM **11/11** (`RustCoreContractTest` 3, `RustCoreRegressionTest` 2, `BackupRestoreTest` 2, `BackupValidationTest` 4).
+- **Release blockers / still unverified manually:**
+  - Desktop manual audible acceptance: WebAudio/WASAPI mute/unmute, slider drag while muted, mute during buffering/transitions/device switching, `Repeat One` loops & sleep expiry race, rapid Play/Pause & Spacebar, SMTC/Bluetooth AVRCP `Play`/`Pause`, seek during buffering, shuffle/unshuffle/enqueue/reorder/clear, persisted queue relaunch resume, Connect remote volume while muted, live YouTube/HLS stations, network drop recovery, expired URL refresh, tray Quit.
+  - Physical Android `0.5.0` acceptance: rebuild Android `.so` (`scripts/build-android-core.ps1`), install `0.5.0` safely with user approval/backup, verify native `.so` load, playback, Bluetooth/USB-DAC, AudioFocus, PoToken WebView, live HLS, lyrics sync, Last.fm/ListenBrainz, Spotify, two-device Connect, and Listen Together voice.
+  - No commit, push, tag, or publish triggered.
 
 ### 2026-12-26 13:58 +0530 | Fundamental Playback Controls & Lifecycle Reliability Audit (Uncommitted Local)
 - **Confirmed defects found and fixed (no UI redesign, no new features):**

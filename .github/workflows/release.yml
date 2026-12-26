@@ -133,6 +133,8 @@ jobs:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - name: Build Rust sonora-core native libraries
         run: bash scripts/build-android-core.sh
+      - name: Build Rust sonora-core host JNI library
+        run: cargo build -p sonora-core --offline
       - name: Decode release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.SONORA_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -214,7 +216,8 @@ jobs:
           cache: "npm"
           cache-dependency-path: launcher/package-lock.json
       - name: Stamp version
-        run: node scripts/release/set-version.mjs "$VERSION"
+        shell: pwsh
+        run: node scripts/release/set-version.mjs "$env:VERSION"
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Rust Tauri desktop installers
         working-directory: launcher
