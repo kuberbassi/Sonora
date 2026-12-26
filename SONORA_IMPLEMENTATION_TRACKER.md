@@ -1,13 +1,109 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-26 21:32 +0530
+**Last updated:** 2026-12-27 01:31 +0530
 **Current version:** v0.5.0
-**Latest pushed commit:** `f740d915` (`origin/main`)
+**Latest pushed commit:** `03dd9b22` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
 
 > Related documents:
 > - Long-term plan and phase definitions: [SONORA_COMPLETION_ROADMAP.md](SONORA_COMPLETION_ROADMAP.md)
 > - Permanent AI agent engineering rules: [AGENTS.md](AGENTS.md)
+> - Release & signing runbook: [docs/RELEASING.md](docs/RELEASING.md)
+
+---
+
+## Incident-Prevention Checklist
+
+- [ ] Read handoff (`SONORA_IMPLEMENTATION_TRACKER.md`) and `AGENTS.md` before editing.
+- [ ] Identify active shell (PowerShell 5.1 vs Git Bash), OS, tools, and environment.
+- [ ] Inspect `git status --short` and working tree before editing.
+- [ ] Confirm exact, real file paths (never supply placeholders as real paths).
+- [ ] Classify credentials before touching them (never assume unrelated files belong to Sonora).
+- [ ] Verify signing-key identity cryptographically (never rely on provenance or visual PEM checks alone).
+- [ ] Validate actual command exit codes (cache `$process.Handle` before reading `$process.ExitCode` in PowerShell 5.1).
+- [ ] Confirm cleanup of all temporary keys, APKs, manifests, and downloads.
+- [ ] Separate local test evidence from CI evidence, and fresh reruns from historical results.
+- [ ] Preserve all unrelated uncommitted and untracked changes.
+- [ ] Obtain explicit user approval before commits, pushes, tags, releases, installs, or uninstalls.
+
+## Permanent Operating Rules for Future Sessions
+
+1. Read this canonical handoff (`SONORA_IMPLEMENTATION_TRACKER.md`) and `AGENTS.md` before making changes.
+2. Inspect the current working tree (`git status --short`) before editing.
+3. Establish the actual shell, paths, tools, and environment before issuing commands.
+4. Preserve all existing uncommitted and untracked changes (including `RELEASE_STANDARD.md`, `RELEASE_INTEGRATION_GUIDE.md`, `AudioDsp.kt`, and `Cargo.lock`).
+5. Prefer targeted, minimal changes over broad rewrites.
+6. Distinguish verified facts, assumptions, historical evidence, and outstanding work.
+7. Never print, commit, upload, or expose secrets or private signing material.
+8. Never generate or rotate production signing keys without explicit authorization.
+9. Never perform destructive Git operations (`reset --hard`, `checkout --`, directory-wide restore) without explicit authorization.
+10. Never commit, push, tag, release, install, or uninstall without explicit approval.
+11. Verify the exact resulting state after every important operation (exit status, diff hygiene, cleanup, zero em dashes).
+12. Update this handoff and timestamped log with new lessons whenever a meaningful failure or correction occurs.
+
+## Lessons Learned & Operational Safeguards
+
+### A. Shell and Command Compatibility
+- Do not hand Git Bash commands to a user running Windows PowerShell 5.1 without adapting syntax.
+- Windows PowerShell 5.1 does not support `&&`, `||`, Unix `mkdir -p`, or Bash `\` line continuations; chain with `;` and check `$LASTEXITCODE`.
+- Use native PowerShell syntax and careful quoting (avoid passing `${{` or nested double quotes directly inside `python -c "..."`; pipe single-quoted here-strings `@' ... '@` to `python -` or Git Bash `-s`).
+- Never assume `openssl` is in `PATH`. On this Windows machine, Git Bash OpenSSL is at `C:\Program Files\Git\usr\bin\openssl.exe` and Git Bash is at `C:\Program Files\Git\bin\bash.exe`.
+- Never present placeholder paths as if they were real paths; confirm actual shell and paths first.
+
+### B. Public Key vs Private Key Confusion
+- `keys/desktop-update-ed25519.pem` is the **public verification key** (safe and required in Git; embedded into Windows release builds by `launcher/src-tauri/build.rs`).
+- `DESKTOP_UPDATE_SIGNING_KEY` is the **private signing key** (stored strictly in GitHub Actions Secrets).
+- Never place private keys in Git, ordinary project folders, chat messages, logs, or distributed binaries.
+- A public-key fingerprint is **not** the public key file itself.
+- A valid-looking PEM public key is **not** proof that it matches the current private signing key.
+- Historical provenance is supporting evidence, never a substitute for cryptographic signature verification.
+
+### C. Historical Key Recovery
+- When `keys/` was found empty (deleted in `0b27c2f2`), Git history still contained `keys/desktop-update-ed25519.pem` in commit `f0af50d5` (*chore: update desktop update Ed25519 public key*, 113 bytes LF / 116 bytes CRLF).
+- Recover selectively without touching unrelated files:
+  `git restore --source=f0af50d5 -- keys/desktop-update-ed25519.pem`
+- Do not restore entire directories or reset unrelated working-tree changes.
+- Always verify any recovered public key cryptographically against a signature produced by the live private key (or via a controlled CI verification job).
+
+### D. GitHub Secrets Are Write-Only
+- `gh secret list` shows only secret names and updated timestamps, never values.
+- Never claim to have read a GitHub secret when only its existence was checked.
+- Never repeatedly attempt unsupported GitHub APIs to retrieve secret values.
+- If a private key exists only in GitHub Secrets and no signed release artifact exists to verify against, derive only the public key inside an approved GitHub Actions runner, output only the public key or MATCH/MISMATCH result, remove temp files with `if: always()`, and never log, upload, or cache private material.
+- Never rotate an existing signing identity merely because the private key is not locally accessible.
+
+### E. Avoid Searching Unrelated Credentials
+- Broad local file searches previously surfaced unrelated credentials: a Vibeflow SSH key, ControlON signing files, Semester signing files, and Windows SDK certificates.
+- Never assume a `.key`, `.pem`, `.p12`, or `.pfx` file belongs to Sonora based on extension or size.
+- Do not inspect, move, modify, or repurpose credentials from other projects without independent proof and explicit reason.
+
+### F. Avoid Unnecessary & Unreliable Download Operations
+- Full `gh run download` attempts for `Sonora-preview-signed` hung/timed out, and single-stream Azure Blob downloads throttled to ~67 KB/s.
+- Parallel byte-range downloads introduced PowerShell 5.1 handle/exit-code complications.
+- Check artifact availability, auth, exact size (`gh api .../artifacts`), and range support before starting large downloads; always pass `-n <artifact-name>` to avoid fetching unrelated artifacts (`tdlib-android`).
+- Prefer the shortest reliable evidence route (for example, checking tiny `<1 KB` release checksums/signatures before downloading multi-tens-of-MB artifacts).
+- Always delete temp download directories and confirm deletion (`Test-Path` returns `False`).
+
+### G. PowerShell Process & Test-Result Handling
+- In PowerShell 5.1, `Start-Process -PassThru` can leave `$process.ExitCode` empty unless `$null = $process.Handle` is cached right after launch.
+- Verify explicit exit codes and exact output byte counts instead of inferring success from partial output.
+- Always separate: local vs CI test results, fresh reruns vs historical baselines, emulator vs physical-device evidence, and canceled/incomplete runs (never report canceled runs as passed).
+
+## Current Verified Release-Security State (2026-12-26 22:39 +0530)
+
+### Android Signing
+- `SONORA_KEYSTORE_SHA256` is configured in GitHub Actions Secrets (`2026-12-26T16:55:39Z`):
+  `5f8470fa7ee60fae0728c610daec0527b9eaf5f3ef4c87b51d14329387e41a29`
+- Extracted via `apksigner verify --print-certs` from official CI-signed artifact `Sonora-preview-signed` (`id=17771264378`, run `51593970069`, `CN=Sonora, OU=App, O=Kuber Bassi, L=IN, ST=IN, C=IN`; not debug-signed).
+- Both `.github/workflows/release.yml` and `.github/workflows/preview.yml` enforce mandatory pinning (fail fast on missing/malformed pin, loop over every generated APK, reject `CN=Android Debug`, verify `package='com.sonora'` and expected version, clean up temp keystore under `if: always()`).
+- Local validation: 7/7 pin matrix cases passed; structural YAML checks passed.
+- Still open: physical phone's installed certificate (`26630a25` partial hash) has not yet been independently recomputed/rechecked while disconnected; workflow edits are uncommitted locally pending approval. No Android key rotation or device installation occurred.
+
+### Windows Ed25519 Signing
+- Public key recovered from `f0af50d5` at `keys/desktop-update-ed25519.pem` (113 B LF / 116 B CRLF, `af:a3:5d:47:44:1a:db:10:e1:59:e8:95:25:16:5f:7b:33:e3:fb:bc:bf:29:e7:b2:39:04:08:e6:d9:32:26:6b`); **currently untracked (`??`) in Git** (`git ls-files keys/` is empty, must be staged when committing); private key remains in GitHub secret `DESKTOP_UPDATE_SIGNING_KEY`.
+- Verified cryptographically locally (2026-12-26 22:37 +0530) against the live `v0.5.0` GitHub Release detached signature (`Sonora-v0.5.0-desktop-SHA256SUMS.txt` + `.sig`, signed `2026-12-25T14:40:49Z`): `Signature Verified Successfully` (`VERIFY_EC=0`).
+- Fail-closed enforcement added locally in `scripts/release/sign-update-sums.sh` (8/8 tests passed), `.github/workflows/release.yml` (fails hard if private or public key is missing/invalid/mismatched), and `launcher/src-tauri/build.rs` (release builds panic if key is missing/empty/malformed; `cargo test updater` 4/4 passed; `EMBEDDED_IN_RELEASE_EXE=True`).
+- Still NOT declared production-ready yet: all local changes remain uncommitted/unpushed, live CI release run has not yet validated the hardened workflow (nor populated Robolectric cache after run `51974347660`), and manual audible desktop + physical Android `0.5.x` acceptance matrices remain pending.
 
 ---
 
@@ -31,23 +127,219 @@
 | Phase 13 | Performance & Resource Optimization | PARTIAL | `content-visibility: auto`, hidden-tab animation freeze, removed panel `backdrop-filter` jitter, and WebView2 RAM reductions landed; formal baselines pending |
 | Phase 14 | Release & Distribution Hardening | FUNCTIONAL | `v0.5.0` Windows release workflow succeeded (run `51801235830`: signed `.exe`, `.msi`, portable, SHA256SUMS + `.sig`); no new run triggered yet |
 
-## Active Blockers & Pending Manual Verification
+## Prioritized Known Limitations & Follow-Ups
 
-- **Manual test of local desktop release exe:** `target/release/sonora-launcher.exe` (31.6 MB, built 2026-12-26 01:41 +0530) includes all 6 fixes from `f5a712ac`. Close the previously installed process (`<USER_HOME>\AppData\Local\Sonora\sonora-launcher.exe`) before testing the new exe.
-- **GitHub Actions Windows installer:** Hold until user explicitly confirms after testing the local exe.
-- **Live two-device tests:** Connect handoff/volume control, Listen Together live talk/AAC voice, and live YouTube HLS/radio station checks (including checking any fMP4 CMAF live stations).
-- **Protected / untracked files:** Never touch `core/src/main/java/com/sonora/playback/dsp/AudioDsp.kt`. Leave `RELEASE_STANDARD.md` (untracked), `.env*`, `.vscode/`, and `kuberbassi/` uncommitted.
-- **Next engineering workstreams:**
-  1. Complete Phase 0 formal inventory (oversized files, duplication map, Kotlin-to-Rust migration table, feature matrix).
-  2. Continue Wave 3+ Kotlin fallback removal behind verified `sonora-core` parity and host-JVM tests.
-  3. Add CI lint/format/boundary checks (Clippy, rustfmt, ESLint, Detekt) without unrelated mass reformatting.
-  4. Verify live two-device Connect/Together and fMP4 live stations.
+Sorted by priority and dependency. Status values: `confirmed`, `implemented`, `unverified`, `blocked`, `deferred`. Historical audit logs below are preserved verbatim.
+
+### P0 - Release blockers
+| Issue / Task | Status | Evidence | Required Next Action | Dependencies |
+|---|---|---|---|---|
+| Commit & push hardened release-security edits + `keys/desktop-update-ed25519.pem` | blocked | `git ls-files keys/` is empty (`??`); `release.yml`, `preview.yml`, `desktop-release.yml`, `sign-update-sums.sh`, `build.rs`, `updater.rs`, and `Updater.kt` remain uncommitted locally | User reviews and approves Commit A (including `keys/desktop-update-ed25519.pem`), Commit B (perf), and Commit C (docs/tracker) | User approval |
+| Live CI release pipeline verification (Android Robolectric cache + hardened workflows) | unverified | Prior CI run `51974347660` (`03dd9b22`) passed `prepare`, `tdlib`, and `windows` (0 `RustCore` failures) but failed `android` on 59 `MavenArtifactFetcher` errors from unpopulated Robolectric cache | After pushing approved commits, run/observe CI to populate Robolectric cache and verify all release jobs end-to-end | Commit & push |
+| Rebuild local Windows release exe with latest Space-bar/recovery/lyrics fixes | unverified | Installed exe (`<LOCALAPPDATA>\Sonora\sonora-launcher.exe`, `30,929,920` B, `2026-12-25 20:19 +05:30`) is `v0.5.0` prerelease `d255013a` (17 commits behind HEAD); `target/release/sonora-launcher.exe` (`32,748,544` B) is from `2026-12-26 22:45 +05:30` before this pass | Run `cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline` when ready for manual testing | None |
+
+### P1 - Runtime reliability
+| Issue / Task | Status | Evidence | Required Next Action | Dependencies |
+|---|---|---|---|---|
+| Desktop Space-bar re-minimizing window, tray restore, `mediaSession` toggle, and per-tick listener churn | implemented | Fixed in `App.tsx` (window-control `blur()` on click + `focus` restore, `e.repeat` guard, explicit `mediaSession` play/pause, mount-only `shortcutCtxRef` listener effect with `disposed` guard) and `tray.rs` (`unminimize()` + `should_hide_on_tray_click`); `contract.test.mjs` `15/15`, `tray::tests` `3/3` | Manually test all 9 rapid minimize/restore/focus/Space/media-key scenarios in a real window once rebuilt | Rebuild local release exe |
+| Bounded playback failure recovery & auto-skip avoidance | implemented | Added `launcher/src/audio/recoveryPolicy.ts` (`expired_url` 2x, `transient` 3x, `permanent` 0x, `live` 5x, 15s healthy-advance reset) and wired into `App.tsx` `onEnded`, `onError`, `activeVideoKey` catch, `nativeAudio` EOF, and Repeat One; `contract.test.mjs` `15/15` | Reproduce network drop, expired URL, and live radio flaps in isolated runtime test | Rebuild local release exe |
+| Cross-platform lyrics normalization, EOF clear, and Hindi/Hinglish default alignment | implemented | Fixed `crates/sonora-ytm/src/lyrics.rs` (`[offset:±ms]`, `secs < 60` + ASCII-digit guard, gap marker handling, duration cap, `plain_lyrics` tag strip, untimed all-zero demotion, QRC cleaning, Android-aligned shift thresholds, deterministic tie-break, `detect_lyrics_script`, `active_lyric_index`) and `BeautifulLyrics.tsx` (default `""`, `trackKey` reset, removed `< 12_000` cap, EOF clear); `sonora-ytm` `69/69`, Android lyrics `137/137` | Wire remaining shared provider selection & disk cache ownership into `sonora-core` so Android and Windows query the exact same ranked provider set | P3 RustCore migration |
+| Android vs Windows lyrics provider-set divergence (4 Rust vs 12 Kotlin providers) | confirmed | `crates/sonora-ytm/src/lyrics.rs` queries 4 providers (+ YTM fallback); `LyricsRepository.kt` queries 12 providers with user-ordered settings & `LyricsQuality.wordsTrusted` | Align provider list, user source order, and variant/script selection behind `sonora-core` FFI (with `RustCore.kt` wiring and live provider parity tests) | Shared contract design |
+| `check_app_update` manual metadata path lacks Ed25519 signature check | deferred | `launcher/src-tauri/src/integrations.rs:1176` returns GitHub metadata link only; unattended install strictly uses `updater.rs` (Ed25519 + SHA-256 verified) | Decide whether manual notification UI should surface signature status from `updater.rs` | None |
+
+### P2 - Performance and quality
+| Issue / Task | Status | Evidence | Required Next Action | Dependencies |
+|---|---|---|---|---|
+| Vite single large frontend chunk | confirmed | `npm --prefix launcher run build` emits warning: `dist/assets/index-BDKjQf6N.js` is `909.97 kB` (`271.90 kB` gzip) | Code-split heavy views via dynamic `import()` / `manualChunks` in a dedicated pass | None |
+| Live populated-library memory/CPU profiling | unverified | Idle baseline recorded (`2026-12-26 22:07 +0530`: ~70 MB WS idle isolated vs ~695 MB WS live tree on old `d255013a` PID `22780`); `rAF` pause + N+1 query + cache caps implemented | Profile populated library, 30m+ playback, hidden tray, and fullscreen `Aurora` + lyrics | Rebuild local release exe |
+
+### P3 - Maintenance and engineering improvements
+| Issue / Task | Status | Evidence | Required Next Action | Dependencies |
+|---|---|---|---|---|
+| Keep separate multi-app docs clean (`RELEASE_STANDARD.md`, `RELEASE_INTEGRATION_GUIDE.md`) | deferred | `RELEASE_STANDARD.md` (`M`, 1 em dash line 44) and `RELEASE_INTEGRATION_GUIDE.md` (`??`, 2 em dashes lines 1, 133) kept untouched | Keep separate from Sonora code commits; clean em dashes if committing | User decision |
+| Local `app/build.gradle.kts:62` debug-signing fallback & older gitignored APKs | confirmed | Local `assembleRelease` falls back to debug cert without `SONORA_KEYSTORE` (blocked in CI by `SONORA_KEYSTORE_SHA256` + debug rejection); older `0.0.1` debug-signed APKs remain in gitignored `build/` and `app/build/outputs/apk/` | Add optional `-PrequireReleaseSigning=true` guard and avoid distributing local `build/` APKs | None |
+| `launcher/package-lock.json` root version metadata drift (`0.0.1` vs `0.5.0`) | deferred | `npm ci` passes (lockfileVersion 3 checks dep specs); `Cargo.lock` already `0.5.0` | Optionally sync root version in future cleanup | None |
+| Rust CI caching (`swatinem/rust-cache@v2`), Clippy/ESLint/Detekt gates, `actionlint` | deferred | No workflow currently uses `swatinem/rust-cache@v2`; all non-reusable jobs now have `timeout-minutes`; `PyYAML`/`actionlint` absent locally | Add only after hardened pipeline passes clean CI baseline | P0 live CI pass |
+| Oversized file decomposition & Wave 3+ Kotlin fallback removal | deferred | `App.tsx` (~8.7k lines), `PlaybackService.kt`, `integrations.rs`, `sonora-db/src/lib.rs`, and remaining Kotlin providers | Execute incrementally in dedicated milestones with regression tests | P1 stability |
+| Pre-existing tracked `.env.secrets.example` machine-path comment | deferred | Contains example Windows path comment (no secrets); `git diff` has `0` machine paths | Replace with `<USER_HOME>` placeholder when next editing example env | None |
+
+### P4 - Manual acceptance and external verification
+| Issue / Task | Status | Evidence | Required Next Action | Dependencies |
+|---|---|---|---|---|
+| Manual audible desktop acceptance test (`0.5.0` local exe) | unverified | Prior isolated test verified tray/SQLite only; acoustic mute, Space/window restore, live HLS/radio, and recovery need real output | Close installed PID `22780` first, then run full audible + keyboard + tray + streaming acceptance matrix on rebuilt exe | P0 rebuild local exe |
+| Physical Android certificate pin re-check (`26630a25`) & `0.5.x` hardware matrix | blocked | `SONORA_KEYSTORE_SHA256` (`5f8470fa...`) configured from official CI `Sonora-preview-signed` (`51593970069`); phone disconnected during checks | Reconnect phone (do not uninstall/clear data) and verify `apksigner` cert match, Bluetooth/USB-DAC, PoToken, live HLS, Connect, and Listen Together voice | Physical device attached |
+| Live two-device Connect, Listen Together & cross-platform lyrics provider verification | unverified | Unit/fixture tests pass (`sonora-ytm` `69/69`, Android lyrics `137/137`), but live Hindi/Hinglish provider responses on Windows vs Android need side-by-side testing | Verify same track across Windows + Android live providers, Connect handoff/volume, and fMP4 live stations | P0 rebuild + physical device |
 
 ---
 
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-27 01:31 +0530 | Align Discord Rich Presence Across Android & Web Desktop (Uncommitted Local)
+- Removed `large_text` from `core/src/main/java/com/sonora/data/discord/DiscordRpc.kt` and `web/desktop/src/main/discord.ts` (matching Windows `discord_ipc.rs`; `web/extension/lib/discord.ts` already sent `large_text: null`).
+- Aligned `LOGO_URL` on Android and Web Desktop to `https://raw.githubusercontent.com/kuberbassi/Sonora/main/site/img/sonora-logo-current.png` (matching Windows desktop).
+- Updated `core/src/test/java/com/sonora/data/discord/DiscordRpcTest.kt` and `web/desktop/src/main/rules.test.ts` to assert `large_text` is omitted/null.
+- Verified: `node --test web/desktop/src/main/rules.test.ts` (**9/9 passed**); `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.data.discord.DiscordRpcTest" --offline --no-daemon --console=plain` (**BUILD SUCCESSFUL**; pre-existing warning at `DiscordRpc.kt:306` untouched); `git diff --check` exit `0`.
+
+### 2026-12-27 01:27 +0530 | Fix Duplicate Song Title on Desktop Discord Rich Presence (Uncommitted Local)
+- Removed `"large_text": details` from `launcher/src-tauri/src/discord_ipc.rs` (Discord renders `assets.large_text` as line 3 of Listening `type: 2` cards, duplicating the bold song title underneath the artist). Extracted `build_presence_payload` and added `presence_payload_omits_duplicate_large_text`.
+- Verified: `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib discord_ipc` -> **1 passed, 0 failed** (`TEST_EC=0`); `git diff --check -- launcher/src-tauri/src/discord_ipc.rs` exit `0`.
+- Note: Android (`DiscordRpc.kt:276`, sets `large_text` only when `album` is non-blank) and Web desktop (`web/desktop/src/main/discord.ts:91`, falls back `album ?? title`) were left untouched. Live Discord card updates after rebuilding and running the new desktop exe.
+
+### 2026-12-27 00:18 +0530 | Cross-Platform Playback & Lyrics Reliability Audit (Uncommitted Local, No Commit / Push)
+- **Version forensics (installed exe left untouched, PID `22780` running):**
+  - Installed desktop exe: `<LOCALAPPDATA>\Sonora\sonora-launcher.exe` (`30,929,920` B, mtime `2026-12-25 20:19:08 +05:30`, `ProductVersion=0.5.0`) matches GitHub `v0.5.0` **prerelease** (`isPrerelease=true`, published `2026-12-25T14:40:49Z`, `targetCommitish=d255013ad1e42ceb65b1df9cefadc4e8b6d3f7e1`, portable size `30,929,920` B; Windows assets only, no APK). Installed binary is **17 commits behind `03dd9b22`** plus uncommitted local edits.
+  - Local release exe: `target/release/sonora-launcher.exe` (`32,748,544` B, mtime `2026-12-26 22:45:19 +05:30`, `ProductVersion=0.5.0`, built prior to this pass).
+- **Root causes found & fixed (minimal changes, zero DSP/audio-quality edits, zero commits/pushes):**
+  1. **Desktop Space-bar re-minimize, tray restore, `mediaSession`, and listener churn:**
+     - `launcher/src/App.tsx`: added `e.currentTarget.blur()` to `.win-btn` / `.mac-dot` titlebar buttons plus `window` `focus` handler blurring sticky window-control focus so Space never re-minimizes after restore; ignored `e.repeat` on `Space`/`m`/`l`/`q`/`f` (preserving inputs, dialogs, menus, and buttons); fixed `navigator.mediaSession` `"play"`/`"pause"` to check `playingRef.current`; moved `keydown` + 4 Tauri `listen(...)` + `mediaSession` into a mount-only `useEffect` reading `shortcutCtxRef` with a `disposed` guard.
+     - `launcher/src-tauri/src/tray.rs`: added `restore_main_window` (`unminimize()` + `show()` + `set_focus()`) and `should_hide_on_tray_click(is_visible, is_minimized)` (unit-tested) so clicking the tray icon on a minimized window restores instead of hiding it.
+  2. **Bounded playback recovery & auto-skip avoidance:**
+     - Added pure `launcher/src/audio/recoveryPolicy.ts` (`classifyPlaybackFailure`, `nextRecoveryAction`, `recordHealthyPlaybackProgress`: `expired_url` 2x `400/1500ms`, `transient` 3x `600/1800/4000ms`, `permanent` 0x, `live` 5x `800..6000ms`, 15s healthy-advance reset).
+     - Wired into `App.tsx` replacing single-shot `streamRetryRef` across `onTimeUpdate`, `onEnded` (radio, live HLS, premature EOF), `onError`, `activeVideoKey` catch, native WASAPI `st.ended` premature EOF, and Repeat One.
+  3. **Canonical lyrics normalization, EOF clear & script alignment:**
+     - `crates/sonora-ytm/src/lyrics.rs`: added `parse_lrc_with_duration` (`[offset:±ms]`, gap-marker end capping, duration clamping), hardened `parse_lrc_timestamp` (`secs < 60`, ASCII-digit fraction check), hardened `clean_bundle` (strips stray `[mm:ss.xx]` tags and `\r\n` / `\n{3,}` in `plain_lyrics`, demotes all-zero untimed "synced" lines to `plain_lyrics`, rejects last-line-past-duration even for `< 4` lines), cleaned QRC candidates, aligned `align_constant_shift` thresholds with Android (`700..10_000ms`, spread `350ms`, min matched `5`), added deterministic `bundle_sort_key`, `detect_lyrics_script`, and `active_lyric_index`, plus 10-fixture parity test.
+     - `launcher/src/components/BeautifulLyrics.tsx`, `FullscreenPlayer.tsx`, `InspectorPane.tsx`: defaulted translation target to `""` (original provider script; Romanize toggle remains explicit so Windows does not silently swap Hindi to Hinglish while Android shows Hindi), added `trackKey` & `durationMs` props, reset clock on track change, removed broken `< 12_000` mid-song load cap, normalized `plain_lyrics`, and cleared `activeIndex` past final line / EOF.
+- **Confirmed architectural gap still open (documented in P1):** Rust queries 4 lyrics providers (+ YTM fallback) whereas Android `LyricsRepository.kt` queries 12 providers with user-configured source ordering and `LyricsQuality.wordsTrusted`. Unifying provider selection/caching in `sonora-core` remains a follow-up.
+- **Tracker reorganized:** replaced unstructured `Active Blockers` with prioritized **P0 / P1 / P2 / P3 / P4** tables preserving all historical entries verbatim.
+- **Fresh verification executed:**
+  - `cargo test -p sonora-ytm --offline`: **69 passed, 0 failed, 1 ignored** (`0.08s`; includes new 10-fixture lyrics test).
+  - `cargo test -p sonora-core --offline`: **72 passed, 0 failed, 0 ignored** (`0.21s`).
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib`: **17 passed, 0 failed, 1 ignored** (`0.04s`; includes `tray_click_restores_hidden_or_minimized_window` and `updater::tests` 4/4).
+  - `npm --prefix launcher test`: **15 passed, 0 failed** (`248.3 ms`).
+  - `npm --prefix launcher run build`: **passed** (`yt_worker.js` `482.1 kB`, `tsc --noEmit` exit 0, Vite `8.76s`, `index-BDKjQf6N.js` `909.97 kB` / `271.90 kB` gzip).
+  - `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.data.lyrics.*" --offline --no-daemon --console=plain`: **20 suites, 137 tests, 0 failures, 0 errors, 0 skipped** (`54s`).
+- **Not executed / still pending:** local `cargo build --release` rebuild after this pass, live audible desktop Space/window/tray/network-drop tests, live Hindi/Hinglish provider comparison across Windows + Android, and physical Android device testing. No commit, push, tag, release, secret change, key rotation, uninstall, or device install performed.
+
+### 2026-12-26 22:50 +0530 | Targeted Release-Audit Fixes (Uncommitted Local, No Commit / Push)
+- **Changes applied (strictly limited to requested evidence-backed items; no frontend splitting, no commit/push/tag/release/secret/key/device changes):**
+  1. `.github/workflows/desktop-release.yml` checksum pattern fix: `checksums` job now strips the leading `v` (`ver="${TAG#v}"`), downloads `--pattern "Sonora-${ver}-*.sha256"` (matching the `desktop` job output names), asserts all 3 expected `.sha256` sidecars exist and are non-empty, sorts into `Sonora-$TAG-desktop-SHA256SUMS.txt` (preserving `v0.5.0` naming accepted by `updater.rs`), and updates the header comment from `checksums-sha256.txt` to `Sonora-{tag}-desktop-SHA256SUMS.txt` (+ `.sig`).
+  2. `.github/workflows/desktop-release.yml` upfront key check: `release` job now validates `git show "${ref}:keys/desktop-update-ed25519.pem"` exists, is non-empty, and passes `openssl pkey -pubin -text -noout | grep -q "ED25519 Public-Key"` **before** creating any prerelease or starting the `windows-latest` runner.
+  3. `scripts/release/set-version.mjs` inspection (no change required): all 11 `sonora-*` entries in `Cargo.lock` are already `0.5.0` (Cargo updates automatically on build; no workflow passes `--locked`). `launcher/package-lock.json` root `version` / `packages[""].version` remain `0.0.1` while `launcher/package.json` is `0.5.0`, which does not break `npm ci` (lockfileVersion 3 checks dependency specs, and CI `windows` passed on run `51974347660`). Left `set-version.mjs`, `Cargo.lock`, and `launcher/package-lock.json` untouched per minimal-change rule.
+  4. Job timeouts & Rust caching review: added `timeout-minutes: 10` on `release.yml:prepare` and `desktop-release.yml:{release,checksums}`, and `timeout-minutes: 15` on `release.yml:release` (`android`/`windows`/`desktop` already `60`, `tdlib` `300`). Every non-reusable job across `release.yml`, `preview.yml`, `desktop-release.yml`, and `ci.yml` now has an explicit timeout. Did **not** add `swatinem/rust-cache@v2` (no workflow currently uses it, and multi-target Android NDK + host + Windows builds with embedded `CARGO_PKG_VERSION` / `update_pubkey.pem` add unnecessary cache invalidation complexity).
+  5. `docs/RELEASING.md:62`: updated wording from "`keys/desktop-update-ed25519.pem` is committed" to "`keys/desktop-update-ed25519.pem` is present locally (recovered from `f0af50d5` and verified against the `v0.5.0` release signature, pending commit to Git)".
+- **Validation executed (fresh, temp fixtures auto-cleaned):**
+  - Manual desktop checksum + upfront pubkey fixture (`Git Bash`): old `Sonora-$TAG-*.sha256` matched `0` sidecars; new `Sonora-${ver}-*.sha256` matched `3`; end-to-end `sign-update-sums.sh` + `sha256sum -c` passed; missing sidecar rejected; `git show` pubkey check rejected missing (`rc=1`), invalid PEM (`rc=2`), non-Ed25519 EC key (`rc=2`), accepted valid Ed25519 (`rc=0`); workspace `keys/desktop-update-ed25519.pem` passed `ED25519 Public-Key` check (`FIXTURE_EC=0`).
+  - Release scripts: `node scripts/release/next-version.mjs patch --json` -> `0.5.1` (`exit 0`); `set-version.mjs 0.5.1 --dry-run` (`exit 0`, `versionCode=5001`); `set-version.mjs bad-version --dry-run` rejected (`exit 1`).
+  - Android cert pin matrix: **7/7 passed** (`PIN_EC=0`).
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib updater`: **4/4 passed** (`UPDATER_TEST_EC=0`).
+  - Structural YAML checks (`release.yml`, `preview.yml`, `desktop-release.yml`, `ci.yml`): 0 tabs, 0 em dashes, `missing_needs=[]`, `missing_timeouts=[]`.
+  - `git diff --check`: exit 0. Preserved all existing uncommitted/untracked files (`AudioDsp.kt`, `Cargo.lock`, `RELEASE_STANDARD.md`, `RELEASE_INTEGRATION_GUIDE.md`, `keys/desktop-update-ed25519.pem`).
+
+### 2026-12-26 22:45 +0530 | Comprehensive Pre-Commit Audit (Read-Only Verification, No Commit / Push)
+- **Working tree reconciled:** 22 paths total (20 modified tracked + 2 untracked: `keys/desktop-update-ed25519.pem`, `RELEASE_INTEGRATION_GUIDE.md`); `962 insertions(+), 147 deletions(-)` prior to this entry. `AudioDsp.kt` and `Cargo.lock` untouched; `git ls-files` confirms zero tracked `.jks`/`.keystore`/`.p12`/`.pfx`/`.key`/`.pem`/`.env` (only `.env.secrets.example`); only ignored sensitive file is `!! .env`.
+- **Fresh local verification executed (separate from historical runs and CI run `51974347660`):**
+  - `cargo test -p sonora-db --offline`: **13 passed, 0 failed, 0 ignored**.
+  - `cargo test -p sonora-core --offline`: **72 passed, 0 failed, 0 ignored**.
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib`: **16 passed, 0 failed, 1 ignored** (`live_proxy_streams_audio_and_radio_with_cors_pna`; `updater::tests` 4/4).
+  - `cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline`: **passed** (`1m 57s`, 0 warnings; `32,748,544` B, `2026-12-26 22:45:19 +05:30`, `ProductVersion=0.5.0`, `EMBEDDED_IN_RELEASE_EXE=True`).
+  - `npm --prefix launcher test`: **13 passed, 0 failed**.
+  - `npm --prefix launcher run build`: **passed** (`yt_worker.js` `482.1 kB`, `tsc --noEmit` exit 0, Vite `9.02s`; chunk warning `index-CP9sX3uy.js` `902.41 kB` / `269.86 kB` gzip).
+  - Targeted Android unit tests (`.\gradlew.bat ... --offline --no-daemon --console=plain`, `1m 36s`): **18/18 passed** (`UpdateCheckTest` 8/8, `RustCoreTest` 2/2, `SeekBarTouchTest` 2/2, `ImportedFontsTest` 5/5, `ListeningHistoryPlaceTest` 1/1). Note: full 2,712-test suite (`1,576` core + `1,136` app) is from earlier `21:32 +0530` run, not re-run in this audit.
+  - Release scripts: `node scripts/release/set-version.mjs 0.5.1 --dry-run` exit 0 (`versionCode=5001`, 6 files); `sign-update-sums.sh` matrix **9/9 passed**; Android pin matrix **7/7 passed**.
+  - Structural YAML checks (`release.yml`, `preview.yml`, `desktop-release.yml`, `ci.yml`): 0 tabs, 0 em dashes, 0 duplicate jobs, 0 broken `needs:`. (`PyYAML`/`actionlint` absent locally.)
+  - `git diff --check`: exit 0. Full-file and diff secret scan: **0** private keys or token hits.
+- **New audit findings / lessons recorded:**
+  1. `keys/desktop-update-ed25519.pem` is **still untracked (`??`)** (`git ls-files keys/` empty); `docs/RELEASING.md:59` says it "is committed" (becomes true only after the release-security commit).
+  2. `RELEASE_STANDARD.md` is tracked-modified (`M`, previously mislabeled untracked in `Active Blockers`), with **1 em dash** in added line 44; untracked `RELEASE_INTEGRATION_GUIDE.md` has **2 em dashes** (lines 1, 133). Both preserved untouched for separate handling.
+  3. **Latent bug in manual fallback `.github/workflows/desktop-release.yml`:** lines 130-132/159 produce `Sonora-$ver-windows-x64-*.sha256` (`ver` without `v`), while line 190 downloads `--pattern "Sonora-$TAG-*.sha256"` (`TAG` with `v`); header comment says `checksums-sha256.txt` while line 191 writes `Sonora-$TAG-desktop-SHA256SUMS.txt` (both names accepted by `updater.rs`); lacks `timeout-minutes` on `release`/`checksums` and upfront pubkey check.
+  4. `release.yml` line 117 (`node scripts/release/set-version.mjs "$VERSION"`) is safe (`ubuntu-latest` bash), while Windows line 268-269 uses `shell: pwsh` + `"$env:VERSION"`; `prepare` and `release` jobs still lack `timeout-minutes`; `swatinem/rust-cache@v2` not yet added.
+  5. Pre-existing tracker line `22:07 +0530` contained a machine-specific path (redacted here to `%USERPROFILE%\.sonora`). Note pre-existing tracked `.env.secrets.example` also contains an example Windows user path comment (left untouched).
+  6. Older gitignored local APKs exist under `build/` and `app/build/outputs/apk/` (including `0.0.1` debug-signed `build/installed-sonora-audit.apk` and `app/build/outputs/apk/release/app-release.apk`); do not distribute.
+  7. `check_app_update` (`integrations.rs:1176`) returns manual release metadata only (no Ed25519 check); unattended install strictly uses `updater.rs`. `app/build.gradle.kts:62` retains debug-signing fallback for local dev when `SONORA_KEYSTORE` is absent (blocked in CI by `SONORA_KEYSTORE_SHA256` and `CN=Android Debug` rejection). `set-version.mjs` does not update `launcher/package-lock.json` or `Cargo.lock`.
+  8. Prior CI run `51974347660` (`03dd9b22`) had `prepare`, `tdlib / build`, and `windows` green with 0 `RustCore` failures, and `android` failed on 59 `MavenArtifactFetcher` / `HttpURLConnection` errors (unpopulated Robolectric cache).
+- No commit, push, tag, release, install, or uninstall executed.
+
+### 2026-12-26 22:39 +0530 | Permanent Handoff Update: Lessons, Mistakes & Operational Safeguards (Docs Only, Uncommitted Local)
+- Added top-level **Incident-Prevention Checklist**, **Permanent Operating Rules for Future Sessions**, **Lessons Learned & Operational Safeguards** (sections A-G: shell compatibility, public vs private key distinction, `f0af50d5` selective recovery, write-only GitHub Secrets, avoiding unrelated credentials, download reliability, and PowerShell handle/exit-code and evidence-separation discipline), and **Current Verified Release-Security State** snapshot to this canonical handoff (`SONORA_IMPLEMENTATION_TRACKER.md`, renamed from `kuberbassi/CODEX_HANDOFF.md`).
+- Reconciled Windows Ed25519 status accurately against the latest verified state (`2026-12-26 22:37 +0530`: verified against live `v0.5.0` signature + fail-closed enforcement added locally, still pending commit/push and live CI run before claiming production-ready).
+- Documentation only: zero application code, workflows, keys, or secrets touched; no commit or push.
+
+### 2026-12-26 22:37 +0530 | Windows Ed25519 Signing Recovery Verified & Fail-Closed Release Hardening Complete (Uncommitted Local)
+- **Recovered public key provenance & cryptographic proof (zero temporary workflows, zero secret exposure, zero key rotation):**
+  - `keys/desktop-update-ed25519.pem` (`116` B, valid `ED25519 Public-Key`, `pub: af:a3:5d:47:44:1a:db:10:e1:59:e8:95:25:16:5f:7b:33:e3:fb:bc:bf:29:e7:b2:39:04:08:e6:d9:32:26:6b`) matches `git show f0af50d5:keys/desktop-update-ed25519.pem` verbatim (`EXACT_MATCH_f0af50d5=True`; committed `2026-12-14 00:08:06 +0530`, 9s after `DESKTOP_UPDATE_SIGNING_KEY` secret upload, later deleted in `0b27c2f2`).
+  - Downloaded `Sonora-v0.5.0-desktop-SHA256SUMS.txt` and `Sonora-v0.5.0-desktop-SHA256SUMS.txt.sig` (`88` b64 chars / `64` bytes) from GitHub Release `v0.5.0` (signed `2026-12-25T14:40:49Z` using the live `DESKTOP_UPDATE_SIGNING_KEY` secret) and verified with `openssl pkeyutl -verify -pubin -inkey keys/desktop-update-ed25519.pem -rawin`: **`Signature Verified Successfully` (`VERIFY_EC=0`)** (temp files deleted).
+- **Fail-closed hardening applied:**
+  - `scripts/release/sign-update-sums.sh`: fails closed on missing args, missing/empty manifest, missing `DESKTOP_UPDATE_SIGNING_KEY`, missing/invalid/non-Ed25519 `keys/desktop-update-ed25519.pem`, private/public key mismatch (`openssl pkey -pubout` + `cmp -s`), OpenSSL sign failure, or signature verification failure. Writes private key inside `mktemp -d` with `umask 077` + `chmod 600` and `trap 'rm -rf "$work"' EXIT`; moves `$sums.sig` into place only after verification passes.
+  - `.github/workflows/release.yml`: renamed step to `Sign checksums for in-app updates` and fails hard (`exit 1`) if `DESKTOP_UPDATE_SIGNING_KEY` or `keys/desktop-update-ed25519.pem` is missing or invalid (no warning-and-continue path). Android mandatory `SONORA_KEYSTORE_SHA256`, debug-cert rejection, package/version check, loop over all APKs, and `if: always()` cleanup preserved untouched in both `release.yml` and `preview.yml`.
+  - `launcher/src-tauri/build.rs`: fails `release` builds if `keys/desktop-update-ed25519.pem` is missing, empty, or lacks PEM `BEGIN`/`END PUBLIC KEY` markers.
+  - `launcher/src-tauri/src/updater.rs`: marked `parse_expected_sha256` `#[cfg(test)]` (clears dead_code warning) and added tests verifying embedded `UPDATE_PUBLIC_KEY_PEM` matches the 32-byte `f0af50d5` key, empty signature rejection, and malformed SHA-256 rejection.
+  - `docs/RELEASING.md`: updated `DESKTOP_UPDATE_SIGNING_KEY` and `SONORA_KEYSTORE_SHA256` status to required (fail-closed) and recorded the recovered/verified public key state.
+- **Verification executed:**
+  - Real `v0.5.0` OpenSSL verification: **`Signature Verified Successfully` (`VERIFY_EC=0`)**.
+  - Fail-closed `sign-update-sums.sh` matrix (ephemeral temp keys, auto-deleted): **8/8 passed** (`S1_VALID`, `S2_MODIFIED_MANIFEST_REJECTED`, `S3_MISSING_PRIVATE_KEY_REJECTED`, `S4_MISSING_PUBLIC_KEY_REJECTED`, `S5_INVALID_PUBLIC_KEY_REJECTED`, `S6_MISMATCHED_KEY_REJECTED`, `S7_INVALID_PRIVATE_KEY_REJECTED`, `S8_EMPTY_MANIFEST_REJECTED`).
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib updater`: **4/4 passed** (0 warnings, 0 errors; covers valid sig, modified manifest, wrong key, empty/malformed/wrong-length sig, conflicting duplicates, malformed SHA-256, digest mismatch, draft/prerelease rejection, embedded key == `f0af50d5`).
+  - `cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline`: **passed** (`1m 31s`, 0 warnings, `32,748,544` B, `2026-12-26 22:37:45`).
+  - Structural YAML validation: `release.yml` (`415` lines, `errors=[]`) and `preview.yml` (`163` lines, `errors=[]`).
+- **Status summary:** (1) Public key recovered: **YES**; (2) Private/public match verified against live `v0.5.0` sig: **YES**; (3) Signing script fail-closed: **YES**; (4) Release workflow fail-closed: **YES**; (5) Rust updater verification passed: **YES**; (6) Full signing pipeline passed locally: **YES**; (7) Overall production release readiness: **NOT YET** (changes still uncommitted locally; live CI run with Robolectric cache populated + manual audible desktop and physical Android `0.5.x` acceptance matrices remain pending).
+- No commit, push, tag, or release triggered; `AudioDsp.kt`, `Cargo.lock`, `RELEASE_STANDARD.md`, and `RELEASE_INTEGRATION_GUIDE.md` untouched.
+
+### 2026-12-26 22:25 +0530 | Android Release Certificate Pin Configured & Mandatory Pinning Enforced (Uncommitted Local)
+- **Full SHA-256 certificate fingerprint extracted from official CI-signed artifact (`Sonora-preview-signed`, artifact `17771264378`, run `51593970069`, `2026-12-24T13:36:15Z`; temp files auto-deleted):**
+  - APK: `app-release.apk` (`84,798,415` B), `package='com.sonora'`, `versionCode='1'`, `versionName='0.0.1-preview'`.
+  - Signer #1 DN: `CN=Sonora, OU=App, O=Kuber Bassi, L=IN, ST=IN, C=IN` (NOT `CN=Android Debug`).
+  - **Signer #1 SHA-256:** `5f8470fa7ee60fae0728c610daec0527b9eaf5f3ef4c87b51d14329387e41a29`
+  - Signer #1 SHA-1: `37650cf07ea97f7d203efbee6d88bdf84875552d`
+  - Signer #1 MD5: `9c6bf13005d5437f45a2558cb863fad4`
+  - Provenance match: `SONORA_KEYSTORE_BASE64` was uploaded `2026-12-24T13:23:10Z` (4s before run `51593970069` started), and the same `0.0.1-preview` (`versionCode=1`) APK was installed on the phone at `2026-12-24 19:25:48 +05:30` (`13:55:48Z`). Note: direct `keytool` inspection of the write-only GitHub secret is impossible, and the phone was disconnected during this turn; the PowerShell `Signature.hashCode()` check hit an `Int32` overflow during signed cast after temp cleanup, so `26630a25` equality was not independently recomputed here.
+- **GitHub Actions secret configured:** `SONORA_KEYSTORE_SHA256` set via `gh secret set` (`2026-12-26T16:55:39Z`); verified via `gh secret list` that no other secret was modified.
+- **Workflows hardened (`.github/workflows/release.yml`, `.github/workflows/preview.yml`):**
+  - Made `SONORA_KEYSTORE_SHA256` **mandatory** (fail-fast in `Decode release keystore` / `Prepare signed test build` AND verified after build; fails on missing, malformed, or mismatched pin).
+  - Changed verification in both workflows to loop over **every** generated APK (`for apk in "${apks[@]}"`), checking `apksigner verify --print-certs`, rejecting `CN=Android Debug`, normalizing expected/actual digests to lowercase 64-hex, checking `package: name='com.sonora'` and expected `versionName` (`$VERSION` / `*-preview`), and enforcing `${#apks[@]} -eq 1` when staging the universal APK.
+  - Deduplicated `if: always()` cleanup in `preview.yml` into a single step removing `$RUNNER_TEMP/preview.keystore` and `$RUNNER_TEMP/apk-version.txt`.
+- **Checks executed:**
+  - Structural YAML check: `release.yml` (`414` lines, `errors=[]`) and `preview.yml` (`163` lines, `errors=[]`).
+  - Fingerprint pinning matrix via Git Bash (`PIN_MATRIX=ALL_7_PASSED`): lowercase 64-hex accepted, colon-separated uppercase accepted, wrong hash rejected, empty/missing rejected, partial `26630a25` rejected, non-hex rejected, `CN=Android Debug` rejected.
+  - Prior `UpdateCheckTest` (`8/8`) and `RustCoreTest` (`2/2`) remain unchanged since no Kotlin/Rust code changed in this turn.
+- **Remaining blockers:** commit and push local changes when approved; `keys/desktop-update-ed25519.pem` still missing for Windows Ed25519 auto-updates; optional `adb` re-check of `26630a25` on physical phone once reconnected; live CI verification once pushed; manual desktop/Android acceptance matrices.
+- No commit, push, release, key rotation, or device installation performed.
+
+### 2026-12-26 22:07 +0530 | Performance, Resource Management & Loading Reliability Audit (Uncommitted Local)
+- **Environment:** ASUS Zenbook 14 UX3405CA (15.4 GB RAM, Windows). Installed process PID `22780` and `%USERPROFILE%\.sonora` left untouched; all benchmarks ran read-only or in isolated temp `SONORA_DATA_DIR`. No commit, push, tag, or release triggered.
+- **Measured baselines (real, observed):**
+  - Live installed desktop tree (`PID 22780` + 8 Sonora `msedgewebview2.exe` processes): **~695 MB WS, ~1,513 MB PM, ~21,094s cumulative CPU** (`sonora-launcher.exe`: `95.6 MB` WS / `92.0 MB` PM / `4.38%` of 1 core over 5s; renderer `22816`: `468.7 MB` WS / `692.8 MB` PM / `11,400.3s` CPU; GPU `23036`: `57.4 MB` WS / `576.0 MB` PM / `7,765.17s` CPU).
+  - Isolated release exe before fixes (`target/release/sonora-launcher.exe`, empty profile): cold launch `940 ms` (first) / `237 ms` (warm OS cache); settled 10s idle `WS 70.6-71.5 MB`, `PM 29.5 MB`, `1.41%` of 1 core, `47` threads, `745` handles.
+  - Isolated release exe after fixes (`32,748,544` B, built `2026-12-26 22:06:51`): cold launch `754 ms`; settled 10s idle `WS 69.6-71.7 MB`, `PM 26.0 MB`, `1.88%` of 1 core, `45` threads, `738` handles (note: single-sample 10s idle CPU variation is within noise; populated-library/hidden-playback savings require manual testing).
+- **Confirmed bottlenecks fixed (zero speculative rewrites; `AudioDsp.kt`, `Cargo.lock`, `RELEASE_STANDARD.md`, `RELEASE_INTEGRATION_GUIDE.md` untouched):**
+  1. **N+1 playlist-membership fetch storm (`App.tsx:1066-1091`):** opening the Add-to-playlist picker issued `Promise.all(playlists.map(p => api.getPlaylistTracks(p.id)))`. Replaced with a single indexed SQLite query `list_playlist_ids_containing_track` (`playlist_songs_by_id ON playlist_songs(id)`) in `crates/sonora-db/src/lib.rs` -> `SonoraCore::playlist_ids_for_track` (`runtime.rs`) -> Tauri `list_playlists_for_track` (`launcher/src-tauri/src/lib.rs`) -> `api.listPlaylistsForTrack` (`api.ts`).
+  2. **Stale search race (`App.tsx:4061-4073`):** `runSearch` lacked an epoch/request guard, letting older slower searches overwrite `searchBundle` and clear `searching` prematurely. Added `searchRequestRef`.
+  3. **Blank-card artwork stall (`CoverArt.tsx:168`):** valid `i.ytimg.com/vi/` thumbnails waited behind `resolveCover` (`MAX_LOOKUPS = 4`) with `activeSrc = null`, causing blank loading monograms. Changed `waiting = shouldResolve && !raw && !resolvedAvailable` so existing thumbnails display immediately while higher-res covers resolve in the background.
+  4. **Unbounded caches:** capped `replayArtistCache` (`SubViews.tsx`) at `200`, `Aurora` color-parse `cache` (`Aurora.tsx`) at `128`, and `gaplessNextStreamMapRef` (`App.tsx`) at `4` entries. (Verified `duration_cache` capped at `2000`, `artist_hero_cache`/`track_cover_cache` capped at `MAX_CACHE_ENTRIES`, `spotify_radio_cache` capped at `128`, `audio_proxy.cache` capped at `64` with TTL eviction, and `CoverArt` capped at `1200`.)
+  5. **Background `rAF` burn while hidden (`BeautifulLyrics.tsx`):** added `document.hidden` guard plus `visibilitychange` resume so synced-lyrics `rAF` pauses when minimized/hidden in taskbar or tray.
+- **Confirmed already-healthy subsystems / remaining issues:**
+  - `sonora-db` already uses `WAL`, `synchronous = NORMAL`, `busy_timeout = 5s`, and 6 indexes (now including `playlist_songs_by_id`).
+  - Android `SonoraApp.kt` already bounds Coil (`20%` memory, `100 MB` disk, `OneFetchPerImage` deduplication), and `HomeDerived` runs off the main thread (`limitedParallelism(2)`).
+  - Windows `dist/assets/index-CP9sX3uy.js` is a single `902.41 kB` (`269.86 kB` gzip) bundle (code-splitting opportunity left as follow-up).
+  - Compiler warning noted (non-blocking): `launcher/src-tauri/src/updater.rs:269` `parse_expected_sha256` dead_code warning after switching `resolve_verified_manifest_sha256` to `parse_expected_sha256_strict`.
+  - Read-only check of CI run `51974347660` (`03dd9b22`): `prepare`, `tdlib / build`, and `windows` passed; **0 `RustCore` failures**; `android` failed with `1,291 tests completed, 59 failed, 1 skipped` all due to `MavenArtifactFetcher` / `HttpURLConnection` on unpopulated Robolectric cache.
+- **Tests executed:** `sonora-db` **13/13** (including new `lists_playlist_ids_containing_track_without_full_playlist_scan`), `sonora-core` **72/72**, `npm --prefix launcher test` **13/13**, `npm --prefix launcher run build` **passed** (`tsc --noEmit` + Vite + esbuild worker), `cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline` **passed** (`2m 44s`, 1 dead_code warning).
+- **Still unverified manually / remaining limitations:** live populated-library startup, extended 30m+ playback/idle RAM growth, WebView2 renderer/GPU CPU under fullscreen `Aurora` + lyrics, search/track-transition latency with real network, live audio-device switching, sleep/wake, and Android physical-device/emulator profiling.
+
+### 2026-12-26 21:57 +0530 | Release Signing, Update Integrity & Distribution Security Audit (Uncommitted Local)
+- **Rules honored:** no commit, push, tag, or release triggered; no private keys/secrets invented or committed; `AudioDsp.kt`, `Cargo.lock`, `RELEASE_STANDARD.md`, and `RELEASE_INTEGRATION_GUIDE.md` left untouched.
+- **Phase 1 (Android signing integrity in `.github/workflows/release.yml` and `.github/workflows/preview.yml`):**
+  - Added non-empty decoded keystore check (`test -s`).
+  - `Verify APK signing identity and version` now prints full `apksigner` certificate output unconditionally, records `Signer #1 SHA-256` into `$GITHUB_STEP_SUMMARY`, explicitly rejects `CN=Android Debug` in release and preview workflows, normalizes uppercase/colon-separated `SONORA_KEYSTORE_SHA256` and validates strict 64-hex format before pinning match, and checks `package: name='com.sonora'` alongside `versionName='$VERSION'`.
+  - `Stage standardized APK` now fails if `${#apks[@]} -ne 1` instead of taking `head -n 1`.
+  - Added `if: always()` keystore removal to `preview.yml` and `$RUNNER_TEMP/apk-version.txt` cleanup to `release.yml`.
+- **Phase 2 (Windows updater Ed25519 signature verification in `launcher/src-tauri/build.rs`, `launcher/src-tauri/src/updater.rs`, `launcher/src/types.ts`):**
+  - Fixed major gap: `launcher/src-tauri/src/updater.rs` previously had **zero** Ed25519 signature verification (`checksums-sha256.txt.sig` was ignored, and `keys/desktop-update-ed25519.pem` was never embedded).
+  - Embedded `keys/desktop-update-ed25519.pem` (empty when absent) into `OUT_DIR/update_pubkey.pem` at build time using existing `ring = "0.17"` and `base64 = "0.22"` deps (zero new crates, `Cargo.lock` untouched).
+  - Implemented `parse_ed25519_public_key_pem` (strict SPKI ASN.1 prefix + 32-byte key), `verify_checksum_signature` (`ring::signature::ED25519`, 64-byte base64 sig), `parse_expected_sha256_strict` (rejects invalid hex and conflicting duplicates), `resolve_verified_manifest_sha256` (cross-checks GitHub `digest` against signed manifest), `1 MiB` manifest/sig size cap, `draft`/`prerelease` rejection, and `UpdaterSnapshot.{signature_key_present, signature_verified}`.
+  - Fail-closed policy: when `keys/desktop-update-ed25519.pem` is absent (current state), unattended silent auto-install is **refused** with a clear message pointing users to the official release page; once committed, both `checksums-sha256.txt` and matching `checksums-sha256.txt.sig` must verify over exact raw bytes before installation.
+- **Phase 3 (Release artifact integrity in `release.yml` and `core/src/main/java/com/sonora/data/Updater.kt`):**
+  - `release.yml` `Write checksums-sha256.txt` now asserts all 4 expected versioned artifacts exist and are non-empty, runs `sha256sum -c checksums-sha256.txt` immediately, emits `::warning::` when `DESKTOP_UPDATE_SIGNING_KEY` is set without `keys/desktop-update-ed25519.pem`, and asserts `dist/checksums-sha256.txt.sig` is non-empty when created.
+  - `Updater.kt` now enforces strict 64-hex `expectedSha256` (rejecting conflicting duplicates) and cross-checks GitHub `digest` against `checksums-sha256.txt` when both exist.
+- **Phase 4 (Docs & verification):**
+  - Updated `docs/RELEASING.md` with required/optional secrets, `keys/desktop-update-ed25519.pem` placement, key rotation procedures, local verification commands, and credential-rotation recovery.
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib updater`: **4/4 passed** (0 warnings, including valid Ed25519, tampered manifest, tampered sig, wrong key, malformed PEM/base64/length, empty key, conflicting duplicate manifest entries, GitHub digest mismatch, draft/prerelease rejection, and corrupt/partial installer removal).
+  - `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.data.UpdateCheckTest" --offline --no-daemon --console=plain`: **8/8 passed** (0 failures, 0 errors, 0 skipped).
+  - Ephemeral OpenSSL Ed25519 suite via Git Bash (`scripts/release/sign-update-sums.sh` + `sha256sum -c` + `openssl pkeyutl -verify`): **6/6 passed** (valid sign/verify, tampered artifact rejected, tampered manifest rejected, tampered sig rejected, mismatched public key rejected, colon-separated uppercase `SONORA_KEYSTORE_SHA256` normalization verified; temp keys deleted).
+  - `npx --prefix launcher tsc --noEmit -p launcher/tsconfig.json`: **exit 0**.
+  - Structural YAML check: `release.yml` (`405` lines, `errors=[]`) and `preview.yml` (`133` lines, `errors=[]`).
+  - CI run `51974347660` (`03dd9b22`) was `in_progress` at inspection (`prepare` and `tdlib / build` passed; `windows` and `android` running).
+- **User-provided credentials still missing:** `keys/desktop-update-ed25519.pem` (matching the existing `DESKTOP_UPDATE_SIGNING_KEY` secret, or rotate pair together), `SONORA_KEYSTORE_SHA256` (recommended pin matching installed phone cert `26630a25`), and optional `WINDOWS_CERT_PFX_BASE64` / `WINDOWS_CERT_PASSWORD` (Authenticode signing intentionally skipped).
 
 ### 2026-12-26 21:32 +0530 | Final RustCore Host-JVM CI Fix & Full Android Test Suite Green (Uncommitted Local)
 - **Exact `RustCoreTest.kt:24` failure root cause on run `51926781011` (`f740d915`):**
