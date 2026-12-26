@@ -465,11 +465,16 @@ pub async fn audio_start_track(
     let epoch = state.audio_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     state.audio_queue_epoch.fetch_add(1, Ordering::SeqCst);
     let cfg = state.config.read().await.clone();
+    let eff_vol = state
+        .audio_engine
+        .lock()
+        .map(|eng| eng.effective_volume())
+        .unwrap_or(args.volume);
     let engine_cfg = build_engine_configs(
         &cfg,
         args.video_id.clone(),
         args.loudness_db,
-        args.volume,
+        eff_vol,
         args.source_label.clone(),
     );
 
@@ -511,11 +516,16 @@ pub async fn audio_queue_next(
     };
 
     let cfg = state.config.read().await.clone();
+    let eff_vol = state
+        .audio_engine
+        .lock()
+        .map(|eng| eng.effective_volume())
+        .unwrap_or(next_args.volume);
     let engine_cfg = build_engine_configs(
         &cfg,
         next_args.video_id.clone(),
         next_args.loudness_db,
-        next_args.volume,
+        eff_vol,
         next_args.source_label.clone(),
     );
     let track_source = open_track_source_for_args(state.inner(), &next_args).await?;
@@ -566,6 +576,10 @@ pub fn audio_control(
                 eng.set_volume(v as f32);
             }
         }
+        "mute" => {
+            let muted = value_f64.unwrap_or(0.0) > 0.5;
+            eng.set_muted(muted);
+        }
         _ => {}
     }
     Ok(eng.state())
@@ -578,18 +592,23 @@ pub async fn audio_sync_processing(
     volume: f32,
 ) -> Result<NativeTransportState, String> {
     let cfg = state.config.read().await.clone();
+    let eff_vol = state
+        .audio_engine
+        .lock()
+        .map(|eng| eng.effective_volume())
+        .unwrap_or(volume);
     let engine_cfg = build_engine_configs(
         &cfg,
         String::new(),
         loudness_db,
-        volume,
+        eff_vol,
         "Sonora Engine".into(),
     );
     let eng = state
         .audio_engine
         .lock()
         .map_err(|_| "audio engine lock poisoned".to_string())?;
-    eng.set_volume(volume);
+    // Never overwrite master volume/mute from a potentially stale processing-sync call.
     eng.update_processing(engine_cfg.dsp, engine_cfg.spatial);
     Ok(eng.state())
 }

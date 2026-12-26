@@ -880,12 +880,14 @@ pub fn run() {
         subsonic_init = secrets::get_subsonic_server(&db);
     }
 
-    let (lossless_url, prefer_lossless, jiosaavn_enabled) = {
+    let (lossless_url, prefer_lossless, jiosaavn_enabled, init_vol, init_muted) = {
         let cfg = core.config.blocking_read();
         (
             cfg.endpoints.lossless_addon_url.clone(),
             cfg.audio_quality.eq_ignore_ascii_case("lossless"),
             cfg.endpoints.jiosaavn_direct_enabled,
+            (cfg.volume_pct.min(100) as f32) / 100.0,
+            cfg.muted,
         )
     };
 
@@ -919,7 +921,7 @@ pub fn run() {
             ctx_track_json: Mutex::new(None),
             worker_pending: worker_pending.clone(),
             worker_seq: worker_seq.clone(),
-            audio_engine: Mutex::new(WasapiEngine::new()),
+            audio_engine: Mutex::new(WasapiEngine::new_with_volume(init_vol, init_muted)),
             audio_epoch: AtomicU64::new(0),
             audio_queue_epoch: AtomicU64::new(0),
             spotify_sync_lock: tokio::sync::Mutex::new(()),

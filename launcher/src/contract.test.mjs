@@ -253,3 +253,57 @@ test("App.tsx delegates queue/session ownership to RustCore with no competing lo
     assert.equal(count, 1, `Expected ${setter} only inside applyCoreQueueSnapshot, found ${count}`);
   }
 });
+
+test("Desktop effective-volume policy satisfies mute, slider, remote, and restart invariants", async () => {
+  const {
+    applyRemoteConnectVolume,
+    applySliderVolume,
+    applyToggleMute,
+    effectiveVolume01,
+    effectiveVolumePct,
+    fromConfigVolume,
+    isEffectivelyMuted,
+  } = await import("./audio/volumePolicy.ts");
+
+  // 1. Default hydration and persisted zero volume / muted state.
+  const def = fromConfigVolume({});
+  assert.equal(def.volume, 80);
+  assert.equal(def.muted, false);
+  const zero = fromConfigVolume({ volume_pct: 0, muted: false });
+  assert.equal(zero.volume, 0);
+  assert.equal(effectiveVolume01(zero), 0);
+  assert.equal(isEffectivelyMuted(zero), true);
+  const savedMuted = fromConfigVolume({ volume_pct: 42, muted: true });
+  assert.equal(savedMuted.volume, 42);
+  assert.equal(savedMuted.muted, true);
+  assert.equal(effectiveVolume01(savedMuted), 0);
+
+  // 2. Muting produces 0 effective volume; unmuting restores last non-zero volume.
+  const mutedState = applyToggleMute({ volume: 65, muted: false, preMuteVolume: 65 });
+  assert.equal(mutedState.muted, true);
+  assert.equal(effectiveVolumePct(mutedState), 0);
+  assert.equal(mutedState.volume, 65);
+  const unmuted = applyToggleMute(mutedState);
+  assert.equal(unmuted.muted, false);
+  assert.equal(unmuted.volume, 65);
+  assert.equal(effectiveVolume01(unmuted), 0.65);
+
+  // 3. Slider adjustment while muted updates target without unmuting.
+  const adjustedWhileMuted = applySliderVolume(mutedState, 30);
+  assert.equal(adjustedWhileMuted.muted, true);
+  assert.equal(adjustedWhileMuted.volume, 30);
+  assert.equal(effectiveVolume01(adjustedWhileMuted), 0);
+  assert.equal(effectiveVolumePct(applyToggleMute(adjustedWhileMuted)), 30);
+
+  // 4. Remote Connect volume never overrides local mute.
+  const remoteWhileMuted = applyRemoteConnectVolume(adjustedWhileMuted, 77);
+  assert.equal(remoteWhileMuted.muted, true);
+  assert.equal(remoteWhileMuted.volume, 77);
+  assert.equal(effectiveVolume01(remoteWhileMuted), 0);
+
+  // 5. Unmuting from saved zero volume restores fallback non-zero level.
+  const unmutedFromZero = applyToggleMute({ volume: 0, muted: false, preMuteVolume: 55 });
+  assert.equal(unmutedFromZero.muted, false);
+  assert.equal(unmutedFromZero.volume, 55);
+  assert.equal(effectiveVolumePct(unmutedFromZero), 55);
+});

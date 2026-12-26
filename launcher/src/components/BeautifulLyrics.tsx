@@ -175,9 +175,9 @@ export const BeautifulLyrics: React.FC<{
     }).catch(()=>{ if (current) setTranslationStatus("error"); });
     return () => { current = false; };
   }, [sourceLines, target]);
-  const translationControl = (translationTarget === undefined || translationStatus !== "idle") && <div className="lyrics-translation-control">
+  const translationControl = (translationTarget === undefined || translationStatus === "loading") && <div className="lyrics-translation-control">
     {translationTarget === undefined && <LyricsTranslationPicker target={target} onChange={setTarget}/>}
-    {translationStatus !== "idle" && <span role="status">{translationStatus === "loading" ? "Translating" : "Unavailable"}</span>}
+    {translationStatus === "loading" && <span role="status">Translating</span>}
   </div>;
   const prepared = useMemo(() => synced.map((line, i) => {
     const nextStart = synced[i + 1]?.start_ms;

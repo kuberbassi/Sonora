@@ -52,6 +52,16 @@ import {
 import { api } from "./api";
 import { shouldReportYouTubePlay } from "./audio/historyThreshold";
 import {
+  applyRemoteConnectVolume,
+  applySliderVolume,
+  applyToggleMute,
+  effectiveVolume01,
+  effectiveVolumePct,
+  fromConfigVolume,
+  isEffectivelyMuted,
+  type LocalVolumeState,
+} from "./audio/volumePolicy";
+import {
   peekNextQueueIndex,
   reconcilePlayerSession,
   reconcileQueueSnapshot,
@@ -496,7 +506,11 @@ export const App: React.FC = () => {
   const restoredAwaitingPlayRef = useRef(false);
   const [repeatMode, setRepeatMode] = useState<"off" | "all" | "one">("off");
   const [volume, setVolume] = useState(80);
+  const [muted, setMuted] = useState(false);
   const preMuteVolumeRef = useRef<number>(80);
+  const mutedRef = useRef<boolean>(false);
+  mutedRef.current = muted;
+  const volumePersistTimerRef = useRef<number | null>(null);
   const [seekEpoch, setSeekEpoch] = useState(0);
   const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
   const seekLockUntilRef = useRef<number>(0);
@@ -801,7 +815,10 @@ export const App: React.FC = () => {
             : 0)
       )
     : currentSec;
-  const effectiveVolume = remoteStateParsed ? remoteStateParsed.volPct : volume;
+  const effectiveVolume = remoteStateParsed
+    ? remoteStateParsed.volPct
+    : effectiveVolumePct({ volume, muted, preMuteVolume: preMuteVolumeRef.current });
+  const effectiveMuted = remoteStateParsed ? remoteStateParsed.volPct === 0 : isEffectivelyMuted({ volume, muted, preMuteVolume: preMuteVolumeRef.current });
   const effectiveShuffled = remoteStateParsed ? remoteStateParsed.shuffle : shuffled;
   const effectiveRepeatMode = remoteStateParsed ? remoteStateParsed.repeat : repeatMode;
   const effectiveQueue = useMemo(() => remoteStateParsed ? [...(remoteStateParsed.track ? [remoteStateParsed.track] : []), ...remoteStateParsed.upcoming] : queue, [remoteStateParsed, queue]);
@@ -1254,6 +1271,16 @@ export const App: React.FC = () => {
       try {
         const boot = await api.bootstrap();
         setConfig(boot.config);
+        const initVol = fromConfigVolume(boot.config);
+        preMuteVolumeRef.current = initVol.preMuteVolume;
+        volumeRef.current = initVol.volume;
+        mutedRef.current = initVol.muted;
+        setVolume(initVol.volume);
+        setMuted(initVol.muted);
+        engineRef.current?.setVolume(initVol.volume / 100);
+        engineRef.current?.setMuted(initVol.muted);
+        api.audioControl("volume", initVol.volume / 100).catch(() => {});
+        api.audioControl("mute", initVol.muted ? 1 : 0).catch(() => {});
         setChartsCountry(boot.config.country_code || "US");
         setProxyPort(boot.proxy_port);
         setPlaylists(boot.playlists);
@@ -1556,10 +1583,14 @@ export const App: React.FC = () => {
         nativeAudioActiveRef.current = false;
         setNativeAudioActive(false);
         api.audioControl("stop").catch(() => {});
+        eng.setVolume(volumeRef.current / 100);
+        eng.setMuted(mutedRef.current);
         eng.loadAndPlay(streamInfo.stream_url, config.playback_speed || 1.0)
           .then(() => {
             if (resumeAt > 0.5) eng.seek(resumeAt);
             if (!wasPlaying) eng.pause();
+            eng.setVolume(volumeRef.current / 100);
+            eng.setMuted(mutedRef.current);
             eng.setSpeed(config.playback_speed || 1.0);
             eng.setPitchLinked(config.pitch_linked ?? true);
             eng.setBassBoost(config.bass_boost_db || 0);
@@ -1571,7 +1602,10 @@ export const App: React.FC = () => {
           })
           .catch(() => {});
       } else {
-        api.audioSyncProcessing(volume / 100, streamInfo?.loudness_db ?? null).catch(() => {});
+        api.audioSyncProcessing(
+          effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
+          streamInfo?.loudness_db ?? null,
+        ).catch(() => {});
       }
     }
   }, [
@@ -1821,7 +1855,8 @@ export const App: React.FC = () => {
         showToast(msg);
       },
     });
-    engine.setVolume(volume / 100);
+    engine.setVolume(volumeRef.current / 100);
+    engine.setMuted(mutedRef.current);
     engineRef.current = engine;
     return () => engine.destroy();
   }, []);
@@ -1943,7 +1978,10 @@ export const App: React.FC = () => {
           setDurationSec(handoffInfo.duration_sec);
           applyResolvedDurations({ [currentSong.id]: formatDuration(handoffInfo.duration_sec) });
         }
-        api.audioSyncProcessing(volumeRef.current / 100, handoffInfo.loudness_db ?? null).catch(() => {});
+        api.audioSyncProcessing(
+          effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
+          handoffInfo.loudness_db ?? null,
+        ).catch(() => {});
       }
       api
         .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
@@ -1981,7 +2019,7 @@ export const App: React.FC = () => {
                 bitrateKbps: info.bitrate_kbps,
                 sourceLabel: info.source_label,
                 loudnessDb: info.loudness_db ?? null,
-                volume: volume / 100,
+                volume: effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
               });
               if (stale()) return;
               nativeAudioActiveRef.current = true;
@@ -2267,7 +2305,7 @@ export const App: React.FC = () => {
                 bitrateKbps: nextInfo.bitrate_kbps,
                 sourceLabel: nextInfo.source_label,
                 loudnessDb: nextInfo.loudness_db ?? null,
-                volume: volumeRef.current / 100,
+                volume: effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
               });
               if (
                 alive &&
@@ -2315,7 +2353,7 @@ export const App: React.FC = () => {
                   bitrateKbps: fresh.bitrate_kbps,
                   sourceLabel: fresh.source_label,
                   loudnessDb: fresh.loudness_db ?? null,
-                  volume: volumeRef.current / 100,
+                  volume: effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
                 });
                 if (!alive || recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
                 await api.audioControl("seek", resumeSec * 1000).catch(() => {});
@@ -2643,6 +2681,38 @@ export const App: React.FC = () => {
       .catch((e) => showToast(String(e)));
   }, [remoteStateParsed, applyCoreResult, showToast]);
 
+  const persistLocalVolume = useCallback((next: LocalVolumeState, immediate = false) => {
+    if (volumePersistTimerRef.current !== null) {
+      window.clearTimeout(volumePersistTimerRef.current);
+      volumePersistTimerRef.current = null;
+    }
+    const write = () => {
+      const cfg = configRef.current;
+      if (!cfg) return;
+      api.saveConfig({ ...cfg, volume_pct: next.volume, muted: next.muted }).then(setConfig).catch(() => {});
+    };
+    if (immediate) write();
+    else volumePersistTimerRef.current = window.setTimeout(write, 180);
+  }, []);
+
+  const commitLocalVolumeState = useCallback(
+    (next: LocalVolumeState, immediatePersist = false) => {
+      preMuteVolumeRef.current = next.preMuteVolume;
+      volumeRef.current = next.volume;
+      mutedRef.current = next.muted;
+      setVolume(next.volume);
+      setMuted(next.muted);
+      // Always push to both engines regardless of nativeAudioActiveRef so a mute/volume
+      // change during buffering, device switch, or track start can never be dropped.
+      api.audioControl("volume", next.volume / 100).catch(() => {});
+      api.audioControl("mute", next.muted ? 1 : 0).catch(() => {});
+      engineRef.current?.setVolume(next.volume / 100);
+      engineRef.current?.setMuted(next.muted);
+      persistLocalVolume(next, immediatePersist);
+    },
+    [persistLocalVolume],
+  );
+
   const applyVolume01 = useCallback(
     (v01: number) => {
       if (remoteStateParsed) {
@@ -2665,25 +2735,33 @@ export const App: React.FC = () => {
         }, 70);
         return;
       }
-      if (nativeAudioActiveRef.current) {
-        api.audioControl("volume", v01).catch(() => {});
-      }
-      engineRef.current?.setVolume(v01);
+      const next = applySliderVolume(
+        { volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current },
+        v01 * 100,
+      );
+      commitLocalVolumeState(next, false);
     },
-    [remoteStateParsed]
+    [remoteStateParsed, commitLocalVolumeState],
   );
 
   const toggleMute = useCallback(() => {
-    if (effectiveVolume > 0) {
-      preMuteVolumeRef.current = effectiveVolume;
-      if (!remoteStateParsed) setVolume(0);
-      applyVolume01(0);
-    } else {
-      const restore = preMuteVolumeRef.current > 0 ? preMuteVolumeRef.current : 80;
-      if (!remoteStateParsed) setVolume(restore);
-      applyVolume01(restore / 100);
+    if (remoteStateParsed) {
+      if (effectiveVolume > 0) {
+        preMuteVolumeRef.current = effectiveVolume;
+        applyVolume01(0);
+      } else {
+        const restore = preMuteVolumeRef.current > 0 ? preMuteVolumeRef.current : 80;
+        applyVolume01(restore / 100);
+      }
+      return;
     }
-  }, [effectiveVolume, remoteStateParsed, applyVolume01]);
+    const next = applyToggleMute({
+      volume: volumeRef.current,
+      muted: mutedRef.current,
+      preMuteVolume: preMuteVolumeRef.current,
+    });
+    commitLocalVolumeState(next, true);
+  }, [effectiveVolume, remoteStateParsed, applyVolume01, commitLocalVolumeState]);
 
   const beginLocalTrackTransition = useCallback((song: Track) => {
     restoredAwaitingPlayRef.current = false;
@@ -3327,8 +3405,11 @@ export const App: React.FC = () => {
           case "volume":
             if (typeof cmd.value === "number") {
               const pct = Math.max(0, Math.min(100, Math.round(cmd.value * 100)));
-              setVolume(pct);
-              applyVolume01(pct / 100);
+              const next = applyRemoteConnectVolume(
+                { volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current },
+                pct,
+              );
+              commitLocalVolumeState(next, false);
             }
             break;
           case "shuffle":
@@ -3470,14 +3551,12 @@ export const App: React.FC = () => {
         if (effectiveDurationSec > 0) seekSecSynced(Math.max(0, effectiveCurrentSec - 5));
       } else if (mod && e.key === "ArrowUp") {
         e.preventDefault();
-        const nextV = Math.min(100, effectiveVolume + 5);
-        if (!remoteStateParsed) setVolume(nextV);
-        applyVolume01(nextV / 100);
+        const base = remoteStateParsed ? effectiveVolume : volumeRef.current;
+        applyVolume01(Math.min(100, base + 5) / 100);
       } else if (mod && e.key === "ArrowDown") {
         e.preventDefault();
-        const nextV = Math.max(0, effectiveVolume - 5);
-        if (!remoteStateParsed) setVolume(nextV);
-        applyVolume01(nextV / 100);
+        const base = remoteStateParsed ? effectiveVolume : volumeRef.current;
+        applyVolume01(Math.max(0, base - 5) / 100);
       } else if (k === "m") {
         e.preventDefault();
         toggleMute();
@@ -3534,6 +3613,7 @@ export const App: React.FC = () => {
     playing,
     playFromList,
     applyVolume01,
+    commitLocalVolumeState,
     effectiveCurrentSec,
     effectiveDurationSec,
     effectiveVolume,
@@ -7802,15 +7882,15 @@ export const App: React.FC = () => {
           <span className="dock-right-divider" aria-hidden="true" />
 
           <div className="volume-wrap">
-            <WarmTooltip label={effectiveVolume === 0 ? "Unmute" : "Mute"}>
+            <WarmTooltip label={effectiveMuted ? "Unmute" : "Mute"}>
               <button
                 type="button"
-                className={`icon-btn${effectiveVolume === 0 ? " lit" : ""}`}
-                aria-pressed={effectiveVolume === 0}
+                className={`icon-btn${effectiveMuted ? " lit" : ""}`}
+                aria-pressed={effectiveMuted}
                 onClick={toggleMute}
-                aria-label={effectiveVolume === 0 ? "Unmute" : "Mute"}
+                aria-label={effectiveMuted ? "Unmute" : "Mute"}
               >
-                {effectiveVolume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+                {effectiveMuted ? <VolumeX size={17} /> : <Volume2 size={17} />}
               </button>
             </WarmTooltip>
             <ElasticSlider
@@ -7820,11 +7900,9 @@ export const App: React.FC = () => {
               step={1}
               wheelControl
               formatValueBubble={(v) => `${Math.round(v)}%`}
-              value={Math.round(effectiveVolume)}
+              value={Math.round(remoteStateParsed ? effectiveVolume : volume)}
               onChange={(v) => {
-                const whole = Math.round(v);
-                if (!remoteStateParsed) setVolume(whole);
-                applyVolume01(whole / 100);
+                applyVolume01(Math.round(v) / 100);
               }}
             />
           </div>
@@ -7859,7 +7937,8 @@ export const App: React.FC = () => {
           repeatMode={effectiveRepeatMode}
           currentSec={effectiveCurrentSec}
           durationSec={effectiveDurationSec}
-          volume={effectiveVolume}
+          volume={remoteStateParsed ? effectiveVolume : volume}
+          muted={effectiveMuted}
           engine={remoteStateParsed ? null : engineRef.current}
           nativeAudioActive={!remoteStateParsed && nativeAudioActive}
           streamInfo={streamInfo}
@@ -7882,7 +7961,6 @@ export const App: React.FC = () => {
           onAddToPlaylist={() => setPlaylistPickerTrack(currentSong)}
           onSeekSec={(sec) => seekSecSynced(sec)}
           onVolumeChange={(v) => {
-            if (!remoteStateParsed) setVolume(v);
             applyVolume01(v / 100);
           }}
           onToggleMute={toggleMute}

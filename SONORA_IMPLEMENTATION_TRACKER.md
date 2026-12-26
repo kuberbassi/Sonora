@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-26 13:27 +0530
+**Last updated:** 2026-12-26 13:45 +0530
 **Current version:** v0.5.0
 **Latest pushed commit:** `f5a712ac` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -48,6 +48,30 @@
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-26 13:45 +0530 | Audio Output, Mute/Volume Hardening & Remove Floating `"Unavailable"` Lyrics Label (Uncommitted Local)
+- **Root causes traced for audio continuing while muted:**
+  1. `launcher/src/App.tsx`: `api.audioStartTrack` (line 1984) and `api.audioSyncProcessing` (line 1574) captured stale React closure `volume / 100` instead of live refs/effective volume.
+  2. `launcher/src/App.tsx`: `applyVolume01` skipped `api.audioControl("volume", ...)` whenever `nativeAudioActiveRef.current` was `false` (during buffering/stream open/device switch), dropping mute before WASAPI started.
+  3. `crates/sonora-wasapi/src/engine.rs`: `WasapiEngine` stored volume only on per-track `SharedAtomics`, so `start_prepared` replaced it with stale `cfg.software_volume`; `audio_sync_processing` also overwrote `eng.set_volume(...)`; gapless handoff wrote stale `next.cfg.software_volume`.
+  4. `launcher/src/App.tsx` + `crates/sonora-config/src/lib.rs`: `muted` was conflated with `volume === 0` (so dragging slider while muted unmuted, and Connect remote `"volume"` overrode local mute) and neither `volume_pct` nor `muted` was persisted across restarts (always reset to `80%`).
+  5. `launcher/src/audio/AudioEngine.ts`: `primaryAudio.muted` / `directAudio.muted` were never set, `setTargetAtTime(0)` decayed asymptotically instead of snapping to digital zero, `setOutputDevice` did not sync `ctx.setSinkId` or re-apply effective gain, and `fadeOutAndPause` restored `startVol` even if muted mid-fade.
+- **Fixes applied:**
+  - Created canonical pure policy helper `launcher/src/audio/volumePolicy.ts` (`fromConfigVolume`, `applyToggleMute`, `applySliderVolume`, `applyRemoteConnectVolume`, `effectiveVolumePct`, `effectiveVolume01`, `isEffectivelyMuted`).
+  - Added device-local `volume_pct: u8` (default `80`) and `muted: bool` (default `false`) to `crates/sonora-config/src/lib.rs` (kept off `SYNC_SETTINGS_ALLOWLIST`) and `launcher/src/types.ts`.
+  - Added `master_volume_bits` and `master_muted` on `WasapiEngine` + `muted` on `SharedAtomics` (`crates/sonora-wasapi/src/engine.rs`), initialized from `AppConfig` in `launcher/src-tauri/src/lib.rs`; `start_prepared` always enforces `master_volume`/`master_muted`, `render_thread` writes literal zero bytes when muted and settled, and `pack_pcm_samples_slewed` short-circuits `target_gain == 0.0` to `out_bytes.fill(0)` (avoiding `-0.0` sign bit).
+  - Added `"mute"` action to `audio_control` in `launcher/src-tauri/src/native_audio.rs` and `launcher/src/api.ts`; stopped `audio_sync_processing` from overwriting master volume/mute; `audio_start_track` and `audio_queue_next` read `eng.effective_volume()`.
+  - Updated `AudioEngine.ts` with decoupled `muted` + `fadeMultiplier` + `applyEffectiveOutputGain`, hardware element `.muted = silent`, exact `setValueAtTime(0, ...)` zeroing, and `ctx.setSinkId` + gain reapply in `setOutputDevice`.
+  - Wired `App.tsx` (all mute/slider/keyboard/Connect/device-switch/bootstrap/gapless/EOF paths) and `FullscreenPlayer.tsx` (`muted` prop) to the single policy; persisted `volume_pct`/`muted` via `api.saveConfig`.
+  - Removed the floating `"Unavailable"` translation status label in `launcher/src/components/BeautifulLyrics.tsx` (only shows `"Translating"` while loading).
+- **Verification (2026-12-26 13:45 +0530):**
+  - `sonora-config`: **2 passed, 0 failed, 0 ignored**.
+  - `sonora-wasapi`: **7 passed, 0 failed, 0 ignored** (incl. `master_mute_survives_volume_changes_and_outputs_zero_effective_gain` and `slewed_packing_zeros_samples_when_muted`; initial run caught IEEE-754 `-0.0` bytes from `-0.8 * 0.0`, fixed via `out_bytes.fill(0)`).
+  - `sonora-launcher`: **15 passed, 0 failed, 1 ignored**.
+  - `npm.cmd --prefix launcher test`: **12 passed, 0 failed** (incl. `volumePolicy.ts` invariants).
+  - `npm.cmd --prefix launcher run build`: **passed** (`build:worker && tsc --noEmit && vite build`, `dist/assets/index-C3axfhvc.js`).
+  - Rebuilding `target/release/sonora-launcher.exe` with the updated `dist/` and Rust crates.
+  - **Acoustic / manual hardware verification:** **NOT executed** (unit tests cannot prove audible silence; test on a real audible output device across WebAudio, WASAPI, mute-during-buffering, device switching, track transitions, restart while muted, and Connect remote volume). No commit, push, tag, or release triggered.
 
 ### 2026-12-26 13:27 +0530 | Cross-Platform Runtime Reliability, Backup Integrity Audit & Release Exe Validation (Uncommitted Local)
 - **Desktop release executable (`target/release/sonora-launcher.exe`, 32,681,472 B, `ProductVersion 0.5.0`):** Built cleanly with `cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline` (`4m 02s` incremental rebuild with backup fixes included). Isolated smoke test (`USERPROFILE` + `WEBVIEW2_USER_DATA_FOLDER` in temp dir; user PID `22780` untouched) launched PID `6220` (`TITLE=Sonora`, `44.8 MB` WS), created `library.db` + `-wal` + `-shm` (WAL mode), and hid to tray on `WM_CLOSE` as designed before clean cleanup.

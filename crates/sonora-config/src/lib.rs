@@ -138,6 +138,10 @@ fn default_audio_backend() -> String {
     "Auto".to_string()
 }
 
+fn default_volume_pct() -> u8 {
+    80
+}
+
 fn default_stereo_width() -> f32 {
     1.0
 }
@@ -251,6 +255,10 @@ pub struct AppConfig {
     pub output_device_id: Option<String>,
     #[serde(default)]
     pub dac_passthrough: bool,
+    #[serde(default = "default_volume_pct")]
+    pub volume_pct: u8,
+    #[serde(default)]
+    pub muted: bool,
     pub endpoints: ServiceEndpoints,
 }
 
@@ -303,6 +311,8 @@ impl Default for AppConfig {
             space_3d_speed: "Off".to_string(),
             output_device_id: None,
             dac_passthrough: false,
+            volume_pct: default_volume_pct(),
+            muted: false,
             endpoints: ServiceEndpoints::default(),
         }
     }

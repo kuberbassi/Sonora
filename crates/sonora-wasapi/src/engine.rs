@@ -159,13 +159,14 @@ struct SharedAtomics {
     underruns: AtomicU64,
     device_errors: AtomicU64,
     volume_bits: AtomicU32,
+    muted: AtomicBool,
     flush_ring: AtomicBool,
     seeking_ms: AtomicU64,
     stop_flag: AtomicBool,
 }
 
 impl SharedAtomics {
-    fn new(volume: f32) -> Self {
+    fn new(volume: f32, muted: bool) -> Self {
         Self {
             position_frames: AtomicU64::new(0),
             output_rate_hz: AtomicU32::new(48_000),
@@ -176,10 +177,15 @@ impl SharedAtomics {
             underruns: AtomicU64::new(0),
             device_errors: AtomicU64::new(0),
             volume_bits: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()),
+            muted: AtomicBool::new(muted),
             flush_ring: AtomicBool::new(false),
             seeking_ms: AtomicU64::new(u64::MAX),
             stop_flag: AtomicBool::new(false),
         }
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
     }
 
     fn volume(&self) -> f32 {
@@ -323,6 +329,10 @@ pub fn pack_pcm_samples_slewed(
     let close_enough = (g - target_gain).abs() <= 0.000_05;
     if close_enough {
         *current_gain = target_gain;
+        if target_gain == 0.0 {
+            out_bytes.fill(0);
+            return;
+        }
         pack_pcm_samples(interleaved, target_gain, out_bytes, store_bits, valid_bits, is_float);
         return;
     }
@@ -520,6 +530,8 @@ pub fn pack_pcm_samples(
 
 pub struct WasapiEngine {
     atomics: Arc<SharedAtomics>,
+    master_volume_bits: AtomicU32,
+    master_muted: AtomicBool,
     signal_path: Arc<RwLock<SignalPathSnapshot>>,
     current_track_id: Arc<RwLock<String>>,
     track_base_frame: Arc<AtomicU64>,
@@ -531,8 +543,16 @@ pub struct WasapiEngine {
 
 impl WasapiEngine {
     pub fn new() -> Self {
+        Self::new_with_volume(1.0, false)
+    }
+
+    pub fn new_with_volume(volume: f32, muted: bool) -> Self {
+        let clamped = volume.clamp(0.0, 1.0);
+        let eff = if muted { 0.0 } else { clamped };
         Self {
-            atomics: Arc::new(SharedAtomics::new(1.0)),
+            atomics: Arc::new(SharedAtomics::new(eff, muted)),
+            master_volume_bits: AtomicU32::new(clamped.to_bits()),
+            master_muted: AtomicBool::new(muted),
             signal_path: Arc::new(RwLock::new(default_idle_signal_path())),
             current_track_id: Arc::new(RwLock::new(String::new())),
             track_base_frame: Arc::new(AtomicU64::new(0)),
@@ -540,6 +560,22 @@ impl WasapiEngine {
             timeline: Arc::new(Mutex::new(VecDeque::new())),
             cmd_tx: None,
             worker: None,
+        }
+    }
+
+    pub fn master_volume(&self) -> f32 {
+        f32::from_bits(self.master_volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.master_muted.load(Ordering::Relaxed)
+    }
+
+    pub fn effective_volume(&self) -> f32 {
+        if self.is_muted() {
+            0.0
+        } else {
+            self.master_volume()
         }
     }
 
@@ -572,9 +608,25 @@ impl WasapiEngine {
     }
 
     pub fn set_volume(&self, linear: f32) {
-        self.atomics.set_volume(linear);
+        let clamped = linear.clamp(0.0, 1.0);
+        self.master_volume_bits
+            .store(clamped.to_bits(), Ordering::Relaxed);
+        let eff = if self.is_muted() { 0.0 } else { clamped };
+        self.atomics.set_volume(eff);
+        self.refresh_signal_path_volume(eff);
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.master_muted.store(muted, Ordering::Relaxed);
+        let eff = if muted { 0.0 } else { self.master_volume() };
+        self.atomics.set_muted(muted);
+        self.atomics.set_volume(eff);
+        self.refresh_signal_path_volume(eff);
+    }
+
+    fn refresh_signal_path_volume(&self, effective: f32) {
         if let Ok(mut snap) = self.signal_path.write() {
-            snap.dsp.software_volume_db = linear_to_db(perceptual_volume_gain(linear));
+            snap.dsp.software_volume_db = linear_to_db(perceptual_volume_gain(effective));
             let exclusive = snap
                 .output
                 .as_ref()
@@ -691,9 +743,12 @@ impl WasapiEngine {
         let first_block = prepared.first_block;
         let source_fmt = prepared.source_fmt;
         let decoder_name = prepared.decoder_name;
-        let cfg = prepared.cfg;
+        let mut cfg = prepared.cfg;
+        let muted = self.is_muted();
+        let eff_volume = self.effective_volume();
+        cfg.software_volume = eff_volume;
 
-        let atomics = Arc::new(SharedAtomics::new(cfg.software_volume));
+        let atomics = Arc::new(SharedAtomics::new(eff_volume, muted));
         atomics
             .duration_ms
             .store(source_fmt.duration_ms.unwrap_or(0), Ordering::Relaxed);
@@ -1368,7 +1423,7 @@ fn run_decode_feed_loop<P: Producer<Item = f32> + Observer>(
                         decoder_name = next.decoder_name;
                         cfg.track_id = next.track_id.clone();
                         cfg.source_provider = next.cfg.source_provider;
-                        cfg.software_volume = next.cfg.software_volume;
+                        cfg.software_volume = atomics.volume();
                         cfg.dsp = next.cfg.dsp;
                         cfg.spatial = next.cfg.spatial;
 
@@ -1531,7 +1586,11 @@ fn run_rt_wasapi_render_loop<C: Consumer<Item = f32> + Observer>(
     let mut byte_scratch = vec![0u8; cap_frames * block_align];
     // ~12 ms one-pole gain slew constant across device sample rates so rapid volume drags never click/zipper.
     let slew_coeff = (1.0 - (-1.0 / (entry.sample_rate_hz.max(8000) as f32 * 0.012)).exp()).clamp(0.0005, 0.05);
-    let mut current_gain = perceptual_volume_gain(atomics.volume());
+    let mut current_gain = if atomics.muted.load(Ordering::Relaxed) {
+        0.0
+    } else {
+        perceptual_volume_gain(atomics.volume())
+    };
 
     // Pre-fill initial silent/buffered frames and start stream.
     if let Ok(avail) = client.get_available_space_in_frames() {
@@ -1585,7 +1644,8 @@ fn run_rt_wasapi_render_loop<C: Consumer<Item = f32> + Observer>(
         let bytes = n * block_align;
 
         let paused = atomics.paused.load(Ordering::Relaxed);
-        let target_gain = if paused {
+        let muted = atomics.muted.load(Ordering::Relaxed);
+        let target_gain = if paused || muted {
             0.0
         } else {
             perceptual_volume_gain(atomics.volume())
@@ -1610,17 +1670,25 @@ fn run_rt_wasapi_render_loop<C: Consumer<Item = f32> + Observer>(
                     atomics.underruns.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            pack_pcm_samples_slewed(
-                &float_scratch[..samples],
-                ch,
-                &mut current_gain,
-                target_gain,
-                slew_coeff,
-                &mut byte_scratch[..bytes],
-                store_bits,
-                valid_bits,
-                is_float,
-            );
+            if target_gain == 0.0 && current_gain <= 0.000_5 {
+                current_gain = 0.0;
+                byte_scratch[..bytes].fill(0);
+            } else {
+                pack_pcm_samples_slewed(
+                    &float_scratch[..samples],
+                    ch,
+                    &mut current_gain,
+                    target_gain,
+                    slew_coeff,
+                    &mut byte_scratch[..bytes],
+                    store_bits,
+                    valid_bits,
+                    is_float,
+                );
+                if target_gain == 0.0 && current_gain <= 0.000_5 {
+                    current_gain = 0.0;
+                }
+            }
         }
 
         if let Err(_) = render_client.write_to_device(&byte_scratch[..bytes], None) {
@@ -1731,4 +1799,54 @@ fn initialize_wasapi_client(
         .map_err(|e| WasapiFailure::Device(e.to_string()))?;
 
     Ok((client, render_client, h_event, buffer_frames, share_label))
+}
+
+#[cfg(test)]
+mod mute_policy_tests {
+    use super::*;
+
+    #[test]
+    fn master_mute_survives_volume_changes_and_outputs_zero_effective_gain() {
+        let eng = WasapiEngine::new_with_volume(0.65, false);
+        assert!((eng.master_volume() - 0.65).abs() < 1e-6);
+        assert!(!eng.is_muted());
+        assert!((eng.effective_volume() - 0.65).abs() < 1e-6);
+
+        // Mute forces effective volume and active atomics to literal 0 while preserving 0.65.
+        eng.set_muted(true);
+        assert!(eng.is_muted());
+        assert_eq!(eng.effective_volume(), 0.0);
+        assert_eq!(eng.atomics.volume(), 0.0);
+        assert!(eng.atomics.muted.load(Ordering::Relaxed));
+        assert!((eng.master_volume() - 0.65).abs() < 1e-6);
+
+        // Changing slider volume while muted updates target without unmuting.
+        eng.set_volume(0.35);
+        assert!(eng.is_muted());
+        assert_eq!(eng.effective_volume(), 0.0);
+        assert_eq!(eng.atomics.volume(), 0.0);
+        assert!((eng.master_volume() - 0.35).abs() < 1e-6);
+
+        // Unmuting restores the newly chosen 0.35 level.
+        eng.set_muted(false);
+        assert!(!eng.is_muted());
+        assert!((eng.effective_volume() - 0.35).abs() < 1e-6);
+        assert!((eng.atomics.volume() - 0.35).abs() < 1e-6);
+
+        // Zero volume stays zero when initialized from persisted config.
+        let zero_eng = WasapiEngine::new_with_volume(0.0, false);
+        assert_eq!(zero_eng.master_volume(), 0.0);
+        assert_eq!(zero_eng.effective_volume(), 0.0);
+        assert_eq!(perceptual_volume_gain(0.0), 0.0);
+    }
+
+    #[test]
+    fn slewed_packing_zeros_samples_when_muted() {
+        let input = [0.8_f32, -0.8, 0.5, -0.5];
+        let mut out = vec![0u8; input.len() * 4];
+        let mut cur = 0.0_f32;
+        pack_pcm_samples_slewed(&input, 2, &mut cur, 0.0, 0.05, &mut out, 32, 32, true);
+        assert_eq!(cur, 0.0);
+        assert!(out.iter().all(|&b| b == 0));
+    }
 }

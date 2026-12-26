@@ -51,6 +51,7 @@ export const FullscreenPlayer: React.FC<{
   currentSec: number;
   durationSec: number;
   volume: number;
+  muted?: boolean;
   engine: SonoraAudioEngine | null;
   nativeAudioActive?: boolean;
   streamInfo: StreamPlaybackInfo | null;
@@ -94,6 +95,7 @@ export const FullscreenPlayer: React.FC<{
   currentSec,
   durationSec,
   volume,
+  muted,
   engine,
   nativeAudioActive = false,
   streamInfo,
@@ -403,7 +405,7 @@ export const FullscreenPlayer: React.FC<{
             <WarmTooltip label={`Repeat: ${repeatMode}`}><button type="button" className={`icon-btn${repeatMode !== "off" ? " lit" : ""}`} aria-pressed={repeatMode !== "off"} aria-label={`Repeat: ${repeatMode}`} onClick={onCycleRepeat}>{repeatMode === "one" ? <Repeat1 size={17}/> : <Repeat size={17}/>}</button></WarmTooltip>
           </div>
         <div className="immersive-transport-volume">
-          <div className="volume-wrap"><WarmTooltip label={volume === 0 ? "Unmute" : "Mute"}><button type="button" className="icon-btn" aria-label={volume === 0 ? "Unmute" : "Mute"} onClick={onToggleMute}>{volume === 0 ? <VolumeX size={17}/> : <Volume2 size={17}/>}</button></WarmTooltip><ElasticSlider ariaLabel="Volume" min={0} max={100} step={1} wheelControl value={Math.round(volume)} formatValueBubble={v=>`${Math.round(v)}%`} onChange={(v)=>onVolumeChange(Math.round(v))}/></div>
+          <div className="volume-wrap"><WarmTooltip label={(muted ?? volume === 0) ? "Unmute" : "Mute"}><button type="button" className={`icon-btn${(muted ?? volume === 0) ? " lit" : ""}`} aria-pressed={muted ?? volume === 0} aria-label={(muted ?? volume === 0) ? "Unmute" : "Mute"} onClick={onToggleMute}>{(muted ?? volume === 0) ? <VolumeX size={17}/> : <Volume2 size={17}/>}</button></WarmTooltip><ElasticSlider ariaLabel="Volume" min={0} max={100} step={1} wheelControl value={Math.round(volume)} formatValueBubble={v=>`${Math.round(v)}%`} onChange={(v)=>onVolumeChange(Math.round(v))}/></div>
         </div>
         <div className="fullscreen-dock-progress"><span className="scrub-time">{formatDuration(displaySec)}</span><ElasticSlider ariaLabel="Playback position" formatValueBubble={formatDuration} min={0} max={durationSec || 1} step={.25} value={Math.min(currentSec,durationSec || 1)} disabled={durationSec <= 0} playing={playing} commitOnRelease onPreviewChange={setScrubPreviewSec} onChange={onSeekSec}/><span className="scrub-time">{durationSec > 0 ? formatDuration(durationSec) : "Live"}</span></div>
       </footer>

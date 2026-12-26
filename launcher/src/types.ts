@@ -637,6 +637,8 @@ export interface AppConfig {
   space_3d_speed?: "Off" | "Slow" | "Medium" | "Fast";
   output_device_id?: string | null;
   dac_passthrough: boolean;
+  volume_pct?: number;
+  muted?: boolean;
   discord_rpc_enabled: boolean;
   discord_app_id?: string | null;
   auto_play_radio: boolean;

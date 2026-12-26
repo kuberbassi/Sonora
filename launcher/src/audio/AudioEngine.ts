@@ -37,6 +37,8 @@ export class SonoraAudioEngine {
   private sourceConnected = false;
 
   private volumeValue = 0.8;
+  private muted = false;
+  private fadeMultiplier = 1.0;
   private speedValue = 1.0;
   private pitchLinked = true;
   private eqEnabled = true;
@@ -377,10 +379,39 @@ export class SonoraAudioEngine {
     this.switching = false;
   }
 
+  private effectiveGain(): number {
+    if (this.muted) return 0;
+    return this.gainFromLinear(this.volumeValue) * Math.max(0, Math.min(1, this.fadeMultiplier));
+  }
+
+  private applyEffectiveOutputGain(immediate = false) {
+    const g = this.effectiveGain();
+    const silent = g <= 0;
+    this.primaryAudio.muted = silent;
+    this.directAudio.muted = silent;
+    if (this.gainNode && this.ctx && !this.usingDirect) {
+      const now = this.ctx.currentTime;
+      this.gainNode.gain.cancelScheduledValues(now);
+      if (immediate) {
+        this.gainNode.gain.setValueAtTime(g, now);
+      } else if (silent) {
+        this.gainNode.gain.setTargetAtTime(0, now, 0.005);
+        this.gainNode.gain.setValueAtTime(0, now + 0.025);
+      } else {
+        this.gainNode.gain.setTargetAtTime(g, now, 0.014);
+      }
+      this.primaryAudio.volume = 1;
+    } else {
+      this.primaryAudio.volume = this.sourceConnected ? 1 : g;
+      this.directAudio.volume = g;
+    }
+  }
+
   async loadAndPlay(url: string, speed = 1.0) {
     this.clearBuffering();
     const gen = ++this.loadGen;
     this.clearFade();
+    this.fadeMultiplier = 1.0;
     this.speedValue = speed;
     this.switching = true;
 
@@ -407,17 +438,17 @@ export class SonoraAudioEngine {
     if (this.sourceConnected && this.gainNode && this.ctx && this.crossfadeMs >= 500) {
       const rampSec = Math.min(12, this.crossfadeMs / 1000);
       const now = this.ctx.currentTime;
-      const g = this.gainFromLinear(this.volumeValue);
+      const g = this.effectiveGain();
+      this.primaryAudio.muted = g <= 0;
+      this.directAudio.muted = g <= 0;
       this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.setValueAtTime(0.02 * g, now);
-      this.gainNode.gain.linearRampToValueAtTime(g, now + rampSec * 0.65);
+      this.gainNode.gain.setValueAtTime(g <= 0 ? 0 : 0.02 * g, now);
+      if (g > 0) {
+        this.gainNode.gain.linearRampToValueAtTime(g, now + rampSec * 0.65);
+      }
       this.primaryAudio.volume = 1;
     } else {
-      const g = this.gainFromLinear(this.volumeValue);
-      this.primaryAudio.volume = this.sourceConnected ? 1 : g;
-      if (this.gainNode && this.ctx) {
-        this.gainNode.gain.setValueAtTime(g, this.ctx.currentTime);
-      }
+      this.applyEffectiveOutputGain(true);
     }
 
     this.switching = false;
@@ -437,7 +468,7 @@ export class SonoraAudioEngine {
       this.usingDirect = true;
       this.directAudio.src = url;
       this.directAudio.playbackRate = this.speedValue;
-      this.directAudio.volume = this.gainFromLinear(this.volumeValue);
+      this.applyEffectiveOutputGain(true);
       this.switching = false;
       this.retryingDirect = false;
       if (gen !== this.loadGen) return;
@@ -447,6 +478,8 @@ export class SonoraAudioEngine {
 
   async play() {
     this.clearFade();
+    this.fadeMultiplier = 1.0;
+    this.applyEffectiveOutputGain(true);
     if (!this.usingDirect && this.ctx?.state === "suspended") {
       await this.ctx.resume();
     }
@@ -456,17 +489,13 @@ export class SonoraAudioEngine {
   /** Reliably restarts the current track from 0:00 on Repeat One without dropping stream state. */
   async restartCurrent() {
     this.clearFade();
+    this.fadeMultiplier = 1.0;
     const el = this.activeAudio;
     if (!el.getAttribute("src")) return;
     if (!this.usingDirect && this.ctx?.state === "suspended") {
       await this.ctx.resume().catch(() => {});
     }
-    if (this.gainNode && this.ctx && !this.usingDirect) {
-      this.gainNode.gain.cancelScheduledValues(this.ctx.currentTime);
-      this.gainNode.gain.setValueAtTime(this.gainFromLinear(this.volumeValue), this.ctx.currentTime);
-    } else {
-      el.volume = this.gainFromLinear(this.volumeValue);
-    }
+    this.applyEffectiveOutputGain(true);
     el.currentTime = 0;
     if (el.readyState < 2) {
       el.load();
@@ -590,12 +619,17 @@ export class SonoraAudioEngine {
 
   async setOutputDevice(deviceId: string | null) {
     const sink = deviceId ?? "";
+    const ctxWithSink = this.ctx as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (ctxWithSink && typeof ctxWithSink.setSinkId === "function") {
+      await ctxWithSink.setSinkId(sink).catch(() => {});
+    }
     for (const el of [this.primaryAudio, this.directAudio]) {
       const sinkEl = el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
       if (typeof sinkEl.setSinkId === "function") {
         await sinkEl.setSinkId(sink).catch(() => {});
       }
     }
+    this.applyEffectiveOutputGain(true);
   }
 
   isPlaying(): boolean {
@@ -611,15 +645,12 @@ export class SonoraAudioEngine {
 
   setVolume(vol01: number) {
     this.volumeValue = Math.max(0, Math.min(1, vol01));
-    const g = this.gainFromLinear(this.volumeValue);
-    if (this.gainNode && this.ctx && !this.usingDirect) {
-      const now = this.ctx.currentTime;
-      this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.setTargetAtTime(g, now, 0.014);
-      this.primaryAudio.volume = 1;
-    } else {
-      this.activeAudio.volume = g;
-    }
+    this.applyEffectiveOutputGain(false);
+  }
+
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    this.applyEffectiveOutputGain(muted);
   }
 
   setSpeed(rate: number) {
@@ -661,17 +692,18 @@ export class SonoraAudioEngine {
 
   fadeOutAndPause(durationMs = 1800) {
     this.clearFade();
-    const startVol = this.volumeValue;
     const steps = 18;
     let step = 0;
+    this.fadeMultiplier = 1.0;
     this.fadeTimer = window.setInterval(() => {
       step++;
-      const frac = Math.max(0, 1 - step / steps);
-      this.setVolume(startVol * frac);
+      this.fadeMultiplier = Math.max(0, 1 - step / steps);
+      this.applyEffectiveOutputGain(false);
       if (step >= steps) {
         this.clearFade();
         this.pause();
-        this.setVolume(startVol);
+        this.fadeMultiplier = 1.0;
+        this.applyEffectiveOutputGain(true);
       }
     }, Math.max(25, Math.floor(durationMs / steps)));
   }

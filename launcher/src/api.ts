@@ -542,7 +542,7 @@ export const api = {
   addLocalFolder: (path: string) => invoke<LocalLibraryBundle>("add_local_folder", { path }),
   removeLocalFolder: (path: string) => invoke<LocalLibraryBundle>("remove_local_folder", { path }),
   scanLocalFolders: () => invoke<LocalLibraryBundle>("scan_local_folders"),
-  audioControl: (action: "pause" | "resume" | "stop" | "seek" | "volume" | "state", valueF64?: number) =>
+  audioControl: (action: "pause" | "resume" | "stop" | "seek" | "volume" | "mute" | "state", valueF64?: number) =>
     invoke<NativeTransportState>("audio_control", {
       action,
       valueF64: valueF64 ?? null,
