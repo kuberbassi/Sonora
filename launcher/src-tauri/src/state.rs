@@ -120,6 +120,45 @@ mod tests {
         let (removed, _) = core.clear_upcoming().unwrap();
         assert_eq!(removed, 2);
 
+        // Full desktop playback/queue matrix: enqueue, reorder, jump, autoplay, patch, repeat/shuffle, sleep timer.
+        let (_, snap2, pl2) = core
+            .play_tracks_with_options(vec![mk("x1"), mk("x2"), mk("x3")], 0, Some("PL".into()), false, false, false, 7)
+            .unwrap();
+        assert_eq!(pl2.epoch, snap2.epoch);
+        let enq_next = core.enqueue_next(vec![mk("xn")]).unwrap();
+        assert!(enq_next.revision > snap2.revision);
+        assert_eq!(enq_next.items[1].track.id, "xn");
+        let enq_last = core.enqueue_last(vec![mk("xl")]).unwrap();
+        assert_eq!(enq_last.items.last().unwrap().track.id, "xl");
+        let (moved, moved_snap) = core.move_queue_item(1, 3).unwrap();
+        assert!(moved);
+        assert!(moved_snap.revision > enq_last.revision);
+        let (_, rem_snap) = core.remove_queue_item(3).unwrap();
+        assert_eq!(rem_snap.items.len(), 4);
+        let (jumped, jump_snap) = core.jump_to_index(2).unwrap();
+        assert_eq!(jumped.unwrap().id, "x3");
+        assert!(jump_snap.epoch > moved_snap.epoch);
+        let (added_auto, auto_snap) = core.append_autoplay(vec![mk("ap1"), mk("ap2")], 19).unwrap();
+        assert_eq!(added_auto, 2);
+        assert_eq!(auto_snap.items.last().unwrap().tier, sonora_core::QueueTier::Autoplay);
+        let rep_up = core.replace_upcoming(vec![mk("room1")]).unwrap();
+        assert_eq!(rep_up.items.len(), 4);
+        let (rep_mode, _) = core.set_repeat(sonora_model::RepeatMode::One).unwrap();
+        assert_eq!(rep_mode, sonora_model::RepeatMode::One);
+        let (next_auto, _) = core.next_track(true).unwrap();
+        assert_eq!(next_auto.unwrap().id, "x3");
+        let (next_manual, _) = core.next_track(false).unwrap();
+        assert_eq!(next_manual.unwrap().id, "room1");
+        let timer = core
+            .set_sleep_timer(sonora_core::SleepTimerState::start_minutes(15, 1_000_000))
+            .unwrap();
+        assert!(matches!(timer, sonora_core::SleepTimerState::UntilEpochMs { .. }));
+        let (shuf_mode, shuf_snap) = core
+            .set_shuffle_mode(sonora_core::ShuffleMode::On, 99)
+            .unwrap();
+        assert_eq!(shuf_mode, sonora_core::ShuffleMode::On);
+        assert!(shuf_snap.revision > rep_up.revision);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

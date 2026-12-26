@@ -52,8 +52,15 @@ import {
 import { api } from "./api";
 import { shouldReportYouTubePlay } from "./audio/historyThreshold";
 import {
+  peekNextQueueIndex,
   reconcilePlayerSession,
+  reconcileQueueSnapshot,
+  sleepTimerEndsAtMs,
+  toRustRepeatMode,
   type AuthoritativePlayerSessionState,
+  type LocalQueueCursor,
+  type ProjectedQueueView,
+  type QueueSnapshotDto,
 } from "./state/playbackSync";
 import { ArtistLinks } from "./ArtistLinks";
 import { SonoraMark } from "./SonoraMark";
@@ -251,28 +258,6 @@ function inferToastVariant(msg: string): SwipeToastVariant {
   return "success";
 }
 
-function fisherYates<T>(items: T[]): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-function computeNextQueueTarget(params: {
-  queueLen: number;
-  queueIndex: number;
-  repeatMode: "off" | "all" | "one";
-}): { nextIdx: number } | null {
-  const { queueLen, queueIndex, repeatMode } = params;
-  if (queueLen === 0 || repeatMode === "one") return null;
-  const rawNext = queueIndex + 1;
-  if (rawNext < queueLen) return { nextIdx: rawNext };
-  if (repeatMode === "all" && queueLen >= 1) return { nextIdx: 0 };
-  return null;
-}
-
 function parseDurationTextSec(text?: string | null): number | null {
   if (!text) return null;
   const parts = text.trim().split(":").map(Number);
@@ -301,17 +286,6 @@ function connectTrack(track: Track): ConnectCTrack {
 
 function localTrack(track: ConnectCTrack): Track {
   return {id:track.id, title:track.title, artist:track.artist ?? "", thumbnail_url:track.thumb, duration_text:track.length, album_name:track.album, is_explicit:false};
-}
-
-let nextQueueItemId = 1;
-function identifyQueueTracks(tracks: Track[], fresh = false): Track[] {
-  const used = new Set<number>();
-  return tracks.map(track => {
-    const known = track.queue_item_id;
-    const id = !fresh && known !== undefined && !used.has(known) ? known : nextQueueItemId++;
-    used.add(id);
-    return known === id ? track : {...track, queue_item_id:id};
-  });
 }
 
 const RECENT_CONTEXTS_STORAGE_KEY = "sonora_recent_contexts_v1";
@@ -516,10 +490,10 @@ export const App: React.FC = () => {
   const [shuffled, setShuffled] = useState(false);
   const shuffledRef = useRef<boolean>(false);
   shuffledRef.current = shuffled;
-  const sessionBackStackRef = useRef<Track[]>([]);
-  const unshuffledUpcomingRef = useRef<Track[] | null>(null);
-  const playNextItemsRef = useRef<number[]>([]);
+  const queueCursorRef = useRef<LocalQueueCursor>({ epoch: 0, revision: 0 });
   const playbackEpochRef = useRef(0);
+  const streamGuardRef = useRef(0);
+  const restoredAwaitingPlayRef = useRef(false);
   const [repeatMode, setRepeatMode] = useState<"off" | "all" | "one">("off");
   const [volume, setVolume] = useState(80);
   const preMuteVolumeRef = useRef<number>(80);
@@ -563,33 +537,96 @@ export const App: React.FC = () => {
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [streamBuffering, setStreamBuffering] = useState(false);
 
-  // Sync authoritative RustCore PlayerSessionState snapshot once on startup.
+  const applyCoreQueueSnapshot = useCallback(
+    (snap: QueueSnapshotDto | null | undefined): ProjectedQueueView | null => {
+      if (!snap) return null;
+      const projected = reconcileQueueSnapshot(queueCursorRef.current, snap);
+      if (!projected) return null;
+      queueCursorRef.current = { epoch: projected.epoch, revision: projected.revision };
+      queueRef.current = projected.tracks;
+      queueIndexRef.current = projected.currentIndex;
+      repeatModeRef.current = projected.repeatMode;
+      shuffledRef.current = projected.shuffled;
+      autoplayIdsRef.current = projected.autoplayIds;
+      playbackEpochRef.current = Math.max(playbackEpochRef.current, projected.epoch);
+      setQueue(projected.tracks);
+      setQueueIndex(projected.currentIndex);
+      setRepeatMode(projected.repeatMode);
+      setShuffled(projected.shuffled);
+      return projected;
+    },
+    [],
+  );
+
+  const applyCorePlayerState = useCallback(
+    (player: AuthoritativePlayerSessionState | null | undefined) => {
+      if (!player || typeof player.epoch !== "number") return null;
+      if (player.sleep_timer !== undefined) {
+        setSleepEndAt(sleepTimerEndsAtMs(player.sleep_timer));
+      }
+      const reconciled = reconcilePlayerSession(
+        {
+          epoch: playbackEpochRef.current,
+          isPlaying: playingRef.current,
+          isBuffering: false,
+          currentSec: currentSecRef.current,
+          durationSec: durationSecRef.current,
+          error: null,
+        },
+        player,
+      );
+      if (reconciled.epoch > playbackEpochRef.current) {
+        playbackEpochRef.current = reconciled.epoch;
+      }
+      if (reconciled.error) setPlaybackError(reconciled.error);
+      return reconciled;
+    },
+    [],
+  );
+
+  const applyCoreResult = useCallback(
+    (res: { queue?: QueueSnapshotDto; player?: AuthoritativePlayerSessionState } | null | undefined) => {
+      if (!res) return null;
+      const projected = applyCoreQueueSnapshot(res.queue);
+      applyCorePlayerState(res.player);
+      return projected;
+    },
+    [applyCoreQueueSnapshot, applyCorePlayerState],
+  );
+
+  // Hydrate authoritative RustCore queue & PlayerSessionState snapshot once on startup.
   useEffect(() => {
     let alive = true;
     api
       .corePlaybackSnapshot()
       .then((snap) => {
-        if (!alive || !snap || typeof snap !== "object") return;
-        const player = (snap as { player?: AuthoritativePlayerSessionState }).player;
-        if (!player || typeof player.epoch !== "number") return;
-        const reconciled = reconcilePlayerSession(
-          {
-            epoch: playbackEpochRef.current,
-            isPlaying: playingRef.current,
-            isBuffering: false,
-            currentSec: currentSecRef.current,
-            durationSec: durationSecRef.current,
-            error: null,
-          },
-          player,
-        );
-        if (reconciled.error) setPlaybackError(reconciled.error);
+        if (!alive || !snap) return;
+        const projected = applyCoreQueueSnapshot(snap.queue);
+        const reconciled = applyCorePlayerState(snap.player);
+        if (projected && projected.tracks.length > 0 && projected.currentIndex >= 0 && !playingRef.current) {
+          // Restored session always comes back paused so startup never blasts audio unexpectedly.
+          restoredAwaitingPlayRef.current = true;
+          const active = projected.tracks[projected.currentIndex];
+          currentSongRef.current = active;
+          const restoredSec = reconciled ? reconciled.currentSec : 0;
+          const restoredDur =
+            reconciled && reconciled.durationSec > 0
+              ? reconciled.durationSec
+              : active.duration_ms
+                ? active.duration_ms / 1000
+                : parseDurationTextSec(active.duration_text) ?? 0;
+          currentSecRef.current = restoredSec;
+          durationSecRef.current = restoredDur;
+          setCurrentSec(restoredSec);
+          setDurationSec(restoredDur);
+          setPlaying(false);
+        }
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, []);
+  }, [applyCoreQueueSnapshot, applyCorePlayerState]);
   const [, setBio] = useState<SongBio | null>(null);
   const [skipSegments, setSkipSegments] = useState<SkipSegment[]>([]);
   const [tasteTracks, setTasteTracks] = useState<Track[]>([]);
@@ -1143,11 +1180,20 @@ export const App: React.FC = () => {
         duration_ms: t.duration_ms ?? (sec ? sec * 1000 : null),
       };
     };
-    setQueue((prev) => prev.map(patchTrack));
+    const patches: Record<string, { duration_ms?: number | null; duration_text?: string | null }> = {};
+    for (const id of keys) {
+      const txt = map[id];
+      if (!txt || !txt.trim()) continue;
+      const sec = parseDurationTextSec(txt);
+      patches[id] = { duration_ms: sec ? sec * 1000 : null, duration_text: txt };
+    }
+    if (Object.keys(patches).length > 0) {
+      api.corePatchQueueTracks(patches).then(applyCoreResult).catch(() => {});
+    }
     setRecent((prev) => prev.map((r) => ({ ...r, track: patchTrack(r.track) })));
     setTasteTracks((prev) => prev.map(patchTrack));
     setLikedTracks((prev) => prev.map(patchTrack));
-  }, []);
+  }, [applyCoreResult]);
 
   const hydrateTrackListDurations = useCallback(
     async (tracks: Track[]) => {
@@ -1570,13 +1616,6 @@ export const App: React.FC = () => {
   queueRef.current = queue;
   const queueIndexRef = useRef<number>(-1);
   queueIndexRef.current = queueIndex;
-  const replaceQueue = useCallback((tracks: Track[], index: number) => {
-    tracks = identifyQueueTracks(tracks);
-    queueRef.current = tracks;
-    queueIndexRef.current = index;
-    setQueue(tracks);
-    setQueueIndex(index);
-  }, []);
   const skipSegmentsRef = useRef<SkipSegment[]>([]);
   skipSegmentsRef.current = skipSegments;
   const lastSkipCheckRef = useRef<number>(0);
@@ -1665,6 +1704,7 @@ export const App: React.FC = () => {
         ) {
           const liveSongId = currentSongRef.current?.id;
           const liveEpoch = playbackEpochRef.current;
+          const liveGuard = streamGuardRef.current;
           if (liveReconnectTimerRef.current !== null) {
             window.clearTimeout(liveReconnectTimerRef.current);
           }
@@ -1672,13 +1712,15 @@ export const App: React.FC = () => {
             liveReconnectTimerRef.current = null;
             if (
               playbackEpochRef.current !== liveEpoch ||
+              streamGuardRef.current !== liveGuard ||
               currentSongRef.current?.id !== liveSongId
             ) {
               return;
             }
             engineRef.current?.loadAndPlay(activeInfo.stream_url, 1.0).catch(() => {
-              if (playbackEpochRef.current === liveEpoch) {
+              if (playbackEpochRef.current === liveEpoch && streamGuardRef.current === liveGuard) {
                 setPlaying(false);
+                api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
               }
             });
           }, 1200);
@@ -1698,20 +1740,27 @@ export const App: React.FC = () => {
         ) {
           streamRetryRef.current = eofSong.id;
           const recoverEpoch = playbackEpochRef.current;
+          const recoverGuard = streamGuardRef.current;
           api
             .resolveStreamInfo(eofSong.id, eofSong.title, eofSong.artist, true)
             .then(async (fresh) => {
-              if (recoverEpoch !== playbackEpochRef.current || currentSongRef.current?.id !== eofSong.id) return;
+              if (
+                recoverEpoch !== playbackEpochRef.current ||
+                recoverGuard !== streamGuardRef.current ||
+                currentSongRef.current?.id !== eofSong.id
+              ) return;
               setStreamInfo(fresh);
               await engineRef.current?.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
-              if (recoverEpoch !== playbackEpochRef.current) return;
+              if (recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
               engineRef.current?.seek(eofCur);
               if (!playingRef.current) engineRef.current?.pause();
               audioReadyRef.current = true;
               setAudioReady(true);
             })
             .catch(() => {
-              if (recoverEpoch === playbackEpochRef.current) stepQueueRef.current(1, true);
+              if (recoverEpoch === playbackEpochRef.current && recoverGuard === streamGuardRef.current) {
+                stepQueueRef.current(1, true);
+              }
             });
           return;
         }
@@ -1721,6 +1770,11 @@ export const App: React.FC = () => {
         if (audioReadyRef.current || activeRadioRef.current) {
           playingRef.current = isPlaying;
           setPlaying(isPlaying);
+          if (!activeRadioRef.current) {
+            api
+              .coreSetPlaybackStatus(isPlaying ? "Playing" : "Paused", Math.round(currentSecRef.current * 1000))
+              .catch(() => {});
+          }
         }
       },
       onBuffering: setStreamBuffering,
@@ -1732,6 +1786,7 @@ export const App: React.FC = () => {
         }
         const song = currentSongRef.current;
         const epoch = playbackEpochRef.current;
+        const guard = streamGuardRef.current;
         if (song && streamRetryRef.current !== song.id) {
           streamRetryRef.current = song.id;
           const resumePosition = pendingSeekRef.current ?? currentSecRef.current;
@@ -1740,10 +1795,10 @@ export const App: React.FC = () => {
           engine.stopImmediate();
           try {
             const fresh = await api.resolveStreamInfo(song.id, song.title, song.artist, true);
-            if (epoch !== playbackEpochRef.current || currentSongRef.current?.id !== song.id) return;
+            if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current || currentSongRef.current?.id !== song.id) return;
             setStreamInfo(fresh);
             await engine.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
-            if (epoch !== playbackEpochRef.current) return;
+            if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
             engine.seek(pendingSeekRef.current ?? resumePosition);
             pendingSeekRef.current = null;
             if (!playingRef.current) engine.pause();
@@ -1754,7 +1809,7 @@ export const App: React.FC = () => {
             // fall through to toast
           }
         }
-        if (epoch !== playbackEpochRef.current) return;
+        if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
         engine.pause();
         audioReadyRef.current = false;
         setAudioReady(false);
@@ -1762,6 +1817,7 @@ export const App: React.FC = () => {
         setPlaybackError(msg);
         playingRef.current = false;
         setPlaying(false);
+        api.coreSetPlaybackStatus("Error", Math.round(currentSecRef.current * 1000)).catch(() => {});
         showToast(msg);
       },
     });
@@ -1781,7 +1837,15 @@ export const App: React.FC = () => {
       if (rem <= 0) {
         setSleepEndAt(null);
         setSleepRemainingMin(null);
-        engineRef.current?.fadeOutAndPause(1800);
+        api.coreSetSleepTimer("off").catch(() => {});
+        api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
+        if (nativeAudioActiveRef.current) {
+          api.audioControl("pause").catch(() => {});
+          playingRef.current = false;
+          setPlaying(false);
+        } else {
+          engineRef.current?.fadeOutAndPause(1800);
+        }
         showToast("Sleep timer paused playback");
       } else {
         setSleepRemainingMin(Math.ceil(rem / 60_000));
@@ -1793,13 +1857,17 @@ export const App: React.FC = () => {
   }, [sleepEndAt, showToast]);
 
   // Resolve and play locally when active LOCAL song changes
-  const activeVideoKey = localSong ? `${localSong.id}:${queueIndex}:${playSeq}` : "";
+  const activeVideoKey = localSong ? `${localSong.id}:${localSong.queue_item_id ?? 0}:${playSeq}` : "";
   useEffect(() => {
     const currentSong = localSong;
     if (!currentSong) return;
+    if (restoredAwaitingPlayRef.current) {
+      return;
+    }
     let cancelled = false;
     const epoch = playbackEpochRef.current;
-    const stale = () => cancelled || playbackEpochRef.current !== epoch;
+    const guard = streamGuardRef.current;
+    const stale = () => cancelled || playbackEpochRef.current !== epoch || streamGuardRef.current !== guard;
     const isLocalTrack = currentSong.id.startsWith("local_");
     const isGaplessHandoff = gaplessHandoffIdRef.current === currentSong.id;
     gaplessHandoffIdRef.current = null;
@@ -2074,7 +2142,7 @@ export const App: React.FC = () => {
           gaplessHandoffIdRef.current !== st.current_track_id;
 
         if (transitioned && song) {
-          const target = computeNextQueueTarget({
+          const target = peekNextQueueIndex({
             queueLen: queueRef.current.length,
             queueIndex: queueIndexRef.current,
             repeatMode: repeatModeRef.current,
@@ -2083,18 +2151,6 @@ export const App: React.FC = () => {
           if (target && nextTrack && (!st.current_track_id || st.current_track_id === nextTrack.id)) {
             lastGaplessCountRef.current = gwCount;
             reportCompletedListen(target.nextIdx);
-            const curSnap = queueRef.current;
-            const finished = curSnap[0];
-            if (finished && playHeardMsRef.current >= 1000) {
-              sessionBackStackRef.current = [...sessionBackStackRef.current.slice(-49), finished];
-            }
-            const remaining =
-              target.nextIdx > 0
-                ? [
-                    ...curSnap.slice(target.nextIdx),
-                    ...(repeatModeRef.current === "all" ? curSnap.slice(0, target.nextIdx) : []),
-                  ]
-                : curSnap;
             gaplessHandoffIdRef.current = nextTrack.id;
             gaplessSkipStopRef.current = true;
             gaplessQueuedForRef.current = null;
@@ -2105,14 +2161,19 @@ export const App: React.FC = () => {
             playHeardMsRef.current = 0;
             lastHeardPosition.current = cur;
             lastTickWallMsRef.current = Date.now();
-            playbackEpochRef.current += 1;
-            currentSongRef.current = nextTrack;
-            replaceQueue(remaining, 0);
+            streamGuardRef.current += 1;
+            const res = await api.coreNextTrack(true).catch(() => null);
+            if (!alive || !res) return;
+            const projected = applyCoreResult(res);
+            if (!projected || projected.currentIndex < 0) return;
+            const authoritativeNext = projected.tracks[projected.currentIndex] ?? nextTrack;
+            currentSongRef.current = authoritativeNext;
             setPlaySeq((s) => s + 1);
             setCurrentSec(cur);
             if (st.duration_ms > 0) setDurationSec(dur);
+            api.coreSetPlaybackStatus("Playing", Math.round(cur * 1000)).catch(() => {});
             recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
-            api.recordPlay(nextTrack, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
+            api.recordPlay(authoritativeNext, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
             return;
           }
         }
@@ -2163,7 +2224,7 @@ export const App: React.FC = () => {
           }
         }
 
-        const nextTarget = computeNextQueueTarget({
+        const nextTarget = peekNextQueueIndex({
           queueLen: queueRef.current.length,
           queueIndex: queueIndexRef.current,
           repeatMode: repeatModeRef.current,
@@ -2235,11 +2296,17 @@ export const App: React.FC = () => {
           if (isPremature && song) {
             streamRetryRef.current = song.id;
             const recoverEpoch = playbackEpochRef.current;
+            const recoverGuard = streamGuardRef.current;
             const resumeSec = cur;
             api
               .resolveStreamInfo(song.id, song.title, song.artist, true)
               .then(async (fresh) => {
-                if (!alive || recoverEpoch !== playbackEpochRef.current || currentSongRef.current?.id !== song.id) return;
+                if (
+                  !alive ||
+                  recoverEpoch !== playbackEpochRef.current ||
+                  recoverGuard !== streamGuardRef.current ||
+                  currentSongRef.current?.id !== song.id
+                ) return;
                 setStreamInfo(fresh);
                 await api.audioStartTrack({
                   videoId: song.id,
@@ -2250,12 +2317,12 @@ export const App: React.FC = () => {
                   loudnessDb: fresh.loudness_db ?? null,
                   volume: volumeRef.current / 100,
                 });
-                if (!alive || recoverEpoch !== playbackEpochRef.current) return;
+                if (!alive || recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
                 await api.audioControl("seek", resumeSec * 1000).catch(() => {});
                 if (!playingRef.current) await api.audioControl("pause").catch(() => {});
               })
               .catch(() => {
-                if (!alive || recoverEpoch !== playbackEpochRef.current) return;
+                if (!alive || recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
                 nativeAudioActiveRef.current = false;
                 setNativeAudioActive(false);
                 stepQueueRef.current(1, true);
@@ -2315,6 +2382,9 @@ export const App: React.FC = () => {
       currentSecRef.current = clamped;
       setCurrentSec(clamped);
       setSeekEpoch((e) => e + 1);
+      api
+        .coreSetPlaybackStatus(playingRef.current ? "Playing" : "Paused", Math.round(clamped * 1000))
+        .catch(() => {});
     },
     [remoteStateParsed]
   );
@@ -2403,6 +2473,17 @@ export const App: React.FC = () => {
         .catch(() => {});
       return;
     }
+    if (restoredAwaitingPlayRef.current && currentSongRef.current && !activeRadioRef.current) {
+      restoredAwaitingPlayRef.current = false;
+      pendingSeekRef.current = currentSecRef.current > 0 ? currentSecRef.current : null;
+      playingRef.current = true;
+      audioReadyRef.current = false;
+      setPlaying(true);
+      setAudioReady(false);
+      setPlaySeq((s) => s + 1);
+      api.coreSetPlaybackStatus("Playing", Math.round(currentSecRef.current * 1000)).catch(() => {});
+      return;
+    }
     if (playbackError && currentSongRef.current && !activeRadioRef.current) {
       setPlaybackError(null);
       pendingSeekRef.current = currentSecRef.current;
@@ -2411,20 +2492,28 @@ export const App: React.FC = () => {
       setPlaying(true);
       setAudioReady(false);
       setPlaySeq(sequence=>sequence+1);
+      api.coreSetPlaybackStatus("Buffering", Math.round(currentSecRef.current * 1000)).catch(() => {});
       return;
     }
     if (!audioReadyRef.current && !activeRadioRef.current && currentSongRef.current) {
       playingRef.current = !playingRef.current;
       setPlaying(playingRef.current);
+      api
+        .coreSetPlaybackStatus(playingRef.current ? "Playing" : "Paused", Math.round(currentSecRef.current * 1000))
+        .catch(() => {});
       return;
     }
     if (nativeAudioActiveRef.current) {
       if (playing) {
         api.audioControl("pause").catch(() => {});
+        playingRef.current = false;
         setPlaying(false);
+        api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
       } else {
         api.audioControl("resume").catch(() => {});
+        playingRef.current = true;
         setPlaying(true);
+        api.coreSetPlaybackStatus("Playing", Math.round(currentSecRef.current * 1000)).catch(() => {});
       }
       return;
     }
@@ -2432,8 +2521,10 @@ export const App: React.FC = () => {
     if (!eng) return;
     if (playing) {
       eng.pause();
+      api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
     } else {
       eng.play().catch(() => {});
+      api.coreSetPlaybackStatus("Playing", Math.round(currentSecRef.current * 1000)).catch(() => {});
     }
   }, [playing, remoteStateParsed, effectiveCurrentSec, playbackError]);
 
@@ -2492,29 +2583,16 @@ export const App: React.FC = () => {
       startAfter < qSnap.length
         ? qSnap.slice(startAfter).filter((t) => autoplayIdsRef.current.has(t.id))
         : [];
-    const expectedNextId =
-      excludeNextIdx !== undefined && excludeNextIdx >= 0 && excludeNextIdx < qSnap.length
-        ? qSnap[excludeNextIdx].id
-        : null;
 
     api
       .recordListenOutcome(prevTrack, heardMs, lengthMs, fromAutoplay, upcomingAutoplay, recordedPlayAtRef.current || undefined)
       .then((reordered) => {
         if (!reordered || reordered.length < 2) return;
-        setQueue((q) => {
-          const activeIdx = queueIndexRef.current;
-          if (activeIdx < 0 || activeIdx + 1 >= q.length) return q;
-          if (expectedNextId && q[activeIdx]?.id !== expectedNextId) return q;
-          const head = q.slice(0, activeIdx + 1);
-          const reorderedMap = new Set(reordered.map((t) => t.id));
-          const nonAutoplayTail = q
-            .slice(activeIdx + 1)
-            .filter((t) => !autoplayIdsRef.current.has(t.id) && !reorderedMap.has(t.id));
-          return [...head, ...nonAutoplayTail, ...reordered];
-        });
+        // Refresh the steered queue straight from RustCore (authoritative owner).
+        api.corePlaybackSnapshot().then((snap) => applyCoreResult(snap)).catch(() => {});
       })
       .catch(() => {});
-  }, []);
+  }, [applyCoreResult]);
 
   const toggleShuffle = useCallback(() => {
     if (remoteStateParsed) {
@@ -2534,50 +2612,11 @@ export const App: React.FC = () => {
         .catch(() => {});
       return;
     }
-    const next = !shuffledRef.current;
-    shuffledRef.current = next;
-    setShuffled(next);
-    api.coreToggleShuffle(Date.now()).catch(() => {});
-    const curQ = queueRef.current;
-    const curIdx = queueIndexRef.current;
-    if (curQ.length <= 1 || curIdx < 0 || curIdx >= curQ.length) return;
-    const active = curQ[curIdx];
-    const tail = curQ.slice(curIdx + 1);
-    if (next) {
-      unshuffledUpcomingRef.current = [...tail];
-      const priority = tail.filter(
-        (track) =>
-          track.queue_item_id !== undefined &&
-          playNextItemsRef.current.includes(track.queue_item_id)
-      );
-      const prioritySet = new Set(priority);
-      const autoplayIds = autoplayIdsRef.current;
-      // Keep shuffle strictly scoped to the active playlist/album/artist tracks:
-      // never mix trailing AutoPlay songs into the middle of the shuffled context.
-      const contextTracks = tail.filter(
-        (track) => !prioritySet.has(track) && !autoplayIds.has(track.id)
-      );
-      const autoplayTail = tail.filter(
-        (track) => !prioritySet.has(track) && autoplayIds.has(track.id)
-      );
-      // Keep active first, priority "Play Next" next, shuffled context after, then autoplay tail.
-      replaceQueue([active, ...priority, ...fisherYates(contextTracks), ...autoplayTail], 0);
-    } else {
-      const saved = unshuffledUpcomingRef.current;
-      if (saved && saved.length > 0) {
-        // Restore one remaining occurrence at a time, including duplicates.
-        const remaining = [...tail];
-        const priority = remaining.filter(track => track.queue_item_id !== undefined && playNextItemsRef.current.includes(track.queue_item_id));
-        const restored: Track[] = [];
-        for (const track of [...priority, ...saved]) {
-          const index = remaining.findIndex(candidate => candidate.queue_item_id === track.queue_item_id);
-          if (index >= 0) restored.push(...remaining.splice(index, 1));
-        }
-        replaceQueue([active, ...restored, ...remaining], 0);
-      }
-      unshuffledUpcomingRef.current = null;
-    }
-  }, [remoteStateParsed, replaceQueue]);
+    api
+      .coreToggleShuffle(Date.now())
+      .then((res) => applyCoreResult(res))
+      .catch((e) => showToast(String(e)));
+  }, [remoteStateParsed, applyCoreResult, showToast]);
 
   const cycleRepeat = useCallback(() => {
     if (remoteStateParsed) {
@@ -2598,9 +2637,11 @@ export const App: React.FC = () => {
         .catch(() => {});
       return;
     }
-    setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"));
-    api.coreCycleRepeat().catch(() => {});
-  }, [remoteStateParsed]);
+    api
+      .coreCycleRepeat()
+      .then((res) => applyCoreResult(res))
+      .catch((e) => showToast(String(e)));
+  }, [remoteStateParsed, applyCoreResult, showToast]);
 
   const applyVolume01 = useCallback(
     (v01: number) => {
@@ -2644,6 +2685,37 @@ export const App: React.FC = () => {
     }
   }, [effectiveVolume, remoteStateParsed, applyVolume01]);
 
+  const beginLocalTrackTransition = useCallback((song: Track) => {
+    restoredAwaitingPlayRef.current = false;
+    gaplessHandoffIdRef.current = null;
+    gaplessSkipStopRef.current = false;
+    gaplessQueuedForRef.current = null;
+    gaplessResolvingKeyRef.current = null;
+    lastGaplessCountRef.current = 0;
+    engineRef.current?.stopImmediate();
+    api.audioControl("stop").catch(() => {});
+    if (nativeAudioActiveRef.current) {
+      nativeAudioActiveRef.current = false;
+      setNativeAudioActive(false);
+    }
+    recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
+    playHeardMsRef.current = 0;
+    audioReadyRef.current = false;
+    setAudioReady(false);
+    setStreamBuffering(false);
+    setPlaybackError(null);
+    pendingSeekRef.current = null;
+    playingRef.current = true;
+    currentSongRef.current = song;
+    currentSecRef.current = 0;
+    setPlaySeq((s) => s + 1);
+    setCurrentSec(0);
+    setDurationSec(song.duration_ms ? song.duration_ms / 1000 : parseDurationTextSec(song.duration_text) ?? 0);
+    setPlaying(true);
+    api.coreSetPlaybackStatus("Playing", 0).catch(() => {});
+    api.recordPlay(song, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
+  }, []);
+
   const playFromList = useCallback(
     async (
       list: Track[],
@@ -2657,7 +2729,6 @@ export const App: React.FC = () => {
         context?: PlaybackContextRef | null;
       }
     ) => {
-      list = identifyQueueTracks(list, !opts?.preserveShuffleOrder);
       const song = list[index];
       if (!song) return;
       if (!opts?.forceLocal && roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
@@ -2678,7 +2749,6 @@ export const App: React.FC = () => {
           length: t.duration_text ?? null,
           album: t.album_name ?? null,
         }));
-        const boundedIndex = 0;
         setRemoteOptimistic({
           devId: remoteStateParsed.dev.id,
           track: cTracks[0],
@@ -2688,90 +2758,33 @@ export const App: React.FC = () => {
           at: Date.now(),
         });
         api
-          .connectTransferTo(remoteStateParsed.dev.id, cTracks, boundedIndex, 0, true)
+          .connectTransferTo(remoteStateParsed.dev.id, cTracks, 0, 0, true)
           .catch((e) => showToast(String(e)));
         return;
       }
       if (!opts?.preserveAutoplayIds) {
         reportCompletedListen();
-        autoplayIdsRef.current = new Set();
-        playNextItemsRef.current = [];
       }
-
-      if (opts?.prependToBackStack && opts.prependToBackStack.length > 0 && playHeardMsRef.current >= 1000) {
-        sessionBackStackRef.current = [
-          ...sessionBackStackRef.current,
-          opts.prependToBackStack[0],
-        ].slice(-50);
-      } else if (opts?.pushPrevToHistory && currentSongRef.current && playHeardMsRef.current >= 1000) {
-        sessionBackStackRef.current = [
-          ...sessionBackStackRef.current,
-          currentSongRef.current,
-        ].slice(-50);
-      } else if (!opts?.preserveShuffleOrder) {
-        // A new context starts with no played history. Actual listens enter
-        // the back stack after a second of audible playback.
-        sessionBackStackRef.current = [];
-      }
-
-      const rawTail =
-        (repeatModeRef.current === "all" || shuffledRef.current) && index > 0
-          ? [...list.slice(index + 1), ...list.slice(0, index)]
-          : list.slice(index + 1);
-
-      let upcoming: Track[];
-      if (opts?.preserveShuffleOrder) {
-        upcoming = rawTail;
-      } else if (shuffledRef.current) {
-        unshuffledUpcomingRef.current = [...rawTail];
-        upcoming = fisherYates(rawTail);
-      } else {
-        unshuffledUpcomingRef.current = [...rawTail];
-        upcoming = rawTail;
-      }
-
-      gaplessHandoffIdRef.current = null;
-      gaplessSkipStopRef.current = false;
-      gaplessQueuedForRef.current = null;
-      gaplessResolvingKeyRef.current = null;
-      lastGaplessCountRef.current = 0;
-      engineRef.current?.stopImmediate();
-      api.audioControl("stop").catch(() => {});
-      if (nativeAudioActiveRef.current) {
-        nativeAudioActiveRef.current = false;
-        setNativeAudioActive(false);
-      }
-      recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
-      const playedAt = recordedPlayAtRef.current;
-      playbackEpochRef.current += 1;
-      playHeardMsRef.current = 0;
-      audioReadyRef.current = false;
-      setAudioReady(false);
-      setStreamBuffering(false);
-      setPlaybackError(null);
-      pendingSeekRef.current = null;
-      playingRef.current = true;
-      currentSongRef.current = song;
-      currentSecRef.current = 0;
-      replaceQueue([song, ...upcoming], 0);
-      api.corePlayTracks([song, ...upcoming], 0, opts?.context?.id ?? null, false).catch(() => {});
-      api.coreSetPlaybackStatus("Playing", 0).catch(() => {});
-      setPlaySeq((s) => s + 1);
-      setCurrentSec(0);
-      setDurationSec(song.duration_ms ? song.duration_ms / 1000 : parseDurationTextSec(song.duration_text) ?? 0);
-      setPlaying(true);
+      streamGuardRef.current += 1;
+      const preserveShuffle = !opts?.preserveShuffleOrder && shuffledRef.current;
       try {
-        const updatedRecent = await api.recordPlay(song, null, playedAt);
-        setRecent(updatedRecent);
-      } catch {
-        // ignore local DB error
+        const res = await api.corePlayTracks(list, index, opts?.context?.id ?? null, false, {
+          preserveShuffle,
+          seed: Date.now(),
+        });
+        const projected = applyCoreResult(res);
+        if (!projected || projected.currentIndex < 0) return;
+        const active = projected.tracks[projected.currentIndex] ?? res.active ?? song;
+        beginLocalTrackTransition(active);
+      } catch (e) {
+        showToast(String(e));
       }
     },
     [
       reportCompletedListen,
-      replaceQueue,
+      applyCoreResult,
+      beginLocalTrackTransition,
       rememberPlaybackContext,
-      remoteTargetId,
       remoteStateParsed,
       roomPicksPlayNow,
       showToast,
@@ -2781,17 +2794,23 @@ export const App: React.FC = () => {
   const playShuffled = useCallback(
     async (list: Track[], context?: PlaybackContextRef | null) => {
       if (list.length === 0) return;
-      const identified = identifyQueueTracks(list,true);
-      const mixed = fisherYates(identified);
-      const original = [...identified];
-      original.splice(original.indexOf(mixed[0]), 1);
-      unshuffledUpcomingRef.current = original;
-      shuffledRef.current = true;
-      setShuffled(true);
-      sessionBackStackRef.current = [];
-      await playFromList(mixed, 0, { preserveShuffleOrder: true, context });
+      if (context !== undefined) rememberPlaybackContext(context ?? null);
+      reportCompletedListen();
+      streamGuardRef.current += 1;
+      try {
+        const res = await api.corePlayTracks(list, 0, context?.id ?? null, false, {
+          startShuffled: true,
+          seed: Date.now(),
+        });
+        const projected = applyCoreResult(res);
+        if (!projected || projected.currentIndex < 0) return;
+        const active = projected.tracks[projected.currentIndex] ?? res.active;
+        if (active) beginLocalTrackTransition(active);
+      } catch (e) {
+        showToast(String(e));
+      }
     },
-    [playFromList]
+    [rememberPlaybackContext, reportCompletedListen, applyCoreResult, beginLocalTrackTransition, showToast]
   );
 
   const selectQueueIndex = useCallback(
@@ -2803,21 +2822,24 @@ export const App: React.FC = () => {
         await api.connectSendCommand({to:remoteStateParsed.dev.id, action:"jump", pos:idx - effectiveQueueIndex - 1, track:{id:track.id,title:track.title,artist:track.artist,thumb:track.thumbnail_url,length:track.duration_text,album:track.album_name}}).catch(error=>showToast(String(error)));
         return;
       }
-      if (idx < 0 || idx >= queue.length) return;
-      if (idx === queueIndex) {
+      if (idx < 0 || idx >= queueRef.current.length) return;
+      if (idx === queueIndexRef.current) {
         if (!effectivePlaying) togglePlay();
         return;
       }
-      const skipped = queue.slice(0, idx);
-      const nextQueue =
-        repeatMode === "all" ? [...queue.slice(idx), ...skipped] : queue.slice(idx);
-      await playFromList(nextQueue, 0, {
-        preserveAutoplayIds: true,
-        preserveShuffleOrder: true,
-        prependToBackStack: skipped,
-      });
+      reportCompletedListen(idx);
+      streamGuardRef.current += 1;
+      try {
+        const res = await api.coreJumpToIndex(idx);
+        const projected = applyCoreResult(res);
+        if (!projected || projected.currentIndex < 0) return;
+        const active = projected.tracks[projected.currentIndex] ?? res.track;
+        if (active) beginLocalTrackTransition(active);
+      } catch (e) {
+        showToast(String(e));
+      }
     },
-    [queue, queueIndex, repeatMode, effectivePlaying, togglePlay, playFromList, remoteStateParsed, effectiveQueue, effectiveQueueIndex, showToast]
+    [effectivePlaying, togglePlay, reportCompletedListen, applyCoreResult, beginLocalTrackTransition, remoteStateParsed, effectiveQueue, effectiveQueueIndex, showToast]
   );
 
   const insertPlayNext = useCallback(
@@ -2832,24 +2854,19 @@ export const App: React.FC = () => {
         api.connectSendCommand({to:remoteStateParsed.dev.id, action:"playNext", tracks:[{id:track.id,title:track.title,artist:track.artist,thumb:track.thumbnail_url,length:track.duration_text,album:track.album_name}]}).catch(error=>showToast(String(error)));
         return;
       }
-      const queue = queueRef.current;
-      const queueIndex = queueIndexRef.current;
-      if (queue.length === 0 || queueIndex < 0) {
-        playFromList([track], 0);
+      if (queueRef.current.length === 0 || queueIndexRef.current < 0) {
+        void playFromList([track], 0);
         return;
       }
-      const next = [...queue];
-      const upcoming = queue.slice(queueIndex + 1);
-      playNextItemsRef.current = playNextItemsRef.current.filter(id => upcoming.some(item=>item.queue_item_id===id));
-      const entry = identifyQueueTracks([track],true)[0];
-      let insertAt = queueIndex + 1;
-      while (playNextItemsRef.current.includes(next[insertAt]?.queue_item_id ?? -1)) insertAt += 1;
-      next.splice(insertAt, 0, entry);
-      playNextItemsRef.current.push(entry.queue_item_id!);
-      replaceQueue(next, queueIndex);
-      showToast(`Playing "${track.title}" next`);
+      api
+        .coreEnqueueNext([track])
+        .then((res) => {
+          applyCoreResult(res);
+          showToast(`Playing "${track.title}" next`);
+        })
+        .catch((e) => showToast(String(e)));
     },
-    [remoteStateParsed, replaceQueue, playFromList, showToast]
+    [remoteStateParsed, applyCoreResult, playFromList, showToast]
   );
 
   const appendToQueue = useCallback(
@@ -2864,16 +2881,19 @@ export const App: React.FC = () => {
         api.connectSendCommand({to:remoteStateParsed.dev.id, action:"addToQueue", tracks:[{id:track.id,title:track.title,artist:track.artist,thumb:track.thumbnail_url,length:track.duration_text,album:track.album_name}]}).catch(error=>showToast(String(error)));
         return;
       }
-      const queue = queueRef.current;
-      const queueIndex = queueIndexRef.current;
-      if (queue.length === 0 || queueIndex < 0) {
-        playFromList([track], 0);
+      if (queueRef.current.length === 0 || queueIndexRef.current < 0) {
+        void playFromList([track], 0);
         return;
       }
-      replaceQueue([...queue, ...identifyQueueTracks([track],true)], queueIndex);
-      showToast(`Added "${track.title}" to queue`);
+      api
+        .coreEnqueueLast([track])
+        .then((res) => {
+          applyCoreResult(res);
+          showToast(`Added "${track.title}" to queue`);
+        })
+        .catch((e) => showToast(String(e)));
     },
-    [remoteStateParsed, replaceQueue, playFromList, showToast]
+    [remoteStateParsed, applyCoreResult, playFromList, showToast]
   );
 
   const removeQueueItem = useCallback(async (index: number) => {
@@ -2885,8 +2905,17 @@ export const App: React.FC = () => {
     }
     const current = queueIndexRef.current;
     if (index <= current || index >= queueRef.current.length) return;
-    replaceQueue(queueRef.current.filter((_,i)=>i!==index), current);
-  }, [remoteStateParsed,effectiveQueue,effectiveQueueIndex,replaceQueue,showToast]);
+    try {
+      const res = await api.coreRemoveQueueItem(index);
+      const projected = applyCoreResult(res);
+      if (projected && res.changed !== null && res.changed !== undefined && projected.currentIndex >= 0) {
+        const active = projected.tracks[projected.currentIndex];
+        if (active) beginLocalTrackTransition(active);
+      }
+    } catch (e) {
+      showToast(String(e));
+    }
+  }, [remoteStateParsed, effectiveQueue, effectiveQueueIndex, applyCoreResult, beginLocalTrackTransition, showToast]);
 
   const moveQueueItem = useCallback(async (from: number, to: number) => {
     if (remoteStateParsed) {
@@ -2896,12 +2925,14 @@ export const App: React.FC = () => {
       return;
     }
     const current = queueIndexRef.current;
-    const tracks = [...queueRef.current];
-    if (from <= current || to <= current || from >= tracks.length || to >= tracks.length) return;
-    const [moved] = tracks.splice(from,1);
-    tracks.splice(to,0,moved);
-    replaceQueue(tracks,current);
-  }, [remoteStateParsed,effectiveQueue,effectiveQueueIndex,replaceQueue,showToast]);
+    if (from <= current || to <= current || from >= queueRef.current.length || to >= queueRef.current.length) return;
+    try {
+      const res = await api.coreMoveQueueItem(from, to);
+      applyCoreResult(res);
+    } catch (e) {
+      showToast(String(e));
+    }
+  }, [remoteStateParsed, effectiveQueue, effectiveQueueIndex, applyCoreResult, showToast]);
 
   const clearUpcoming = useCallback(async () => {
     if (remoteStateParsed) {
@@ -2912,11 +2943,13 @@ export const App: React.FC = () => {
       } catch (error) { showToast(String(error)); }
       return;
     }
-    const current = queueRef.current[queueIndexRef.current];
-    if (current) replaceQueue([current],0);
-    playNextItemsRef.current = [];
-    unshuffledUpcomingRef.current = null;
-  }, [remoteStateParsed,effectiveQueue,effectiveQueueIndex,replaceQueue,showToast]);
+    try {
+      const res = await api.coreClearUpcoming();
+      applyCoreResult(res);
+    } catch (e) {
+      showToast(String(e));
+    }
+  }, [remoteStateParsed, effectiveQueue, effectiveQueueIndex, applyCoreResult, showToast]);
 
   const saveQueuePlaylist = useCallback(async () => {
     if (!effectiveQueue.length) return;
@@ -2940,9 +2973,9 @@ export const App: React.FC = () => {
       const radioEpoch = ++radioRequestEpochRef.current;
       const contextSnapshot = queueRef.current;
       // Start playing the seed immediately so radio never stalls waiting for upstream discovery.
-      autoplayIdsRef.current = new Set();
-      await playFromList([seed], 0, { preserveAutoplayIds: true });
+      await playFromList([seed], 0, { preserveShuffleOrder: true });
       const activeEpoch = playbackEpochRef.current;
+      const activeGuard = streamGuardRef.current;
       showToast(`Starting radio from ${seed.title}`);
       try {
         const nextTracks = await api.fetchRecommendedUpNext(seed, contextSnapshot);
@@ -2950,39 +2983,25 @@ export const App: React.FC = () => {
         if (
           radioRequestEpochRef.current !== radioEpoch ||
           playbackEpochRef.current !== activeEpoch ||
+          streamGuardRef.current !== activeGuard ||
           currentSongRef.current?.id !== seed.id
         ) {
           return;
         }
-        const curQueue = queueRef.current;
-        const curIdx = queueIndexRef.current;
-        const seen = new Set(curQueue.map((t) => t.id));
-        seen.add(seed.id);
-        const generated = nextTracks.filter((t) => {
-          if (seen.has(t.id)) return false;
-          seen.add(t.id);
-          return true;
-        });
-        if (generated.length === 0) {
+        const res = await api.coreAppendAutoplay(nextTracks, Date.now());
+        applyCoreResult(res);
+        if (res.added === 0) {
           showToast("No additional radio tracks found");
           return;
         }
-        for (const t of generated) autoplayIdsRef.current.add(t.id);
-        const insertAt = curIdx >= 0 ? curIdx + 1 : curQueue.length;
-        const merged = [
-          ...curQueue.slice(0, insertAt),
-          ...generated,
-          ...curQueue.slice(insertAt),
-        ];
-        replaceQueue(merged, curIdx >= 0 ? curIdx : 0);
-        showToast(`Radio ready (${generated.length} up next)`);
+        showToast(`Radio ready (${res.added} up next)`);
       } catch (e) {
         if (radioRequestEpochRef.current === radioEpoch) {
           showToast(String(e));
         }
       }
     },
-    [playFromList, replaceQueue, showToast]
+    [playFromList, applyCoreResult, showToast]
   );
 
   const lastManualStepAtRef = useRef(0);
@@ -3021,17 +3040,22 @@ export const App: React.FC = () => {
           .catch(() => {});
         return;
       }
-      const queue = queueRef.current;
-      const queueIndex = queueIndexRef.current;
-      const currentSong = queue[queueIndex] ?? null;
-      if (autoEnded && repeatMode === "one") {
+      const curQueue = queueRef.current;
+      const curIdx = queueIndexRef.current;
+      const activeSong = curIdx >= 0 ? curQueue[curIdx] ?? null : null;
+      if (curQueue.length === 0) return;
+
+      // Repeat One on natural track completion: advance RustCore epoch cleanly & restart audio.
+      if (autoEnded && repeatModeRef.current === "one") {
         reportCompletedListen();
         streamRetryRef.current = null;
         scrobbledCurrentRef.current = null;
         ytmReportedRef.current = null;
         playStartWallRef.current = Date.now();
         recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
-        if (currentSong) api.recordPlay(currentSong, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
+        const res = await api.coreNextTrack(true).catch(() => null);
+        if (res) applyCoreResult(res);
+        if (activeSong) api.recordPlay(activeSong, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
         playHeardMsRef.current = 0;
         lastHeardPosition.current = null;
         lastTickWallMsRef.current = Date.now();
@@ -3040,126 +3064,98 @@ export const App: React.FC = () => {
         if (nativeAudioActiveRef.current) {
           nativeAudioActiveRef.current = false;
           setNativeAudioActive(false);
-          if (currentSong) {
-            playFromList(queue, queueIndex, {
-              preserveAutoplayIds: true,
-              preserveShuffleOrder: true,
-            });
-          }
+          if (activeSong) beginLocalTrackTransition(activeSong);
           return;
         }
         if (engineRef.current) {
           engineRef.current
             .restartCurrent()
+            .then(() => {
+              audioReadyRef.current = true;
+              setAudioReady(true);
+              api.coreSetPlaybackStatus("Playing", 0).catch(() => {});
+            })
             .catch(() => {
-              if (currentSong) {
-                playFromList(queue, queueIndex, {
-                  preserveAutoplayIds: true,
-                  preserveShuffleOrder: true,
-                });
-              }
+              if (activeSong) beginLocalTrackTransition(activeSong);
             });
-        } else if (currentSong) {
-          playFromList(queue, queueIndex, {
-            preserveAutoplayIds: true,
-            preserveShuffleOrder: true,
-          });
+        } else if (activeSong) {
+          beginLocalTrackTransition(activeSong);
         }
         return;
       }
-      if (queue.length === 0) return;
 
-      // Standard 3-second Previous (|<) rule:
-      // past 3s -> restart current track from 0:00; within 3s -> step back onto sessionBackStackRef.
+      // Standard 3-second Previous (|<) rule owned by Rust PlaybackQueueEngine::step_previous.
       if (!autoEnded && delta < 0) {
-        if (currentSong && currentSecRef.current > 3.0) {
+        const res = await api.corePreviousTrack(Math.round(currentSecRef.current * 1000)).catch(() => null);
+        if (!res) return;
+        const projected = applyCoreResult(res);
+        if (!projected) return;
+        if (res.restarted) {
           seekSecSynced(0);
           return;
         }
-        const backStack = sessionBackStackRef.current;
-        if (backStack.length > 0) {
-          const prevTrack = backStack[backStack.length - 1];
-          sessionBackStackRef.current = backStack.slice(0, -1);
+        if (res.track) {
           reportCompletedListen();
-          const activeIdx = Math.max(0, queueIndex);
-          const restoredQueue = [prevTrack, ...queue.slice(activeIdx).filter(track=>prevTrack.queue_item_id === undefined || track.queue_item_id !== prevTrack.queue_item_id)];
-          await playFromList(restoredQueue, 0, {
-            preserveAutoplayIds: true,
-            preserveShuffleOrder: true,
-          });
-          return;
+          streamGuardRef.current += 1;
+          beginLocalTrackTransition(res.track);
         }
-        seekSecSynced(0);
         return;
       }
 
-      // Forward step (delta >= 0): consume finished track from top of queue so Next Up moves upward automatically!
-      const activeIdx = Math.max(0, queueIndex);
-      const finished = queue[activeIdx];
-      const tail = queue.slice(activeIdx + 1);
-
-      if (tail.length > 0) {
-        reportCompletedListen(activeIdx + 1);
-        const nextQueue =
-          repeatMode === "all" && finished ? [...tail, finished] : tail;
-        await playFromList(nextQueue, 0, {
-          preserveAutoplayIds: true,
-          preserveShuffleOrder: true,
-          prependToBackStack: finished ? [finished] : undefined,
-        });
+      // Forward step (delta >= 0) owned by Rust PlaybackQueueEngine::step_next.
+      reportCompletedListen(curIdx + 1);
+      const nextRes = await api.coreNextTrack(autoEnded).catch(() => null);
+      if (!nextRes) return;
+      const nextProjected = applyCoreResult(nextRes);
+      if (!nextProjected) return;
+      if (nextRes.track) {
+        streamGuardRef.current += 1;
+        beginLocalTrackTransition(nextRes.track);
         return;
       }
 
-      if (repeatMode === "all" && finished) {
-        // Single-song queue with Repeat All
-        reportCompletedListen(0);
-        await playFromList([finished], 0, {
-          preserveAutoplayIds: true,
-          preserveShuffleOrder: true,
-        });
-        return;
-      }
-
-      if (config?.auto_play_radio && currentSong) {
-        reportCompletedListen();
+      if (config?.auto_play_radio && activeSong) {
         const epoch = playbackEpochRef.current;
+        const guard = streamGuardRef.current;
         try {
-          const seenIds = new Set([
-            ...queue.map((t) => t.id),
-            ...sessionBackStackRef.current.slice(-20).map((t) => t.id),
-          ]);
-          const more = (await api.fetchRecommendedUpNext(currentSong, queue)).filter(
-            (t) => !seenIds.has(t.id)
-          );
-          if (epoch !== playbackEpochRef.current) return;
-          if (queueRef.current.length > queueIndexRef.current + 1) { stepQueueRef.current(1, autoEnded); return; }
-          if (more.length > 0) {
-            for (const m of more) autoplayIdsRef.current.add(m.id);
-            const orderedMore = shuffled ? fisherYates(more) : more;
-            await playFromList(orderedMore, 0, {
-              preserveAutoplayIds: true,
-              preserveShuffleOrder: true,
-              prependToBackStack: finished ? [finished] : undefined,
-            });
-          } else {
-            setPlaying(false);
+          const more = await api.fetchRecommendedUpNext(activeSong, queueRef.current);
+          if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
+          if (queueRef.current.length > queueIndexRef.current + 1) {
+            void stepQueueRef.current(1, autoEnded);
+            return;
           }
+          const appendRes = await api.coreAppendAutoplay(more, Date.now());
+          const appendedProjected = applyCoreResult(appendRes);
+          if (!appendedProjected) return;
+          if (appendRes.added > 0) {
+            const advanceRes = await api.coreNextTrack(autoEnded);
+            const advProjected = applyCoreResult(advanceRes);
+            if (advProjected && advanceRes.track) {
+              streamGuardRef.current += 1;
+              beginLocalTrackTransition(advanceRes.track);
+              return;
+            }
+          }
+          playingRef.current = false;
+          setPlaying(false);
+          api.coreSetPlaybackStatus("Ended", Math.round(currentSecRef.current * 1000)).catch(() => {});
         } catch {
-          if (epoch === playbackEpochRef.current) setPlaying(false);
+          if (epoch === playbackEpochRef.current && guard === streamGuardRef.current) {
+            playingRef.current = false;
+            setPlaying(false);
+            api.coreSetPlaybackStatus("Ended", Math.round(currentSecRef.current * 1000)).catch(() => {});
+          }
         }
       } else {
-        reportCompletedListen();
+        playingRef.current = false;
         setPlaying(false);
+        api.coreSetPlaybackStatus("Ended", Math.round(currentSecRef.current * 1000)).catch(() => {});
       }
     },
     [
-      queue,
-      queueIndex,
-      repeatMode,
-      shuffled,
       config?.auto_play_radio,
-      currentSong,
-      playFromList,
+      applyCoreResult,
+      beginLocalTrackTransition,
       reportCompletedListen,
       seekSecSynced,
       remoteStateParsed,
@@ -3176,13 +3172,20 @@ export const App: React.FC = () => {
     currentSecRef.current = sec;
     setCurrentSec(sec);
     setSeekEpoch((e) => e + 1);
+    api
+      .coreSetPlaybackStatus(playingRef.current ? "Playing" : "Paused", Math.round(sec * 1000))
+      .catch(() => {});
   };
   const roomPlay = (on: boolean) => {
+    restoredAwaitingPlayRef.current = false;
     if (nativeAudioActiveRef.current) void api.audioControl(on ? "resume" : "pause").catch(() => {});
     else if (on) void engineRef.current?.play().catch(() => {});
     else engineRef.current?.pause();
     playingRef.current = on;
     setPlaying(on);
+    api
+      .coreSetPlaybackStatus(on ? "Playing" : "Paused", Math.round(currentSecRef.current * 1000))
+      .catch(() => {});
   };
   roomPlayerRef.current = {
     currentId: () => localSong?.id ?? null,
@@ -3202,7 +3205,10 @@ export const App: React.FC = () => {
       pendingTransferRef.current = { trackId: list[0].id, seekSec: startMs / 1000, shouldPlay, projectionStartedAt: Date.now() };
       void playFromList(list, 0, { forceLocal: true, preserveShuffleOrder: true, context: null });
     },
-    replaceUpcoming: (tracks) => setQueue((previous) => [...previous.slice(0, queueIndex + 1), ...tracks.filter((t) => /^[A-Za-z0-9_-]{11}$/.test(t.id)).map(fromRoomTrack)]),
+    replaceUpcoming: (tracks) => {
+      const valid = tracks.filter((t) => /^[A-Za-z0-9_-]{11}$/.test(t.id)).map(fromRoomTrack);
+      api.coreReplaceUpcoming(valid).then((res) => applyCoreResult(res)).catch(() => {});
+    },
     addToQueue: (track) => { if (/^[A-Za-z0-9_-]{11}$/.test(track.id)) appendToQueue(fromRoomTrack(track)); },
     playNow: (track) => { if (/^[A-Za-z0-9_-]{11}$/.test(track.id)) void playFromList([fromRoomTrack(track), ...queue.slice(queueIndex + 1)], 0); },
     skipNext: () => { void stepQueue(1); },
@@ -3246,7 +3252,7 @@ export const App: React.FC = () => {
   // Keep native gapless pre-buffer aligned if queue, shuffle, or repeat mode changes
   useEffect(() => {
     if (!nativeAudioActive || !gaplessQueuedForRef.current) return;
-    const target = computeNextQueueTarget({
+    const target = peekNextQueueIndex({
       queueLen: queue.length,
       queueIndex,
       repeatMode,
@@ -3330,8 +3336,7 @@ export const App: React.FC = () => {
             break;
           case "repeat":
             if (cmd.mode !== "off" && cmd.mode !== "all" && cmd.mode !== "one") throw new Error("Invalid repeat mode");
-            setRepeatMode(cmd.mode);
-            repeatModeRef.current = cmd.mode;
+            applyCoreResult(await api.coreSetRepeat(toRustRepeatMode(cmd.mode)));
             break;
           case "autoplay":
             await updateCfg({auto_play_radio:Number(cmd.value) > .5});
@@ -4066,7 +4071,8 @@ export const App: React.FC = () => {
   ]);
 
   const playRadioStation = async (station: RadioStation) => {
-    playbackEpochRef.current += 1;
+    streamGuardRef.current += 1;
+    restoredAwaitingPlayRef.current = false;
     pendingSeekRef.current = null;
     setPlaybackError(null);
     api.audioControl("stop").catch(() => {});
@@ -8096,7 +8102,10 @@ export const App: React.FC = () => {
                   type="button"
                   className="chip"
                   onClick={() => {
-                    setSleepEndAt(Date.now() + m * 60_000);
+                    api
+                      .coreSetSleepTimer("minutes", m)
+                      .then((player) => applyCorePlayerState(player))
+                      .catch((e) => showToast(String(e)));
                     setSleepPopoverOpen(false);
                     showToast(`Sleep timer set for ${m} minutes`);
                   }}
@@ -8109,7 +8118,10 @@ export const App: React.FC = () => {
                   type="button"
                   className="chip active"
                   onClick={() => {
-                    setSleepEndAt(null);
+                    api
+                      .coreSetSleepTimer("off")
+                      .then((player) => applyCorePlayerState(player))
+                      .catch((e) => showToast(String(e)));
                     setSleepPopoverOpen(false);
                   }}
                 >

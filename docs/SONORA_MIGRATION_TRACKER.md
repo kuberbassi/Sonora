@@ -1,7 +1,7 @@
 # Sonora RustCore Migration Tracker
 
-**Last audited:** 2026-12-26 12:53 +0530
-**Scope:** Runtime dependency audit complete (`PlaybackService`, `AppSettings`, `StreamResolver`, `SpotifyWebPlayer`, `LyricsRepository`, `App.tsx`, `launcher/src-tauri`). Cut over `LastFm.flush` and `ListenBrainz.{playingNow,flush}` to `RustCore`, added `LastFmTest.kt`, exposed 8 authoritative `core_*` playback/queue Tauri commands + `api.core*` wrappers and wired `App.tsx` startup snapshot + repeat/shuffle/play mirroring, fixed `contract.rs` `missing field` error classification bug, rebuilt all 3 Android `.so` ABIs + `:app:assembleDebug`, and passed Android 17 emulator smoke/restart verification (`Medium_Phone_API_37.0` / `emulator-5554`). Physical-hardware audio/network/two-device verification remains OPEN.
+**Last audited:** 2026-12-26 13:07 +0530
+**Scope:** Complete desktop playback and queue state unification landed on top of `dc3b17c3` (uncommitted local). RustCore (`PlaybackQueueEngine` + `PlayerSessionState`) is now the single authoritative owner of desktop queue, history back-stack, shuffle/unshuffle restoration, FIFO Play Next, AutoPlay tier, repeat, sleep timer, playback epoch, monotonic queue revision, and SQLite queue persistence (`playback_queue_v1`). 19 `core_*` Tauri commands + typed `api.core*` wrappers wired into `App.tsx`, with all competing local refs/helpers deleted. Physical-hardware Android verification and live desktop audio soak test remain OPEN.
 **Companion documents:**
 - Governance rules: [AGENTS.md](../AGENTS.md)
 - Long-term plan: [SONORA_COMPLETION_ROADMAP.md](../SONORA_COMPLETION_ROADMAP.md)
@@ -219,6 +219,35 @@ flowchart TD
 
 ---
 
+## 16. Complete Desktop Playback State Unification (2026-12-26 13:07 +0530)
+
+- **RustCore authoritative queue/session upgrades (`crates/sonora-core/src/{queue.rs,runtime.rs,lib.rs}`):**
+  - Added `#[serde(default)] pub revision: u64` on `QueueSnapshot` (monotonically incremented on every queue mutation, even within the same track `epoch`) so out-of-order async IPC replies cannot roll back rapid mutations.
+  - Added `PersistedQueueState` (`export_persisted`, `restore_persisted`) persisted in SQLite `settings` under `playback_queue_v1` (zero schema change) and restored on `SonoraCore::open` as `PlaybackStatus::Paused` (never auto-blasts audio on startup).
+  - Added `replace_with_list_options` (`preserve_shuffle` keeps the clicked song anchored while shuffling the rest; `start_shuffled` picks a seeded anchor and preserves original order for unshuffle), `replace_upcoming`, `patch_tracks`, `set_repeat`, `set_shuffle_mode`, `append_autoplay`, `patch_queue_tracks`, `player_state`.
+  - Fixed `previous_track` `RestartCurrent` branch to preserve `Playing`/`Paused` status and reset `position_ms = 0` without forcing `Buffering`.
+  - Wired `record_listen_outcome` to steer `self.queue` internally via `steer_upcoming_autoplay`.
+- **Desktop Tauri bridge & TS projection (`launcher/src-tauri/src/lib.rs`, `launcher/src/state/playbackSync.ts`, `launcher/src/api.ts`):**
+  - Expanded `core_*` Tauri commands from 8 to **19** (`core_playback_snapshot`, `core_play_tracks`, `core_enqueue_next`, `core_enqueue_last`, `core_append_autoplay`, `core_replace_upcoming`, `core_patch_queue_tracks`, `core_next_track`, `core_previous_track`, `core_jump_to_index`, `core_cycle_repeat`, `core_set_repeat`, `core_toggle_shuffle`, `core_set_shuffle_mode`, `core_remove_queue_item`, `core_move_queue_item`, `core_set_playback_status`, `core_set_sleep_timer`, `core_clear_upcoming`), returning atomic `{ ..., queue, player }`.
+  - Added typed DTOs and deterministic helpers in `playbackSync.ts`: `projectQueueSnapshot`, `isSnapshotFresh`, `reconcileQueueSnapshot`, `fromRustRepeatMode`, `toRustRepeatMode`, `sleepTimerEndsAtMs`, `peekNextQueueIndex`.
+- **`launcher/src/App.tsx` refactored to single-owner projection:**
+  - Removed `sessionBackStackRef`, `unshuffledUpcomingRef`, `playNextItemsRef`, `fisherYates`, `identifyQueueTracks`, `computeNextQueueTarget`, `replaceQueue`, and all local `playbackEpochRef.current += 1` increments.
+  - Added `applyCoreQueueSnapshot` / `applyCorePlayerState` / `applyCoreResult` as the sole writers of `setQueue`, `setQueueIndex`, `setRepeatMode`, `setShuffled`, and projected `autoplayIdsRef`.
+  - Switched `activeVideoKey` from `queueIndex` to `localSong.queue_item_id ?? 0` so queue shifts around the active track never trigger unintended restarts.
+  - Added `streamGuardRef` strictly for aborting in-flight stream/radio I/O callbacks without drifting `playbackEpochRef` ahead of Rust's `epoch`.
+  - Added `restoredAwaitingPlayRef` so persisted queues hydrate paused on startup and resume cleanly at the restored position on Play.
+  - Delegated `playFromList`, `playShuffled`, `selectQueueIndex`, `insertPlayNext`, `appendToQueue`, `removeQueueItem`, `moveQueueItem`, `clearUpcoming`, `startRadioFor`, `stepQueue` (incl. `Repeat One` and 3s Previous rule), gapless handoff, `recordListenOutcome` refresh, `applyResolvedDurations`, `replaceUpcoming`, Connect remote `repeat`, `togglePlay`/`seekSecSynced`/`roomPlay`/`roomSeek`, and sleep timer to `api.core*`.
+- **Verification (2026-12-26 13:07 +0530):**
+  - `cargo test -p sonora-core --offline --lib`: **70 passed, 0 failed, 0 ignored** (incl. `preserve_shuffle_keeps_selected_track_and_shuffles_rest`, `start_shuffled_revision_replace_upcoming_patch_and_persist_round_trip`, `persisted_queue_survives_reopen_paused_and_previous_restart_preserves_status`, updated `core_initializes_persists_config_likes_queue_and_sleep_timer`).
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib`: **15 passed, 0 failed, 1 ignored** (incl. expanded `core_playback_queue_contract_matrix`).
+  - `cargo build --manifest-path launcher/src-tauri/Cargo.toml --offline`: **passed** (`dev` profile in `51.61s`).
+  - `npm.cmd --prefix launcher test`: **11 passed, 0 failed** (incl. 19-command `core_*` parity, deterministic projection/staleness tests, and static `App.tsx` zero-competing-state invariant).
+  - `npm.cmd --prefix launcher run build`: **passed** (`build:worker && tsc --noEmit && vite build`, `dist/assets/index-hXdFqwu5.js`).
+  - **Not executed:** Live desktop audio playback / UI click-through soak test against the rebuilt desktop binary and live YouTube streams; Android `.so` rebuild not rerun (no `ffi.rs` changes; `QueueSnapshot.revision` is `#[serde(default)]` additive).
+- **Remaining work:** Live desktop audio/UI soak test (including persisted queue resume, shuffle/unshuffle, Repeat One loop, and live HLS stations), physical Android hardware verification, and optional future decomposition of oversized `App.tsx` UI views.
+
+---
+
 ## 15. Final Pending Items, Android `.so` Rebuild & Emulator Verification (2026-12-26 12:53 +0530)
 
 - **Android `LastFmTest.kt` added:** Created `core/src/test/java/com/sonora/data/lastfm/LastFmTest.kt` (3 Robolectric tests covering wiki summary parsing/stripping, untrusted/short payload rejection, and scrobble enqueue/clear lifecycle). XML result: **3 passed, 0 failed, 0 skipped**.
@@ -261,7 +290,7 @@ flowchart TD
 | `LyricsRepository.kt` | 574 | 0 | 6 | 3 | Offline download cache + `LyricsDisk` | OPEN (needs multi-provider timing/offset verification) |
 | `LastFm.kt` | 284 | wired | 2+ | 1 (`LastFmTest.kt`) | Persistent offline scrobble queue + mobile password login | **CUT OVER** (`nowPlaying` + `flush` scrobbles via `RustCore`) |
 | `ListenBrainz.kt` | 265 | wired | 2+ | 1 | Persistent offline queue + CF recommendations | **CUT OVER** (`signIn` + `playingNow` + single-listen `flush` via `RustCore`) |
-| `launcher/src/App.tsx` | 8,290 | 0 direct | root | 0 | React UI rendering & transient interaction state | PARTIAL (wired to `api.corePlaybackSnapshot` + `reconcilePlayerSession`, `coreToggleShuffle`, `coreCycleRepeat`, `corePlayTracks`, `coreSetPlaybackStatus`; local queue refs & `clearUpcoming` mirroring remain) |
+| `launcher/src/App.tsx` | ~8,330 | 0 direct | root | 0 | React UI rendering & transient interaction/audio-adapter state | **UNIFIED** (projects `queue`, `queueIndex`, `repeatMode`, `shuffled`, `sleepEndAt`, `playbackEpochRef` strictly from RustCore via 19 `api.core*` cmds + `reconcileQueueSnapshot`/`reconcilePlayerSession`; competing refs/helpers deleted) |
 
 ### 14.2 Implemented & Verified (Uncommitted Local)
 - **Android social write-path cutover:** `LastFm.kt::flush` now drains queued scrobbles through `RustCore.lastFmScrobble`, and `ListenBrainz.kt::{playingNow,flush}` now route `playing_now` and single queued listens through `RustCore.listenBrainzSubmit` when `RustCore.available` (preserving offline retry queues and batch import).

@@ -42,7 +42,7 @@ pub use preload::{
     PRELOAD_BUFFER_LIKELY_US, PRELOAD_BUFFER_US,
 };
 pub use queue::{
-    PlaybackQueueEngine, QueueSnapshot, QueueTier, QueuedTrack, ShuffleMode,
+    PersistedQueueState, PlaybackQueueEngine, QueueSnapshot, QueueTier, QueuedTrack, ShuffleMode,
     StepPreviousOutcome, SMART_SHUFFLE_EVERY,
 };
 pub use runtime::{

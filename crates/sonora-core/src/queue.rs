@@ -62,6 +62,19 @@ pub struct QueueSnapshot {
     pub origin_playlist_id: Option<String>,
     pub kept_smart_ids: Vec<String>,
     pub epoch: u64,
+    #[serde(default)]
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedQueueState {
+    pub snapshot: QueueSnapshot,
+    #[serde(default)]
+    pub unshuffled_order: Vec<QueuedTrack>,
+    #[serde(default)]
+    pub play_next_ids: Vec<u64>,
+    #[serde(default)]
+    pub position_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +136,7 @@ pub struct PlaybackQueueEngine {
     play_next_ids: HashSet<u64>,
     next_item_id: u64,
     epoch: u64,
+    revision: u64,
 }
 
 impl Default for PlaybackQueueEngine {
@@ -139,11 +153,16 @@ impl Default for PlaybackQueueEngine {
             play_next_ids: HashSet::new(),
             next_item_id: 1,
             epoch: 0,
+            revision: 0,
         }
     }
 }
 
 impl PlaybackQueueEngine {
+    fn bump_revision(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+    }
+
     fn alloc_item(&mut self, track: Track, tier: QueueTier, smart_shuffle: bool) -> QueuedTrack {
         let id = self.next_item_id;
         self.next_item_id = self.next_item_id.saturating_add(1);
@@ -188,6 +207,10 @@ impl PlaybackQueueEngine {
         self.epoch
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn snapshot(&self) -> QueueSnapshot {
         let mut kept: Vec<String> = self.kept_smart_ids.iter().cloned().collect();
         kept.sort();
@@ -200,7 +223,63 @@ impl PlaybackQueueEngine {
             origin_playlist_id: self.origin_playlist_id.clone(),
             kept_smart_ids: kept,
             epoch: self.epoch,
+            revision: self.revision,
         }
+    }
+
+    pub fn export_persisted(&self, position_ms: u64) -> PersistedQueueState {
+        let mut play_next_ids: Vec<u64> = self.play_next_ids.iter().copied().collect();
+        play_next_ids.sort_unstable();
+        PersistedQueueState {
+            snapshot: self.snapshot(),
+            unshuffled_order: self.unshuffled_order.clone(),
+            play_next_ids,
+            position_ms,
+        }
+    }
+
+    pub fn restore_persisted(&mut self, state: PersistedQueueState) {
+        let snap = state.snapshot;
+        let max_item_id = snap
+            .items
+            .iter()
+            .chain(state.unshuffled_order.iter())
+            .map(|item| item.queue_item_id)
+            .max()
+            .unwrap_or(0);
+        self.items = snap.items;
+        self.current_index = if self.items.is_empty() {
+            None
+        } else {
+            Some(snap.current_index.unwrap_or(0).min(self.items.len() - 1))
+        };
+        self.repeat = snap.repeat;
+        self.smart_available = snap.smart_available && self.items.len() >= 2;
+        self.shuffle_mode = if snap.shuffle_mode == ShuffleMode::Smart && !self.smart_available {
+            ShuffleMode::On
+        } else {
+            snap.shuffle_mode
+        };
+        self.origin_playlist_id = snap.origin_playlist_id;
+        self.kept_smart_ids = snap.kept_smart_ids.into_iter().collect();
+        self.unshuffled_order = state.unshuffled_order;
+        let live_ids: HashSet<u64> = self.items.iter().map(|i| i.queue_item_id).collect();
+        self.play_next_ids = state
+            .play_next_ids
+            .into_iter()
+            .filter(|id| live_ids.contains(id))
+            .collect();
+        self.next_item_id = max_item_id.saturating_add(1).max(1);
+        self.epoch = if self.items.is_empty() {
+            snap.epoch
+        } else {
+            snap.epoch.max(1)
+        };
+        self.revision = if self.items.is_empty() {
+            snap.revision
+        } else {
+            snap.revision.max(1)
+        };
     }
 
     /// Replaces the entire queue with a new context list and starts at `start_index`.
@@ -211,6 +290,47 @@ impl PlaybackQueueEngine {
         origin_playlist_id: Option<String>,
         smart_available: bool,
     ) -> Option<Track> {
+        self.replace_with_list_options(
+            tracks,
+            start_index,
+            origin_playlist_id,
+            smart_available,
+            false,
+            false,
+            0,
+            None,
+            None,
+        )
+    }
+
+    /// Replaces the queue while optionally preserving active shuffle or starting shuffled
+    /// without ever replacing an explicitly selected track with a random one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_with_list_options(
+        &mut self,
+        mut tracks: Vec<Track>,
+        start_index: usize,
+        origin_playlist_id: Option<String>,
+        smart_available: bool,
+        preserve_shuffle: bool,
+        start_shuffled: bool,
+        seed: u64,
+        profile: Option<&ListenerTasteProfile>,
+        traits_by_id: Option<&HashMap<String, SongTraits>>,
+    ) -> Option<Track> {
+        let prev_shuffle = self.shuffle_mode;
+        let want_shuffle = if start_shuffled && !tracks.is_empty() {
+            ShuffleMode::On
+        } else if preserve_shuffle && prev_shuffle != ShuffleMode::Off {
+            if prev_shuffle == ShuffleMode::Smart && !(smart_available && tracks.len() >= 2) {
+                ShuffleMode::On
+            } else {
+                prev_shuffle
+            }
+        } else {
+            ShuffleMode::Off
+        };
+
         self.items.clear();
         self.unshuffled_order.clear();
         self.kept_smart_ids.clear();
@@ -219,16 +339,50 @@ impl PlaybackQueueEngine {
         self.origin_playlist_id = origin_playlist_id;
         self.smart_available = smart_available && tracks.len() >= 2;
         self.epoch = self.epoch.saturating_add(1);
+        self.bump_revision();
 
-        for t in tracks {
-            let item = self.alloc_item(t, QueueTier::Context, false);
-            self.items.push(item);
+        if tracks.is_empty() {
+            self.current_index = None;
+            return None;
         }
-        self.current_index = if self.items.is_empty() {
-            None
+
+        let bounded_start = if start_shuffled {
+            let mut rng = SplitMix64::new(seed);
+            rng.gen_range(0, tracks.len())
         } else {
-            Some(start_index.min(self.items.len() - 1))
+            start_index.min(tracks.len() - 1)
         };
+
+        if want_shuffle != ShuffleMode::Off && tracks.len() >= 2 {
+            // Anchor the selected (or seeded) track at index 0 and place every other track
+            // behind it so shuffling covers the entire remaining context while preserving
+            // the original order for unshuffle.
+            let selected = tracks.remove(bounded_start);
+            let mut rotated = Vec::with_capacity(tracks.len() + 1);
+            rotated.push(selected);
+            if start_shuffled {
+                rotated.extend(tracks);
+            } else {
+                let tail = tracks.split_off(bounded_start.min(tracks.len()));
+                rotated.extend(tail);
+                rotated.extend(tracks);
+            }
+            for t in rotated {
+                let item = self.alloc_item(t, QueueTier::Context, false);
+                self.items.push(item);
+            }
+            self.current_index = Some(0);
+            self.set_shuffle_mode_with_traits(want_shuffle, seed, profile, traits_by_id);
+        } else {
+            for t in tracks {
+                let item = self.alloc_item(t, QueueTier::Context, false);
+                self.items.push(item);
+            }
+            self.current_index = Some(bounded_start);
+            if want_shuffle != ShuffleMode::Off {
+                self.shuffle_mode = want_shuffle;
+            }
+        }
         self.current_track().cloned()
     }
 
@@ -250,6 +404,7 @@ impl PlaybackQueueEngine {
             .collect();
         self.play_next_ids.extend(allocated.iter().map(|item| item.queue_item_id));
         self.items.splice(insert_at..insert_at, allocated);
+        self.bump_revision();
         None
     }
 
@@ -265,6 +420,7 @@ impl PlaybackQueueEngine {
             let item = self.alloc_item(t, QueueTier::User, false);
             self.items.push(item);
         }
+        self.bump_revision();
         None
     }
 
@@ -286,6 +442,7 @@ impl PlaybackQueueEngine {
 
         if self.shuffle_mode == ShuffleMode::Off || self.current_index.is_none() {
             self.items.extend(fresh);
+            self.bump_revision();
             return added;
         }
 
@@ -331,7 +488,67 @@ impl PlaybackQueueEngine {
         let mut rebuilt = upcoming_head.to_vec();
         rebuilt.extend(upcoming_tail);
         self.items = rebuilt;
+        self.bump_revision();
         added
+    }
+
+    /// Replaces upcoming items strictly after the active track (used by Listen Together sync).
+    pub fn replace_upcoming(&mut self, tracks: Vec<Track>) -> usize {
+        let Some(cur) = self.current_index else {
+            self.items.clear();
+            self.play_next_ids.clear();
+            self.unshuffled_order.clear();
+            for t in tracks {
+                let item = self.alloc_item(t, QueueTier::Context, false);
+                self.items.push(item);
+            }
+            self.bump_revision();
+            return self.items.len();
+        };
+        if cur + 1 < self.items.len() {
+            for item in &self.items[cur + 1..] {
+                self.play_next_ids.remove(&item.queue_item_id);
+            }
+            self.items.truncate(cur + 1);
+        }
+        self.unshuffled_order.clear();
+        let added = tracks.len();
+        for t in tracks {
+            let item = self.alloc_item(t, QueueTier::Context, false);
+            self.items.push(item);
+        }
+        self.bump_revision();
+        added
+    }
+
+    /// Patches resolved durations onto matching queue items without changing order or track epoch.
+    pub fn patch_tracks(&mut self, patches: &HashMap<String, (Option<u64>, Option<String>)>) -> bool {
+        if patches.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for item in self.items.iter_mut().chain(self.unshuffled_order.iter_mut()) {
+            let Some((dur_ms, dur_text)) = patches.get(&item.track.id) else {
+                continue;
+            };
+            let missing_text = item
+                .track
+                .duration_text
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty());
+            if missing_text && let Some(txt) = dur_text {
+                item.track.duration_text = Some(txt.clone());
+                changed = true;
+            }
+            if item.track.duration_ms.is_none() && let Some(ms) = dur_ms {
+                item.track.duration_ms = Some(*ms);
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump_revision();
+        }
+        changed
     }
 
     /// Removes item at `index`, returning `Some(new_or_cleared_current)` only if active track changed.
@@ -345,18 +562,22 @@ impl PlaybackQueueEngine {
         if self.items.is_empty() {
             self.current_index = None;
             self.epoch = self.epoch.saturating_add(1);
+            self.bump_revision();
             return Some(None);
         }
         if index < cur {
             self.current_index = Some(cur - 1);
+            self.bump_revision();
             return None;
         }
         if index == cur {
             let next_idx = cur.min(self.items.len() - 1);
             self.current_index = Some(next_idx);
             self.epoch = self.epoch.saturating_add(1);
+            self.bump_revision();
             return Some(Some(self.items[next_idx].track.clone()));
         }
+        self.bump_revision();
         None
     }
 
@@ -378,13 +599,19 @@ impl PlaybackQueueEngine {
                 cur
             });
         }
+        self.bump_revision();
         true
     }
 
     pub fn clear_upcoming(&mut self) -> usize {
         let Some(cur) = self.current_index else {
             let removed = self.items.len();
-            self.items.clear();
+            if removed > 0 {
+                self.items.clear();
+                self.play_next_ids.clear();
+                self.unshuffled_order.clear();
+                self.bump_revision();
+            }
             return removed;
         };
         if cur + 1 >= self.items.len() {
@@ -395,6 +622,8 @@ impl PlaybackQueueEngine {
             self.play_next_ids.remove(&item.queue_item_id);
         }
         self.items.truncate(cur + 1);
+        self.unshuffled_order.clear();
+        self.bump_revision();
         removed
     }
 
@@ -402,11 +631,15 @@ impl PlaybackQueueEngine {
         let track = self.items.get(index)?.track.clone();
         self.current_index = Some(index);
         self.epoch = self.epoch.saturating_add(1);
+        self.bump_revision();
         Some(track)
     }
 
     pub fn set_repeat(&mut self, repeat: RepeatMode) {
-        self.repeat = repeat;
+        if self.repeat != repeat {
+            self.repeat = repeat;
+            self.bump_revision();
+        }
     }
 
     pub fn cycle_repeat(&mut self) -> RepeatMode {
@@ -415,6 +648,7 @@ impl PlaybackQueueEngine {
             RepeatMode::All => RepeatMode::One,
             RepeatMode::One => RepeatMode::Off,
         };
+        self.bump_revision();
         self.repeat
     }
 
@@ -426,17 +660,20 @@ impl PlaybackQueueEngine {
         }
         if auto_advance && self.repeat == RepeatMode::One {
             self.epoch = self.epoch.saturating_add(1);
+            self.bump_revision();
             return self.items.get(cur).map(|q| q.track.clone());
         }
         if cur + 1 < self.items.len() {
             let next_idx = cur + 1;
             self.current_index = Some(next_idx);
             self.epoch = self.epoch.saturating_add(1);
+            self.bump_revision();
             return Some(self.items[next_idx].track.clone());
         }
         if self.repeat == RepeatMode::All {
             self.current_index = Some(0);
             self.epoch = self.epoch.saturating_add(1);
+            self.bump_revision();
             return Some(self.items[0].track.clone());
         }
         None
@@ -452,15 +689,18 @@ impl PlaybackQueueEngine {
 
         if position_ms > RESTART_PREVIOUS_THRESHOLD_MS {
             self.epoch = self.epoch.saturating_add(1);
+            self.bump_revision();
             return StepPreviousOutcome::RestartCurrent(current);
         }
         if cur > 0 {
             let prev = cur - 1;
             self.current_index = Some(prev);
             self.epoch = self.epoch.saturating_add(1);
+            self.bump_revision();
             return StepPreviousOutcome::Switched(prev, self.items[prev].track.clone());
         }
         self.epoch = self.epoch.saturating_add(1);
+        self.bump_revision();
         StepPreviousOutcome::RestartCurrent(current)
     }
 
@@ -473,6 +713,7 @@ impl PlaybackQueueEngine {
                 item.tier = QueueTier::Context;
             }
         }
+        self.bump_revision();
     }
 
     /// Cycles Shuffle mode (`Off -> On -> Smart (if available) -> Off`) and updates upcoming slots.
@@ -521,6 +762,7 @@ impl PlaybackQueueEngine {
         }
         let Some(cur) = self.current_index else {
             self.shuffle_mode = effective;
+            self.bump_revision();
             return;
         };
 
@@ -548,6 +790,7 @@ impl PlaybackQueueEngine {
         rebuilt.extend(tail);
         self.items = rebuilt;
         self.shuffle_mode = effective;
+        self.bump_revision();
     }
 
     fn shuffle_upcoming(
@@ -698,6 +941,9 @@ impl PlaybackQueueEngine {
         let mut rebuilt = head;
         rebuilt.extend(rebuilt_tail);
         self.items = rebuilt;
+        if inserted > 0 {
+            self.bump_revision();
+        }
         inserted
     }
 
@@ -738,6 +984,7 @@ impl PlaybackQueueEngine {
                 smart_shuffle: false,
             };
         }
+        self.bump_revision();
         true
     }
 
@@ -1162,5 +1409,87 @@ mod tests {
         );
         assert_eq!(smoothed[1].id, "t2");
         assert_eq!(smoothed[2].id, "t1");
+    }
+
+    #[test]
+    fn preserve_shuffle_keeps_selected_track_and_shuffles_rest() {
+        let mut q = PlaybackQueueEngine::default();
+        let list: Vec<Track> = (0..6)
+            .map(|i| track(&format!("p{i}"), &format!("Artist {i}")))
+            .collect();
+        q.replace_with_list(list.clone(), 0, Some("PL".into()), false);
+        assert_eq!(q.toggle_shuffle(7, None), ShuffleMode::On);
+
+        let active = q.replace_with_list_options(
+            list,
+            3,
+            Some("PL".into()),
+            false,
+            true,
+            false,
+            99,
+            None,
+            None,
+        );
+        assert_eq!(active.unwrap().id, "p3");
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.shuffle_mode(), ShuffleMode::On);
+        assert_eq!(q.items().len(), 6);
+
+        // Turning shuffle off restores the remaining rotated order cleanly.
+        assert_eq!(q.toggle_shuffle(99, None), ShuffleMode::Off);
+        let ids: Vec<&str> = q.items().iter().map(|i| i.track.id.as_str()).collect();
+        assert_eq!(ids, vec!["p3", "p4", "p5", "p0", "p1", "p2"]);
+    }
+
+    #[test]
+    fn start_shuffled_revision_replace_upcoming_patch_and_persist_round_trip() {
+        let mut q = PlaybackQueueEngine::default();
+        let list: Vec<Track> = (0..5)
+            .map(|i| track(&format!("s{i}"), &format!("Artist {i}")))
+            .collect();
+        let first = q.replace_with_list_options(list, 0, None, false, false, true, 42, None, None);
+        assert!(first.is_some());
+        assert_eq!(q.shuffle_mode(), ShuffleMode::On);
+        let r_start = q.revision();
+        assert!(r_start >= 1);
+
+        q.enqueue_next(vec![track("u1", "User 1")]);
+        let r_enq = q.revision();
+        assert!(r_enq > r_start);
+
+        let epoch_before_patch = q.epoch();
+        let mut patches = HashMap::new();
+        patches.insert("u1".to_string(), (Some(245_000), Some("4:05".to_string())));
+        let mut blank = track("blank", "Blank");
+        blank.duration_ms = None;
+        blank.duration_text = None;
+        q.enqueue_last(vec![blank]);
+        patches.insert("blank".to_string(), (Some(123_000), Some("2:03".to_string())));
+        assert!(q.patch_tracks(&patches));
+        assert_eq!(q.epoch(), epoch_before_patch);
+        assert!(q.revision() > r_enq);
+        let patched = q.items().iter().find(|i| i.track.id == "blank").unwrap();
+        assert_eq!(patched.track.duration_ms, Some(123_000));
+        assert_eq!(patched.track.duration_text.as_deref(), Some("2:03"));
+
+        let persisted = q.export_persisted(54_321);
+        let raw = serde_json::to_string(&persisted).expect("serialize persisted queue");
+        let parsed: PersistedQueueState = serde_json::from_str(&raw).expect("deserialize");
+        let mut restored = PlaybackQueueEngine::default();
+        restored.restore_persisted(parsed);
+        assert_eq!(restored.snapshot().items, q.snapshot().items);
+        assert_eq!(restored.current_index(), q.current_index());
+        assert_eq!(restored.shuffle_mode(), ShuffleMode::On);
+        assert_eq!(restored.revision(), q.revision());
+
+        // Replace upcoming keeps active track & epoch unchanged while bumping revision.
+        let r_before = restored.revision();
+        let e_before = restored.epoch();
+        assert_eq!(restored.replace_upcoming(vec![track("r1", "Room 1")]), 1);
+        assert_eq!(restored.epoch(), e_before);
+        assert!(restored.revision() > r_before);
+        assert_eq!(restored.items().len(), 2);
+        assert_eq!(restored.items()[1].track.id, "r1");
     }
 }

@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-26 12:53 +0530
+**Last updated:** 2026-12-26 13:07 +0530
 **Current version:** v0.5.0
 **Latest pushed commit:** `f5a712ac` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -48,6 +48,18 @@
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-26 13:07 +0530 | Complete Desktop Playback & Queue State Unification (Uncommitted Local)
+- Made `sonora-core` (`PlaybackQueueEngine` + `PlayerSessionState`) the single authoritative owner of desktop queue/playback state, adding `QueueSnapshot.revision` (`#[serde(default)]`), `PersistedQueueState` persisted in SQLite `settings` (`playback_queue_v1`, zero schema change, restored paused on startup), `replace_with_list_options` (`preserve_shuffle` / `start_shuffled`), `replace_upcoming`, `patch_tracks`, `set_repeat`, `set_shuffle_mode`, `append_autoplay`, `patch_queue_tracks`, `player_state`, internal queue steering in `record_listen_outcome`, and `Playing`/`Paused` preservation on `previous_track` `RestartCurrent`.
+- Expanded thin Tauri `core_*` commands in `launcher/src-tauri/src/lib.rs` from 8 to **19** with atomic `{ ..., queue, player }` responses, typed DTOs and deterministic helpers in `launcher/src/state/playbackSync.ts`, and typed wrappers in `launcher/src/api.ts`.
+- Refactored `launcher/src/App.tsx` to remove `sessionBackStackRef`, `unshuffledUpcomingRef`, `playNextItemsRef`, `fisherYates`, `identifyQueueTracks`, `computeNextQueueTarget`, `replaceQueue`, and local `playbackEpochRef += 1` increments. `setQueue`, `setQueueIndex`, `setRepeatMode`, `setShuffled`, and read-only `autoplayIdsRef` are updated exclusively through `applyCoreQueueSnapshot`; `activeVideoKey` keys on `queue_item_id` (no restart on index shifts); `streamGuardRef` isolates in-flight I/O aborts; `restoredAwaitingPlayRef` prevents auto-playing restored sessions on startup.
+- **Verification (2026-12-26 13:07 +0530):**
+  - `cargo test -p sonora-core --offline --lib`: **70 passed, 0 failed, 0 ignored**.
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib`: **15 passed, 0 failed, 1 ignored**.
+  - `cargo build --manifest-path launcher/src-tauri/Cargo.toml --offline`: **passed** (`dev` profile, `51.61s`).
+  - `npm.cmd --prefix launcher test`: **11 passed, 0 failed** (incl. 19-cmd parity, deterministic projection/staleness tests, and static `App.tsx` zero-competing-state invariant).
+  - `npm.cmd --prefix launcher run build`: **passed** (`build:worker && tsc --noEmit && vite build`).
+  - **Not verified:** Live desktop audio/UI soak test against the rebuilt binary; no commit, push, tag, or release triggered.
 
 ### 2026-12-26 12:53 +0530 | `LastFmTest`, `App.tsx` Core Bridge Wiring, 3-ABI Android `.so` Rebuild & Android 17 Emulator Smoke Check (Uncommitted Local)
 - Added `core/src/test/java/com/sonora/data/lastfm/LastFmTest.kt` (3 Robolectric tests covering wiki summary parsing/stripping, untrusted/short payload rejection, and scrobble queue lifecycle).

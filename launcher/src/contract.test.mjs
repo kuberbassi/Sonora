@@ -164,7 +164,92 @@ test("Desktop api.ts exposes every core_* playback Tauri command", () => {
   );
   const apiTs = fs.readFileSync(path.resolve(import.meta.dirname, "./api.ts"), "utf8");
   const coreCmds = [...new Set([...libRs.matchAll(/^\s+(core_[a-z0-9_]+),/gm)].map((m) => m[1]))].sort();
-  assert.ok(coreCmds.length >= 8, `Expected >= 8 core_* commands, got ${coreCmds.length}`);
+  assert.ok(coreCmds.length >= 19, `Expected >= 19 core_* commands, got ${coreCmds.length}`);
   const missing = coreCmds.filter((cmd) => !apiTs.includes(`"${cmd}"`));
   assert.deepEqual(missing, [], `core_* commands missing in api.ts: ${missing.join(", ")}`);
+});
+
+test("Desktop queue projection, stale snapshot rejection, and sleep timer helpers are deterministic", async () => {
+  const {
+    fromRustRepeatMode,
+    toRustRepeatMode,
+    peekNextQueueIndex,
+    reconcileQueueSnapshot,
+    sleepTimerEndsAtMs,
+  } = await import("./state/playbackSync.ts");
+
+  assert.equal(fromRustRepeatMode("Off"), "off");
+  assert.equal(fromRustRepeatMode("All"), "all");
+  assert.equal(fromRustRepeatMode("One"), "one");
+  assert.equal(toRustRepeatMode("off"), "Off");
+  assert.equal(toRustRepeatMode("all"), "All");
+  assert.equal(toRustRepeatMode("one"), "One");
+
+  assert.equal(sleepTimerEndsAtMs({ kind: "Off" }), null);
+  assert.equal(sleepTimerEndsAtMs({ kind: "EndOfTrack" }), null);
+  assert.equal(
+    sleepTimerEndsAtMs({ kind: "UntilEpochMs", ends_at_ms: 999_000, started_at_ms: 100_000 }),
+    999_000,
+  );
+
+  assert.deepEqual(peekNextQueueIndex({ queueLen: 3, queueIndex: 0, repeatMode: "off" }), { nextIdx: 1 });
+  assert.equal(peekNextQueueIndex({ queueLen: 3, queueIndex: 2, repeatMode: "off" }), null);
+  assert.deepEqual(peekNextQueueIndex({ queueLen: 3, queueIndex: 2, repeatMode: "all" }), { nextIdx: 0 });
+  assert.equal(peekNextQueueIndex({ queueLen: 3, queueIndex: 0, repeatMode: "one" }), null);
+
+  const mkSnap = (epoch, revision, ids, curIdx = 0, repeat = "All", shuffle = "On") => ({
+    items: ids.map((id, i) => ({
+      queue_item_id: 100 + i,
+      track: { id, title: id, artist: "A", is_explicit: false },
+      tier: id.startsWith("ap") ? "Autoplay" : "Context",
+      smart_shuffle: false,
+    })),
+    current_index: curIdx,
+    repeat,
+    shuffle_mode: shuffle,
+    smart_available: false,
+    origin_playlist_id: null,
+    kept_smart_ids: [],
+    epoch,
+    revision,
+  });
+
+  const cursor = { epoch: 5, revision: 12 };
+  // Stale lower epoch rejected
+  assert.equal(reconcileQueueSnapshot(cursor, mkSnap(4, 99, ["a"])), null);
+  // Stale lower revision inside same epoch rejected
+  assert.equal(reconcileQueueSnapshot(cursor, mkSnap(5, 11, ["a"])), null);
+  // Newer revision inside same epoch accepted
+  const updated = reconcileQueueSnapshot(cursor, mkSnap(5, 13, ["a", "ap1"], 1));
+  assert.ok(updated);
+  assert.equal(updated.epoch, 5);
+  assert.equal(updated.revision, 13);
+  assert.equal(updated.currentIndex, 1);
+  assert.equal(updated.repeatMode, "all");
+  assert.equal(updated.shuffled, true);
+  assert.equal(updated.tracks[0].queue_item_id, 100);
+  assert.equal(updated.autoplayIds.has("ap1"), true);
+  assert.equal(updated.autoplayIds.has("a"), false);
+  // Higher epoch accepted even with lower revision
+  assert.ok(reconcileQueueSnapshot(cursor, mkSnap(6, 1, ["b"])));
+});
+
+test("App.tsx delegates queue/session ownership to RustCore with no competing local state", () => {
+  const appTsx = fs.readFileSync(path.resolve(import.meta.dirname, "./App.tsx"), "utf8");
+  for (const forbidden of [
+    "sessionBackStackRef",
+    "unshuffledUpcomingRef",
+    "playNextItemsRef",
+    "fisherYates",
+    "identifyQueueTracks",
+    "computeNextQueueTarget",
+    "replaceQueue(",
+    "playbackEpochRef.current +=",
+  ]) {
+    assert.equal(appTsx.includes(forbidden), false, `Forbidden competing state owner in App.tsx: ${forbidden}`);
+  }
+  for (const setter of ["setQueue(", "setQueueIndex(", "setRepeatMode(", "setShuffled("]) {
+    const count = appTsx.split(setter).length - 1;
+    assert.equal(count, 1, `Expected ${setter} only inside applyCoreQueueSnapshot, found ${count}`);
+  }
 });

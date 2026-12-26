@@ -11,7 +11,8 @@ use crate::preload::{
     ReadiedSongs,
 };
 use crate::queue::{
-    PlaybackQueueEngine, QueueSnapshot, QueuedTrack, ShuffleMode, StepPreviousOutcome,
+    PersistedQueueState, PlaybackQueueEngine, QueueSnapshot, QueuedTrack, ShuffleMode,
+    StepPreviousOutcome,
 };
 use serde::{Deserialize, Serialize};
 use sonora_config::{AppConfig, ConfigError};
@@ -131,6 +132,19 @@ impl SonoraCore {
         let ytm = YtmClient::new(None)?;
         ytm.set_country_code(&cfg.country_code);
 
+        let mut queue_engine = PlaybackQueueEngine::default();
+        let mut player_state = PlayerSessionState::default();
+        if let Some(persisted) = Self::load_persisted_queue(&db) {
+            let pos_ms = persisted.position_ms;
+            queue_engine.restore_persisted(persisted);
+            if let Some(cur) = queue_engine.current_track() {
+                player_state.status = PlaybackStatus::Paused;
+                player_state.epoch = queue_engine.epoch();
+                player_state.position_ms = pos_ms;
+                player_state.duration_ms = cur.duration_ms;
+            }
+        }
+
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
             config_path,
@@ -140,8 +154,8 @@ impl SonoraCore {
             session_subsonic: Mutex::new(if cfg!(target_os = "android") { Some(None) } else { None }),
             config: RwLock::new(cfg),
             ytm: Arc::new(ytm),
-            queue: Mutex::new(PlaybackQueueEngine::default()),
-            player: Mutex::new(PlayerSessionState::default()),
+            queue: Mutex::new(queue_engine),
+            player: Mutex::new(player_state),
             taste_session: Mutex::new(SessionContext::default()),
             taste_state: Mutex::new(taste_state),
             trait_store: Mutex::new(trait_store),
@@ -150,6 +164,28 @@ impl SonoraCore {
             readied_songs: Mutex::new(ReadiedSongs::default()),
             connect_guards: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn load_persisted_queue(db: &SonoraDb) -> Option<PersistedQueueState> {
+        db.get_setting("playback_queue_v1")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    fn persist_queue_state(&self) {
+        let pos_ms = self.player.lock().ok().map(|p| p.position_ms).unwrap_or(0);
+        let persisted = self
+            .queue
+            .lock()
+            .ok()
+            .map(|q| q.export_persisted(pos_ms));
+        if let Some(state) = persisted
+            && let Ok(raw) = serde_json::to_string(&state)
+            && let Ok(db) = self.db.lock()
+        {
+            let _ = db.set_setting("playback_queue_v1", &raw);
+        }
     }
 
     pub fn load_taste_state(db: &SonoraDb) -> TasteModelState {
@@ -211,6 +247,11 @@ impl SonoraCore {
 
     // ---- Queue & Sleep Timer -------------------------------------------------------------
 
+    pub fn player_state(&self) -> CoreResult<PlayerSessionState> {
+        let p = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
+        Ok(p.clone())
+    }
+
     pub fn play_tracks(
         &self,
         tracks: Vec<Track>,
@@ -218,18 +259,61 @@ impl SonoraCore {
         origin_playlist_id: Option<String>,
         smart_available: bool,
     ) -> CoreResult<(Option<Track>, QueueSnapshot)> {
+        let (active, snap, _) = self.play_tracks_with_options(
+            tracks,
+            start_index,
+            origin_playlist_id,
+            smart_available,
+            false,
+            false,
+            0,
+        )?;
+        Ok((active, snap))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_tracks_with_options(
+        &self,
+        tracks: Vec<Track>,
+        start_index: usize,
+        origin_playlist_id: Option<String>,
+        smart_available: bool,
+        preserve_shuffle: bool,
+        start_shuffled: bool,
+        seed: u64,
+    ) -> CoreResult<(Option<Track>, QueueSnapshot, PlayerSessionState)> {
+        let (profile, traits_map) = if preserve_shuffle || start_shuffled {
+            (self.build_profile_from_db().ok(), Some(self.snapshot_traits_map()))
+        } else {
+            (None, None)
+        };
         let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
-        let active = q.replace_with_list(tracks, start_index, origin_playlist_id, smart_available);
+        let active = q.replace_with_list_options(
+            tracks,
+            start_index,
+            origin_playlist_id,
+            smart_available,
+            preserve_shuffle,
+            start_shuffled,
+            seed,
+            profile.as_ref(),
+            traits_map.as_ref(),
+        );
         let snap = q.snapshot();
         drop(q);
 
-        let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
-        if let Some(ref tr) = active {
-            player.begin_track_transition(snap.epoch, tr.duration_ms);
-        } else {
-            player.status = PlaybackStatus::Idle;
-        }
-        Ok((active, snap))
+        let player_snap = {
+            let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
+            if let Some(ref tr) = active {
+                player.begin_track_transition(snap.epoch, tr.duration_ms);
+            } else {
+                player.status = PlaybackStatus::Idle;
+                player.position_ms = 0;
+            }
+            player.clone()
+        };
+        self.persist_queue_state();
+        Ok((active, snap, player_snap))
     }
 
     pub fn enqueue_next(&self, tracks: Vec<Track>) -> CoreResult<QueueSnapshot> {
@@ -241,6 +325,7 @@ impl SonoraCore {
             let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
             player.begin_track_transition(snap.epoch, tr.duration_ms);
         }
+        self.persist_queue_state();
         Ok(snap)
     }
 
@@ -253,6 +338,41 @@ impl SonoraCore {
             let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
             player.begin_track_transition(snap.epoch, tr.duration_ms);
         }
+        self.persist_queue_state();
+        Ok(snap)
+    }
+
+    pub fn append_autoplay(&self, tracks: Vec<Track>, seed: u64) -> CoreResult<(usize, QueueSnapshot)> {
+        let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let added = q.append_autoplay(tracks, seed);
+        let snap = q.snapshot();
+        drop(q);
+        if added > 0 {
+            self.persist_queue_state();
+        }
+        Ok((added, snap))
+    }
+
+    pub fn replace_upcoming(&self, tracks: Vec<Track>) -> CoreResult<QueueSnapshot> {
+        let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
+        q.replace_upcoming(tracks);
+        let snap = q.snapshot();
+        drop(q);
+        self.persist_queue_state();
+        Ok(snap)
+    }
+
+    pub fn patch_queue_tracks(
+        &self,
+        patches: HashMap<String, (Option<u64>, Option<String>)>,
+    ) -> CoreResult<QueueSnapshot> {
+        let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
+        let changed = q.patch_tracks(&patches);
+        let snap = q.snapshot();
+        drop(q);
+        if changed {
+            self.persist_queue_state();
+        }
         Ok(snap)
     }
 
@@ -262,12 +382,15 @@ impl SonoraCore {
         let snap = q.snapshot();
         drop(q);
 
-        let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
-        if let Some(ref tr) = next {
-            player.begin_track_transition(snap.epoch, tr.duration_ms);
-        } else if auto_advance {
-            player.status = PlaybackStatus::Ended;
+        {
+            let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
+            if let Some(ref tr) = next {
+                player.begin_track_transition(snap.epoch, tr.duration_ms);
+            } else if auto_advance {
+                player.status = PlaybackStatus::Ended;
+            }
         }
+        self.persist_queue_state();
         Ok((next, snap))
     }
 
@@ -280,20 +403,43 @@ impl SonoraCore {
         let snap = q.snapshot();
         drop(q);
 
-        let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
-        match &outcome {
-            StepPreviousOutcome::RestartCurrent(tr) | StepPreviousOutcome::Switched(_, tr) => {
-                player.begin_track_transition(snap.epoch, tr.duration_ms);
+        {
+            let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
+            match &outcome {
+                StepPreviousOutcome::RestartCurrent(_) => {
+                    player.epoch = snap.epoch;
+                    player.position_ms = 0;
+                    player.last_error = None;
+                    if matches!(player.status, PlaybackStatus::Idle | PlaybackStatus::Ended) {
+                        player.status = PlaybackStatus::Buffering;
+                    }
+                }
+                StepPreviousOutcome::Switched(_, tr) => {
+                    player.begin_track_transition(snap.epoch, tr.duration_ms);
+                }
+                StepPreviousOutcome::Empty => {}
             }
-            StepPreviousOutcome::Empty => {}
         }
+        self.persist_queue_state();
         Ok((outcome, snap))
     }
 
     pub fn cycle_repeat(&self) -> CoreResult<(RepeatMode, QueueSnapshot)> {
         let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
         let mode = q.cycle_repeat();
-        Ok((mode, q.snapshot()))
+        let snap = q.snapshot();
+        drop(q);
+        self.persist_queue_state();
+        Ok((mode, snap))
+    }
+
+    pub fn set_repeat(&self, repeat: RepeatMode) -> CoreResult<(RepeatMode, QueueSnapshot)> {
+        let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
+        q.set_repeat(repeat);
+        let snap = q.snapshot();
+        drop(q);
+        self.persist_queue_state();
+        Ok((repeat, snap))
     }
 
     pub fn toggle_shuffle(&self, seed: u64) -> CoreResult<(ShuffleMode, QueueSnapshot)> {
@@ -301,7 +447,26 @@ impl SonoraCore {
         let traits_map = self.snapshot_traits_map();
         let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
         let mode = q.toggle_shuffle_with_traits(seed, profile.as_ref(), Some(&traits_map));
-        Ok((mode, q.snapshot()))
+        let snap = q.snapshot();
+        drop(q);
+        self.persist_queue_state();
+        Ok((mode, snap))
+    }
+
+    pub fn set_shuffle_mode(
+        &self,
+        target: ShuffleMode,
+        seed: u64,
+    ) -> CoreResult<(ShuffleMode, QueueSnapshot)> {
+        let profile = self.build_profile_from_db().ok();
+        let traits_map = self.snapshot_traits_map();
+        let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
+        q.set_shuffle_mode_with_traits(target, seed, profile.as_ref(), Some(&traits_map));
+        let mode = q.shuffle_mode();
+        let snap = q.snapshot();
+        drop(q);
+        self.persist_queue_state();
+        Ok((mode, snap))
     }
 
     fn snapshot_traits_map(&self) -> HashMap<String, SongTraits> {
@@ -333,19 +498,30 @@ impl SonoraCore {
                 player.position_ms = 0;
             }
         }
+        self.persist_queue_state();
         Ok((changed, snap))
     }
 
     pub fn move_queue_item(&self, from: usize, to: usize) -> CoreResult<(bool, QueueSnapshot)> {
         let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
         let moved = q.move_item(from, to);
-        Ok((moved, q.snapshot()))
+        let snap = q.snapshot();
+        drop(q);
+        if moved {
+            self.persist_queue_state();
+        }
+        Ok((moved, snap))
     }
 
     pub fn clear_upcoming(&self) -> CoreResult<(usize, QueueSnapshot)> {
         let mut q = self.queue.lock().map_err(|_| CoreError::LockPoisoned)?;
         let count = q.clear_upcoming();
-        Ok((count, q.snapshot()))
+        let snap = q.snapshot();
+        drop(q);
+        if count > 0 {
+            self.persist_queue_state();
+        }
+        Ok((count, snap))
     }
 
     pub fn jump_to_index(&self, index: usize) -> CoreResult<(Option<Track>, QueueSnapshot)> {
@@ -357,6 +533,7 @@ impl SonoraCore {
             let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
             player.begin_track_transition(snap.epoch, track.duration_ms);
         }
+        self.persist_queue_state();
         Ok((tr, snap))
     }
 
@@ -371,12 +548,21 @@ impl SonoraCore {
         status: PlaybackStatus,
         position_ms: Option<u64>,
     ) -> CoreResult<PlayerSessionState> {
-        let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
-        player.status = status;
-        if let Some(pos) = position_ms {
-            player.position_ms = pos;
+        let out = {
+            let mut player = self.player.lock().map_err(|_| CoreError::LockPoisoned)?;
+            player.status = status;
+            if let Some(pos) = position_ms {
+                player.position_ms = pos;
+            }
+            player.clone()
+        };
+        if matches!(
+            status,
+            PlaybackStatus::Paused | PlaybackStatus::Idle | PlaybackStatus::Ended
+        ) {
+            self.persist_queue_state();
         }
-        Ok(player.clone())
+        Ok(out)
     }
 
     // ---- Recommendations & Profile -------------------------------------------------------
@@ -550,6 +736,14 @@ impl SonoraCore {
             let traits_map = self.snapshot_traits_map();
             let smoothed =
                 PlaybackQueueEngine::smooth_tracks_by_traits(ordered, Some(track), &traits_map);
+            let steered = self
+                .queue
+                .lock()
+                .ok()
+                .is_some_and(|mut q| q.steer_upcoming_autoplay(smoothed.clone()));
+            if steered {
+                self.persist_queue_state();
+            }
             return Ok(Some(smoothed));
         }
 
@@ -2826,8 +3020,11 @@ mod tests {
         reopened
             .record_song_traits("t1", SongTraits::new(Some(128.0), Some(8), Some(true), 0.75, 1))
             .unwrap();
+        let reopened_snap = reopened.snapshot_async().await.unwrap();
+        assert_eq!(reopened_snap.queue.items.len(), 2);
+        assert_eq!(reopened_snap.player.status, PlaybackStatus::Paused);
         let preload = reopened.evaluate_queue_preload(true, false).unwrap();
-        assert!(preload.high_bitrate_indices.is_empty());
+        assert_eq!(preload.high_bitrate_indices, vec![0]);
 
         let loaded_traits = SonoraCore::open(&dir)
             .unwrap()
@@ -2961,5 +3158,55 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&dst_dir);
+    }
+
+    #[tokio::test]
+    async fn persisted_queue_survives_reopen_paused_and_previous_restart_preserves_status() {
+        let dir = std::env::temp_dir().join(format!(
+            "sonora_core_queue_persist_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        {
+            let core = SonoraCore::open(&dir).expect("open core");
+            core.play_tracks_with_options(
+                vec![mk("t1", "A"), mk("t2", "B"), mk("t3", "C")],
+                1,
+                Some("PL_PERSIST".into()),
+                false,
+                false,
+                false,
+                11,
+            )
+            .unwrap();
+            core.enqueue_next(vec![mk("t_next", "N")]).unwrap();
+            core.set_playback_status(PlaybackStatus::Playing, Some(45_000))
+                .unwrap();
+
+            // Restarting current track past 3s preserves Playing status and resets position to 0.
+            let (outcome, snap) = core.previous_track(45_000).unwrap();
+            assert!(matches!(outcome, StepPreviousOutcome::RestartCurrent(_)));
+            let st = core.player_state().unwrap();
+            assert_eq!(st.status, PlaybackStatus::Playing);
+            assert_eq!(st.position_ms, 0);
+            assert_eq!(st.epoch, snap.epoch);
+
+            core.set_playback_status(PlaybackStatus::Paused, Some(45_000))
+                .unwrap();
+        }
+
+        let reopened = SonoraCore::open(&dir).expect("reopen core");
+        let snap = reopened.snapshot_async().await.expect("snapshot");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(snap.queue.items.len(), 4);
+        assert_eq!(snap.queue.current_index, Some(1));
+        assert_eq!(snap.queue.items[1].track.id, "t2");
+        assert_eq!(snap.queue.items[2].track.id, "t_next");
+        assert_eq!(snap.player.status, PlaybackStatus::Paused);
+        assert_eq!(snap.player.position_ms, 45_000);
+        assert!(snap.queue.epoch >= 1);
+        assert!(snap.queue.revision >= 1);
     }
 }

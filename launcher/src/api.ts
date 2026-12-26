@@ -1,5 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AuthoritativePlaybackStatus,
+  AuthoritativePlayerSessionState,
+  CorePlaybackSnapshotDto,
+  QueueSnapshotDto,
+  RustRepeatMode,
+  ShuffleMode,
+} from "./state/playbackSync";
+import type {
   ArtistReleaseAlert, AudiobookItem, AudiobookPage, CommentPage, CommentThread,
   FollowedArtist, PodcastShow, PodcastShowPage, SubsonicAlbum, SubsonicAlbumPage,
   SubsonicArtist, SubsonicArtistPage, SubsonicPlaylist, SubsonicPlaylistPage, SubsonicSearchResults, SubsonicStatus,
@@ -50,27 +58,109 @@ import type {
 export const api = {
   getCoreContract: () => invoke<ContractDescriptor>("get_core_contract"),
   getEqPresets: () => invoke<Record<string, number[]>>("get_eq_presets"),
-  corePlaybackSnapshot: () => invoke<Record<string, unknown>>("core_playback_snapshot"),
-  corePlayTracks: (tracks: Track[], startIndex = 0, originPlaylistId?: string | null, smartAvailable = false) =>
-    invoke<Record<string, unknown>>("core_play_tracks", {
+  corePlaybackSnapshot: () => invoke<CorePlaybackSnapshotDto>("core_playback_snapshot"),
+  corePlayTracks: (
+    tracks: Track[],
+    startIndex = 0,
+    originPlaylistId?: string | null,
+    smartAvailable = false,
+    opts?: { preserveShuffle?: boolean; startShuffled?: boolean; seed?: number },
+  ) =>
+    invoke<{ active: Track | null; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_play_tracks",
+      {
+        tracks,
+        startIndex,
+        originPlaylistId: originPlaylistId ?? null,
+        smartAvailable,
+        preserveShuffle: opts?.preserveShuffle ?? false,
+        startShuffled: opts?.startShuffled ?? false,
+        seed: opts?.seed ?? null,
+      },
+    ),
+  coreEnqueueNext: (tracks: Track[]) =>
+    invoke<{ queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>("core_enqueue_next", {
       tracks,
-      startIndex,
-      originPlaylistId: originPlaylistId ?? null,
-      smartAvailable,
     }),
+  coreEnqueueLast: (tracks: Track[]) =>
+    invoke<{ queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>("core_enqueue_last", {
+      tracks,
+    }),
+  coreAppendAutoplay: (tracks: Track[], seed?: number) =>
+    invoke<{ added: number; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_append_autoplay",
+      { tracks, seed: seed ?? null },
+    ),
+  coreReplaceUpcoming: (tracks: Track[]) =>
+    invoke<{ queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_replace_upcoming",
+      { tracks },
+    ),
+  corePatchQueueTracks: (patches: Record<string, { duration_ms?: number | null; duration_text?: string | null }>) =>
+    invoke<{ queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_patch_queue_tracks",
+      { patches },
+    ),
   coreNextTrack: (autoAdvance = false) =>
-    invoke<Record<string, unknown>>("core_next_track", { autoAdvance }),
+    invoke<{ track: Track | null; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_next_track",
+      { autoAdvance },
+    ),
   corePreviousTrack: (positionMs: number) =>
-    invoke<Record<string, unknown>>("core_previous_track", { positionMs }),
-  coreCycleRepeat: () => invoke<Record<string, unknown>>("core_cycle_repeat"),
+    invoke<{
+      restarted: boolean;
+      track: Track | null;
+      queue: QueueSnapshotDto;
+      player: AuthoritativePlayerSessionState;
+    }>("core_previous_track", { positionMs }),
+  coreJumpToIndex: (index: number) =>
+    invoke<{ track: Track | null; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_jump_to_index",
+      { index },
+    ),
+  coreCycleRepeat: () =>
+    invoke<{ repeat: RustRepeatMode; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_cycle_repeat",
+    ),
+  coreSetRepeat: (repeat: RustRepeatMode) =>
+    invoke<{ repeat: RustRepeatMode; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_set_repeat",
+      { repeat },
+    ),
   coreToggleShuffle: (seed?: number) =>
-    invoke<Record<string, unknown>>("core_toggle_shuffle", { seed: seed ?? null }),
-  coreSetPlaybackStatus: (status: string, positionMs?: number) =>
-    invoke<Record<string, unknown>>("core_set_playback_status", {
+    invoke<{ shuffle_mode: ShuffleMode; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_toggle_shuffle",
+      { seed: seed ?? null },
+    ),
+  coreSetShuffleMode: (mode: ShuffleMode, seed?: number) =>
+    invoke<{ shuffle_mode: ShuffleMode; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_set_shuffle_mode",
+      { mode, seed: seed ?? null },
+    ),
+  coreRemoveQueueItem: (index: number) =>
+    invoke<{ changed: Track | null | undefined; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_remove_queue_item",
+      { index },
+    ),
+  coreMoveQueueItem: (from: number, to: number) =>
+    invoke<{ moved: boolean; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_move_queue_item",
+      { from, to },
+    ),
+  coreSetPlaybackStatus: (status: AuthoritativePlaybackStatus, positionMs?: number) =>
+    invoke<AuthoritativePlayerSessionState>("core_set_playback_status", {
       status,
       positionMs: positionMs ?? null,
     }),
-  coreClearUpcoming: () => invoke<Record<string, unknown>>("core_clear_upcoming"),
+  coreSetSleepTimer: (mode: "off" | "end_of_track" | "minutes", minutes?: number) =>
+    invoke<AuthoritativePlayerSessionState>("core_set_sleep_timer", {
+      mode,
+      minutes: minutes ?? null,
+    }),
+  coreClearUpcoming: () =>
+    invoke<{ removed: number; queue: QueueSnapshotDto; player: AuthoritativePlayerSessionState }>(
+      "core_clear_upcoming",
+    ),
   browsePodcastShow: (showId: string) => invoke<PodcastShowPage>("browse_podcast_show", { showId }),
   searchRssPodcasts: (query: string) => invoke<PodcastShow[]>("search_rss_podcasts", { query }),
   openCommentThread: (videoId: string) => invoke<CommentThread>("open_comment_thread", { videoId }),
