@@ -8,6 +8,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.core.app.ApplicationProvider
 import com.sonora.data.history.History
 import com.sonora.ui.browse.SongActions
+import com.sonora.ui.home.HomeDerived
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -33,18 +34,27 @@ class ListeningHistoryPlaceTest {
         }
     })
 
+    private fun awaitDerived(expectedCount: Int) {
+        val expectedRecords = History.records.value
+        compose.waitUntil(timeoutMillis = 5_000) {
+            val entry = HomeDerived.entry("history:ordered")
+            entry?.first == listOf(expectedRecords) && (entry.second as? List<*>)?.size == expectedCount
+        }
+        compose.waitForIdle()
+    }
+
     @Test fun aNewListenDoesNotMoveTheRowsInView() {
         History.init(ApplicationProvider.getApplicationContext())
         History.importJson(listens(40, newest = 1))
         compose.setContent { ListeningHistoryScreen(PaddingValues(), SongActions(null, false, { _, _, _, _ -> }, {}, {}), onBack = {}) }
-        compose.waitForIdle()
+        awaitDerived(expectedCount = 40)
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
         compose.waitForIdle()
         val before = compose.onNodeWithText("Song 20").fetchSemanticsNode().boundsInRoot.top
 
         // "Song 0" is played now: one more row at the top of the list.
         compose.runOnIdle { History.importJson(listens(41)) }
-        compose.waitForIdle()
+        awaitDerived(expectedCount = 41)
 
         assertEquals(before, compose.onNodeWithText("Song 20").fetchSemanticsNode().boundsInRoot.top, 1f)
     }

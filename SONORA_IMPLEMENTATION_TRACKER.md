@@ -1,8 +1,8 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-26 14:37 +0530
+**Last updated:** 2026-12-26 21:32 +0530
 **Current version:** v0.5.0
-**Latest pushed commit:** `41c28ad1` (`origin/main`)
+**Latest pushed commit:** `f740d915` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
 
 > Related documents:
@@ -48,6 +48,43 @@
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-26 21:32 +0530 | Final RustCore Host-JVM CI Fix & Full Android Test Suite Green (Uncommitted Local)
+- **Exact `RustCoreTest.kt:24` failure root cause on run `51926781011` (`f740d915`):**
+  - `android Stamp version` logged `Target version: 0.5.1 (Android versionCode=5001)`.
+  - `crates/sonora-core/src/ffi.rs:16` defines `CORE_VERSION = concat!(env!("CARGO_PKG_VERSION"), "\0")`, returned by `sonora_core_version()` (`ffi.rs:1758`) and `RustCore.version()` (`RustCore.kt:533`), so `RustCore.version()` returned `"0.5.1"`.
+  - `core/src/test/java/com/sonora/core/RustCoreTest.kt:24` hardcoded `assertEquals("0.5.0", RustCore.version())`, throwing `org.junit.ComparisonFailure`.
+  - **Fix (already applied, retained):** `assertEquals(com.sonora.core.BuildConfig.VERSION_NAME, RustCore.version())`. `core/build.gradle.kts:16-17,48` reads `versionName` from `app/build.gradle.kts`, which `scripts/release/set-version.mjs` stamps alongside `Cargo.toml`, preserving the exact Rust/Android version-parity contract across every release bump.
+- **`ListeningHistoryPlaceTest.kt:41` async race fixed (zero arbitrary sleeps, zero production changes):**
+  - Root cause: `ListeningHistoryScreen.kt:31` computes `history:ordered` off the main thread via `rememberHomeDerived(..., initial = null)` (`HomeDerived.kt:37-52`), and `compose.waitForIdle()` returned before `HomeDerived.dispatcher` completed, leaving `LazyColumn` at 1 item (`[0, 1)`) before `performScrollToIndex(20)` and risking a vacuous pass after `importJson(listens(41))`.
+  - **Fix:** Added `awaitDerived(expectedCount)` in `app/src/test/java/com/sonora/ui/library/ListeningHistoryPlaceTest.kt` using `compose.waitUntil(timeoutMillis = 5_000)` to confirm `HomeDerived.entry("history:ordered")` matches the current `History.records.value` snapshot and expected count (`40` then `41`) followed by `compose.waitForIdle()`.
+- **Full verification executed (`.\gradlew.bat :core:testDebugUnitTest :app:testDebugUnitTest --offline --no-daemon --console=plain`, `BUILD SUCCESSFUL in 16m 11s`):**
+  - `:core:testDebugUnitTest`: **271 suites, 1,576 tests, 0 failures, 0 errors, 1 skipped** (`RustCoreTest` 2/2).
+  - `:app:testDebugUnitTest`: **251 suites, 1,136 tests, 0 failures, 0 errors, 14 skipped** (`ListeningHistoryPlaceTest` 1/1, `SeekBarTouchTest` 2/2, `ImportedFontsTest` 5/5).
+  - Targeted pre-run (`task-12768`): `BUILD SUCCESSFUL in 1m 16s`.
+- **Remaining CI / release blockers:** uncommitted local changes (`.github/workflows/release.yml` Robolectric cache, `PlayerParts.kt`, `ImportedFonts.kt`, `ImportedFontsTest.kt`, `RustCoreTest.kt`, `ListeningHistoryPlaceTest.kt`, `SONORA_IMPLEMENTATION_TRACKER.md`); local `:app:assembleRelease` still gated on absent `third_party/tdlib/out/jniLibs`; optional `SONORA_KEYSTORE_SHA256` and `keys/desktop-update-ed25519.pem`; manual audible desktop and physical Android `0.5.x` hardware matrices.
+- No commit, push, tag, or release triggered. `AudioDsp.kt`, `Cargo.lock`, and unrelated local files (`RELEASE_STANDARD.md`, `RELEASE_INTEGRATION_GUIDE.md`) left untouched.
+
+### 2026-12-26 15:10 +0530 | Android Test Fixes, CI Run `51926781011` Verification & Robolectric Cache (Uncommitted Local)
+- **Live CI run `51926781011` (`f740d915`) result:**
+  - `prepare`: **success**; `tdlib / build`: **success**; `windows`: **success** (first green Windows release build via `shell: pwsh` + `"$env:VERSION"`).
+  - `android`: **failed** at `:core:testDebugUnitTest` with **1,576 tests, 1 failed, 1 skipped** (down from 106 failures!), proving `cargo build -p sonora-core --offline` works cleanly on Linux CI. Single failure: `RustCoreTest.kt:24` asserted hardcoded `"0.5.0"` while CI stamped `0.5.1`.
+  - `release`: **skipped** (correctly gated by `android`).
+- **Fixes applied locally (no commit, push, tag, or release):**
+  1. **`app/src/main/java/com/sonora/ui/player/PlayerParts.kt:1149` (`SeekBar` / `SeekBarTouchTest`):** removed `matte ||` so `val gradient = look.seekbarColor == SeekbarColor.GRADIENT`. Commit `6c8a9719` had forced `MattePrismColors` even when users chose `SeekbarColor.PLAIN` or `ACCENT` in default `GlassStyle.MATTE` mode (`AppSettings.kt:726` already defaults `seekbarColor` to `GRADIENT`, so the default Matte prism bar is preserved). `SeekBarTouchTest.kt` was left untouched (zero loosened assertions).
+  2. **`app/src/main/java/com/sonora/ui/theme/ImportedFonts.kt` + `ImportedFontsTest.kt`:** added `ImportedFonts.sanitizeDisplayName()` (strips `/` and `\` prefixes including Windows paths, removes ISO control chars, trims, enforces `.ttf`/`.otf` extension and non-empty stem, caps at 100 chars while preserving extension), guarded `OpenableColumns.DISPLAY_NAME` query (`getColumnIndex`, `isNull`, `runCatching`), and switched API 29+ font validation to direct `ByteBuffer` (`Font.Builder(buf)` + `FontFamily.Builder` + `Typeface.CustomFallbackBuilder`) so native font parsing does not hold a file mapping lock preventing `ImportedFonts.remove()` from deleting on Windows. Added tests for `content://` URIs, missing `DISPLAY_NAME`, Windows/Unix paths, Unicode/control chars, long names, and malformed inputs.
+  3. **`core/src/test/java/com/sonora/core/RustCoreTest.kt:24`:** changed hardcoded `"0.5.0"` assertion to `com.sonora.core.BuildConfig.VERSION_NAME` so Rust/Android version parity passes on every stamped release version (`0.5.1`, etc.).
+  4. **`.github/workflows/release.yml:130-135` (Phase 3):** added `actions/cache@v4` for `~/.m2/repository/org/robolectric` keyed on `${{ runner.os }}-robolectric-${{ hashFiles('app/build.gradle.kts', 'core/build.gradle.kts') }}` with `restore-keys: ${{ runner.os }}-robolectric-` (no retries or hidden failures).
+- **Local verification executed:**
+  - `SeekBarTouchTest`: **2/2 passed** (0 failures, 0 errors, 0 skipped).
+  - `ImportedFontsTest`: **5/5 passed** (0 failures, 0 errors, 0 skipped).
+  - `RustCoreTest`: **2/2 passed** (`BUILD SUCCESSFUL in 33s`, 0 failures, 0 errors, 0 skipped).
+  - Prior targeted `RustCoreContractTest` (3/3) + `RustCoreRegressionTest` (2/2) passed in `task-12684` (and full `:core:testDebugUnitTest` passed 1,576/0/0/1 skipped before the 1-line `RustCoreTest.kt:24` update).
+  - Full `.\gradlew.bat :app:testDebugUnitTest --offline --no-daemon --console=plain`: **1,136 tests, 1 failed, 14 skipped** (251 XML suites):
+    - Single failure: `ListeningHistoryPlaceTest.aNewListenDoesNotMoveTheRowsInView` (`ListeningHistoryPlaceTest.kt:41`, `Can't scroll to index 20, it is out of bounds [0, 1)`). Root cause: pre-existing async race because `ListeningHistoryScreen.kt:31` computes `history:ordered` off the main thread via `rememberHomeDerived(..., initial = null)` and `compose.waitForIdle()` returns before the coroutine emits (test passed on the prior run). Left unmodified as out of scope.
+  - Structural YAML check (`release.yml`, 354 lines): 0 tabs, 0 odd indents, 0 em dashes, balanced `${{ }}`, valid `needs:` graph (`release` gated on `prepare`, `android`, `windows`), signing checks intact, no secret values echoed (`PyYAML`/`actionlint` unavailable locally).
+  - Local `:app:assembleRelease` NOT attempted because `third_party/tdlib/out/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libtdjsonjava.so` are absent locally (per `checkTdlibLibraries` gate).
+  - Protected `AudioDsp.kt` and `Cargo.lock` untouched; desktop PID `22780` and physical phone `3C15B4007BH00000` untouched.
 
 ### 2026-12-26 14:37 +0530 | GitHub Actions Release Pipeline Repairs (Uncommitted Local)
 - **Changes in `.github/workflows/release.yml` (+4/-1 lines, zero app code modified, nothing committed/pushed/tagged/released):**

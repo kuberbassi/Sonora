@@ -21,7 +21,7 @@ class RustCoreTest {
     fun loadsSharedRustCoreOnHostJvmAndDispatchesCleanly() {
         org.junit.Assert.assertTrue("Expected RustCore.loaded on host JVM", RustCore.loaded)
         org.junit.Assert.assertTrue("Expected RustCore.available on host JVM", RustCore.available)
-        assertEquals("0.5.0", RustCore.version())
+        assertEquals(com.sonora.core.BuildConfig.VERSION_NAME, RustCore.version())
         org.junit.Assert.assertNotNull(RustCore.snapshotJson())
         org.junit.Assert.assertNotNull(RustCore.evaluateQueuePreload(unmetered = true, boost = false))
 
