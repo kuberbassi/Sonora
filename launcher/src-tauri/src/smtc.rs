@@ -54,8 +54,8 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
                 if let Some(a) = args.as_ref() {
                     if let Ok(btn) = a.Button() {
                         let action = match btn {
-                            SystemMediaTransportControlsButton::Play
-                            | SystemMediaTransportControlsButton::Pause => Some("toggle"),
+                            SystemMediaTransportControlsButton::Play => Some("play"),
+                            SystemMediaTransportControlsButton::Pause => Some("pause"),
                             SystemMediaTransportControlsButton::Next => Some("next"),
                             SystemMediaTransportControlsButton::Previous => Some("previous"),
                             _ => None,

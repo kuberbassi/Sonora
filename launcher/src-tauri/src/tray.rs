@@ -3,7 +3,6 @@ use tauri::menu::{IconMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::{App, Emitter, Manager};
 
 use crate::state::{AppState, TrayItems};
-use crate::win32_taskbar;
 
 const ICON_SIZE: u32 = 16;
 
@@ -271,9 +270,7 @@ pub fn build_tray(app: &mut App) -> tauri::Result<()> {
                 }
             }
             "quit" => {
-                #[cfg(windows)]
-                win32_taskbar::cleanup();
-                app.exit(0);
+                crate::shutdown_cleanly(app);
             }
             _ => {}
         })

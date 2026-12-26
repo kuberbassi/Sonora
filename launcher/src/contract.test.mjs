@@ -307,3 +307,30 @@ test("Desktop effective-volume policy satisfies mute, slider, remote, and restar
   assert.equal(unmutedFromZero.volume, 55);
   assert.equal(effectiveVolumePct(unmutedFromZero), 55);
 });
+
+test("SMTC play/pause, tray clean shutdown, and App.tsx togglePlay avoid stale state flips", () => {
+  const smtcRs = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src-tauri/src/smtc.rs"),
+    "utf8",
+  );
+  assert.match(smtcRs, /SystemMediaTransportControlsButton::Play\s*=>\s*Some\("play"\)/);
+  assert.match(smtcRs, /SystemMediaTransportControlsButton::Pause\s*=>\s*Some\("pause"\)/);
+
+  const libRs = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src-tauri/src/lib.rs"),
+    "utf8",
+  );
+  const trayRs = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src-tauri/src/tray.rs"),
+    "utf8",
+  );
+  assert.ok(libRs.includes("pub fn shutdown_cleanly("));
+  assert.ok(trayRs.includes("crate::shutdown_cleanly(app);"));
+
+  const appTsx = fs.readFileSync(path.resolve(import.meta.dirname, "./App.tsx"), "utf8");
+  assert.ok(appTsx.includes("const nextPlaying = !playingRef.current;"));
+  assert.ok(appTsx.includes('case "play":\r\n          if (!playingRef.current) togglePlay();') || appTsx.includes('case "play":\n          if (!playingRef.current) togglePlay();'));
+  assert.ok(appTsx.includes('case "pause":\r\n          if (playingRef.current) togglePlay();') || appTsx.includes('case "pause":\n          if (playingRef.current) togglePlay();'));
+  // Sleep timer must disarm audioReadyRef immediately on expiry so Repeat One cannot restart during fade-out.
+  assert.ok(appTsx.includes("audioReadyRef.current = false;\r\n        playingRef.current = false;") || appTsx.includes("audioReadyRef.current = false;\n        playingRef.current = false;"));
+});

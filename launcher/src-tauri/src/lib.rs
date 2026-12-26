@@ -842,6 +842,28 @@ fn update_media_position(position_ms: i64, duration_ms: i64) {
     let _ = (position_ms, duration_ms);
 }
 
+pub fn shutdown_cleanly(app: &tauri::AppHandle) {
+    let st = app.state::<AppState>();
+    let saved_pos_ms = if let Ok(mut eng) = st.audio_engine.lock() {
+        let info = eng.state();
+        let pos = if info.active && info.position_ms > 0 {
+            Some(info.position_ms)
+        } else {
+            None
+        };
+        eng.stop();
+        pos
+    } else {
+        None
+    };
+    let _ = st
+        .core
+        .set_playback_status(sonora_core::PlaybackStatus::Paused, saved_pos_ms);
+    #[cfg(windows)]
+    win32_taskbar::cleanup();
+    app.exit(0);
+}
+
 pub fn run() {
     let dir = data_dir();
     let downloads_dir = dir.join("downloads");
@@ -950,7 +972,7 @@ pub fn run() {
                             let _ = window.hide();
                             std::thread::spawn(webview_opt::trim_process_tree);
                         } else {
-                            window.app_handle().exit(0);
+                            shutdown_cleanly(window.app_handle());
                         }
                     }
                     tauri::WindowEvent::Resized(_) => {

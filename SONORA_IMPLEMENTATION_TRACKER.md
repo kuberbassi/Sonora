@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-26 13:45 +0530
+**Last updated:** 2026-12-26 13:58 +0530
 **Current version:** v0.5.0
 **Latest pushed commit:** `f5a712ac` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -48,6 +48,23 @@
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-26 13:58 +0530 | Fundamental Playback Controls & Lifecycle Reliability Audit (Uncommitted Local)
+- **Confirmed defects found and fixed (no UI redesign, no new features):**
+  1. **P1 (`togglePlay` & Connect stale `playing` state):** `launcher/src/App.tsx` read React `playing` inside `togglePlay` and `sonora://connect-command` `"play"`/`"pause"`, so rapid double-clicks/media bursts could fire duplicate pause/resume commands. Now reads `playingRef.current`, updates `playingRef.current` + `setPlaying` immediately on both WebAudio and WASAPI branches, and mirrors status to `api.coreSetPlaybackStatus`.
+  2. **P1 (SMTC explicit Play/Pause mapped to toggle):** `launcher/src-tauri/src/smtc.rs` emitted `"toggle"` for both `Play` and `Pause` buttons (risking inverted state on Bluetooth/OS pause/play events). Now emits `"play"` / `"pause"` explicitly, handled against `playingRef.current` in `App.tsx`.
+  3. **P1 (Abrupt exit skipped WASAPI stop & position flush):** `launcher/src-tauri/src/tray.rs` `"quit"` and `lib.rs` `CloseRequested` (`!close_to_tray`) exited directly without stopping `audio_engine` or flushing the active `position_ms` into `playback_queue_v1`. Added shared `pub fn shutdown_cleanly(app: &tauri::AppHandle)` in `lib.rs` (also removed now-unused `win32_taskbar` import in `tray.rs`).
+  4. **P1 (Sleep timer 10s overshoot & Repeat One fade-out race):** Replaced 10s `setInterval` in `App.tsx` with a precise `setTimeout` (`Math.min(rem, 15_000)`), and disarmed `audioReadyRef.current = false` + `playingRef.current = false` immediately on expiry so `onEnded` during WebAudio's 1.8s fade-out cannot trigger a `Repeat One` restart.
+  5. **P2 (Remote transfer pause state drift):** Updated `pendingTransferRef`, `handleSelectRemoteTarget`, and `handleTransferredAway` in `App.tsx` to keep `playingRef.current = false` and `api.coreSetPlaybackStatus("Paused", ...)` synchronized.
+- **Phase 1 volume/mute bypass audit:** All local volume/mute paths in `App.tsx`, `AudioEngine.ts`, `FullscreenPlayer.tsx`, `native_audio.rs`, and `sonora-wasapi` route through `volumePolicy.ts` / `WasapiEngine` master state with zero bypasses found.
+- **Phase 5 sleep timer ownership note:** Kept duration countdown in React (desktop host) synced to Rust `PlayerSessionState.sleep_timer`; moving countdown into Rust would duplicate fade coordination across WebAudio/WASAPI for little gain. `SleepTimerState::EndOfTrack` exists in Rust/Tauri (`core_set_sleep_timer("end_of_track")`) but has no desktop UI toggle yet (no feature added here).
+- **Verification (2026-12-26 13:58 +0530), separated by layer:**
+  - `cargo test -p sonora-config -p sonora-wasapi -p sonora-db -p sonora-core --offline --lib`: `sonora-config` **2/2**, `sonora-wasapi` **7/7**, `sonora-db` **12/12**, `sonora-core` **72/72** (0 failed, 0 ignored).
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib`: **15 passed, 0 failed, 1 ignored** (re-checking warning-free after removing unused `win32_taskbar` import in `tray.rs`).
+  - `npm.cmd --prefix launcher test`: **13 passed, 0 failed** (incl. SMTC/tray/togglePlay/sleep-timer regression check).
+  - `npm.cmd --prefix launcher run build`: **passed** (`build:worker && tsc --noEmit && vite build`, `dist/assets/index-CUg3CsCP.js`).
+  - Android host-JVM tests (Windows `sonora_core.dll`, not Android hardware): **11 passed, 0 failed, 0 skipped** (`RustCoreContractTest` 3, `RustCoreRegressionTest` 2, `BackupRestoreTest` 2, `BackupValidationTest` 4).
+  - **Manual acoustic / live hardware verification:** **NOT executed** (audible silence, real Bluetooth/AVRCP `Play`/`Pause`, live HLS, `Repeat One` soak, sleep expiry, and tray Quit/relaunch position restore still require manual hardware testing). No commit, push, tag, or release triggered.
 
 ### 2026-12-26 13:45 +0530 | Audio Output, Mute/Volume Hardening & Remove Floating `"Unavailable"` Lyrics Label (Uncommitted Local)
 - **Root causes traced for audio continuing while muted:**

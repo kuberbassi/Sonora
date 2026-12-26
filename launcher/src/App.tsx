@@ -1861,34 +1861,39 @@ export const App: React.FC = () => {
     return () => engine.destroy();
   }, []);
 
-  // Sleep timer countdown
+  // Sleep timer countdown (exact one-shot timeout so expiry never overshoots by 10s,
+  // and disarms audioReadyRef immediately so Repeat One cannot restart during fade-out).
   useEffect(() => {
     if (!sleepEndAt) {
       setSleepRemainingMin(null);
       return;
     }
-    const tick = () => {
+    let timerId: number | null = null;
+    const schedule = () => {
       const rem = sleepEndAt - Date.now();
       if (rem <= 0) {
         setSleepEndAt(null);
         setSleepRemainingMin(null);
+        audioReadyRef.current = false;
+        playingRef.current = false;
+        setPlaying(false);
         api.coreSetSleepTimer("off").catch(() => {});
         api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
         if (nativeAudioActiveRef.current) {
           api.audioControl("pause").catch(() => {});
-          playingRef.current = false;
-          setPlaying(false);
         } else {
           engineRef.current?.fadeOutAndPause(1800);
         }
         showToast("Sleep timer paused playback");
-      } else {
-        setSleepRemainingMin(Math.ceil(rem / 60_000));
+        return;
       }
+      setSleepRemainingMin(Math.ceil(rem / 60_000));
+      timerId = window.setTimeout(schedule, Math.min(rem, 15_000));
     };
-    tick();
-    const id = window.setInterval(tick, 10_000);
-    return () => window.clearInterval(id);
+    schedule();
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
   }, [sleepEndAt, showToast]);
 
   // Resolve and play locally when active LOCAL song changes
@@ -2076,7 +2081,9 @@ export const App: React.FC = () => {
               } else {
                 engineRef.current?.pause();
               }
+              playingRef.current = false;
               setPlaying(false);
+              api.coreSetPlaybackStatus("Paused", Math.round(target * 1000)).catch(() => {});
             }
           }
           api
@@ -2541,29 +2548,28 @@ export const App: React.FC = () => {
         .catch(() => {});
       return;
     }
+    const nextPlaying = !playingRef.current;
     if (nativeAudioActiveRef.current) {
-      if (playing) {
-        api.audioControl("pause").catch(() => {});
-        playingRef.current = false;
-        setPlaying(false);
-        api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
-      } else {
-        api.audioControl("resume").catch(() => {});
-        playingRef.current = true;
-        setPlaying(true);
-        api.coreSetPlaybackStatus("Playing", Math.round(currentSecRef.current * 1000)).catch(() => {});
-      }
+      api.audioControl(nextPlaying ? "resume" : "pause").catch(() => {});
+      playingRef.current = nextPlaying;
+      setPlaying(nextPlaying);
+      api
+        .coreSetPlaybackStatus(nextPlaying ? "Playing" : "Paused", Math.round(currentSecRef.current * 1000))
+        .catch(() => {});
       return;
     }
     const eng = engineRef.current;
     if (!eng) return;
-    if (playing) {
-      eng.pause();
-      api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
-    } else {
+    playingRef.current = nextPlaying;
+    setPlaying(nextPlaying);
+    if (nextPlaying) {
       eng.play().catch(() => {});
-      api.coreSetPlaybackStatus("Playing", Math.round(currentSecRef.current * 1000)).catch(() => {});
+    } else {
+      eng.pause();
     }
+    api
+      .coreSetPlaybackStatus(nextPlaying ? "Playing" : "Paused", Math.round(currentSecRef.current * 1000))
+      .catch(() => {});
   }, [playing, remoteStateParsed, effectiveCurrentSec, playbackError]);
 
   useEffect(() => {
@@ -3348,6 +3354,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     const unlistenPromise = listen<string>("sonora://media-action", (event) => {
       switch (event.payload) {
+        case "play":
+          if (!playingRef.current) togglePlay();
+          break;
+        case "pause":
+          if (playingRef.current) togglePlay();
+          break;
         case "toggle":
           togglePlay();
           break;
@@ -3382,10 +3394,10 @@ export const App: React.FC = () => {
         if (remoteStateParsed) throw new Error("Playback is on another device");
         switch (cmd.action) {
           case "play":
-            if (!playing) togglePlay();
+            if (!playingRef.current) togglePlay();
             break;
           case "pause":
-            if (playing) togglePlay();
+            if (playingRef.current) togglePlay();
             break;
           case "toggle":
             togglePlay();
@@ -3726,7 +3738,9 @@ export const App: React.FC = () => {
           else if (playingRef.current) {
             if (nativeAudioActiveRef.current) await api.audioControl("pause");
             else engineRef.current?.pause();
+            playingRef.current = false;
             setPlaying(false);
+            api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
           }
         }
         setRemoteTargetId(dev.id);
@@ -3758,7 +3772,9 @@ export const App: React.FC = () => {
       } else {
         engineRef.current?.pause();
       }
+      playingRef.current = false;
       setPlaying(false);
+      api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
     }
     setConnectPopoverOpen(false);
   }, []);
