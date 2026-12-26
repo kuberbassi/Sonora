@@ -1,46 +1,51 @@
-# Release + Auto-Update Standard (all apps)
+# Release + Auto-Update Standard (All Apps)
 
-Reference implementation for the updater: Mimora (`Mimora/src-tauri/src/updater.rs`, `Mimora/src/hooks/useUpdater.ts`).
+Updated from real CI runs and production audit findings across all 21 workspace projects.
 
 ## 1. Versioning
-- Strict 3-part semver, patch-incrementing: 2.0.3 -> 2.0.4 (never 0.1 style bumps unless manually dispatched with bump=minor/major).
-- Next version = highest existing `v*` tag, patch + 1. Tags are `vX.Y.Z`.
-- Single script `scripts/release/set-version.mjs <version>` (Node, no deps) stamps every version file of the project (package.json, Cargo.toml, tauri.conf.json, gradle versionName + versionCode = X*1000000+Y*1000+Z or similar monotonic, manifest.json...). Plus `scripts/release/next-version.mjs` that prints the next version from git tags (bump arg: patch|minor|major, default patch).
+- Strict 3-part SemVer (`vX.Y.Z`), patch-incrementing (`2.0.3` -> `2.0.4`).
+- `scripts/release/next-version.mjs` prints the next version from the highest existing `v*` tag (`patch` default, or `minor`/`major` via manual `workflow_dispatch`).
+- `scripts/release/set-version.mjs <X.Y.Z>` stamps every version file atomically (`package.json`, `Cargo.toml`, `tauri.conf.json`, Gradle `versionName` + monotonic `versionCode = X*1000000 + Y*1000 + Z`, extension `manifest.json`).
 
-## 2. Workflow `.github/workflows/release.yml` (fully automatic)
-- Triggers: push to `main` (paths-ignore: docs, *.md, site/**, .github/release-notes/**; skip when head commit message contains `[skip ci]` or `chore(release)`), plus `workflow_dispatch` with input `bump` (patch default|minor|major).
-- Job `prepare`: compute next version via next-version.mjs; output `version`, `tag`. Skip everything if HEAD already is tagged / nothing changed since last tag.
-- Build jobs run in parallel, ONLY for the platforms that project really has (windows / android / linux / macos / browser-extension zip). Each stamps version with set-version.mjs, builds, and renames artifacts to the standard name, uploads as workflow artifact.
-- Job `release` (needs: all build jobs; runs only if all succeeded): downloads artifacts, writes `checksums-sha256.txt`, creates tag + GitHub Release (softprops/action-gh-release@v2, generate_release_notes true), then commits the stamped version files back to main with message `chore(release): vX.Y.Z [skip ci]` (use GITHUB_TOKEN, permissions contents: write). Release is created only after ALL builds are green; no half releases.
-- Concurrency group `release`, cancel-in-progress false.
-- Keep existing CI/quality/pages workflows; remove/merge old per-platform release workflows (android.yml/windows.yml release steps) so there is ONE release pipeline.
+## 2. Automated Release Pipeline (`.github/workflows/release.yml`)
+- Triggers: push to `main` (ignoring `docs/**`, `**/*.md`, `site/**`, `.github/release-notes/**`, and commits containing `[skip ci]` or `chore(release)`) plus `workflow_dispatch` with `bump` input.
+- Concurrency: `group: release`, `cancel-in-progress: false`.
+- **Single pipeline per repo:** keep PR checks on `pull_request` / `workflow_dispatch` only so `push: [main]` does not double-build (as fixed in `ControlON`).
+- **Always configure:**
+  - `permissions: contents: write` on the `release` job (and `contents: read` on build jobs).
+  - `timeout-minutes` on every job (`5` for `prepare`/`release`, `15` for web/extension, `30` for Windows/Android builds).
+  - Caching: `swatinem/rust-cache@v2` (or `cache: true` on `setup-rust-toolchain`), `cache: npm`, and `gradle/actions/setup-gradle@v4` on Android builds.
+  - Prefer prebuilt binaries (`taiki-e/install-action@v2` for `cargo-ndk`, `wasm-pack`) over `cargo install`.
+- **All-or-nothing releases:** `release` runs only after every platform build job succeeds, writes `checksums-sha256.txt`, creates the tag + GitHub Release (`softprops/action-gh-release@v2`), and commits stamped versions back with `chore(release): vX.Y.Z [skip ci]`.
+- **Warning:** do not push workflow edits to `main` while another release run is mid-flight, or GitHub's `GITHUB_TOKEN` will reject the earlier run's tag push with `workflows` / `403`.
 
-## 3. Standard artifact names (version in every name)
-`{AppName}-{version}-{platform}-{arch}{-kind}.{ext}` with AppName as PascalCase product name, no spaces:
-- Windows NSIS: `Mimora-1.0.5-windows-x64-setup.exe`
-- Windows MSI (optional): `Mimora-1.0.5-windows-x64.msi`
-- Android: `Mimora-1.0.5-android-universal.apk` (NOT app-release.apk / app-debug.apk). AAB if present: `...-android.aab`
-- Linux / macOS if present: `-linux-x64.AppImage|.deb`, `-macos-arm64.dmg`
-- Extension: `Trackmark-1.0.5-chrome-extension.zip`
+## 3. Standard Artifact Names
+`{AppName}-{version}-{platform}-{arch}{-kind}.{ext}`:
+- Windows NSIS: `Mimora-1.0.9-windows-x64-setup.exe` (skip redundant `.msi` unless required)
+- Android: `Savewave-2.0.10-android-universal.apk` (release builds target `arm64-v8a` with R8 `minifyEnabled` + `shrinkResources` enabled only after real-device smoke testing; filename kept standardized for updater compatibility)
+  - **UniFFI / JNA R8 rule:** always keep subclasses with `-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions`, `-keep class * extends com.sun.jna.Structure { *; }` (plus `PointerType`, `Union`, `Callback`), `public java.util.List getFieldOrder();`, and `-keep class uniffi.** { *; }`. Keeping only `implements com.sun.jna.**` crashes on launch (hit in `semester v3.2.5`).
+- Browser extension: `Trackmark-1.0.4-chrome-extension.zip`, `Trackmark-1.0.4-edge-extension.zip`
 - `checksums-sha256.txt`
 
-## 4. Desktop silent one-click auto-update (Mimora model)
-- On app start (after ~10s delay) and every 6h: query `https://api.github.com/repos/kuberbassi/<repo>/releases/latest`, compare semver tuples, pick asset by suffix `-windows-x64-setup.exe`, verify GitHub `digest` sha256, restrict download URL to the repo's release URLs.
-- Setting `autoUpdate` default ON. When on: download in background, verify, then run installer SILENTLY: NSIS `/S /UPDATE /R` (silent, preserve data, relaunch app); installs per-user (`bundle.windows.nsis.installMode = "currentUser"`) so no UAC prompt. App exits itself right before spawning installer. No dialogs, no user action.
-- Manual "Check for updates" button in settings still exists and, when autoUpdate is on, installs immediately when found.
-- Delete downloaded installer after next successful start.
+## 4. Silent Auto-Update & Download Allowlists
+- Query `https://api.github.com/repos/kuberbassi/<repo>/releases/latest` 10s after launch and every 6h.
+- **Allow BOTH GitHub release CDN hosts:**
+  - `https://github.com/kuberbassi/<repo>/releases/download/`
+  - `https://objects.githubusercontent.com/`
+  - `https://release-assets.githubusercontent.com/` *(GitHub actively redirects release downloads here)*
+- Verify `SHA-256` against GitHub's `digest` (or `checksums-sha256.txt`).
+- **Desktop (NSIS):** `bundle.windows.nsis.installMode = "currentUser"` (no UAC), silent args `/S /UPDATE /R`, delete downloaded installer on next start.
+- **Android (`PackageInstaller`):** `USER_ACTION_NOT_REQUIRED` on Android 12+ (falls back to system prompt on older Android), signed with the single stable release keystore from secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). Fail loudly if missing.
+- **Button spam protection:** synchronous in-flight lock (`useRef` / `AtomicBool` / `@Volatile`), 2.5s cooldown, disabled button state while checking/installing, and single-dialog guard.
+- **Landing pages:** Windows/extension buttons resolve direct latest installer URL via GitHub Releases API; **Android buttons open the latest GitHub Release page** (avoids mobile browser stalls at 100% on CDN redirect).
 
-## 5. Startup
-- Desktop apps register launch-at-login (tauri-plugin-autostart or Rust equivalent / HKCU Run key), default ON, starting minimized to tray/hidden (flag `--autostart`), with toggle in settings. The first-run enables it. Update check runs at that startup too.
+## 5. Startup, Tray & Idle Resource Policy
+- **Background/tray utilities** (`ControlON`, `FeatherRPC`, `Mimora`, `PhaseMiX`): optional launch-at-login (`--autostart`, minimized to tray) with toggle in Settings, default ON where appropriate.
+- **On-demand apps** (`Savewave`, `Semester`): **NO autostart and NO taskbar tray icon**; closing the window exits cleanly, and a one-shot startup cleanup removes any stale `HKCU\...\Run\<App>` entry left by older builds.
+- **All Tauri desktop apps:** use `webview_opt.rs` (`COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW` + process-tree `SetProcessWorkingSetSize` trimming on startup settle and unfocused/minimized idle), pause polling/`requestAnimationFrame` when `document.hidden`, and set `lto = "thin"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`.
 
-## 6. Android (if the project has an Android app)
-- In-app updater (Kotlin): on app start + periodic WorkManager (6h) fetch latest GitHub release, pick `*-android-universal.apk`, verify sha256, download, install through `PackageInstaller` session with `setRequireUserAction(USER_ACTION_NOT_REQUIRED)` (Android 12+ => truly unattended after first install when we are the installer of record), `REQUEST_INSTALL_PACKAGES` permission; fallback to the system install prompt on older Android. Optional run-at-boot WorkManager/BOOT_COMPLETED receiver for checks.
-- APKs MUST be signed with one stable release keystore from secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (decode in the workflow). If secrets missing, fail the build clearly (do not silently ship debug-signed).
-- versionName = release version, versionCode monotonic as above.
-
-## 7. Rules for you
-- Edit files in your project only. Do NOT git commit, push, tag, or trigger any release. Do not touch other projects.
-- Validate what you can locally: YAML parse, `node` scripts dry run (`next-version.mjs`, `set-version.mjs` on a temp copy/git checkout restore), `cargo check` / `tsc` / gradle only if quick. Don't leave build junk.
-- Add `docs/RELEASING.md` (short): how the pipeline works, required secrets, how to force minor/major.
-- Reuse the existing project conventions (e.g. app-specific secrets such as Mimora's MIMORA_KLIPY_API_KEY) when porting build steps.
-- Finish with a SHORT report: files changed, what you could not verify, secrets the user must add.
+## 6. Repository Baseline Hygiene
+- Every active repo has: `.github/dependabot.yml` (weekly grouped minor/patch, `open-pull-requests-limit: 3`), `LICENSE`, `.gitignore`, `README.md`.
+- Every public binary-distributing repo has: `SECURITY.md` (private reporting via `me@kuberbassi.com` / `kuberbassi.com`) and `docs/RELEASING.md`.
+- Every active web app has a minimal `.github/workflows/ci.yml` (`lint` / `test` / `build`, `timeout-minutes: 10`, `permissions: contents: read`).
+- Developer credits bar in every GUI app: `© Kuber Bassi` (`kuberbassi.com`) + Phosphor **GitHub** and **Mail** icon buttons.
