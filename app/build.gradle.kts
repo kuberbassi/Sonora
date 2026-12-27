@@ -49,6 +49,10 @@ android {
     val unsignedRelease = providers.gradleProperty("unsignedRelease").map { it.toBoolean() }.getOrElse(false)
 
     buildTypes {
+        debug {
+            // Side-by-side debug install so the production com.sonora app and its data are never touched.
+            applicationIdSuffix = ".debug"
+        }
         release {
             // Shrinking only: nothing renamed or optimized (see proguard-rules.pro),
             // because stream resolution reaches NewPipe, Rhino, Ktor and others by

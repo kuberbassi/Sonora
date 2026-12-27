@@ -22,7 +22,10 @@ import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import com.metrolist.innertubex.extraction.strategy.PoTokenProviderKind
 import com.metrolist.innertubex.models.YouTubeLocale
 import com.sonora.core.BuildConfig
+import com.sonora.core.RustCore
 import com.sonora.data.Http
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import com.sonora.data.TrackLog
 import com.sonora.data.innertube.potoken.PoTokenGenerator
 import io.ktor.client.HttpClient
@@ -133,6 +136,53 @@ object InnerTubeXResolver {
             ?.drop(KEPT_PLAYERS)?.forEach { it.delete() }
     }
 
+    @Volatile
+    private var lastShadowVideoId: String? = null
+
+    private fun shadowResolveViaRustCore(
+        videoId: String,
+        playerPoToken: String,
+        streamingPoToken: String,
+        visitorData: String,
+    ) {
+        if (!BuildConfig.DEBUG || lastShadowVideoId == videoId) return
+        lastShadowVideoId = videoId
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val started = SystemClock.elapsedRealtime()
+            val res = runCatching {
+                RustCore.resolveStreamWithPoToken(
+                    videoId = videoId,
+                    playerPoToken = playerPoToken,
+                    streamingPoToken = streamingPoToken,
+                    visitorData = visitorData,
+                )
+            }.getOrElse { err ->
+                TrackLog.w("Wave7PoTokenShadow", "id=$videoId exception=${err::class.simpleName}")
+                return@launch
+            }
+            val elapsed = SystemClock.elapsedRealtime() - started
+            when (res) {
+                is RustCore.ContractResult.Ok -> {
+                    val obj = res.data?.jsonObject
+                    val source = obj?.get("source_label")?.jsonPrimitive?.content ?: "unknown"
+                    val bitrate = obj?.get("bitrate_kbps")?.jsonPrimitive?.content ?: "?"
+                    val mime = obj?.get("mime_type")?.jsonPrimitive?.content ?: "?"
+                    val hasPot = obj?.get("url")?.jsonPrimitive?.content?.contains("pot=") == true
+                    TrackLog.d(
+                        "Wave7PoTokenShadow",
+                        "OK id=$videoId ms=$elapsed source=$source kbps=$bitrate mime=$mime hasPot=$hasPot",
+                    )
+                }
+                is RustCore.ContractResult.Err -> {
+                    TrackLog.w(
+                        "Wave7PoTokenShadow",
+                        "FAIL id=$videoId ms=$elapsed code=${res.error.code} err=${res.error.message.take(120)}",
+                    )
+                }
+            }
+        }
+    }
+
     private val tokenProvider = object : TokenProvider {
         override val capabilities = TokenProviderCapabilities(
             providers = setOf(PoTokenProviderKind.WEB_BOTGUARD),
@@ -141,6 +191,12 @@ object InnerTubeXResolver {
 
         override suspend fun getPoToken(videoId: String, visitorData: String, cookie: String?): PoTokenResult? =
             poTokens?.getWebClientPoToken(videoId, visitorData)?.let { token ->
+                shadowResolveViaRustCore(
+                    videoId = videoId,
+                    playerPoToken = token.playerRequestPoToken,
+                    streamingPoToken = token.streamingDataPoToken,
+                    visitorData = visitorData,
+                )
                 PoTokenResult(
                     playerRequestToken = token.playerRequestPoToken,
                     streamingDataToken = token.streamingDataPoToken,

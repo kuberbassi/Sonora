@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 00:19 +0530
+**Last updated:** 2026-12-28 00:30 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -1983,3 +1983,21 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
   - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `0` chunk warnings, `index-Bymzpb8B.js` `440.52 kB` / `130.28 kB` gzip).
   - `npm --prefix launcher test`: `15/15` passed.
 - Protected paths (`AudioDsp.kt`, `Cargo.lock`) clean. Zero em dashes added. Pushing to `origin/main` only.
+
+## Batch 7: Side-by-Side `com.sonora.debug` Install & Live `Wave7PoTokenShadow` Verification, 2026-12-28 00:30 +0530
+
+- **Side-by-side debug app isolation:**
+  - `app/build.gradle.kts`: added `debug { applicationIdSuffix = ".debug" }` so debug APKs install as `com.sonora.debug` without touching or replacing production `com.sonora` (both `ArtworkProvider` and `FileProvider` already use `${applicationId}` / `${context.packageName}`).
+  - `app/src/debug/res/values/strings.xml`: labeled debug installs `"Sonora Debug"`.
+- **Debug-only Wave 7 PoToken shadow probe:**
+  - `core/src/main/java/com/sonora/data/innertube/InnerTubeXResolver.kt`: added `shadowResolveViaRustCore(...)` guarded by `BuildConfig.DEBUG` and deduplicated per `lastShadowVideoId`. Dispatches asynchronously on `Dispatchers.IO` after `PoTokenGenerator.getWebClientPoToken(...)` returns tokens; logs metadata only (no raw tokens or URLs) and never alters playback.
+- **Physical-device build & verification (`CPH2707`, Android 17, `arm64-v8a`):**
+  - Rebuilt `arm64-v8a` `libsonora_core.so` (`15,891,544` B) offline with NDK `27.2.12479018` (`-Wl,-z,max-page-size=16384`; `56.69s`; `Cargo.lock` restored clean).
+  - Built `app/build/outputs/apk/debug/app-debug.apk` (`:app:assembleDebug --offline`: `BUILD SUCCESSFUL in 2m 24s`). Verified via `aapt2 dump badging`: `package='com.sonora.debug'`, `application-label:'Sonora Debug'`, embedded `lib/arm64-v8a/libsonora_core.so` matches `15,891,544` B byte-size exactly.
+  - Installed side-by-side (`adb install -r`): `pm list packages com.sonora` shows both `com.sonora.debug` and `com.sonora`. Confirmed production `com.sonora` remains untouched (`versionName=0.5.1`, `lastUpdateTime=2026-12-27 02:08:49`, `Fingerprint:5F8470FA7EE60FAE0728C610DAEC0527B9EAF5F3EF4C87B51D14329387E41A29`).
+  - Launched `com.sonora.debug` (`PID 2456`):
+    - `Wave7PoTokenShadow: OK id=dQw4w9WgXcQ ms=1188 source=AAC · 130 kbps kbps=130 mime=audio/mp4 hasPot=true`
+    - Comparison: `InnerTubeX` took `8,467ms` to prewarm (`9,108ms` total) and logged `EjsChallengeSolver: EJS request kind=sig failed`.
+    - Zero crashes, zero `FATAL`/`AndroidRuntime` errors. Raw BotGuard response was NOT saved to any file.
+- Next for Wave 7: test sustained playback (normal tracks, live HLS, skips, backgrounding) inside `Sonora Debug` before flipping an opt-in playback switch or retiring `StreamResolver.kt`/`Innertube.kt`/`InnertubeParser.kt`.
+- Protected paths (`AudioDsp.kt`, `Cargo.lock`, `core/src/main/jniLibs/`) clean/unstaged. Zero em dashes added. Pushing to `origin/main` only.
