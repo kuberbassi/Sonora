@@ -40,6 +40,61 @@ pub fn extract_player_duration_sec(root: &Value) -> Option<u32> {
         })
 }
 
+pub fn is_live_player_response(root: &Value) -> bool {
+    let is_live = root
+        .pointer("/videoDetails/isLive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if is_live {
+        return true;
+    }
+    let is_live_content = root
+        .pointer("/videoDetails/isLiveContent")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let length_seconds = root
+        .pointer("/videoDetails/lengthSeconds")
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| v.as_u64())
+        })
+        .unwrap_or(0);
+    is_live_content && length_seconds == 0
+}
+
+pub fn pick_live_hls_stream(
+    video_id: &str,
+    root: &Value,
+    user_agent: &str,
+    origin: Option<&str>,
+) -> Option<ResolvedStream> {
+    if !is_live_player_response(root) {
+        return None;
+    }
+    let hls_url = root
+        .pointer("/streamingData/hlsManifestUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://"))?;
+    let global_loudness = root
+        .pointer("/playerConfig/audioConfig/loudnessDb")
+        .and_then(Value::as_f64);
+    Some(ResolvedStream {
+        video_id: video_id.to_string(),
+        url: hls_url.to_string(),
+        mime_type: "application/vnd.apple.mpegurl".to_string(),
+        bitrate_kbps: 128,
+        user_agent: user_agent.to_string(),
+        source_label: "LIVE · HLS".to_string(),
+        lossless: false,
+        loudness_db: global_loudness,
+        duration_sec: None,
+        sample_rate_hz: Some(48_000),
+        origin: origin.map(ToString::to_string),
+    })
+}
+
 pub fn pick_best_audio_format(
     video_id: &str,
     root: &Value,

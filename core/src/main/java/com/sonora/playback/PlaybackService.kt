@@ -208,6 +208,7 @@ class PlaybackService : MediaLibraryService() {
         if (item.mediaId != id) return
         val uri = item.localConfiguration?.uri ?: return
         if (isVideoUri(uri) || isVideoOnlyUri(uri)) return
+        if (StreamResolver.isLiveStream(id) || item.localConfiguration?.mimeType == androidx.media3.common.MimeTypes.APPLICATION_M3U8) return
         if (crossfade?.blending == true) return
         healingVideoTo = id
         val index = player.currentMediaItemIndex
@@ -295,7 +296,7 @@ class PlaybackService : MediaLibraryService() {
                 if (isVideoUri(uri)) {
                     // Video mode: the song's own audio on the rendition it is on (see audioUriFor - an upgraded song keeps its upgrade under the picture), chosen by this...
                     val audioSide = this.createMediaSource(mediaItem.buildUpon().setUri(audioUriFor(id)).build())
-                    val picture = mediaItem.buildUpon().setUri(videoOnlyUri(id, videoStepOf(uri), videoHeightOf(uri))).build()
+                    val picture = mediaItem.buildUpon().setUri(videoOnlyUri(id, videoStepOf(uri), videoHeightOf(uri))).setMimeType(null).build()
                     // An art track's picture is its linked music video, without the stretches of it
                     // that aren't the song, so the two run in step; cut where the song ends.
                     val link = StreamResolver.videoLinkOf(id)
@@ -306,6 +307,25 @@ class PlaybackService : MediaLibraryService() {
                         /* clipDurations = */ link != null && link.pictureMs() >= link.songMs,
                         videoSide, audioSide,
                     )
+                }
+                if (mediaItem.localConfiguration?.mimeType == androidx.media3.common.MimeTypes.APPLICATION_M3U8 ||
+                    StreamResolver.isLiveStream(id)
+                ) {
+                    return androidx.media3.exoplayer.hls.HlsMediaSource.Factory(songSources.liveHlsFor(id))
+                        .setAllowChunklessPreparation(true)
+                        .createMediaSource(
+                            mediaItem.buildUpon()
+                                .setUri(streamUri(id, upgraded = false))
+                                .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                                .setLiveConfiguration(
+                                    MediaItem.LiveConfiguration.Builder()
+                                        .setTargetOffsetMs(8_000L)
+                                        .setMinOffsetMs(4_000L)
+                                        .setMaxOffsetMs(18_000L)
+                                        .build(),
+                                )
+                                .build(),
+                        )
                 }
                 if (!isYouTubeId(id) || Podcasts.isEpisode(id) || externalStreamKeyOf(uri) != null ||
                     uri.getQueryParameter("fallback") == "youtube") return sources.createMediaSource(mediaItem)
@@ -878,7 +898,17 @@ class PlaybackService : MediaLibraryService() {
         }
         // A saved queue with no songs in it has no index to start at.
         if (items.isEmpty()) return
-        player.setMediaItems(items, saved.index.coerceIn(items.indices), saved.positionMs.coerceAtLeast(0))
+        val startIndex = saved.index.coerceIn(items.indices)
+        val savedItem = items.getOrNull(startIndex)
+        val startPosition = if (savedItem != null &&
+            !com.sonora.data.radio.Radio.isRadio(savedItem.mediaId) &&
+            StreamResolver.isLiveStream(savedItem.mediaId)
+        ) {
+            C.TIME_UNSET
+        } else {
+            saved.positionMs.coerceAtLeast(0)
+        }
+        player.setMediaItems(items, startIndex, startPosition)
         player.shuffleModeEnabled = saved.shuffle
         player.repeatMode = saved.repeat
     }
@@ -1267,7 +1297,26 @@ class PlaybackService : MediaLibraryService() {
         /** The same for transport commands from other apps (Bluetooth, Android Auto); the app's own go through Connect already. */
         override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
             val remote = com.sonora.data.connect.Connect.controlling.value
-            if (remote == null || controller.packageName == packageName) return SessionResult.RESULT_SUCCESS
+            if (remote == null || controller.packageName == packageName) {
+                val activeId = session.player.currentMediaItem?.mediaId
+                val liveStation = activeId != null &&
+                    !com.sonora.data.radio.Radio.isRadio(activeId) &&
+                    (session.player.isCurrentMediaItemLive || StreamResolver.isLiveStream(activeId))
+                if (liveStation) {
+                    when (playerCommand) {
+                        Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_BACK,
+                        Player.COMMAND_SEEK_FORWARD,
+                        -> return SessionResult.RESULT_ERROR_NOT_SUPPORTED
+                        Player.COMMAND_SEEK_TO_PREVIOUS -> {
+                            if (session.player.hasPreviousMediaItem()) session.player.seekToPreviousMediaItem()
+                            else session.player.seekToDefaultPosition()
+                            return SessionResult.RESULT_ERROR_NOT_SUPPORTED
+                        }
+                    }
+                }
+                return SessionResult.RESULT_SUCCESS
+            }
             when (playerCommand) {
                 Player.COMMAND_PLAY_PAUSE -> com.sonora.data.connect.Connect.togglePlayPause()
                 Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> com.sonora.data.connect.Connect.skipNext()
@@ -1465,6 +1514,17 @@ class PlaybackService : MediaLibraryService() {
             // Another app took the sound for good (a Reel, a Short): remembered, to play on when it's done.
             // Any other change (a pause or play by hand, the song's end) forgets it.
             pausedForOthersAt = if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) SystemClock.elapsedRealtime() else 0L
+            if (playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                val p = mediaSession?.player as? ExoPlayer
+                val activeId = p?.currentMediaItem?.mediaId
+                if (p != null && activeId != null &&
+                    !com.sonora.data.radio.Radio.isRadio(activeId) &&
+                    (p.isCurrentMediaItemLive || StreamResolver.isLiveStream(activeId)) &&
+                    p.playbackState == Player.STATE_READY
+                ) {
+                    p.seekToDefaultPosition()
+                }
+            }
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
@@ -2020,6 +2080,7 @@ class PlaybackService : MediaLibraryService() {
         // swap the picture out from under them mid-song. Its audio side
         // already went through the factory's own source choice.
         if (isVideoUri(uri) || isVideoOnlyUri(uri)) return
+        if (StreamResolver.isLiveStream(id) || item.localConfiguration?.mimeType == androidx.media3.common.MimeTypes.APPLICATION_M3U8) return
         fun alreadyExternal(): Boolean {
             val key = externalStreamKeyOf(selectedUri(uri)) ?: return false
             // Only a stream known to be lossless: one no longer on record used to count too,
@@ -2157,6 +2218,7 @@ class PlaybackService : MediaLibraryService() {
         val id = videoIdOf(uri) ?: return
         // Video mode is a rendition the user picked, as with the upgrade.
         if (isVideoUri(uri) || isVideoOnlyUri(uri)) return
+        if (StreamResolver.isLiveStream(id) || item.localConfiguration?.mimeType == androidx.media3.common.MimeTypes.APPLICATION_M3U8) return
         val playing = selectedUri(uri)
         if (externalStreamKeyOf(playing) == null && !isUpgradedUri(playing)) {
             PlaybackRequests.report("This song is already on its original stream")
@@ -3682,6 +3744,43 @@ class PlaybackService : MediaLibraryService() {
         val permanent = generateSequence<Throwable>(error) { it.cause }
             .any { it is StreamResolver.PermanentlyUnplayableException }
 
+        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+            !com.sonora.data.radio.Radio.isRadio(mediaId) &&
+            (player.isCurrentMediaItemLive || StreamResolver.isLiveStream(mediaId))
+        ) {
+            Log.i(TAG, "$mediaId fell behind live window; jumping back to live edge")
+            retriedMediaId = null
+            player.seekToDefaultPosition()
+            player.prepare()
+            return
+        }
+        if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+            item.localConfiguration?.mimeType != androidx.media3.common.MimeTypes.APPLICATION_M3U8 &&
+            StreamResolver.isLiveStream(mediaId)
+        ) {
+            Log.i(TAG, "$mediaId resolved as live HLS; switching source to HLS")
+            val cache = AudioCache.get(this)
+            scope.launch(Dispatchers.IO) { runCatching { cache.removeResource(mediaId) } }
+            retriedMediaId = null
+            val index = player.currentMediaItemIndex
+            player.replaceMediaItem(
+                index,
+                item.buildUpon()
+                    .setUri(streamUri(mediaId, upgraded = false))
+                    .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                    .setLiveConfiguration(
+                        MediaItem.LiveConfiguration.Builder()
+                            .setTargetOffsetMs(8_000L)
+                            .setMinOffsetMs(4_000L)
+                            .setMaxOffsetMs(18_000L)
+                            .build(),
+                    )
+                    .build(),
+            )
+            player.seekToDefaultPosition(index)
+            player.prepare()
+            return
+        }
         if (!permanent && retriedMediaId != mediaId) {
             Log.w(TAG, "Retrying $mediaId after ${error.errorCodeName}")
             retriedMediaId = mediaId

@@ -72,6 +72,22 @@ internal class SongSources(context: Context) {
     )
 
     val routing: DataSource.Factory = SchemeRoutingDataSource.Factory(streams = cached, local = direct)
+
+    fun liveHlsFor(videoId: String): DataSource.Factory {
+        val hlsRefusing = RefusalReportingDataSource.Factory(
+            OkHttpDataSource.Factory(Http.client),
+            hintVideoId = videoId,
+        )
+        return ResolvingDataSource.Factory(hlsRefusing) { spec ->
+            if (videoIdOf(spec.uri) != null) {
+                resolveTrack(spec)
+            } else if (spec.httpRequestHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                spec.withAdditionalHeaders(StreamResolver.hlsHeadersFor(videoId))
+            } else {
+                spec
+            }
+        }
+    }
 }
 
 /** Swaps an `sonora://track/<id>` spec for the stream URL it stands for, with the headers that URL needs. */
@@ -107,6 +123,7 @@ internal fun resolveTrack(dataSpec: DataSpec): DataSpec {
 @OptIn(UnstableApi::class)
 private class RefusalReportingDataSource(
     private val upstream: HttpDataSource,
+    private val hintVideoId: String? = null,
 ) : DataSource by upstream {
     // Passed on by hand: Kotlin's `by` skips DataSource's Java default for this one, which
     // answers an empty map, and the FLAC's length in Content-Range went missing (see ChunkedDataSource).
@@ -115,13 +132,16 @@ private class RefusalReportingDataSource(
     override fun open(dataSpec: DataSpec): Long = try {
         upstream.open(dataSpec)
     } catch (e: HttpDataSource.InvalidResponseCodeException) {
-        StreamResolver.onPlaybackRefused(dataSpec.uri.toString(), e.responseCode)
+        StreamResolver.onPlaybackRefused(dataSpec.uri.toString(), e.responseCode, hintVideoId)
         throw e
     }
 
-    class Factory(private val upstream: HttpDataSource.Factory) : DataSource.Factory {
+    class Factory(
+        private val upstream: HttpDataSource.Factory,
+        private val hintVideoId: String? = null,
+    ) : DataSource.Factory {
         override fun createDataSource(): DataSource =
-            RefusalReportingDataSource(upstream.createDataSource())
+            RefusalReportingDataSource(upstream.createDataSource(), hintVideoId)
     }
 }
 

@@ -136,20 +136,6 @@ object InnerTubeXResolver {
             ?.drop(KEPT_PLAYERS)?.forEach { it.delete() }
     }
 
-    internal suspend fun mintPoTokenForRust(
-        videoId: String,
-    ): com.metrolist.innertubex.extraction.PoTokenResult? {
-        val vd = runCatching { Innertube.ensureVisitorData() }.getOrNull() ?: return null
-        val token = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
-            poTokens?.getWebClientPoToken(videoId, vd)
-        } ?: return null
-        return PoTokenResult(
-            playerRequestToken = token.playerRequestPoToken,
-            streamingDataToken = token.streamingDataPoToken,
-            visitorData = vd,
-        )
-    }
-
     @Volatile
     private var lastShadowVideoId: String? = null
 
@@ -299,7 +285,7 @@ object InnerTubeXResolver {
         bindSession()
         val stream = extractor.extract(
             videoId = videoId,
-            hints = ContentHints().withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
+            hints = ContentHints().withStreamCapabilities(allowHls = true, allowSabr = false, allowBoundedRange = true),
             excludedClients = excludedFor(videoId) + skipClients,
             audioQuality = when {
                 requireM4a -> AudioQuality.MP4

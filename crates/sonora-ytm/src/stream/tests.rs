@@ -249,3 +249,43 @@
         assert!(with_pot.ends_with("#frag"));
         assert_eq!(attach_stream_po_token(&with_pot, Some("pot_other")), with_pot);
     }
+
+    #[test]
+    fn pick_live_hls_stream_detects_live_and_ignores_vod_archives() {
+        let live = json!({
+            "videoDetails": { "isLive": true, "lengthSeconds": "0" },
+            "playerConfig": { "audioConfig": { "loudnessDb": -2.5 } },
+            "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/test.m3u8"
+            }
+        });
+        let picked = pick_live_hls_stream("live1", &live, "UA", Some("https://www.youtube.com")).unwrap();
+        assert_eq!(picked.mime_type, "application/vnd.apple.mpegurl");
+        assert_eq!(picked.source_label, "LIVE · HLS");
+        assert_eq!(picked.duration_sec, None);
+        assert_eq!(picked.loudness_db, Some(-2.5));
+
+        let live_content_zero = json!({
+            "videoDetails": { "isLiveContent": true, "lengthSeconds": "0" },
+            "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/test2.m3u8"
+            }
+        });
+        assert!(pick_live_hls_stream("live2", &live_content_zero, "UA", None).is_some());
+
+        let archived_vod = json!({
+            "videoDetails": { "isLive": false, "isLiveContent": true, "lengthSeconds": "5400" },
+            "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/vod.m3u8"
+            }
+        });
+        assert!(!is_live_player_response(&archived_vod));
+        assert!(pick_live_hls_stream("vod1", &archived_vod, "UA", None).is_none());
+
+        let bad_scheme = json!({
+            "videoDetails": { "isLive": true },
+            "streamingData": { "hlsManifestUrl": "http://insecure.example/live.m3u8" }
+        });
+        assert!(is_live_player_response(&bad_scheme));
+        assert!(pick_live_hls_stream("live3", &bad_scheme, "UA", None).is_none());
+    }

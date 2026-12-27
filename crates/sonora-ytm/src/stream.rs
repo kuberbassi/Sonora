@@ -72,6 +72,11 @@ enum ProbeReachability {
     FullRange,
 }
 
+fn is_live_hls_stream(stream: &ResolvedStream) -> bool {
+    stream.mime_type.eq_ignore_ascii_case("application/vnd.apple.mpegurl")
+        || stream.source_label.starts_with("LIVE")
+}
+
 /// Device clients MUST hit `www.youtube.com/youtubei/v1/player` (not `music.youtube.com`),
 /// matching `Innertube.kt`'s `PlayerClient.apiBase()`.
 const YT_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
@@ -92,6 +97,18 @@ struct ClientProfile {
 }
 
 const STREAM_CLIENTS: &[ClientProfile] = &[
+    ClientProfile {
+        name: "VISIONOS",
+        version: "0.1",
+        client_id: "101",
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+        os_name: Some("VISION_OS"),
+        os_version: Some("1.3"),
+        device_make: Some("Apple"),
+        device_model: Some("RealityDevice14,1"),
+        android_sdk: None,
+        origin: None,
+    },
     ClientProfile {
         name: "ANDROID_MUSIC",
         version: "8.39.42",
@@ -355,8 +372,8 @@ impl YtmClient {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let player_pot = po_token.and_then(|p| p.player_po_token.as_deref());
-        let streaming_pot = po_token.and_then(|p| p.streaming_po_token.as_deref());
+        let _player_pot = po_token.and_then(|p| p.player_po_token.as_deref());
+        let _streaming_pot = po_token.and_then(|p| p.streaming_po_token.as_deref());
 
         // Prefer caller-supplied visitorData, then session-bound visitorData, then sw.js_data anonymous ID.
         let mut visitor = if visitor_override.is_some() {
@@ -407,6 +424,19 @@ impl YtmClient {
                         }
                         continue;
                     }
+                    if is_live_hls_stream(&stream) {
+                        if self
+                            .verify_hls_manifest_playable(
+                                &stream.url,
+                                &stream.user_agent,
+                                stream.origin.as_deref(),
+                            )
+                            .await
+                        {
+                            return Ok(stream);
+                        }
+                        continue;
+                    }
                     let probe = self
                         .probe_stream_reachability(
                             &stream.url,
@@ -427,8 +457,9 @@ impl YtmClient {
 
         for profile in ordered {
             let mut try_cookie: Option<&str> = None;
+            // Native device clients do not accept WEB_BOTGUARD PoTokens; keep Web tokens scoped to request_web_remix_player.
             let mut attempt_res = self
-                .request_player_client(video_id, profile, visitor.as_deref(), try_cookie, player_pot, streaming_pot)
+                .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
                 .await;
 
             // If anonymous call failed with bot/login/age gate, mint a fresh visitor ID once OR retry with session cookie.
@@ -444,7 +475,7 @@ impl YtmClient {
                     if looks_auth_or_bot && has_cookie {
                         try_cookie = cookie;
                         attempt_res = self
-                            .request_player_client(video_id, profile, visitor.as_deref(), try_cookie, player_pot, streaming_pot)
+                            .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
                             .await;
                     }
                     if let Ok((ref c2, _, _)) = attempt_res {
@@ -455,7 +486,7 @@ impl YtmClient {
                                 *g = Some((Instant::now(), fresh.clone()));
                                 visitor = Some(fresh);
                                 attempt_res = self
-                                    .request_player_client(video_id, profile, visitor.as_deref(), try_cookie, player_pot, streaming_pot)
+                                    .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
                                     .await;
                             }
                         }
@@ -470,6 +501,22 @@ impl YtmClient {
                     }
                     if !candidates.is_empty() {
                         for stream in candidates {
+                            if is_live_hls_stream(&stream) {
+                                if self
+                                    .verify_hls_manifest_playable(
+                                        &stream.url,
+                                        &stream.user_agent,
+                                        stream.origin.as_deref(),
+                                    )
+                                    .await
+                                {
+                                    if let Ok(mut g) = self.last_working_client.lock() {
+                                        *g = Some(profile.name);
+                                    }
+                                    return Ok(stream);
+                                }
+                                continue;
+                            }
                             let probe = self
                                 .probe_stream_reachability(
                                     &stream.url,
@@ -1126,8 +1173,6 @@ impl YtmClient {
         profile: &ClientProfile,
         visitor_data: Option<&str>,
         cookie: Option<&str>,
-        player_pot: Option<&str>,
-        streaming_pot: Option<&str>,
     ) -> YtmResult<(Vec<ResolvedStream>, String, Option<ResolvedStream>)> {
         let gl = self.get_country_code();
         let mut client_obj = json!({
@@ -1155,13 +1200,12 @@ impl YtmClient {
             client_obj["visitorData"] = Value::String(vd.to_string());
         }
 
-        let mut payload = json!({
+        let payload = json!({
             "context": { "client": client_obj },
             "videoId": video_id,
             "contentCheckOk": true,
             "racyCheckOk": true,
         });
-        apply_potoken_to_payload(&mut payload, player_pot);
 
         let mut req = self
             .http
@@ -1201,6 +1245,12 @@ impl YtmClient {
         if !status.is_empty() && status != "OK" {
             return Ok((Vec::new(), reason, None));
         }
+        if is_live_player_response(&root) {
+            return match pick_live_hls_stream(video_id, &root, profile.user_agent, profile.origin) {
+                Some(hls) => Ok((vec![hls], "OK".to_string(), None)),
+                None => Ok((Vec::new(), "live stream missing HLS manifest".to_string(), None)),
+            };
+        }
 
         let mut picked = pick_audio_candidates(
             video_id,
@@ -1229,14 +1279,6 @@ impl YtmClient {
                 }
             }
         }
-        if let Some(tok) = streaming_pot.map(str::trim).filter(|s| !s.is_empty()) {
-            for stream in &mut picked {
-                stream.url = attach_stream_po_token(&stream.url, Some(tok));
-            }
-            if let Some(ref mut m) = mux {
-                m.url = attach_stream_po_token(&m.url, Some(tok));
-            }
-        }
         let msg = if !picked.is_empty() {
             "OK".to_string()
         } else if mux.is_some() {
@@ -1247,7 +1289,30 @@ impl YtmClient {
         Ok((picked, msg, mux))
     }
 
-    /// Probes head (`0-262143`) and past-1MB (`1048576-1052671` when duration > 55s) in parallel
+    /// Verifies a live HLS manifest returns HTTP 2xx and starts with `#EXTM3U` without sending a Range header.
+    async fn verify_hls_manifest_playable(&self, media_url: &str, ua: &str, origin: Option<&str>) -> bool {
+        let mut req = self
+            .http
+            .get(media_url)
+            .timeout(Duration::from_millis(4500))
+            .header("User-Agent", ua);
+        if let Some(orig) = origin {
+            req = req.header("Origin", orig).header("Referer", format!("{orig}/"));
+        }
+        let Ok(mut resp) = req.send().await else {
+            return false;
+        };
+        if !resp.status().is_success() {
+            return false;
+        }
+        let Ok(Some(first_chunk)) = resp.chunk().await else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&first_chunk[..first_chunk.len().min(64)]);
+        text.trim_start_matches('\u{feff}').trim_start().starts_with("#EXTM3U")
+    }
+
+    /// Probes head (`0-2097151`) and past-1MB (`1048576-1052671` when duration > 55s) in parallel
     /// with 0ms added latency so edge-capped tracks fall back cleanly before playing.
     async fn probe_stream_reachability(
         &self,
@@ -1285,15 +1350,15 @@ impl YtmClient {
         }
     }
 
-    /// Probes a 256 KB chunk (`0-262143`) reading real audio bytes so begrudged URLs that pass
-    /// 4 KB probes and return 403 on real listening ranges fail immediately before reaching playback.
+    /// Probes a 2 MB range (`0-2097151`, reading only the first chunk) so URLs that pass
+    /// small probes but 403 on real player/cache ranges fail before reaching playback.
     async fn verify_stream_url_playable(&self, media_url: &str, ua: &str, origin: Option<&str>) -> bool {
         let mut req = self
             .http
             .get(media_url)
             .timeout(Duration::from_millis(4500))
             .header("User-Agent", ua)
-            .header("Range", "bytes=0-262143");
+            .header("Range", "bytes=0-2097151");
         if let Some(orig) = origin {
             req = req.header("Origin", orig).header("Referer", format!("{orig}/"));
         }

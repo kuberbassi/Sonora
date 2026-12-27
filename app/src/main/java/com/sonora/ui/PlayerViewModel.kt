@@ -129,6 +129,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // The other device's song's length, never this phone's own song's: that one's showed under the other song.
     val durationMs = combine(player.durationMs, remote) { here, far -> far?.state?.let { it.track?.lengthMs ?: 0L } ?: here }
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, 0L)
+    val isLiveStation = combine(player.isLiveStation, remote) { here, far -> far == null && here }
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, false)
     val playbackError = player.error
     val source = player.source
     val audioFormat = player.audioFormat
@@ -283,7 +285,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         ) { song, _ -> song }.collectLatest { song ->
             if (song == null) return@collectLatest
             // A station has no fixed song to look lyrics up for.
-            if (com.sonora.data.radio.Radio.isRadio(song.videoId)) {
+            if (com.sonora.data.radio.Radio.isRadio(song.videoId) || com.sonora.data.innertube.StreamResolver.isLiveStream(song.videoId)) {
                 _lyrics.value = LyricsState.NotFound
                 com.sonora.lyrics.NowPlayingLyrics.set(song.videoId, null)
                 return@collectLatest

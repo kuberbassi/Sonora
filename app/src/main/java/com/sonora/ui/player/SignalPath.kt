@@ -120,14 +120,34 @@ fun SignalPathDialog(format: AudioFormatInfo?, onDismiss: () -> Unit, song: com.
         if (eq.balance != 0f) add("Balance")
     }
 
+    val isLive = song?.videoId?.let {
+        com.sonora.data.innertube.StreamResolver.isLiveStream(it) || com.sonora.data.radio.Radio.isRadio(it)
+    } == true || source?.mediaId?.let {
+        com.sonora.data.innertube.StreamResolver.isLiveStream(it) || com.sonora.data.radio.Radio.isRadio(it)
+    } == true
+    val isBitPerfect = bitPerfect is BitPerfectUsb.Status.Active || pipe.bitPerfectVerified
+    val verdictExact = isBitPerfect
+    val verdictText = when (val bp = bitPerfect) {
+        is BitPerfectUsb.Status.Active -> com.sonora.i18n.Tr.f("Bit-Exact Hardware Output ({0}, {1} {2}-bit)", bp.device, khz(bp.sampleRate), bp.bits)
+        else -> when {
+            pipe.bitPerfectVerified -> "Bit-Exact Hardware Output"
+            pipe.offload -> "Hardware Offload Active (bypasses Android mixer)"
+            isLive -> "Live HLS stream"
+            resampled && trackRate != null && mixerRate != null -> com.sonora.i18n.Tr.f("Resampled by Android mixer ({0} to {1})", khz(trackRate), khz(mixerRate))
+            trackRate != null -> com.sonora.i18n.Tr.f("Native rate preserved ({0})", khz(trackRate))
+            else -> "Waiting for active audio stream"
+        }
+    }
+
     val stages = listOf(
         Stage(
-            ImageVector.vectorResource(AppIcons.Description), "Track info",
+            ImageVector.vectorResource(AppIcons.Description), "01 · Source",
             emptyList(),
             content = {
                 TrackInfo(
                     source = source?.provider?.removePrefix("YouTube · ") ?: "Waiting for the stream",
                     specs = listOfNotNull(
+                        if (isLive) "Live HLS" else null,
                         codec,
                         if (isLossless) bits?.let { "$it-bit" } else null,
                         rate?.let(::khz),
@@ -141,36 +161,54 @@ fun SignalPathDialog(format: AudioFormatInfo?, onDismiss: () -> Unit, song: com.
             },
         ),
         Stage(
-            ImageVector.vectorResource(AppIcons.Memory), "Decoder",
+            ImageVector.vectorResource(AppIcons.Memory), "02 · Decoder",
             listOfNotNull(
-                "Decoder Name" to (pipe.decoderName ?: if (pipe.offload) "Hardware offload" else "Starting…"),
-                pipe.decoderOutput?.let { "Format" to it },
+                "Decoder" to (pipe.decoderName ?: if (pipe.offload) "Hardware offload" else "Starting…"),
+                pipe.decoderOutput?.let { "Decoded Format" to it },
             ),
         ),
         Stage(
-            ImageVector.vectorResource(AppIcons.Tune), "Resampler",
-            listOf(
-                "I/O Rate" to (if (trackRate != null) "${khz(trackRate)} → ${khz(mixerRate ?: trackRate)}" else "Unknown"),
-                "Type" to if (resampled) "Android mixer resampler" else "None",
-                "Cutoff" to "—",
-                "Quality" to if (resampled) "Resampled" else "Passthrough",
-            ),
-        ),
-        Stage(
-            ImageVector.vectorResource(AppIcons.GraphicEq), "DSP",
+            ImageVector.vectorResource(AppIcons.GraphicEq), "03 · Processing",
             listOfNotNull(
-                "PCM Format" to if (pb.floatOutput) "Float32" else "16-bit PCM",
-                "Effects" to (if (dspStages.isEmpty()) "Bypassed" else dspStages.joinToString(", ")),
-                "Tempo" to (if (sound.speed == 1f && sound.pitch == 1f) "1.00x" else "%.2fx speed, %.2fx pitch".format(Locale.ROOT, sound.speed, sound.pitch)),
-                "Loudness" to when {
-                    !pb.loudnessNormalization -> "Off"
-                    lossless != null -> "Not measured for this master"
-                    speakerHold && (gain ?: 0f) > 0.05f -> "%+.1f dB, phone speaker".format(Locale.ROOT, gain)
-                    speakerHold -> "Full level on the phone speaker"
-                    gain == null -> "Measuring"
-                    else -> "%+.1f dB".format(Locale.ROOT, gain)
+                "Sample Rate" to when {
+                    isBitPerfect && trackRate != null -> com.sonora.i18n.Tr.f("Native {0} (bypassed)", khz(trackRate))
+                    resampled && trackRate != null && mixerRate != null -> "${khz(trackRate)} → ${khz(mixerRate)} (Android mixer resampler)"
+                    trackRate != null -> com.sonora.i18n.Tr.f("Native {0} preserved", khz(trackRate))
+                    else -> "Pending"
                 },
-                "Dither" to if (pb.floatOutput) "Bypassed (float)" else "TPDF, noise shaped",
+                "PCM Format" to when (val bp = bitPerfect) {
+                    is BitPerfectUsb.Status.Active -> com.sonora.i18n.Tr.f("{0}-bit PCM (direct)", bp.bits)
+                    else -> when {
+                        pipe.offload -> "Offload passthrough"
+                        pipe.outputEncoding != null -> pipe.outputEncoding!!
+                        else -> if (pb.floatOutput) "Float32 (configured)" else "16-bit PCM (configured)"
+                    }
+                },
+                "Effects" to when {
+                    isBitPerfect -> "Bypassed (bit-perfect)"
+                    pipe.offload -> "Bypassed (offload)"
+                    dspStages.isEmpty() -> "Neutral (bypassed)"
+                    else -> dspStages.joinToString(", ")
+                },
+                if (!isBitPerfect && !pipe.offload) {
+                    "Tempo" to (if (sound.speed == 1f && sound.pitch == 1f) "1.00x" else "%.2fx speed, %.2fx pitch".format(Locale.ROOT, sound.speed, sound.pitch))
+                } else null,
+                if (!isBitPerfect && !pipe.offload) {
+                    "Loudness" to when {
+                        !pb.loudnessNormalization -> "Off"
+                        lossless != null -> "Not measured for this master"
+                        speakerHold && (gain ?: 0f) > 0.05f -> "%+.1f dB, phone speaker".format(Locale.ROOT, gain)
+                        speakerHold -> "Full level on the phone speaker"
+                        gain == null -> "Measuring"
+                        else -> "%+.1f dB".format(Locale.ROOT, gain)
+                    }
+                } else null,
+                "Dither" to when {
+                    isBitPerfect -> "Bypassed (bit-perfect)"
+                    pipe.offload -> "Bypassed (offload)"
+                    pb.floatOutput -> "Bypassed (float)"
+                    else -> "TPDF, noise shaped"
+                },
                 "System effects" to if (pb.systemEffects) "Open" else "Closed",
                 "Audio Policy" to pipe.audioPolicy.label,
                 spatialReport?.summary?.let { "Spatial & Codecs" to it },
@@ -181,11 +219,22 @@ fun SignalPathDialog(format: AudioFormatInfo?, onDismiss: () -> Unit, song: com.
         ),
         Stage(
             if (route == OutputRoute.PHONE) ImageVector.vectorResource(AppIcons.Speaker) else route.icon,
-            "Output",
+            "04 · Output",
             listOfNotNull(
                 "Device" to device,
-                "AudioTrack" to listOfNotNull(pipe.outputEncoding ?: if (pb.floatOutput) "Float32" else "16-bit PCM", trackRate?.let(::khz)).joinToString(" / "),
-                mixerRate?.let { "System" to com.sonora.i18n.Tr.f("AudioFlinger mixer, {0}", khz(it)) },
+                "AudioTrack" to listOfNotNull(
+                    pipe.outputEncoding ?: when (val bp = bitPerfect) {
+                        is BitPerfectUsb.Status.Active -> "${bp.bits}-bit PCM"
+                        else -> if (pipe.offload) "Offload" else "Pending"
+                    },
+                    trackRate?.let(::khz),
+                ).joinToString(" / "),
+                "System" to when {
+                    bitPerfect is BitPerfectUsb.Status.Active || pipe.bitPerfectVerified -> "Direct USB DAC (bypasses AudioFlinger)"
+                    pipe.offload -> "Hardware offload (bypasses AudioFlinger)"
+                    mixerRate != null -> com.sonora.i18n.Tr.f("AudioFlinger mixer, {0}", khz(mixerRate))
+                    else -> "Pending"
+                },
                 when (val bp = bitPerfect) {
                     is BitPerfectUsb.Status.Active -> "Bit-perfect" to com.sonora.i18n.Tr.f("{0}, {1} {2}-bit", bp.device, khz(bp.sampleRate), bp.bits)
                     is BitPerfectUsb.Status.NoMatch -> "Bit-perfect" to com.sonora.i18n.Tr.f("DAC lacks {0}", khz(bp.sampleRate))
@@ -200,7 +249,7 @@ fun SignalPathDialog(format: AudioFormatInfo?, onDismiss: () -> Unit, song: com.
 
     FloatingCard(
         onDismiss = onDismiss,
-        title = "Audio Pipeline",
+        title = "Audio signal path",
         expandable = true,
         fullFraction = 1f,
         fitContent = false,
@@ -208,11 +257,44 @@ fun SignalPathDialog(format: AudioFormatInfo?, onDismiss: () -> Unit, song: com.
     ) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Text(
-                "Live signal path, decoder to output",
+                "Live pipeline verification",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 14.dp),
+                modifier = Modifier.padding(bottom = 12.dp),
             )
+            val bannerBg = if (verdictExact) {
+                com.sonora.ui.theme.SonoraColors.StatusConnected.copy(alpha = 0.14f)
+            } else {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+            }
+            val bannerBorder = if (verdictExact) {
+                com.sonora.ui.theme.SonoraColors.StatusConnected.copy(alpha = 0.38f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .clip(AppShapes.medium)
+                    .background(bannerBg)
+                    .border(1.dp, bannerBorder, AppShapes.medium)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    ImageVector.vectorResource(if (verdictExact) AppIcons.CheckCircle else AppIcons.Info),
+                    null,
+                    Modifier.size(16.dp),
+                    tint = if (verdictExact) com.sonora.ui.theme.SonoraColors.StatusConnected else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    verdictText,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(start = 10.dp),
+                )
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Timeline(stages)
         }

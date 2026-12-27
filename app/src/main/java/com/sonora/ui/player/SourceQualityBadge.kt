@@ -152,49 +152,88 @@ private fun RemoteQualityBadge(label: String?, modifier: Modifier) {
 private fun QualityBadge(mediaId: String, format: AudioFormatInfo?, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val reported by NerdStats.playbackSource.collectAsState()
     val upgrading by NerdStats.upgrading.collectAsState()
+    val isLive = com.sonora.data.innertube.StreamResolver.isLiveStream(mediaId) ||
+        com.sonora.data.radio.Radio.isRadio(mediaId)
     val source = reported?.takeIf { it.mediaId == mediaId }
-    val label = qualityStatusLabel(source, if (source != null) format else null, upgrading == mediaId)
+    val label = qualityStatusLabel(source, if (source != null) format else null, upgrading == mediaId && !isLive)
     val colors = MaterialTheme.colorScheme
     val ui by com.sonora.data.settings.AppSettings.ui.collectAsState()
-    // A thin light line runs across the label, but only for lossless, Hi-Res
-    // lossless and Dolby: lossy streams keep a plain grey label.
-    val dolby = source != null && com.sonora.playback.dolbyName(format) != null
-    val lossless = isHighestQuality(source, format) || dolby
+    val dolby = !isLive && source != null && com.sonora.playback.dolbyName(format) != null
+    val lossless = !isLive && (isHighestQuality(source, format) || dolby)
     val phase = if (ui.reduceAnimation || !lossless) null else rememberInfiniteTransition(label = "quality light")
         .animateFloat(-0.15f, 1.15f, infiniteRepeatable(tween(2800, easing = LinearEasing)), label = "quality sweep")
-    TextButton(onClick = onClick, modifier = modifier.widthIn(max = 280.dp).fillMaxWidth().heightIn(min = 40.dp).semantics { contentDescription = com.sonora.i18n.Tr.f("{0}. Open signal path", label) },
-        colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant),
-        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
-        if (upgrading == mediaId) {
-            // While the better stream is fetched, "Upgrading" stands here on
-            // its own instead of trailing the quality label.
-            UpgradingLabel()
-        } else {
-            // Lossless gets the waveform; a lossy stream the plain HQ mark (a headphone read as the output, not the quality).
-            // Dolby audio wears Dolby's double D.
-            Icon(ImageVector.vectorResource(if (dolby) AppIcons.Dolby else if (lossless) AppIcons.GraphicEq else AppIcons.HighQuality),
-                null, Modifier.size(if (dolby) 18.dp else 16.dp))
-            Spacer(Modifier.width(5.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }.drawWithCache {
-                    onDrawWithContent {
-                        drawContent()
-                        phase?.value?.let { progress ->
-                            val x = progress * size.width
-                            val half = 9.dp.toPx()
-                            // A narrow upright line of light, swept over the grey text only.
-                            drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                0f to colors.onSurface.copy(alpha = 0f),
-                                0.5f to colors.onSurface.copy(alpha = 0.85f),
-                                1f to colors.onSurface.copy(alpha = 0f),
-                                startX = x - half,
-                                endX = x + half),
-                                blendMode = androidx.compose.ui.graphics.BlendMode.SrcAtop)
-                        }
+    androidx.compose.foundation.layout.Box(
+        modifier
+            .heightIn(min = 40.dp)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = com.sonora.i18n.Tr.f("{0}. Open signal path", label) },
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        val pillShape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp)
+        val pillBg = if (lossless) colors.onSurface.copy(alpha = 0.14f) else colors.onSurface.copy(alpha = 0.08f)
+        val pillBorder = colors.onSurface.copy(alpha = if (lossless) 0.32f else 0.22f)
+        androidx.compose.foundation.layout.Row(
+            Modifier
+                .widthIn(max = 220.dp)
+                .graphicsLayer { clip = true; shape = pillShape }
+                .drawWithCache {
+                    val cr = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                    onDrawBehind {
+                        drawRoundRect(pillBg, cornerRadius = cr)
+                        drawRoundRect(pillBorder, cornerRadius = cr, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
                     }
-                },
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+        ) {
+            if (upgrading == mediaId && !isLive) {
+                UpgradingLabel()
+            } else {
+                if (lossless) {
+                    Icon(
+                        ImageVector.vectorResource(if (dolby) AppIcons.Dolby else AppIcons.GraphicEq),
+                        null,
+                        Modifier.size(if (dolby) 14.dp else 12.dp),
+                        tint = colors.onSurface,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    label.uppercase(Locale.ROOT),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        letterSpacing = 0.65.sp,
+                        lineHeight = 10.sp,
+                    ),
+                    color = colors.onSurface,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier
+                        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                        .drawWithCache {
+                            onDrawWithContent {
+                                drawContent()
+                                phase?.value?.let { progress ->
+                                    val x = progress * size.width
+                                    val half = 9.dp.toPx()
+                                    drawRect(
+                                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                            0f to colors.onSurface.copy(alpha = 0f),
+                                            0.5f to colors.onSurface.copy(alpha = 0.85f),
+                                            1f to colors.onSurface.copy(alpha = 0f),
+                                            startX = x - half,
+                                            endX = x + half,
+                                        ),
+                                        blendMode = androidx.compose.ui.graphics.BlendMode.SrcAtop,
+                                    )
+                                }
+                            }
+                        },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -210,7 +249,13 @@ private fun UpgradingLabel() {
     val still = com.sonora.data.settings.AppSettings.ui.collectAsState().value.reduceAnimation
     val phase = if (still) null else rememberInfiniteTransition(label = "upgrading light")
         .animateFloat(-0.15f, 1.15f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "upgrading sweep")
-    Text("Upgrading", style = MaterialTheme.typography.labelMedium,
+    Text("UPGRADING", style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            letterSpacing = 0.65.sp,
+            lineHeight = 10.sp,
+        ),
+        color = colors.onSurface,
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         modifier = Modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }.drawWithCache {
             onDrawWithContent {
@@ -232,37 +277,19 @@ private fun UpgradingLabel() {
 }
 
 internal fun qualityStatusLabel(source: NerdStats.Source?, format: AudioFormatInfo?, upgrading: Boolean): String {
-    if (source == null || source.provider.startsWith("Checking highest")) return if (upgrading) "Upgrading quality" else "Preparing audio"
-    // Dolby: its name, and the channels it carries ("Dolby Atmos · 7.1").
+    if (source == null || source.provider.startsWith("Checking highest")) return if (upgrading) "Upgrading" else "Audio"
     com.sonora.playback.dolbyName(format)?.let { dolby ->
         val layout = when (format?.channels) { 6 -> "5.1"; 8 -> "7.1"; 10 -> "7.1.2"; 12 -> "7.1.4"; 16 -> "9.1.6"; else -> null }
         return listOfNotNull(dolby, layout).joinToString(" · ")
     }
     val lossless = isHighestQuality(source, format)
     val kbps = format?.bitrateKbps ?: source.kbps ?: 0
-    // JioSaavn and YouTube Music streams are named by their tier alone, without the bitrate.
-    val saavn = source.provider.startsWith("JioSaavn")
-    val youTube = source.provider.startsWith("YouTube")
-    val tier = when {
+    return when {
         lossless && ((format?.bitDepth ?: 0) > 16 || (format?.sampleRateHz ?: 0) > 48000) -> "Hi-Res Lossless"
         lossless -> "Lossless"
-        saavn -> "High Quality"
-        youTube && (kbps == 0 || kbps >= 128) -> "Good Quality"
-        kbps >= 128 -> "High quality"
-        else -> "Standard quality"
+        kbps >= 256 -> "HQ"
+        else -> "Standard"
     }
-    // The concrete signal behind the tier: bit depth and rate for lossless,
-    // the stream's bitrate otherwise. So "Lossless" reads "Lossless · 24-bit/96 kHz".
-    val detail = when {
-        lossless -> {
-            val bits = format?.bitDepth ?: source.bits
-            val rate = format?.sampleRateHz ?: source.sampleRate
-            listOfNotNull(bits?.let { "$it-bit" }, rate?.let { khzLabel(it) }).joinToString("/").ifEmpty { null }
-        }
-        else -> kbps.takeIf { it > 0 }?.let { com.sonora.i18n.Tr.f("{0} kbps", it) }
-    }
-    val label = listOfNotNull(tier, detail).joinToString(" · ")
-    return if (upgrading) com.sonora.i18n.Tr.f("{0} · upgrading", label) else label
 }
 
 /** A sample rate in Hz as "44.1 kHz" or "96 kHz", trimming a trailing ".0". */

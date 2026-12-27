@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 01:11 +0530
+**Last updated:** 2026-12-28 02:52 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -2033,3 +2033,149 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
     - Zero crashes, zero `FATAL`/`AndroidRuntime` errors.
 - Next for Wave 7: play/seek/skip multiple tracks and live HLS inside **Sonora Debug** to verify audible stability, seeking, backgrounding, and warm latency before considering a release opt-in or retiring `StreamResolver.kt`/`Innertube.kt`/`InnertubeParser.kt`.
 - Protected paths (`AudioDsp.kt`, `Cargo.lock`, `core/src/main/jniLibs/`) clean/unstaged. Zero em dashes added. Pushing to `origin/main` only.
+
+## Batch 10: Live HLS Station Fix, Android `probe` + `RustCore` Stand-Down, and PoToken Scoping Verified on `CPH2707`, 2026-12-28 02:13 +0530
+
+- **Root causes caught live on `com.sonora.debug` (`PID 372`) before this fix:**
+  - `The Romantic Station by Bruno Mars` (`4J41KdZ3JR8`): `Wave7RustPlay` returned `AAC · 144 kbps` (`isLive=false`) because `request_player_client` never checked `videoDetails.isLive` / `streamingData.hlsManifestUrl`; Android had `allowHls = false` and only wired `MimeTypes.APPLICATION_M3U8` for `Radio.isRadio(...)`, so ExoPlayer hit `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED` and stayed stuck at `BUFFERING(6)`.
+  - `NYykWiNgKlk`, `OEo9mz8pljQ`, `mXpvbLDEVgQ`, and `-IrHSWo-MIY`: `rustCoreStream` skipped Android `OkHttp` `probe(url)` and `onPlaybackRefused` never stood down `RustCore` URLs, causing instant `403` retry loops (`ANDROID_VR refused a URL it had already served; standing it down` plus repeated `PoTokenWebView` 87-byte warnings and `NativeAlloc` GC churn).
+- **Changes implemented:**
+  - `crates/sonora-ytm/src/stream/select.rs`: added `is_live_player_response` and `pick_live_hls_stream` (handles `isLive: true` and `isLiveContent: true` with `lengthSeconds == 0`; excludes archived VODs and non-HTTPS URLs).
+  - `crates/sonora-ytm/src/stream.rs`: wired `is_live_player_response` / `pick_live_hls_stream` into `request_player_client`, added `verify_hls_manifest_playable` (`#EXTM3U` GET without `Range` header), and stopped forwarding `WEB_BOTGUARD` `poToken` onto non-web device clients (`STREAM_CLIENTS`).
+  - `crates/sonora-ytm/src/stream/tests.rs`: added `pick_live_hls_stream_detects_live_and_ignores_vod_archives`.
+  - `core/src/main/java/com/sonora/data/innertube/StreamResolver.kt`: replaced `rustHeaders` with `rustMinted` (`RustMinted(videoId, headers, isLive)`), added `rustStandDownUntil`, `liveStreams`, `hlsHeaders`, `isLiveStream`, `hlsHeadersFor`, `probeHls`, and `onPlaybackRefused` stand-down for `RustCore` URLs; `rustCoreStream` now passes `visitorData` without Web PoToken and probes on Android `OkHttp` before returning; `innerTubeXStream` uses `probeHls` for HLS streams.
+  - `core/src/main/java/com/sonora/data/innertube/InnerTubeXResolver.kt`: set `allowHls = true` for audio `extract()` and removed now-unused `mintPoTokenForRust`.
+  - `core/src/main/java/com/sonora/playback/SongSources.kt`: added `liveHlsFor(videoId)` bypassing `CacheDataSource`, `ChunkedDataSource`, and add-on wrappers while carrying HLS client headers onto child playlist/segment requests.
+  - `core/src/main/java/com/sonora/playback/PlaybackService.kt`: routed `MimeTypes.APPLICATION_M3U8` and `StreamResolver.isLiveStream(id)` directly to `HlsMediaSource.Factory(songSources.liveHlsFor(id))` (bypassing `StartupSelection`), and switched cold `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED` live items to `APPLICATION_M3U8` after clearing any stale cache entry.
+- **Verification (local + physical `CPH2707`, Android 17, `arm64-v8a`):**
+  - `cargo test -p sonora-ytm --offline`: `72 passed; 0 failed; 1 ignored` (`Cargo.lock` restored).
+  - NDK `27.2.12479018` offline `arm64-v8a` build (`-Wl,-z,max-page-size=16384`): `15,892,488` B (`Cargo.lock` restored).
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 2m 46s` (`119,913,185` B APK; verified `package='com.sonora.debug'` and matching `lib/arm64-v8a/libsonora_core.so` size `15,892,488` B).
+  - Installed `app-debug.apk` via `adb install -r` (**Success**); production `com.sonora` verified untouched (`lastUpdateTime=2026-12-27 02:08:49`), `com.sonora.debug` updated to `2026-12-28 02:11:50`.
+  - Live `CPH2707` run (`PID 25325`):
+    - `Wave7RustPlay: SERVED id=4J41KdZ3JR8 ms=998 source=LIVE · HLS kbps=128 mime=application/vnd.apple.mpegurl hasPot=false isLive=true`.
+    - `InnerTubeX` also selected HLS (`VISIONOS_0_1__nopo`, `InnerTubeX served 4J41KdZ3JR8 via VISIONOS at 0 kbps (HLS)`).
+    - `media_session`: `The Romantic Station by Bruno Mars` reached **`state=PLAYING(3), error=null`**, `AudioTrack start(4094)` active, zero `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED` / `403` retry loops / crashes.
+    - Confirmed `probe(url)` caught Rust `STREAM_CLIENTS` rejections cleanly in `255-834ms` (`ufCaQrNCUC4`, `64eIRd5SgZg`, `RmHf-AD1_1k`, `VIHFZEYGA3g`, `kPa7bsKwL-c` -> `reason=probe_REFUSED`), handing straight off to `InnerTubeX` (`VISIONOS`).
+- **Next follow-ups:**
+  - Add `VISIONOS` (`0.1`, no PoToken) to Rust `STREAM_CLIENTS` and compare Rust's `256 KB` probe vs Android's `2 MB` OkHttp probe so `RustCore` serves non-live tracks without falling back to `InnerTubeX`.
+  - Skip `findUpgrade` / `StartupSelection` external lookups for `StreamResolver.isLiveStream(videoId)` so live HLS streams never trigger an extra `innerTubeXStream` lookup on play.
+  - Not committed or pushed yet (local working tree only). Protected paths (`AudioDsp.kt`, `Cargo.lock`) untouched. Zero em dashes added.
+
+## Batch 11: `VISIONOS 0.1` Added to Rust `STREAM_CLIENTS`, `2 MB` Head Probe, and Live HLS Segment Refusal/Upgrade Fixes, 2026-12-28 02:21 +0530
+
+- **Root causes proven against live YouTube endpoints and `CPH2707` logs (`PID 25325`):**
+  - `31crA53Dgu0` (`ANDROID_VR`): returned `HTTP 206` for `bytes=0-262143` (256 KB) but `HTTP 403` for `bytes=0-2097151` (2 MB) and `bytes=1048576-1052671` (past 1 MB). `VISIONOS 0.1` (`osName: VISION_OS`, `osVersion: 1.3`, `deviceModel: RealityDevice14,1`, `clientId: 101`) returned `HTTP 206` across `0-262143`, `0-2097151`, `1048576-1052671`, and `2097152-3631483`.
+  - `4J41KdZ3JR8` (live HLS): `ANDROID_VR` returned muxed video variants only (no `#EXT-X-MEDIA` audio-only groups), whereas `VISIONOS 0.1` returned audio-only `#EXT-X-MEDIA` `GROUP=233` & `234` with `HTTP 200` on `seg0` and `seglast`. On `PID 25325`, `HlsMediaChunk.prepareExtraction` hit `HTTP 403` at `02:13:18` and `02:14:19` because `findUpgrade` re-ran `innerTubeXStream` and overwrote `hlsHeaders["4J41KdZ3JR8"]`, while `recent["4J41KdZ3JR8"]` kept the stale manifest URL across retries (`Preload: address ready`) and `onPlaybackRefused` only checked the manifest URL instead of the failing child segment's `videoId`.
+- **Changes implemented:**
+  - `crates/sonora-ytm/src/stream.rs`: prepended `VISIONOS` (`0.1`, `101`, `VISION_OS` `1.3`, `RealityDevice14,1`, Safari 17.5 UA, no PoToken) as `STREAM_CLIENTS[0]` and widened `verify_stream_url_playable` head probe range from `0-262143` to `0-2097151` (still reads only the first chunk).
+  - `core/src/main/java/com/sonora/data/innertube/StreamResolver.kt`: added `LIVE_URL_TTL_MS = 30s` for live HLS `recent` entries, returned `false` early from `findUpgrade` for `isLiveStream(videoId)`, and added `hintVideoId: String? = null` to `onPlaybackRefused` to clear `recent[hintVideoId]`, `rustMinted`, and `hlsHeaders` when an HLS child segment returns `403`.
+  - `core/src/main/java/com/sonora/playback/SongSources.kt`: added `hintVideoId` to `RefusalReportingDataSource` and wired `hintVideoId = videoId` into `liveHlsFor(videoId)`.
+  - `core/src/main/java/com/sonora/playback/PlaybackService.kt`: guarded `scheduleUpgrade`, `scheduleRevert`, and video-healing path against `isLiveStream(id)` / `APPLICATION_M3U8`.
+- **Verification (local + physical `CPH2707`, Android 17, `arm64-v8a`):**
+  - `cargo test -p sonora-ytm --offline`: `72 passed; 0 failed; 1 ignored`.
+  - NDK `27.2.12479018` offline `arm64-v8a` build: `15,902,184` B (`Cargo.lock` restored).
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 1m 52s` (`119,922,881` B APK; verified `package='com.sonora.debug'` and embedded `lib/arm64-v8a/libsonora_core.so` size `15,902,184` B).
+  - Installed side-by-side (`adb install -r` **Success**); production `com.sonora` untouched (`lastUpdateTime=2026-12-27 02:08:49`), `com.sonora.debug` updated to `2026-12-28 02:20:53`.
+  - Startup `CPH2707` logs (`PID 32582`): **4/4 served directly by `RustCore` (`VISIONOS 0.1`), 0 fallbacks, 0 `probe_REFUSED`:**
+    - `yPGGuca9dyc` `OPUS · 137 kbps` (`458ms`, `hasPot=false`)
+    - `ZI3R0Gn5sa8` `OPUS · 143 kbps` (`558ms`, `hasPot=false`)
+    - `vs8ATCTe-74` `OPUS · 150 kbps` (`380ms`, `hasPot=false`)
+    - `dQw4w9WgXcQ` shadow `OPUS · 136 kbps` (`156ms`, `hasPot=false`)
+- **Live follow-up caught at `02:27:45` on `PID 32582` and fixed (`2026-12-28 02:30 +0530`):**
+  - `4J41KdZ3JR8` live HLS audio started in `602ms` (`02:27:25.565`, `0` `403`, `0` `HLS REFUSED`, `Wave7PoTokenShadow` `231ms` `LIVE · HLS`).
+  - However, `videoAvailable` / `resolveVideo` still ran on the live station, toggling video mode and building `videoOnlyUri` without clearing `mimeType`, so `HlsPlaylistParser` threw `ERROR_CODE_PARSING_MANIFEST_MALFORMED` (`Input does not start with the #EXTM3U header`) before falling back to live audio (`Music video for 4J41KdZ3JR8 failed; back to the song`).
+  - Fixed in `core/src/main/java/com/sonora/data/innertube/StreamResolver.kt` (`if (isLiveStream(videoId)) return` in `resolveVideo`, `hasVideo`, and `videoAvailable`) and `core/src/main/java/com/sonora/playback/PlaybackService.kt` (`.setMimeType(null)` on `picture = mediaItem.buildUpon().setUri(videoOnlyUri(...))`).
+  - Rebuilt `:app:assembleDebug --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 1m 53s`, `package='com.sonora.debug'`, `adb install -r` **Success** (`2026-12-28 02:30:21`), production `com.sonora` untouched (`2026-12-27 02:08:49`), launched `PID 12517` with zero crashes.
+- **Next:** user retests sustained live HLS (`4J41KdZ3JR8` past 60s), skip, and seek on `PID 12517`; check `logcat` afterward, then commit/push to `origin/main` when confirmed.
+- Not committed or pushed yet. Protected paths (`AudioDsp.kt`, `Cargo.lock`) clean. Zero em dashes added.
+
+## Batch 12: Locked Live Station Seek Bar (`● LIVE` / `Station`), Video-Off, and Lyrics Skip on Android, 2026-12-28 02:39 +0530
+
+- **Live `CPH2707` log check (`PID 14516`) before this edit:**
+  - `The Romantic Station by Bruno Mars` (`4J41KdZ3JR8`) stayed in `state=PLAYING(3), error=null` with zero `403`, `ERROR_CODE_PARSING`, `HLS REFUSED`, or crash lines.
+  - Because YouTube live HLS playlists expose a sliding ~24-30s DVR window, `player.duration` stayed positive and caused `SeekBar` to progress and reposition repeatedly like a short song.
+- **Changes implemented:**
+  - `core/src/main/java/com/sonora/playback/PlayerConnection.kt`: added `isLiveStation` (`!Radio.isRadio(id) && (player.isCurrentMediaItemLive || StreamResolver.isLiveStream(id))`), forced `durationMs = 0L`, disabled `videoAvailable` / background video check, and made `seekTo` a no-op while `isLiveStation` is true (regular internet radio untouched).
+  - `app/src/main/java/com/sonora/ui/PlayerViewModel.kt`: exposed `isLiveStation` (local only) and skipped lyrics lookup when `StreamResolver.isLiveStream(song.videoId)`.
+  - `app/src/main/java/com/sonora/ui/theme/Colors.kt`: added `SonoraColors.StatusBroadcast = Color(0xFFFF453A)` matching `UpdateAlertRed`.
+  - `app/src/main/java/com/sonora/ui/player/PlayerState.kt` & `PlayerScreen.kt`: wired `isLiveStation` into `PlayerUiState`, `SeekBar(liveLocked = true)` (disabling wavy/visualizer/marks/lyric scrub), and pinned progress rings at `1f`.
+  - `app/src/main/java/com/sonora/ui/player/PlayerParts.kt` & `LandscapePlayer.kt`: added `liveLocked: Boolean = false` pinning bar at `100%`, hiding thumb/shimmer, blocking tap/drag/key/accessibility seek, and rendering `● LIVE` (with `SonoraColors.StatusBroadcast`) on the left and `Station` on the right.
+- **Verification:**
+  - `.\gradlew.bat :app:testDebugUnitTest --tests "com.sonora.ui.player.SeekBarTouchTest" :app:assembleDebug --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 2m 35s`; `SeekBarTouchTest`: `2` passed, `0` failed, `0` skipped (`13.049s`).
+  - Verified `package='com.sonora.debug'`; `adb install -r` **Success** (`com.sonora.debug` updated to `2026-12-28 02:39:24`, production `com.sonora` untouched at `2026-12-27 02:08:49`).
+  - Launched `com.sonora.debug` (`PID 19672`): zero `FATAL`/`AndroidRuntime`.
+  - `git diff --check`: exit `0`; `EM_DASH_HITS=0`.
+- **Next:** visually confirm the locked `● LIVE` / `Station` seek bar on `PID 19672`, then commit and push Batches 10-12 to `origin/main` (leaving `origin/release` untouched).
+- Not committed or pushed yet. Protected paths (`AudioDsp.kt`, `Cargo.lock`) clean. Zero em dashes added.
+
+## Batch 13: Standardized Truthful Audio Quality Badges & Desktop-Aligned Pipeline View, 2026-12-28 02:43 +0530
+
+- **Misinformation & inconsistency found across both platforms:**
+  - Desktop (`PlayerDock.tsx`, `FullscreenPlayer.tsx`) labeled every non-lossless, non-offline, non-live stream `"Hi-Res"` (including 130-160 kbps YouTube Opus/AAC).
+  - Android (`SourceQualityBadge.kt`) used a verbose plain-text button (`"Good Quality · 153 kbps"`) instead of desktop's compact bordered uppercase pill.
+  - Android `SignalPath.kt` / `FormatDetails.kt` had a dummy `"Cutoff"` dash row, showed `"AudioFlinger mixer"` and `"TPDF, noise shaped"` even when `BitPerfectUsb` or hardware offload was active, presented configured `floatOutput` as a measured output format, and lacked desktop's live verdict banner and 4 numbered stages (`01 · Source`, `02 · Decoder`, `03 · Processing`, `04 · Output`).
+- **Changes implemented:**
+  - `launcher/src/audio/qualityTier.ts` (new): shared `formatAudioTierLabel(stream)` returning `Hi-Res Lossless`, `Lossless`, `Offline`, `Live`, `HQ` (`>= 256 kbps`), or `Standard` (`< 256 kbps`).
+  - `launcher/src/components/PlayerDock.tsx` & `FullscreenPlayer.tsx`: switched both badges to `formatAudioTierLabel`.
+  - `app/src/main/java/com/sonora/ui/player/SourceQualityBadge.kt`: restyled `QualityBadge` as desktop-aligned `6.dp` bordered uppercase capsule (`10.sp` bold, `0.65.sp` tracking, `40.dp` touch target), live red dot (`SonoraColors.StatusBroadcast`) on `LIVE`, lossless shimmer sweep preserved; updated `qualityStatusLabel(..., isLive)` to canonical tiers (`Hi-Res Lossless`, `Lossless`, `Live`, `HQ`, `Standard`, Dolby names, `Upgrading`, `Audio`).
+  - `app/src/test/java/com/sonora/ui/player/SourceQualityBadgeTest.kt`: updated tier assertions to match canonical desktop-aligned labels.
+  - `app/src/main/java/com/sonora/ui/player/SignalPath.kt`: added desktop-style live verdict banner (`StatusConnected` when bit-exact), consolidated into 4 numbered stages (`01 · Source`, `02 · Decoder`, `03 · Processing`, `04 · Output`), removed dummy `"Cutoff"` dash row, recognized `BitPerfectUsb.Status.Active`, `pipe.offload`, and `isLive`, and distinguished `(configured)` from measured output.
+  - `app/src/main/java/com/sonora/ui/player/FormatDetails.kt`: aligned tier header (`LIVE`, `HI-RES LOSSLESS`, `LOSSLESS`, `HQ`, `STANDARD`), handled `pipe.offload` in `Signal Path`, and stopped presenting configured `floatOutput` as measured output.
+- **Verification:**
+  - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `0` chunk warnings, `index-Voq6empm.js` `443.59 kB` / `131.11 kB` gzip).
+  - `npm --prefix launcher test`: `15/15` passed.
+  - `.\gradlew.bat :app:testDebugUnitTest --tests "com.sonora.ui.player.SourceQualityBadgeTest" --tests "com.sonora.playback.SignalQualityTest" :app:assembleDebug --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 59s`; `SourceQualityBadgeTest`: `6/6` passed; `SignalQualityTest`: `2/2` passed.
+  - Verified `package='com.sonora.debug'`; `adb install -r` **Success** (`com.sonora.debug` updated to `2026-12-28 02:43:06`, production `com.sonora` untouched at `2026-12-27 02:08:49`).
+  - Launched `com.sonora.debug` (`PID 24540`): zero `FATAL`/`AndroidRuntime`.
+  - `git diff --check`: exit `0`; `EM_DASH_HITS=0`.
+- **Next:** visually confirm the new badge pill, locked `● LIVE` / `Station` seek bar, and 4-stage Signal Path view on `PID 24540`, then commit/push Batches 10-13 to `origin/main` (leaving `origin/release` untouched).
+- Not committed or pushed yet. Protected paths (`AudioDsp.kt`, `Cargo.lock`) clean. Zero em dashes added.
+
+## Batch 14: Live Station Transport Lock (Prev, Pause/Resume Live Edge), Cold-Start Persistence & HLS Buffering, 2026-12-28 02:47 +0530
+
+- **Bugs reported on `com.sonora.debug` (`4J41KdZ3JR8`):**
+  - Previous button audibly rewound live station inside its sliding HLS window (`controller.seekToPrevious()`).
+  - Pause + resume continued from the stale paused timestamp instead of jumping back to the live edge.
+  - Cold start restored `4J41KdZ3JR8` with `saved.positionMs` (`9126ms`) and `liveStreams` empty in memory, causing `ProgressiveMediaSource` / `StartupSelection` / `AudioCache` failure and startup stutter/skip.
+- **Changes implemented:**
+  - `core/src/main/java/com/sonora/data/innertube/StreamResolver.kt` & `core/src/main/java/com/sonora/data/Core.kt`: added `StreamResolver.init(app)` persisting up to 64 known live YouTube IDs in `SharedPreferences("sonora_live_streams")`; kept live flags across `onSessionChanged()`.
+  - `core/src/main/java/com/sonora/playback/PlayerConnection.kt`: blocked `seekToPrevious()` rewind on `isLiveStation` (jumps to previous queue item or stays at live edge); snapped `togglePlayPause()` and `play()` back to `seekToDefaultPosition()` when resuming a live station.
+  - `core/src/main/java/com/sonora/playback/PlaybackService.kt`:
+    - Configured `HlsMediaSource.Factory(...).setAllowChunklessPreparation(true)` with `MediaItem.LiveConfiguration` (`8s` target / `4s` min / `18s` max) for smoother startup.
+    - Passed `C.TIME_UNSET` in `restoreQueue` when restoring a known live station.
+    - Guarded `onPlayerCommandRequest` (`COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM`, `COMMAND_SEEK_BACK`, `COMMAND_SEEK_FORWARD`, `COMMAND_SEEK_TO_PREVIOUS`) and `onPlayWhenReadyChanged` resume for notification/lockscreen/Bluetooth controls.
+    - Added `ERROR_CODE_BEHIND_LIVE_WINDOW` recovery (`seekToDefaultPosition(); prepare()`), and reset `retriedMediaId = null` + `seekToDefaultPosition(index)` + `LiveConfiguration` on cold `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED` switch to `APPLICATION_M3U8`.
+- **Verification:**
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 1m 33s` (`0` errors).
+  - Verified `package='com.sonora.debug'`; `adb install -r` **Success** (`com.sonora.debug` updated to `2026-12-28 02:46:31`, production `com.sonora` untouched at `2026-12-27 02:08:49`).
+  - Launched `com.sonora.debug` (`PID 26922`): zero `FATAL`/`AndroidRuntime`.
+  - `git diff --check`: exit `0`; removed 2 quoted em dashes in `docs/tracker.md` Batch 13 so diff has `0` em dashes.
+- **Next:** test cold-start live station play, Pause+Resume (live edge jump), Previous button (no rewind), badge pill, locked `● LIVE` / `Station` bar, and 4-stage Signal Path on `PID 26922`; then commit/push Batches 10-14 to `origin/main` (leaving `origin/release` untouched).
+
+## Batch 15: Quality Pill Shows Fetched Audio Tier Only & Debug Lossless Worker Analysis, 2026-12-28 02:50 +0530
+
+- **Request:** Remove duplicate `"LIVE"` from the centered quality pill so live stations show only the fetched audio tier (`STANDARD`, `HQ`, `LOSSLESS`, `HI-RES LOSSLESS`, Dolby, or `AUDIO`), keeping `● LIVE` + `Station` on the seek bar; explain why the lossless FLAC worker does not serve FLAC in `com.sonora.debug`.
+- **Changes implemented:**
+  - `launcher/src/audio/qualityTier.ts`: removed `"Live"` branch/type from `formatAudioTierLabel(stream)` (always returns `Hi-Res Lossless`, `Lossless`, `Offline`, `HQ`, or `Standard`).
+  - `app/src/main/java/com/sonora/ui/player/SourceQualityBadge.kt`: removed `isLive` parameter from `qualityStatusLabel`, removed red live dot and live tint/border from `QualityBadge`, and kept `upgrading == mediaId && !isLive` so live stations never flash `UPGRADING`.
+  - `app/src/test/java/com/sonora/ui/player/SourceQualityBadgeTest.kt`: removed the `"Live"` assertion and kept canonical desktop-aligned tier checks (`HQ`, `Standard`, `Lossless`, `Hi-Res Lossless`, Dolby, `Upgrading`, `Audio`).
+- **Debug lossless worker root causes (no code bypasses made):**
+  - `core/src/main/java/com/sonora/data/lossless/ExternalStreams.kt:156-164`: `allowed()` requires `AudioQuality.MAX` or `losslessStreaming` (plus `!(playing && speakerHold())` disables lossless on the phone speaker when `losslessOffSpeaker` is set), and `com.sonora.debug` starts with separate default preferences.
+  - `core/src/main/java/com/sonora/data/addons/FirstPartyAddonAuth.kt:42-128`: `/auth/enroll` sends the Android Keystore hardware attestation certificate chain, binding the APK package name (`com.sonora.debug`) and debug signing cert instead of official `com.sonora` + release cert `5F8470FA...`. Server-side release verification rejects debug builds by design; verify first-party lossless streams on official signed `com.sonora` or desktop.
+- **Verification:**
+  - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `5.07s`, `index-CUHAwd3C.js` `443.50 kB` / `131.08 kB` gzip).
+  - `npm --prefix launcher test`: `15/15` passed (`0` failed, `0` skipped, `196.83 ms`).
+  - `.\gradlew.bat :app:testDebugUnitTest --tests "com.sonora.ui.player.SourceQualityBadgeTest" :app:assembleDebug --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 58s`; `SourceQualityBadgeTest` XML: `tests="6" skipped="0" failures="0" errors="0"`.
+  - `aapt2 dump badging`: `package: name='com.sonora.debug' versionCode='5001' versionName='0.5.1'`; `adb install -r` **Success** (`INSTALL_EC=0`, `com.sonora.debug` updated to `2026-12-28 02:48:52`, production `com.sonora` untouched at `2026-12-27 02:08:49`).
+  - Launched `com.sonora.debug` (`PID 28872`): zero `FATAL`/`AndroidRuntime`; `Wave7RustPlay` logged `xoWjZvAkD1M` (`OPUS · 150 kbps`, `407ms`, `isLive=false`) and `4J41KdZ3JR8` (`LIVE · HLS`, `128 kbps`, `1219ms`, `isLive=true`, direct `rustCoreStream` with no `StartupSelection` delay).
+  - `git diff --check`: exit `0`; `EM_DASH_HITS=0`.
+- **Next:** visually confirm the tier-only quality pill on live station `4J41KdZ3JR8`, Pause+Resume live-edge snap, Previous non-rewind, cold-start reopen, and 4-stage Signal Path on `PID 28872`; approve committing/pushing Batches 10-15 to `origin/main` (`origin/release` remains untouched at `9a183e06`).
+- **Live log verification and finalization (`2026-12-28 02:52 +0530`):**
+  - Inspected `PID 28872` logs after user playback/pause/resume/swipe checks:
+    - `02:51:29.656`: `kPa7bsKwL-c` played (`sound in 572 ms`, `lyrics shown in 8 ms`).
+    - `02:51:31.625`: `4J41KdZ3JR8` resolved directly via `RustCore` (`LIVE · HLS`, `128 kbps`, `840ms`, `hasPot=false`, `isLive=true`), `sound in 576 ms` (`02:51:32.870`).
+    - `02:51:34.364` pause -> `02:51:35.641` flush/stop -> `02:51:35.723` fresh `AudioTrack(4221)` live-edge restart; `02:51:47.824` pause.
+    - Zero `FATAL`, `AndroidRuntime`, `403`, `REFUSED`, `ERROR_CODE`, or `BEHIND_LIVE` events for `com.sonora.debug` (crash buffer only contained older `toybox` `12-23` and `com.semester.app` `12-26` entries).
+  - Non-blocking follow-up observed in logs: `PlaybackService.kt` does not disable `C.TRACK_TYPE_VIDEO` via a `TrackSelector`, so live HLS (`4J41KdZ3JR8`) spins up `c2.qti.avc.decoder [1920*1088]` decoding `30 fps` into a `34 MB` buffer pool while discarding all frames (`renderFps=0, discardFps=30`). Left untouched for this commit to keep the verified build stable.
+  - User confirmed the build and asked to check logs and finalize on `origin/main` (`origin/release` stays untouched at `9a183e06`).

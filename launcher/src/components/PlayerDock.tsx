@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { ArtistLinks } from "../ArtistLinks";
 import { formatDuration } from "../audio/AudioEngine";
+import { formatAudioTierLabel } from "../audio/qualityTier";
 import { CoverArt } from "./CoverArt";
 import { ElasticSlider } from "./ElasticSlider";
 import { PulseHeart } from "./PulseHeart";
@@ -182,16 +183,7 @@ export const PlayerDock: React.FC<PlayerDockProps> = ({
                     title="Inspect audio signal path"
                   >
                     {streamInfo.lossless && <LosslessWaveMark size={11} />}
-                    <span>
-                      {streamInfo.lossless
-                        ? "Lossless"
-                        : streamInfo.offline
-                          ? "Offline"
-                          : streamInfo.source_label.startsWith("LIVE") ||
-                              streamInfo.mime_type.toLowerCase().includes("mpegurl")
-                            ? "Live"
-                            : "Hi-Res"}
-                    </span>
+                    <span>{formatAudioTierLabel(streamInfo)}</span>
                   </button>
                 )
               )}

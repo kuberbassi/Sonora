@@ -316,8 +316,9 @@ object StreamResolver {
     suspend fun resolve(videoId: String): String {
         init
 
+        val ttl = if (isLiveStream(videoId)) LIVE_URL_TTL_MS else URL_TTL_MS
         recent[videoId]
-            ?.takeIf { SystemClock.elapsedRealtime() - it.at < URL_TTL_MS }
+            ?.takeIf { SystemClock.elapsedRealtime() - it.at < ttl }
             ?.let { return it.url }
 
         // A verdict, not a failure: asking again cannot change the answer, so
@@ -354,6 +355,7 @@ object StreamResolver {
      * [VideoQuality.AUTO] leaves the choice to the connection, as before.
      */
     suspend fun resolveVideo(videoId: String, cap: Int = VideoQuality.AUTO): String? {
+        if (isLiveStream(videoId)) return null
         init
         // An art track's picture is its linked music video's.
         links[videoId]?.let { return resolveVideo(it.videoId, cap) }
@@ -531,6 +533,7 @@ object StreamResolver {
      * @return true when an upgrade is pinned for [resolveUpgrade].
      */
     suspend fun findUpgrade(videoId: String, force: Boolean = false): Boolean = withContext(TrackLog.about(videoId)) {
+        if (isLiveStream(videoId)) return@withContext false
         val current = served[videoId] ?: return@withContext false
         if (upgrades[videoId]?.let { SystemClock.elapsedRealtime() - it.at < URL_TTL_MS } == true) return@withContext true
         val maxKbps = AppSettings.effectiveAudioQuality.maxKbps
@@ -638,6 +641,9 @@ object StreamResolver {
         unplayable.clear()
         standDownUntil.clear()
         refusalsByClient.clear()
+        rustStandDownUntil.clear()
+        rustMinted.clear()
+        hlsHeaders.clear()
         preferred = null
         upgrades.clear()
         InnerTubeXResolver.onSessionChanged()
@@ -750,9 +756,13 @@ object StreamResolver {
                 TrackLog.w(TAG, "InnerTubeX failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
                 return null
             } ?: return null
-            if (probe(found.url) == Probe.OK) {
+            val isHls = isHlsUrl(found.url) || found.mimeType.contains("mpegurl", ignoreCase = true)
+            val checked = if (isHls) probeHls(found.url, found.headers) else probe(found.url)
+            if (checked == Probe.OK) {
+                setLiveStream(videoId, isHls)
+                if (isHls) hlsHeaders[videoId] = found.headers else hlsHeaders.remove(videoId)
                 found.loudnessDb?.let { keepLoudness(videoId, it) }
-                TrackLog.d(TAG, "InnerTubeX served $videoId via ${found.clientName} at ${found.kbps} kbps")
+                TrackLog.d(TAG, "InnerTubeX served $videoId via ${found.clientName} at ${found.kbps} kbps${if (isHls) " (HLS)" else ""}")
                 return Stream(found.url, found.kbps, found.mimeType)
             }
             InnerTubeXResolver.exclude(videoId, found.profileId)
@@ -765,26 +775,70 @@ object StreamResolver {
      * The headers a media fetch for [url] has to send: InnerTubeX's own for a
      * URL it minted, otherwise the minting client's, read off the URL.
      */
-    private val rustHeaders: MutableMap<String, Map<String, String>> =
+    private data class RustMinted(val videoId: String, val headers: Map<String, String>, val isLive: Boolean)
+
+    private val rustMinted: MutableMap<String, RustMinted> =
         java.util.Collections.synchronizedMap(
-            object : java.util.LinkedHashMap<String, Map<String, String>>(32, 0.75f, true) {
+            object : java.util.LinkedHashMap<String, RustMinted>(32, 0.75f, true) {
                 override fun removeEldestEntry(
-                    eldest: MutableMap.MutableEntry<String, Map<String, String>>?,
+                    eldest: MutableMap.MutableEntry<String, RustMinted>?,
                 ): Boolean = size > 48
             },
         )
 
+    private val rustStandDownUntil = ConcurrentHashMap<String, Long>()
+    private val liveStreams = ConcurrentHashMap<String, Boolean>()
+    private val hlsHeaders = ConcurrentHashMap<String, Map<String, String>>()
+    private var livePrefs: android.content.SharedPreferences? = null
+
+    fun init(context: android.content.Context) {
+        val prefs = context.applicationContext.getSharedPreferences("sonora_live_streams", android.content.Context.MODE_PRIVATE)
+        livePrefs = prefs
+        prefs.getStringSet(LIVE_PREFS_KEY, null)?.forEach { id ->
+            if (id.isNotBlank()) liveStreams[id] = true
+        }
+    }
+
+    private fun setLiveStream(videoId: String, live: Boolean) {
+        val prev = liveStreams.put(videoId, live)
+        if (prev == live) return
+        val prefs = livePrefs ?: return
+        val updated = liveStreams.entries.filter { it.value }.map { it.key }.takeLast(MAX_PERSISTED_LIVE).toSet()
+        prefs.edit().putStringSet(LIVE_PREFS_KEY, updated).apply()
+    }
+
+    fun isLiveStream(videoId: String): Boolean = liveStreams[videoId] == true
+
+    fun hlsHeadersFor(videoId: String): Map<String, String> = hlsHeaders[videoId].orEmpty()
+
+    private fun isHlsUrl(url: String): Boolean =
+        url.contains(".m3u8", ignoreCase = true) ||
+            url.contains("manifest/hls_", ignoreCase = true) ||
+            url.contains("/hls_playlist/", ignoreCase = true)
+
+    private fun standDownRust(videoId: String) {
+        rustStandDownUntil[videoId] = SystemClock.elapsedRealtime() + STAND_DOWN_MS
+    }
+
+    private fun isRustStoodDown(videoId: String): Boolean {
+        val until = rustStandDownUntil[videoId] ?: return false
+        if (until > SystemClock.elapsedRealtime()) return true
+        rustStandDownUntil.remove(videoId)
+        return false
+    }
+
     private suspend fun rustCoreStream(videoId: String): Stream? {
         if (!com.sonora.core.BuildConfig.DEBUG || !com.sonora.core.RustCore.available) return null
+        if (isRustStoodDown(videoId)) return null
         val start = SystemClock.elapsedRealtime()
-        val pot = runCatching { InnerTubeXResolver.mintPoTokenForRust(videoId) }.getOrNull()
+        val visitorData = runCatching { Innertube.ensureVisitorData() }.getOrNull()
         val res = try {
             withContext(Dispatchers.IO) {
                 com.sonora.core.RustCore.resolveStreamWithPoToken(
                     videoId = videoId,
-                    playerPoToken = pot?.playerRequestToken,
-                    streamingPoToken = pot?.streamingDataToken,
-                    visitorData = pot?.visitorData,
+                    playerPoToken = null,
+                    streamingPoToken = null,
+                    visitorData = visitorData,
                 )
             }
         } catch (e: CancellationException) {
@@ -810,7 +864,7 @@ object StreamResolver {
                 val origin = obj["origin"]?.jsonPrimitive?.contentOrNull
                 val source = obj["source_label"]?.jsonPrimitive?.contentOrNull ?: "RustCore"
                 val loudnessDb = obj["loudness_db"]?.jsonPrimitive?.doubleOrNull
-                val isLive = source.startsWith("LIVE") || mime.contains("mpegurl", ignoreCase = true)
+                val isLive = source.startsWith("LIVE") || mime.contains("mpegurl", ignoreCase = true) || isHlsUrl(url)
                 val headers = buildMap {
                     if (!ua.isNullOrBlank()) put("User-Agent", ua)
                     if (!origin.isNullOrBlank()) {
@@ -818,12 +872,24 @@ object StreamResolver {
                         put("Referer", "${origin.trimEnd('/')}/")
                     }
                 }
-                if (headers.isNotEmpty()) rustHeaders[url] = headers
+                rustMinted[url] = RustMinted(videoId, headers, isLive)
+                val checked = if (isLive) probeHls(url, headers) else probe(url)
+                if (checked != Probe.OK) {
+                    rustMinted.remove(url)
+                    if (checked == Probe.REFUSED) standDownRust(videoId)
+                    TrackLog.w(
+                        "Wave7RustPlay",
+                        "FALLBACK id=$videoId ms=${SystemClock.elapsedRealtime() - start} source=$source isLive=$isLive reason=probe_${checked.name}",
+                    )
+                    return null
+                }
+                setLiveStream(videoId, isLive)
+                if (isLive) hlsHeaders[videoId] = headers else hlsHeaders.remove(videoId)
                 loudnessDb?.let { keepLoudness(videoId, it) }
                 sourceEngines[videoId] = "RustCore ($source)"
                 TrackLog.d(
                     "Wave7RustPlay",
-                    "SERVED id=$videoId ms=$elapsed source=$source kbps=$kbps mime=$mime hasPot=${url.contains("pot=")} isLive=$isLive",
+                    "SERVED id=$videoId ms=${SystemClock.elapsedRealtime() - start} source=$source kbps=$kbps mime=$mime hasPot=${url.contains("pot=")} isLive=$isLive",
                 )
                 return Stream(url, kbps, mime)
             }
@@ -838,7 +904,9 @@ object StreamResolver {
     }
 
     fun mediaHeadersFor(url: String): Map<String, String> =
-        rustHeaders[url] ?: InnerTubeXResolver.headersFor(url) ?: PlayerClient.forStreamUrl(url).mediaHeaders()
+        rustMinted[url]?.headers?.takeIf { it.isNotEmpty() }
+            ?: InnerTubeXResolver.headersFor(url)
+            ?: PlayerClient.forStreamUrl(url).mediaHeaders()
 
     private suspend fun resolveUncached(videoId: String): Stream {
         val resolveStart = SystemClock.elapsedRealtime()
@@ -1465,8 +1533,10 @@ object StreamResolver {
      * exactly what failed under load. Only a URL in hand counts.
      */
     fun hasVideo(videoId: String): Boolean =
-        VideoAvailability.known(videoId) == true || links.containsKey(videoId) ||
-            (videoUrls.containsKey(videoId) && artTracks[videoId] == false)
+        !isLiveStream(videoId) && (
+            VideoAvailability.known(videoId) == true || links.containsKey(videoId) ||
+                (videoUrls.containsKey(videoId) && artTracks[videoId] == false)
+            )
 
     /** Whether the video question has a settled answer for [videoId], either way. */
     fun videoKnown(videoId: String): Boolean =
@@ -1653,6 +1723,7 @@ object StreamResolver {
      * song is only ever asked about once.
      */
     suspend fun videoAvailable(videoId: String): Boolean {
+        if (isLiveStream(videoId)) return false
         if (videoId in noVideo) return false
         // Settled once, settled for good: the kept answer needs no network.
         VideoAvailability.known(videoId)?.let { return it }
@@ -2143,6 +2214,32 @@ object StreamResolver {
      * [PlayerClient.forStreamUrl] — so this tests the request that matters
      * rather than a more favourable version of it.
      */
+    private fun probeHls(url: String, headers: Map<String, String> = emptyMap()): Probe {
+        val builder = okhttp3.Request.Builder().url(url)
+        (if (headers.isNotEmpty()) headers else mediaHeadersFor(url)).forEach { (name, value) ->
+            builder.header(name, value)
+        }
+        return try {
+            prober.newCall(builder.build()).execute().use { response ->
+                when {
+                    response.code in REFUSAL_CODES -> Probe.REFUSED
+                    response.code !in 200..299 -> Probe.UNREACHABLE
+                    else -> {
+                        val src = response.body?.source() ?: return@use Probe.UNREACHABLE
+                        src.request(64L)
+                        val take = minOf(src.buffer.size, 64L)
+                        val head = String(src.buffer.readByteArray(take), Charsets.UTF_8)
+                            .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                        if (head.startsWith("#EXTM3U")) Probe.OK else Probe.REFUSED
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            TrackLog.w(TAG, "HLS probe failed: ${e.message}")
+            Probe.UNREACHABLE
+        }
+    }
+
     private fun probe(url: String, expectVideo: Boolean = false): Probe {
         val builder = okhttp3.Request.Builder().url(url)
             .header("Range", "bytes=0-${PROBE_RANGE_BYTES - 1}")
@@ -2322,8 +2419,22 @@ object StreamResolver {
      * Called from the playback path — see
      * [ChunkedDataSource][com.sonora.playback.ChunkedDataSource].
      */
-    fun onPlaybackRefused(url: String, responseCode: Int) {
+    fun onPlaybackRefused(url: String, responseCode: Int, hintVideoId: String? = null) {
         if (responseCode !in REFUSAL_CODES) return
+        rustMinted.remove(url)?.let { minted ->
+            recent.remove(minted.videoId)
+            standDownRust(minted.videoId)
+            TrackLog.w("Wave7RustPlay", "REFUSED id=${minted.videoId} code=$responseCode; standing down")
+            return
+        }
+        if (hintVideoId != null) {
+            recent.remove(hintVideoId)
+            rustMinted.entries.removeAll { it.value.videoId == hintVideoId }
+            if (isLiveStream(hintVideoId)) {
+                hlsHeaders.remove(hintVideoId)
+                TrackLog.w("Wave7RustPlay", "HLS REFUSED id=$hintVideoId code=$responseCode; cleared cached manifest")
+            }
+        }
         // Only googlevideo's URLs say anything about a [PlayerClient]. Anything
         // else — a module's stream URL, a downloaded file — carries no `c`
         // parameter, and [PlayerClient.forStreamUrl] answers IOS for a URL it
@@ -2624,6 +2735,9 @@ object StreamResolver {
         recent[videoId]?.let { SystemClock.elapsedRealtime() - it.at < URL_TTL_MS } == true
 
     private const val URL_TTL_MS = 20 * 60 * 1000L
+    private const val LIVE_URL_TTL_MS = 30 * 1000L
+    private const val LIVE_PREFS_KEY = "live_ids"
+    private const val MAX_PERSISTED_LIVE = 64
 
     /** Enough for the queue in hand; this is a latency cache, not a store. */
     private const val MAX_REMEMBERED = 32

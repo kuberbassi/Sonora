@@ -208,7 +208,7 @@ internal fun LandscapePlayer(
                     RoundIcon(ImageVector.vectorResource(AppIcons.MoreHoriz), "More", onMore)
                     RoundIcon(ImageVector.vectorResource(AppIcons.KeyboardArrowDown), "Close player", actions.collapse)
                 }
-                TimeBar(position, state.durationMs, actions.seekTo)
+                TimeBar(position, state.durationMs, actions.seekTo, liveLocked = state.isLiveStation)
                 // The Song | Video switch, as on the upright player, beside the quality.
                 if (state.ui.sourcePill || state.videoAvailable) Row(
                     Modifier.align(Alignment.CenterHorizontally),
@@ -416,25 +416,34 @@ private fun LyricsPeek(lines: PeekLines, next: Boolean, animate: Boolean, onClic
 
 /** Elapsed time, a slim bar to drag or tap, and the time left. */
 @Composable
-private fun TimeBar(position: () -> Long, durationMs: Long, onSeek: (Long) -> Unit) {
+private fun TimeBar(position: () -> Long, durationMs: Long, onSeek: (Long) -> Unit, liveLocked: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     var drag by remember { mutableStateOf<Float?>(null) }
     // The bar reads the position as it's drawn, and the times only change once a second: read
     // here while composing, the whole bar and its times were built again on every frame.
     val now by rememberUpdatedState(position)
-    fun fraction(): Float = drag ?: if (durationMs > 0) (now().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    fun fraction(): Float = if (liveLocked) 1f else drag ?: if (durationMs > 0) (now().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val shownMs by remember(durationMs) { derivedStateOf { (fraction() * durationMs).toLong() / 1000 * 1000 } }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(formatTime(shownMs), style = MaterialTheme.typography.labelLarge.tabular, color = scheme.primary)
+        if (liveLocked) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(Modifier.size(7.dp).background(com.sonora.ui.theme.SonoraColors.StatusBroadcast, CircleShape))
+                Text("LIVE", style = MaterialTheme.typography.labelLarge, color = scheme.onSurface)
+            }
+        } else {
+            Text(formatTime(shownMs), style = MaterialTheme.typography.labelLarge.tabular, color = scheme.primary)
+        }
         Box(
             Modifier
                 .weight(1f)
                 .height(28.dp)
                 .padding(horizontal = 12.dp)
-                .pointerInput(durationMs) {
+                .pointerInput(durationMs, liveLocked) {
+                    if (liveLocked) return@pointerInput
                     detectTapGestures { o -> if (durationMs > 0) onSeek(((o.x / size.width).coerceIn(0f, 1f) * durationMs).toLong()) }
                 }
-                .pointerInput(durationMs) {
+                .pointerInput(durationMs, liveLocked) {
+                    if (liveLocked) return@pointerInput
                     detectSidewaysDrag(
                         onDragStart = { o -> drag = (o.x / size.width).coerceIn(0f, 1f) },
                         onDragEnd = { drag?.let { if (durationMs > 0) onSeek((it * durationMs).toLong()) }; drag = null },
@@ -448,7 +457,11 @@ private fun TimeBar(position: () -> Long, durationMs: Long, onSeek: (Long) -> Un
                     drawRoundRect(scheme.onSurface.copy(alpha = 0.85f), Offset(0f, top), Size(size.width * fraction(), h), CornerRadius(h / 2f))
                 },
         )
-        Text("-" + formatTime((durationMs - shownMs).coerceAtLeast(0)), style = MaterialTheme.typography.labelLarge.tabular, color = scheme.primary)
+        if (liveLocked) {
+            Text("Station", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+        } else {
+            Text("-" + formatTime((durationMs - shownMs).coerceAtLeast(0)), style = MaterialTheme.typography.labelLarge.tabular, color = scheme.primary)
+        }
     }
 }
 

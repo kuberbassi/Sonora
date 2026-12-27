@@ -106,6 +106,7 @@ object Core {
         com.sonora.data.library.LikedSync.init(startAfterMs = if (form == "watch") 20_000 else 0)
         // After the account and the followed artists: it keeps them in step with YouTube Music's subscriptions.
         if (phone) com.sonora.data.releases.ArtistSync.init(app)
+        com.sonora.data.innertube.StreamResolver.init(app)
         InnerTubeXResolver.init(app)
     }
 

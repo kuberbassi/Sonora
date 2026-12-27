@@ -1015,6 +1015,8 @@ fun SeekBar(
     showTimes: Boolean = true,
     /** Called with true while the bar is being scrubbed, false when the finger lifts. */
     onScrubbing: ((Boolean) -> Unit)? = null,
+    /** Pins the bar at 100% and disables seeking for YouTube live stations. */
+    liveLocked: Boolean = false,
 ) {
     var dragFraction by remember(durationMs) { mutableStateOf<Float?>(null) }
     // Where the finger let go (or tapped), held until the player has got there: the seek takes
@@ -1033,7 +1035,7 @@ fun SeekBar(
     // A caller that auto-hides its chrome needs to know a scrub is in flight.
     LaunchedEffect(dragFraction != null) { onScrubbing?.invoke(dragFraction != null) }
     fun seekTo(f: Float) {
-        if (durationMs <= 0) return
+        if (liveLocked || durationMs <= 0) return
         heldFraction = f.coerceIn(0f, 1f)
         onSeek((f.coerceIn(0f, 1f) * durationMs).toLong())
     }
@@ -1047,7 +1049,7 @@ fun SeekBar(
     val base = look.seekbarThickness.dp.dp
     val trackHeight by animateDpAsState(if (dragFraction != null) base * 2 else base, label = "track")
     // The dot rides the track; the line stands across it; "While dragging" only shows while held.
-    val thumbShown = when (look.seekbarThumb) {
+    val thumbShown = !liveLocked && when (look.seekbarThumb) {
         com.sonora.data.settings.SeekbarThumb.DOT, com.sonora.data.settings.SeekbarThumb.LINE -> dragFraction == null
         com.sonora.data.settings.SeekbarThumb.TOUCH -> dragFraction != null
         com.sonora.data.settings.SeekbarThumb.NONE -> false
@@ -1068,11 +1070,11 @@ fun SeekBar(
     val markDot = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
 
     val seekHaptics = com.sonora.ui.components.rememberHaptics()
-    fun fraction(): Float = dragFraction ?: heldFraction
+    fun fraction(): Float = if (liveLocked) 1f else dragFraction ?: heldFraction
     ?: if (durationMs > 0) (position().toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     // Until the song's length is known there's nothing to seek: a band of light runs along the
     // track instead, so it reads as loading rather than stuck at the start.
-    val loading = durationMs <= 0
+    val loading = !liveLocked && durationMs <= 0
     val sweep = if (loading && playing && !look.reduceAnimation) rememberInfiniteTransition(label = "seekLoading")
         .animateFloat(-0.3f, 1.3f, infiniteRepeatable(tween(1_300, easing = LinearEasing)), label = "sweep") else null
     val sheen = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
@@ -1185,6 +1187,7 @@ fun SeekBar(
                     .height(maxOf(48.dp, base * 6f))
                     .onFocusChanged { focused = it.isFocused }
                     .onKeyEvent { e ->
+                        if (liveLocked) return@onKeyEvent false
                         val step = seekStepMs(e.key, durationMs) ?: return@onKeyEvent false
                         if (e.type == KeyEventType.KeyDown) onSeek((position() + step).coerceIn(0L, durationMs))
                         true
@@ -1194,20 +1197,26 @@ fun SeekBar(
                     // re-recording the rest of the player.
                     .graphicsLayer()
                     .semantics {
-                        contentDescription = "Playback position. Drag away from the bar for fine scrubbing."
+                        contentDescription = if (liveLocked) {
+                            "Live station, pinned to live edge."
+                        } else {
+                            "Playback position. Drag away from the bar for fine scrubbing."
+                        }
                         progressBarRangeInfo = ProgressBarRangeInfo(fraction(), 0f..1f)
                         setProgress { value ->
-                            if (durationMs <= 0) false else {
+                            if (liveLocked || durationMs <= 0) false else {
                                 onSeek((value.coerceIn(0f, 1f) * durationMs).toLong()); true
                             }
                         }
                     }
-                    .pointerInput(durationMs) {
+                    .pointerInput(durationMs, liveLocked) {
+                        if (liveLocked) return@pointerInput
                         detectTapGestures { offset ->
                             seekTo(offset.x / size.width)
                         }
                     }
-                    .pointerInput(durationMs) {
+                    .pointerInput(durationMs, liveLocked) {
+                        if (liveLocked) return@pointerInput
                         detectSidewaysDrag(
                             onDragStart = { scrubStartY = it.y; dragFraction = (it.x / size.width).coerceIn(0f, 1f) },
                             onDragEnd = {
@@ -1411,7 +1420,38 @@ fun SeekBar(
         val elapsedSeconds by remember(durationMs) {
             derivedStateOf { (((dragFraction ?: heldFraction)?.times(durationMs)?.toLong() ?: position()) / 1000) }
         }
-        if (showTimes && look.seekbarTime != com.sonora.data.settings.SeekbarTime.HIDDEN) {
+        if (showTimes && liveLocked) {
+            val timeStyle = MaterialTheme.typography.labelMedium
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .background(com.sonora.ui.theme.SonoraColors.StatusBroadcast, androidx.compose.foundation.shape.CircleShape),
+                    )
+                    Text(
+                        "LIVE",
+                        style = timeStyle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+                quality?.let { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { it() } }
+                Text(
+                    "Station",
+                    style = timeStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        } else if (showTimes && look.seekbarTime != com.sonora.data.settings.SeekbarTime.HIDDEN) {
             val timeStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
             val measurer = androidx.compose.ui.text.rememberTextMeasurer()
             val density = LocalDensity.current
@@ -1440,7 +1480,7 @@ fun SeekBar(
                 )
             }
         }
-        if (showTimes && look.seekbarTime == com.sonora.data.settings.SeekbarTime.HIDDEN) quality?.let { Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) { it() } }
+        if (showTimes && !liveLocked && look.seekbarTime == com.sonora.data.settings.SeekbarTime.HIDDEN) quality?.let { Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) { it() } }
     }
 }
 

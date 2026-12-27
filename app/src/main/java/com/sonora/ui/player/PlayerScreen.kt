@@ -190,6 +190,7 @@ fun PlayerScreen(
     val canvasVideo by vm.canvasVideo.collectAsState()
     val videoMode by vm.videoMode.collectAsState()
     val videoAvailable by vm.videoAvailable.collectAsState()
+    val isLiveStation by vm.isLiveStation.collectAsState()
     // Picture-in-picture, where the phone has it and it isn't turned off for the app.
     val pipAllowed by PictureInPicture.allowed.collectAsState()
     val pipActive by PictureInPicture.active.collectAsState()
@@ -251,7 +252,7 @@ fun PlayerScreen(
             shown, isPlaying, isSounding, isBuffering, hasNext, shuffle, repeat, duration,
             lyrics, queue, currentIndex, upNext, sound, theme, ui, source, audioFormat,
             shuffleMode, smartShuffleAvailable, coverVideo, canvasVideo, loadingMessage,
-            videoMode, videoAvailable,
+            videoMode, videoAvailable, isLiveStation,
         ),
         position = rememberPlaybackPosition(vm),
         buffered = vm::bufferedPositionMs,
@@ -1446,7 +1447,7 @@ fun PlayerLayout(
                                                     CassettePane(
                                                         current,
                                                         state.isPlaying,
-                                                        progress = { if (state.durationMs > 0) position() / state.durationMs.toFloat() else 0f },
+                                                        progress = { if (state.isLiveStation) 1f else if (state.durationMs > 0) position() / state.durationMs.toFloat() else 0f },
                                                         onSwipeNext = coverNext,
                                                         onSwipePrevious = coverPrevious,
                                                         animate = !state.ui.reduceAnimation,
@@ -1961,11 +1962,12 @@ fun PlayerLayout(
                                             state.durationMs,
                                             onSeek = actions.seekTo,
                                             modifier = Modifier.swipeRegion(swipeRegions, "seek bar"),
-                                            wavy = state.ui.wavySeekbar && !state.ui.reduceAnimation && !apple,
+                                            wavy = state.ui.wavySeekbar && !state.ui.reduceAnimation && !apple && !state.isLiveStation,
                                             playing = state.isPlaying,
-                                            lyricAt = lyricAt,
-                                            marks = marks,
-                                            visualizer = state.ui.seekbarWaveform && !state.ui.wavySeekbar && !apple,
+                                            lyricAt = if (state.isLiveStation) null else lyricAt,
+                                            marks = if (state.isLiveStation) emptyList() else marks,
+                                            visualizer = state.ui.seekbarWaveform && !state.ui.wavySeekbar && !apple && !state.isLiveStation,
+                                            liveLocked = state.isLiveStation,
                                             quality = {
                                                 if (state.ui.sourcePill) SourceQualityBadge(
                                                     current.videoId,
@@ -1994,7 +1996,7 @@ fun PlayerLayout(
                                             animate = !state.ui.reduceAnimation && state.loadingMessage?.startsWith(
                                                 "Offline"
                                             ) != true,
-                                            progress = { if (state.durationMs > 0) position() / state.durationMs.toFloat() else 0f },
+                                            progress = { if (state.isLiveStation) 1f else if (state.durationMs > 0) position() / state.durationMs.toFloat() else 0f },
                                             onRewind10 = if (isEpisode) {
                                                 { actions.seekTo((position() - 10_000L).coerceAtLeast(0L)) }
                                             } else null,

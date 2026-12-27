@@ -112,6 +112,9 @@ class PlayerConnection(private val context: Context) {
 
     private val _durationMs = MutableStateFlow(0L)
     val durationMs = _durationMs.asStateFlow()
+    private val _isLiveStation = MutableStateFlow(false)
+    /** True while playing a YouTube live station (pinned to live edge, non-seekable). */
+    val isLiveStation = _isLiveStation.asStateFlow()
     private val _durationOf = MutableStateFlow<Pair<String?, Long>>(null to 0L)
     /** The duration together with the item it belongs to. */
     val durationOf = _durationOf.asStateFlow()
@@ -326,18 +329,26 @@ class PlayerConnection(private val context: Context) {
         // length until the new one loads; it keeps the one it had, so the seek bar and
         // times don't empty to "--:--" while it plays on.
         val id = mixing?.item?.mediaId ?: player.currentMediaItem?.mediaId
-        val duration = (if (mixing != null) mixing.durationMs().takeIf { it > 0 } else player.duration.takeIf { it > 0 })
-            ?: _durationOf.value.takeIf { id != null && it.first == id }?.second
-            ?: 0L
+        val liveStation = id != null &&
+            !com.sonora.data.radio.Radio.isRadio(id) &&
+            (player.isCurrentMediaItemLive || StreamResolver.isLiveStream(id))
+        _isLiveStation.value = liveStation
+        val duration = if (liveStation) {
+            0L
+        } else {
+            (if (mixing != null) mixing.durationMs().takeIf { it > 0 } else player.duration.takeIf { it > 0 })
+                ?: _durationOf.value.takeIf { id != null && it.first == id }?.second
+                ?: 0L
+        }
         _durationMs.value = duration
         _durationOf.value = id to duration
         // Video mode follows the item's own address, so a swap the service makes (an upgrade, a recovery) settles the toggle on what is actually playing.
         _videoMode.value = (mixing?.item ?: player.currentMediaItem)?.localConfiguration?.uri
             ?.let { isVideoUri(it) || isVideoOnlyUri(it) } == true
-        _videoAvailable.value = AppSettings.playback.value.videoModeEnabled && id?.let { StreamResolver.hasVideo(it) } == true
+        _videoAvailable.value = !liveStation && AppSettings.playback.value.videoModeEnabled && id?.let { StreamResolver.hasVideo(it) } == true
         // A song served without its response ever being parsed (from the cache,
         // a download) has no answer yet: ask, and light the toggle if it has one.
-        if (id != null && !_videoAvailable.value && videoCheckId != id && AppSettings.playback.value.videoModeEnabled) {
+        if (id != null && !liveStation && !_videoAvailable.value && videoCheckId != id && AppSettings.playback.value.videoModeEnabled) {
             videoCheckId = id
             scope.launch {
                 // A song restored paused after a relaunch can be asked about before the probe's engine has warmed up: that ask comes back unanswered, which is not a no.
@@ -798,6 +809,8 @@ class PlayerConnection(private val context: Context) {
         if (controller.playWhenReady && (controller.playerError == null || !AppSettings.isOnline())) {
             controller.pause()
         } else {
+            // Live stations snap back to the live edge on resume instead of playing stale buffered audio.
+            if (_isLiveStation.value) controller.seekToDefaultPosition()
             // After an error the player sits idle; play() alone won't restart it.
             if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
             controller.play()
@@ -806,6 +819,7 @@ class PlayerConnection(private val context: Context) {
 
     fun play() {
         val controller = controller ?: return
+        if (_isLiveStation.value && !controller.isPlaying) controller.seekToDefaultPosition()
         if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
         controller.play()
     }
@@ -891,6 +905,11 @@ class PlayerConnection(private val context: Context) {
     /** Restarts the current track, or goes back one if it has only just begun. */
     fun skipPrevious() {
         val controller = controller ?: return
+        if (_isLiveStation.value) {
+            if (controller.hasPreviousMediaItem()) controller.seekToPreviousMediaItem()
+            else controller.seekToDefaultPosition()
+            return
+        }
         mixingIndex(controller)?.let { controller.seekTo(it, 0); return }
         controller.seekToPrevious()
     }
@@ -927,6 +946,7 @@ class PlayerConnection(private val context: Context) {
     }
 
     fun seekTo(positionMs: Long) {
+        if (_isLiveStation.value) return
         val controller = controller ?: return
         steadier.reset()
         // Mixing: a seek is in the song shown, the one coming in.

@@ -82,13 +82,17 @@ internal fun FormatDetailsDialog(song: Song?, format: AudioFormatInfo?, onDismis
     val channels = format?.channels
     val trackRate = pipe.outputSampleRateHz ?: rate
     val dolby = com.sonora.playback.dolbyName(format)
+    val isLive = song?.videoId?.let {
+        com.sonora.data.innertube.StreamResolver.isLiveStream(it) || com.sonora.data.radio.Radio.isRadio(it)
+    } == true
     val quality = when {
+        isLive -> "LIVE"
         dolby != null -> dolby.uppercase(java.util.Locale.ROOT)
         lossless && (bits ?: 0) >= 24 -> "HI-RES LOSSLESS"
         lossless -> "LOSSLESS"
-        (kbps ?: 0) >= 256 -> "HIGH QUALITY"
+        (kbps ?: 0) >= 256 -> "HQ"
         format == null -> "WAITING FOR THE STREAM"
-        else -> "STANDARD QUALITY"
+        else -> "STANDARD"
     }
     // A song from this phone's music: its size and where it lives.
     val local = song?.videoId?.takeIf { it.startsWith(LocalMusic.PREFIX) }?.let(LocalMusic::contentUri)
@@ -158,11 +162,19 @@ internal fun FormatDetailsDialog(song: Song?, format: AudioFormatInfo?, onDismis
                 })
                 DetailRow(ImageVector.vectorResource(AppIcons.Info), "Signal Path", when {
                     bitPerfect is BitPerfectUsb.Status.Active -> com.sonora.i18n.Tr.f("Direct bit-perfect ({0})", kiloHertz((bitPerfect as BitPerfectUsb.Status.Active).sampleRate))
+                    pipe.offload -> "Hardware offload"
                     trackRate != null && mixerRate != null && trackRate != mixerRate -> com.sonora.i18n.Tr.f("Resampled by Android to {0}", kiloHertz(mixerRate))
                     trackRate != null -> com.sonora.i18n.Tr.f("Native rate ({0})", kiloHertz(trackRate))
                     else -> "—"
                 })
-                DetailRow(ImageVector.vectorResource(AppIcons.GraphicEq), "Output Format", pipe.outputEncoding ?: if (pb.floatOutput) "Float32" else "16-bit PCM")
+                DetailRow(ImageVector.vectorResource(AppIcons.GraphicEq), "Output Format", when (val bp = bitPerfect) {
+                    is BitPerfectUsb.Status.Active -> com.sonora.i18n.Tr.f("{0}-bit PCM (direct)", bp.bits)
+                    else -> when {
+                        pipe.offload -> "Hardware offload"
+                        pipe.outputEncoding != null -> pipe.outputEncoding!!
+                        else -> if (pb.floatOutput) "Float32 (configured)" else "16-bit PCM (configured)"
+                    }
+                })
             }
             DetailsCard("Source & storage") {
                 val provider = when {

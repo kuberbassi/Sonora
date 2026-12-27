@@ -37,6 +37,7 @@ object SonoraColors {
     val StatusChosen = Color(0xFF4ADE80)
     val StatusTrouble = Color(0xFFFBBF24)
     val StatusLive = Color(0xFF4CAF50)
+    val StatusBroadcast = Color(0xFFFF453A)
     val StatusSpeaking = Color(0xFF4CD964)
 
     val AutomixGain = Color(0xFFF5C542)

@@ -60,6 +60,7 @@ data class PlayerUiState(
     val loadingMessage: String? = null,
     val videoMode: Boolean = false,
     val videoAvailable: Boolean = false,
+    val isLiveStation: Boolean = false,
 )
 
 class PlayerActions(
