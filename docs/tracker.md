@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-27 20:44 +0530
+**Last updated:** 2026-12-27 22:30 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -178,6 +178,18 @@ Sorted by priority and dependency. Status values: `confirmed`, `implemented`, `u
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-27 22:30 +0530 | `release` Branch Workflow & 6 More Monolith Splits `[skip ci]`
+- Switched `.github/workflows/release.yml` `on.push.branches` from `["main"]` to `["release"]`, updated version-stamp pushback to `release` (also staging `Cargo.lock` and `launcher/package-lock.json` so lockfiles stay aligned with `set-version.mjs`), and updated `desktop-release.yml`, `pages.yml`, `docs/releases.md`, and `README.md` to match. Everyday development pushes to `main` no longer trigger Windows/Android release builds; push/fast-forward `release` when ready to ship.
+- Noted earlier CI run `52128591979` (`240f94a1`) passed `1,578/1,579` Android tests; the sole failure was the recurring timing flake `ConnectSessionTest > aPausedDeviceStartingConnectAgainDoesntTakeTheMusicBack`.
+- Split 6 more monoliths cleanly without behavioral changes:
+  - `app/src/main/java/com/sonora/ui/library/LibraryHome.kt`: `2,477` -> `1,384` lines + `LibraryPages.kt` (`1,218`; widened `PlaylistRow` and `SaveToAccountDialog` to `internal`).
+  - `app/src/main/java/com/sonora/ui/player/PlayerParts.kt`: `2,197` -> `1,460` lines + `PlayerWidgets.kt` (`897`; widened 7 shared declarations to `internal`).
+  - `crates/sonora-ytm/src/lib.rs`: `2,625` -> `601` lines + `parse.rs` (`1,547`, `pub(crate) struct PageCredit` + 3 `pub(crate)` test helpers) + `tests.rs` (`481`).
+  - `crates/sonora-wasapi/src/engine.rs`: `1,852` -> `1,532` lines + `engine/pcm.rs` (`323`).
+  - `crates/sonora-core/src/ffi.rs`: `2,297` -> `1,984` lines + `ffi/tests.rs` (`312`, adjusted `../../../../web/` vector paths).
+  - `launcher/src/App.tsx`: `8,626` -> `8,502` lines + `components/views/{explore,history,liked}.tsx` (`118`, `103`, `106` lines; removed unused `regionOptions` import).
+- Verified: `cargo test -p sonora-ytm -p sonora-wasapi -p sonora-core --offline` (**0 warnings; `69/69` (1 ignored), `7/7`, `73/73`**; `Cargo.lock` restored clean); `.\gradlew.bat :app:compileDebugKotlin --offline --no-daemon --console=plain` (**BUILD SUCCESSFUL**, `2m 32s`, pre-existing warnings only); `npm --prefix launcher run build` (**exit 0, 0 chunk warnings**, `index` `418.95 kB`) + `npm --prefix launcher test` (**`15/15` passed**); `NEW_DIFF_EM=0`.
 
 ### 2026-12-27 20:44 +0530 | Cache Cleanup, Vite Zero-Warning Split, `PlayerChrome.kt` Split, CSS `rgba()` Tokens & 24 More `CancellationException` Fixes
 - Deleted stale `target/debug/` cache (`53,938,574,118` B / ~`50.2 GiB` reclaimed; verified `EXISTS=False`).

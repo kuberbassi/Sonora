@@ -62,7 +62,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-android-core.ps1
 
 ## Releases & CI
 
-Pushes to `main` (outside docs-only paths) run `.github/workflows/release.yml`, which builds, tests, signs, and publishes both the universal Android APK and Windows x64 installers (`.exe`, `.msi`, portable) with `checksums-sha256.txt` and its Ed25519 signature (`keys/desktop-update-ed25519.pem`). Manual workflows provide validation (`ci.yml`), signed test APKs (`preview.yml`), desktop-only rebuilds (`desktop-release.yml`), and web builds (`pages.yml`, `web-preview.yml`). See [docs/releases.md](docs/releases.md).
+Pushes to the `release` branch (outside docs-only paths) run `.github/workflows/release.yml`, which builds, tests, signs, and publishes both the universal Android APK and Windows x64 installers (`.exe`, `.msi`, portable) with `checksums-sha256.txt` and its Ed25519 signature (`keys/desktop-update-ed25519.pem`). Regular development pushes to `main` do not trigger release builds; when ready to deploy, push to both `main` and `release`. Manual workflows provide validation (`ci.yml`), signed test APKs (`preview.yml`), desktop-only rebuilds (`desktop-release.yml`), and web builds (`pages.yml`, `web-preview.yml`). See [docs/releases.md](docs/releases.md).
 
 ## Documentation
 

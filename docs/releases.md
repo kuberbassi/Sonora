@@ -6,8 +6,8 @@ Single release reference for Sonora, combining the pipeline/signing runbook, cro
 
 ## 1. Unified Pipeline (`.github/workflows/release.yml`)
 
-- **Triggers:** push to `main` (ignoring `docs/**`, `*.md`, `site/**`, `.github/release-notes/**`, and commits with `[skip ci]`, `[skip deploy]`, or `chore(release)`) plus manual **Actions -> Release -> Run workflow** (`bump`: `patch` default | `minor` | `major`).
-- **Concurrency:** `group: release`, `cancel-in-progress: false`. Never push workflow edits to `main` while another release run is mid-flight, or GitHub rejects the earlier run's tag/version push with `403`.
+- **Triggers:** push to `release` (ignoring `docs/**`, `*.md`, `site/**`, `.github/release-notes/**`, and commits with `[skip ci]`, `[skip deploy]`, or `chore(release)`) plus manual **Actions -> Release -> Run workflow** (`bump`: `patch` default | `minor` | `major`). Normal development pushes to `main` do not trigger release builds; push/fast-forward `release` alongside `main` when ready to deploy.
+- **Concurrency:** `group: release`, `cancel-in-progress: false`. Never push workflow edits to `release` while another release run is mid-flight, or GitHub rejects the earlier run's tag/version push with `403`.
 - **`prepare` job:** runs `node scripts/release/next-version.mjs <bump>`, anchored on the current version line (`0.5.x`) in `app/build.gradle.kts` / `launcher/package.json` / `Cargo.toml`. Skips if `HEAD` is already tagged.
 - **`android` + `windows` jobs (parallel):**
   - Stamp strict 3-part SemVer (`X.Y.Z`) via `node scripts/release/set-version.mjs <version>` (monotonic Android `versionCode = X*1000000 + Y*1000 + Z`).

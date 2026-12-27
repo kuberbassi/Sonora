@@ -1,4 +1,4 @@
-# Publishes the website on explicit dispatch or after a successful main-branch release.
+# Publishes the website on explicit dispatch or after a successful release-branch release.
 # Pages has to be switched on once: Settings > Pages > Source: GitHub Actions.
 name: Website
 
@@ -22,7 +22,7 @@ jobs:
     if: >-
       ${{ !contains(github.event.head_commit.message, '[skip deploy]') &&
       (github.event_name != 'workflow_run' ||
-        (github.event.workflow_run.head_branch == 'main' &&
+        (github.event.workflow_run.head_branch == 'release' &&
          github.event.workflow_run.conclusion == 'success' &&
          !contains(github.event.workflow_run.head_commit.message, '[skip deploy]'))) }}
     runs-on: ubuntu-latest

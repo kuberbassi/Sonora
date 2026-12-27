@@ -1,4 +1,3 @@
-import { regionOptions } from "./regions";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -115,6 +114,9 @@ import { RoomCode, roomIdentity } from "./together/crypto";
 import { RoomSession, type RoomPlayer, type RoomView } from "./together/session";
 import { UsersRound } from "lucide-react";
 import { DownloadsView } from "./components/views/downloads";
+import { ExploreView } from "./components/views/explore";
+import { HistoryView } from "./components/views/history";
+import { LikedView } from "./components/views/liked";
 import { RadioView } from "./components/views/radio";
 import { SearchView } from "./components/views/search";
 const ReplayView = React.lazy(() => import("./components/views/replay").then((m) => ({ default: m.ReplayView })));
@@ -5684,88 +5686,21 @@ export const App: React.FC = () => {
             )}
 
             {tab === "explore" && (
-              <div className="view-enter">
-                <PageHeader title="Explore" tabs={exploreNavigation} actions={<>
-                    <button
-                      type="button"
-                      className="pill-btn"
-                      onClick={() => openBrowse("Mixed for you", "FEmusic_mixed_for_you")}
-                    >
-                      Mixed for you
-                    </button>
-                    <GlideSelect
-                      align="right"
-                      value={chartsCountry}
-                      options={[...regionOptions.map(region => ({...region,label: `Charts: ${region.label}`})), {value:"ZZ",label:"Charts: Global"}]}
-                      onChange={async (cc) => {
-                        setChartsCountry(cc);
-                        try {
-                          const charts = await api.fetchYtmCharts(cc);
-                          setBrowseDetail({
-                            title: `Charts (${cc === "ZZ" ? "Global" : cc})`,
-                            browseId: "FEmusic_charts",
-                            page: charts,
-                          });
-                          navigate("browse");
-                        } catch (e) {
-                          showToast(String(e));
-                        }
-                      }}
-                    />
-                </>}/>
-
-                {explorePage?.moods && explorePage.moods.length > 0 && (
-                  <section className="section-block">
-                    <h2 className="section-heading">Moods and genres</h2>
-                    <div className="mood-pill-grid">
-                      {explorePage.moods.slice(0, 18).map((m, mi) => {
-                        const stripeHex = m.color_stripe
-                          ? `#${(m.color_stripe & 0x00ffffff).toString(16).padStart(6, "0")}`
-                          : "rgba(255,255,255,0.45)";
-                        return (
-                          <button
-                            key={`${m.label}-${mi}`}
-                            type="button"
-                            className="mood-pill"
-                            onClick={() => openBrowse(m.label, m.browse_id, m.params)}
-                          >
-                            <span className="mood-pill-bar" style={{ background: stripeHex }} />
-                            <span className="track-title">{m.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
-
-                {explorePage?.sections.map((sec, i) => (
-                  <ShelfSection
-                    key={`${sec.title}-${i}`}
-                    title={sec.title || "Charts"}
-                    layout="carousel"
-                  >
-                    {sec.items.map((item, j) => {
-                      const artistCard = isArtistCard(item);
-                      return (
-                        <ShelfCard
-                          key={`${item.title}-${j}`}
-                          title={item.title}
-                          onContextMenu={(e) => openCollectionMenu(e, item)}
-                          subtitle={item.subtitle}
-                          coverUrl={item.thumbnail_url}
-                          videoId={item.video_id}
-                          fallbackArtist={cleanShelfArtist(item.subtitle) || item.subtitle}
-                          round={artistCard}
-                          artistFallback={artistCard}
-                          sizePx={480}
-                          onOpen={() => openShelfItem(item)}
-                          onPlay={() => playShelfItem(item)}
-                        />
-                      );
-                    })}
-                  </ShelfSection>
-                ))}
-              </div>
+              <ExploreView
+                navigation={exploreNavigation}
+                chartsCountry={chartsCountry}
+                explorePage={explorePage}
+                onChangeChartsCountry={setChartsCountry}
+                onOpenCharts={(title, page) => {
+                  setBrowseDetail({ title, browseId: "FEmusic_charts", page });
+                  navigate("browse");
+                }}
+                onOpenBrowse={openBrowse}
+                onOpenCollectionMenu={openCollectionMenu}
+                onOpenShelfItem={openShelfItem}
+                onPlayShelfItem={playShelfItem}
+                onNotify={showToast}
+              />
             )}
 
             {(tab === "radio" || tab === "podcasts" || tab === "audiobooks") && (
@@ -5823,131 +5758,72 @@ export const App: React.FC = () => {
             )}
 
             {tab === "history" && (
-              <div className="view-enter">
-                <PageHeader title="History" tabs={listeningNavigation} actions={
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        const res = await api.syncYtmHistory();
-                        setRecent(res.recent);
-                        showToast(`Synced ${res.added_count} plays from YouTube Music`);
-                      } catch (e) {
-                        showToast(String(e));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    <RefreshCw size={14} />
-                    <span>Sync</span>
-                  </button>
-                }/>
-                {sortedHistory.length === 0 ? <EmptyState icon={<History size={28}/>} title="Your history is quiet" description="Play music or sync your YouTube Music listening history."/> : <>
-                <button className="pill-btn history-sort-control" type="button" onClick={() => setHistoryOldest((v) => !v)}>{historyOldest ? "Oldest \u2191" : "Latest \u2193"}</button>
-                <div className={`track-table-head${compactRows ? " compact" : ""}`}>
-                  <span className="track-table-head-num">#</span><span className="track-table-head-spacer" />
-                  <span className="track-table-head-title">Title</span><span className="track-table-head-album">Album</span>
-                  <span className="track-table-head-actions" /><span className="track-table-head-dur">Time</span>
-                </div>
-                <div className="track-list">
-                  {sortedHistory.map((entry, idx) => (
-                    <TrackRow
-                      key={`${entry.track.id}-${entry.played_at_ms}-${idx}`}
-                      index={idx}
-                      track={entry.track}
-                      active={currentSong?.id === entry.track.id}
-                      liked={likedIds.has(entry.track.id)}
-                      downloaded={downloadedIds.has(entry.track.id)}
-                      downloading={downloadingIds.has(entry.track.id)}
-                      compact={compactRows}
-                      showAlbum
-                      onPlay={() => playFromList(sortedHistory.map((r) => r.track), idx)}
-                      onToggleLike={() => handleToggleLike(entry.track)}
-                      onOpenArtist={openArtist}
-                      onOpenAlbum={openBrowse}
-                      onDownload={() => handleDownload(entry.track)}
-                      onAddToPlaylist={() => setPlaylistPickerTrack(entry.track)}
-                      onContextMenu={openTrackMenu}
-                    />
-                  ))}
-                </div></>
-                }
-              </div>
+              <HistoryView
+                navigation={listeningNavigation}
+                busy={busy}
+                sortedHistory={sortedHistory}
+                historyOldest={historyOldest}
+                compactRows={compactRows}
+                currentSongId={currentSong?.id ?? null}
+                likedIds={likedIds}
+                downloadedIds={downloadedIds}
+                downloadingIds={downloadingIds}
+                onSync={async () => {
+                  setBusy(true);
+                  try {
+                    const res = await api.syncYtmHistory();
+                    setRecent(res.recent);
+                    showToast(`Synced ${res.added_count} plays from YouTube Music`);
+                  } catch (e) {
+                    showToast(String(e));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                onToggleSort={() => setHistoryOldest((v) => !v)}
+                onPlayList={playFromList}
+                onToggleLike={handleToggleLike}
+                onOpenArtist={openArtist}
+                onOpenAlbum={openBrowse}
+                onDownload={handleDownload}
+                onAddToPlaylist={setPlaylistPickerTrack}
+                onContextMenu={openTrackMenu}
+              />
             )}
 
             {tab === "liked" && (
-              <div className="view-enter">
-                <div className="hero-header">
-                  <div>
-                    <h1 className="hero-title">Liked songs</h1>
-                    <p className="settings-desc" style={{ marginTop: 4 }}>
-                      {likedTracks.length} songs
-                    </p>
-                  </div>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    {integrations?.ytm_signed_in && (
-                      <button
-                        type="button"
-                        className="pill-btn"
-                        disabled={busy}
-                        onClick={async () => {
-                          setBusy(true);
-                          try {
-                            const res = await api.syncYtmLiked();
-                            setLikedIds(new Set(res.liked_ids));
-                            setLikedTracks(res.liked_tracks);
-                            showToast(`Synced ${res.added_count} likes from YouTube Music`);
-                          } catch (e) {
-                            showToast(String(e));
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        <RefreshCw size={14} />
-                        <span>Sync</span>
-                      </button>
-                    )}
-                    {likedTracks.length > 0 && (
-                      <button
-                        type="button"
-                        className="pill-btn primary"
-                        onClick={() => playFromList(sortedLiked, 0)}
-                      >
-                        <TransportPlayGlyph size={13} />
-                        <span>Play all</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {sortedLiked.length === 0 ? <EmptyState icon={<Heart size={27}/>} title="Keep your favourites close" description="Like songs to build your personal collection."/> : <>{likedHeader}
-                <div className="track-list">
-                  {sortedLiked.map((t, idx) => (
-                    <TrackRow
-                      key={t.id}
-                      index={idx}
-                      track={t}
-                      active={currentSong?.id === t.id}
-                      liked={likedIds.has(t.id)}
-                      downloaded={downloadedIds.has(t.id)}
-                      downloading={downloadingIds.has(t.id)}
-                      compact={compactRows}
-                      showAlbum
-                      onPlay={() => playFromList(sortedLiked, idx)}
-                      onToggleLike={() => handleToggleLike(t)}
-                      onOpenArtist={openArtist}
-                      onOpenAlbum={openBrowse}
-                      onDownload={() => handleDownload(t)}
-                      onAddToPlaylist={() => setPlaylistPickerTrack(t)}
-                      onContextMenu={openTrackMenu}
-                    />
-                  ))}
-                </div></>}
-              </div>
+              <LikedView
+                ytmSignedIn={Boolean(integrations?.ytm_signed_in)}
+                busy={busy}
+                likedCount={likedTracks.length}
+                sortedLiked={sortedLiked}
+                likedHeader={likedHeader}
+                compactRows={compactRows}
+                currentSongId={currentSong?.id ?? null}
+                likedIds={likedIds}
+                downloadedIds={downloadedIds}
+                downloadingIds={downloadingIds}
+                onSync={async () => {
+                  setBusy(true);
+                  try {
+                    const res = await api.syncYtmLiked();
+                    setLikedIds(new Set(res.liked_ids));
+                    setLikedTracks(res.liked_tracks);
+                    showToast(`Synced ${res.added_count} likes from YouTube Music`);
+                  } catch (e) {
+                    showToast(String(e));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                onPlayList={playFromList}
+                onToggleLike={handleToggleLike}
+                onOpenArtist={openArtist}
+                onOpenAlbum={openBrowse}
+                onDownload={handleDownload}
+                onAddToPlaylist={setPlaylistPickerTrack}
+                onContextMenu={openTrackMenu}
+              />
             )}
 
             {tab === "downloads" && (

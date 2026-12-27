@@ -30,7 +30,7 @@ jobs:
   release:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') }}
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'release') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -57,7 +57,7 @@ jobs:
               exit 0
             fi
           fi
-          # Release also runs on later pushes to main, skipping a version already out. Those don't
+          # Release also runs on later pushes to release, skipping a version already out. Those don't
           # rebuild a release's desktop files; running this by hand does, and replaces them.
           if [ -z "$INPUT_TAG" ] && [ "$release_exists" = "true" ] && gh release view "$tag" --json assets -q '.assets[].name' | grep -q -- '-windows-x64-setup\.exe$'; then
             echo "::notice::$tag already has its desktop downloads."
