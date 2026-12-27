@@ -81,6 +81,16 @@ pub(super) struct StreamArg {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct StreamPoTokenArg {
+    pub(super) video_id: String,
+    pub(super) title: Option<String>,
+    pub(super) artist: Option<String>,
+    pub(super) player_po_token: Option<String>,
+    pub(super) streaming_po_token: Option<String>,
+    pub(super) visitor_data: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct SetLikeArg {
     pub(super) track: Track,
     pub(super) liked: bool,

@@ -1133,6 +1133,17 @@ impl SonoraCore {
         title: Option<&str>,
         artist: Option<&str>,
     ) -> CoreResult<ResolvedStream> {
+        self.resolve_stream_with_potoken(video_id, title, artist, None)
+            .await
+    }
+
+    pub async fn resolve_stream_with_potoken(
+        &self,
+        video_id: &str,
+        title: Option<&str>,
+        artist: Option<&str>,
+        po_token: Option<&sonora_ytm::PoTokenBundle>,
+    ) -> CoreResult<ResolvedStream> {
         let cfg = self.config.read().await.clone();
         let cookie = self.ytm_cookie()?;
         let prefer_lossless = cfg.audio_quality.eq_ignore_ascii_case("lossless");
@@ -1142,13 +1153,14 @@ impl SonoraCore {
         };
         Ok(self
             .ytm
-            .resolve_stream_with_quality(
+            .resolve_stream_with_potoken(
                 video_id,
                 cookie.as_deref(),
                 cfg.endpoints.lossless_addon_url.as_deref(),
                 prefer_lossless,
                 cfg.endpoints.jiosaavn_direct_enabled,
                 hint,
+                po_token,
             )
             .await?)
     }

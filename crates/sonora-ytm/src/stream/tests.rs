@@ -223,3 +223,29 @@
         );
         assert!(bytes.len() >= 1024, "expected real audio bytes, got {}", bytes.len());
     }
+
+    #[test]
+    fn apply_potoken_to_payload_sets_non_empty_token_only() {
+        let mut p = json!({ "videoId": "abc12345678" });
+        apply_potoken_to_payload(&mut p, Some("  "));
+        assert!(p.get("serviceIntegrityDimensions").is_none());
+        apply_potoken_to_payload(&mut p, None);
+        assert!(p.get("serviceIntegrityDimensions").is_none());
+        apply_potoken_to_payload(&mut p, Some("tok_player_123"));
+        assert_eq!(
+            p.pointer("/serviceIntegrityDimensions/poToken").and_then(Value::as_str),
+            Some("tok_player_123")
+        );
+    }
+
+    #[test]
+    fn attach_stream_po_token_appends_without_duplicating() {
+        let base = "https://rr1.googlevideo.com/videoplayback?itag=251&expire=999#frag";
+        assert_eq!(attach_stream_po_token(base, None), base);
+        assert_eq!(attach_stream_po_token(base, Some("   ")), base);
+        let with_pot = attach_stream_po_token(base, Some("pot_abc+1"));
+        assert!(with_pot.contains("itag=251"));
+        assert!(with_pot.contains("pot=pot_abc%2B1"));
+        assert!(with_pot.ends_with("#frag"));
+        assert_eq!(attach_stream_po_token(&with_pot, Some("pot_other")), with_pot);
+    }

@@ -12,6 +12,35 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PoTokenBundle {
+    pub player_po_token: Option<String>,
+    pub streaming_po_token: Option<String>,
+    pub visitor_data: Option<String>,
+}
+
+/// Inserts `serviceIntegrityDimensions.poToken` when a non-empty player token is provided.
+pub fn apply_potoken_to_payload(payload: &mut Value, player_pot: Option<&str>) {
+    if let Some(tok) = player_pot.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["serviceIntegrityDimensions"] = json!({ "poToken": tok });
+    }
+}
+
+/// Appends `pot=<token>` to a media URL when absent, preserving existing params and fragments.
+pub fn attach_stream_po_token(url: &str, streaming_pot: Option<&str>) -> String {
+    let Some(tok) = streaming_pot.map(str::trim).filter(|s| !s.is_empty()) else {
+        return url.to_string();
+    };
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_string();
+    };
+    if parsed.query_pairs().any(|(k, _)| k == "pot") {
+        return url.to_string();
+    }
+    parsed.query_pairs_mut().append_pair("pot", tok);
+    parsed.into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YtPrepResult {
     pub signature_timestamp: Option<u32>,
@@ -271,6 +300,28 @@ impl YtmClient {
         jiosaavn_enabled: bool,
         track_hint: Option<(&str, &str)>,
     ) -> YtmResult<ResolvedStream> {
+        self.resolve_stream_with_potoken(
+            video_id,
+            cookie,
+            lossless_addon_url,
+            prefer_lossless,
+            jiosaavn_enabled,
+            track_hint,
+            None,
+        )
+        .await
+    }
+
+    pub async fn resolve_stream_with_potoken(
+        &self,
+        video_id: &str,
+        cookie: Option<&str>,
+        lossless_addon_url: Option<&str>,
+        prefer_lossless: bool,
+        jiosaavn_enabled: bool,
+        track_hint: Option<(&str, &str)>,
+        po_token: Option<&PoTokenBundle>,
+    ) -> YtmResult<ResolvedStream> {
         let player_meta = if track_hint.is_some()
             && (prefer_lossless || jiosaavn_enabled)
         {
@@ -299,8 +350,18 @@ impl YtmClient {
             }
         }
 
-        // Prefer session-bound visitorData when signed in, falling back to sw.js_data anonymous ID.
-        let mut visitor = if cookie.is_some_and(|c| !c.trim().is_empty()) {
+        let visitor_override = po_token
+            .and_then(|p| p.visitor_data.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let player_pot = po_token.and_then(|p| p.player_po_token.as_deref());
+        let streaming_pot = po_token.and_then(|p| p.streaming_po_token.as_deref());
+
+        // Prefer caller-supplied visitorData, then session-bound visitorData, then sw.js_data anonymous ID.
+        let mut visitor = if visitor_override.is_some() {
+            visitor_override
+        } else if cookie.is_some_and(|c| !c.trim().is_empty()) {
             let scope = self.ensure_session_scope(cookie).await;
             if scope.visitor_data.is_some() {
                 scope.visitor_data
@@ -367,7 +428,7 @@ impl YtmClient {
         for profile in ordered {
             let mut try_cookie: Option<&str> = None;
             let mut attempt_res = self
-                .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
+                .request_player_client(video_id, profile, visitor.as_deref(), try_cookie, player_pot, streaming_pot)
                 .await;
 
             // If anonymous call failed with bot/login/age gate, mint a fresh visitor ID once OR retry with session cookie.
@@ -383,7 +444,7 @@ impl YtmClient {
                     if looks_auth_or_bot && has_cookie {
                         try_cookie = cookie;
                         attempt_res = self
-                            .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
+                            .request_player_client(video_id, profile, visitor.as_deref(), try_cookie, player_pot, streaming_pot)
                             .await;
                     }
                     if let Ok((ref c2, _, _)) = attempt_res {
@@ -394,7 +455,7 @@ impl YtmClient {
                                 *g = Some((Instant::now(), fresh.clone()));
                                 visitor = Some(fresh);
                                 attempt_res = self
-                                    .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
+                                    .request_player_client(video_id, profile, visitor.as_deref(), try_cookie, player_pot, streaming_pot)
                                     .await;
                             }
                         }
@@ -1065,6 +1126,8 @@ impl YtmClient {
         profile: &ClientProfile,
         visitor_data: Option<&str>,
         cookie: Option<&str>,
+        player_pot: Option<&str>,
+        streaming_pot: Option<&str>,
     ) -> YtmResult<(Vec<ResolvedStream>, String, Option<ResolvedStream>)> {
         let gl = self.get_country_code();
         let mut client_obj = json!({
@@ -1092,12 +1155,13 @@ impl YtmClient {
             client_obj["visitorData"] = Value::String(vd.to_string());
         }
 
-        let payload = json!({
+        let mut payload = json!({
             "context": { "client": client_obj },
             "videoId": video_id,
             "contentCheckOk": true,
             "racyCheckOk": true,
         });
+        apply_potoken_to_payload(&mut payload, player_pot);
 
         let mut req = self
             .http
@@ -1163,6 +1227,14 @@ impl YtmClient {
                         Some(&ops),
                     );
                 }
+            }
+        }
+        if let Some(tok) = streaming_pot.map(str::trim).filter(|s| !s.is_empty()) {
+            for stream in &mut picked {
+                stream.url = attach_stream_po_token(&stream.url, Some(tok));
+            }
+            if let Some(ref mut m) = mux {
+                m.url = attach_stream_po_token(&m.url, Some(tok));
             }
         }
         let msg = if !picked.is_empty() {

@@ -1504,6 +1504,24 @@ object RustCore {
         dispatchContract("resolve_stream", buildJsonObject {
             put("video_id", videoId); title?.let { put("title", it) }; artist?.let { put("artist", it) }
         }.toString(), epoch)
+    /** Opt-in shadow bridge passing Android PoTokenWebView tokens into sonora-ytm::stream. */
+    fun resolveStreamWithPoToken(
+        videoId: String,
+        playerPoToken: String? = null,
+        streamingPoToken: String? = null,
+        visitorData: String? = null,
+        title: String? = null,
+        artist: String? = null,
+        epoch: Long? = null,
+    ): ContractResult =
+        dispatchContract("resolve_stream_potoken", buildJsonObject {
+            put("video_id", videoId)
+            title?.let { put("title", it) }
+            artist?.let { put("artist", it) }
+            playerPoToken?.takeIf { it.isNotBlank() }?.let { put("player_po_token", it) }
+            streamingPoToken?.takeIf { it.isNotBlank() }?.let { put("streaming_po_token", it) }
+            visitorData?.takeIf { it.isNotBlank() }?.let { put("visitor_data", it) }
+        }.toString(), epoch)
     fun fetchLyrics(videoId: String?, title: String, artist: String, album: String? = null, durationS: Long? = null, epoch: Long? = null): ContractResult =
         dispatchContract("fetch_lyrics", buildJsonObject {
             videoId?.let { put("video_id", it) }; put("title", title); put("artist", artist)

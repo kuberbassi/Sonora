@@ -13,11 +13,9 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
-import { shouldReportYouTubePlay } from "./audio/historyThreshold";
 import {
   applySliderVolume,
   applyToggleMute,
-  effectiveVolume01,
   effectiveVolumePct,
   fromConfigVolume,
   isEffectivelyMuted,
@@ -36,12 +34,9 @@ import {
 import {
   EQ_PRESETS,
   SonoraAudioEngine,
-  formatDuration,
 } from "./audio/AudioEngine";
 import {
   createRecoveryState,
-  nextRecoveryAction,
-  recordHealthyPlaybackProgress,
   type PlaybackRecoveryState,
 } from "./audio/recoveryPolicy";
 import { upgradeThumbUrl } from "./components/CoverArt";
@@ -67,6 +62,8 @@ import { BrowseView } from "./components/views/browse";
 import { useAppEvents } from "./hooks/useAppEvents";
 import { useAudioBridge } from "./hooks/useAudioBridge";
 import { useLibraryActions } from "./hooks/useLibraryActions";
+import { useNativeAudioPoll } from "./hooks/useNativeAudioPoll";
+import { useTrackLoader } from "./hooks/useTrackLoader";
 import { useConnectSync, type RemoteOptimisticState } from "./hooks/useConnectSync";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { AppOverlays, type AppToastState, type ArtworkLightboxState } from "./components/AppOverlays";
@@ -1287,6 +1284,7 @@ export const App: React.FC = () => {
   }, [config?.onboarding_done, tasteKey, hydrateTrackListDurations]);
 
   const stepQueueRef = useRef<(delta: number, autoEnded?: boolean) => void>(() => {});
+  const reportCompletedListenRef = useRef<(excludeNextIdx?: number) => void>(() => {});
   const configRef = useRef<AppConfig | null>(null);
   configRef.current = config;
   const repeatModeRef = useRef<"off" | "all" | "one">("off");
@@ -1396,561 +1394,108 @@ export const App: React.FC = () => {
     };
   }, [sleepEndAt, showToast]);
 
-  // Resolve and play locally when active LOCAL song changes
-  const activeVideoKey = localSong ? `${localSong.id}:${localSong.queue_item_id ?? 0}:${playSeq}` : "";
-  useEffect(() => {
-    const currentSong = localSong;
-    if (!currentSong) return;
-    if (restoredAwaitingPlayRef.current) {
-      return;
-    }
-    let cancelled = false;
-    const epoch = playbackEpochRef.current;
-    const guard = streamGuardRef.current;
-    const stale = () => cancelled || playbackEpochRef.current !== epoch || streamGuardRef.current !== guard;
-    const isLocalTrack = currentSong.id.startsWith("local_");
-    const isGaplessHandoff = gaplessHandoffIdRef.current === currentSong.id;
-    gaplessHandoffIdRef.current = null;
-    gaplessQueuedForRef.current = null;
-    gaplessResolvingKeyRef.current = null;
+  useTrackLoader({
+    localSong,
+    playSeq,
+    queue,
+    queueIndex,
+    config,
+    configRef,
+    volumeRef,
+    mutedRef,
+    preMuteVolumeRef,
+    playingRef,
+    currentSecRef,
+    restoredAwaitingPlayRef,
+    playbackEpochRef,
+    streamGuardRef,
+    gaplessHandoffIdRef,
+    gaplessQueuedForRef,
+    gaplessResolvingKeyRef,
+    gaplessNextStreamMapRef,
+    gaplessSkipStopRef,
+    lastGaplessCountRef,
+    activeRadioRef,
+    audioReadyRef,
+    pendingTransferRef,
+    pendingSeekRef,
+    seekLockUntilRef,
+    nativeAudioActiveRef,
+    engineRef,
+    scrobbledCurrentRef,
+    ytmReportedRef,
+    playStartWallRef,
+    playHeardMsRef,
+    lastHeardPosition,
+    lastTickWallMsRef,
+    recoveryStateRef,
+    resetPlaybackRecovery,
+    applyResolvedDurations,
+    showToast,
+    setActiveRadio,
+    setLyrics,
+    setLyricsLoading,
+    setBio,
+    setSkipSegments,
+    setStreamInfo,
+    setAudioReady,
+    setCurrentSec,
+    setDurationSec,
+    setNativeAudioActive,
+    setSeekEpoch,
+    setPlaying,
+    setPlaybackError,
+    setStreamBuffering,
+  });
 
-    activeRadioRef.current = null;
-    setActiveRadio(null);
-    setLyrics(null);
-    setBio(null);
-    setSkipSegments([]);
-    const optimisticDur = currentSong.duration_ms
-      ? currentSong.duration_ms / 1000
-      : parseDurationTextSec(currentSong.duration_text) ?? 0;
-
-    if (!isGaplessHandoff) {
-      setStreamInfo(null);
-      audioReadyRef.current = false;
-      setAudioReady(false);
-      const pendingInit =
-        pendingTransferRef.current?.trackId === currentSong.id
-          ? pendingTransferRef.current.seekSec
-          : pendingSeekRef.current ?? 0;
-      setCurrentSec(pendingInit);
-      setDurationSec(optimisticDur);
-      lastGaplessCountRef.current = 0;
-      engineRef.current?.stopImmediate();
-      if (nativeAudioActiveRef.current) {
-        nativeAudioActiveRef.current = false;
-        setNativeAudioActive(false);
-      }
-      scrobbledCurrentRef.current = null;
-      ytmReportedRef.current = null;
-      resetPlaybackRecovery(currentSong.id);
-      playStartWallRef.current = Date.now();
-      playHeardMsRef.current = 0;
-      lastHeardPosition.current = null;
-      lastTickWallMsRef.current = Date.now();
-    }
-
-    const nextQueued = queueIndex >= 0 && queueIndex + 1 < queue.length ? queue[queueIndex + 1] : null;
-    const prefetchTimer =
-      nextQueued &&
-      (configRef.current?.audio_backend === "WebAudio" ||
-        Math.abs((configRef.current?.playback_speed || 1.0) - 1.0) >= 0.01)
-        ? window.setTimeout(() => {
-            api.prefetchStream(nextQueued.id, nextQueued.title, nextQueued.artist).catch(() => {});
-          }, 8000)
-        : null;
-
-    const knownDurationS = currentSong.duration_ms
-      ? Math.round(currentSong.duration_ms / 1000)
-      : parseDurationTextSec(currentSong.duration_text);
-    const handoffInfo = isGaplessHandoff
-      ? gaplessNextStreamMapRef.current.get(currentSong.id) ?? null
-      : null;
-    let lyricRequest = 0;
-    const requestLyrics = (duration?: number | null) => {
-      const sequence = ++lyricRequest;
-      setLyricsLoading(true);
-      api.fetchLyrics(currentSong.id, currentSong.title, currentSong.artist, currentSong.album_name, duration ?? undefined)
-        .then(result => { if (!stale() && sequence === lyricRequest) setLyrics(previous => result ?? previous); })
-        .catch(() => {})
-        .finally(() => { if (!stale() && sequence === lyricRequest) setLyricsLoading(false); });
-    };
-    if (isGaplessHandoff) {
-      setAudioReady(true);
-      gaplessNextStreamMapRef.current.delete(currentSong.id);
-      if (handoffInfo) {
-        setStreamInfo(handoffInfo);
-        engineRef.current?.setTrackLoudnessDb(handoffInfo.loudness_db ?? null);
-        if (handoffInfo.duration_sec && handoffInfo.duration_sec > 0) {
-          setDurationSec(handoffInfo.duration_sec);
-          applyResolvedDurations({ [currentSong.id]: formatDuration(handoffInfo.duration_sec) });
-        }
-        api.audioSyncProcessing(
-          effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
-          handoffInfo.loudness_db ?? null,
-        ).catch(() => {});
-      }
-      api
-        .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
-        .catch(() => {});
-    } else {
-      (async () => {
-        try {
-          const info = await api.resolveStreamInfo(currentSong.id, currentSong.title, currentSong.artist);
-          if (stale()) return;
-          setStreamInfo(info);
-          if (info.source_label.startsWith("LIVE") || info.mime_type.toLowerCase().includes("mpegurl")) {
-            setDurationSec(0);
-          } else if (info.duration_sec && info.duration_sec > 0) {
-            setDurationSec(info.duration_sec);
-            const durText = formatDuration(info.duration_sec);
-            applyResolvedDurations({ [currentSong.id]: durText });
-            if (!knownDurationS) requestLyrics(info.duration_sec);
-          }
-          engineRef.current?.setTrackLoudnessDb(info.loudness_db ?? null);
-          const isLiveSource =
-            info.source_label.startsWith("LIVE") ||
-            info.mime_type.toLowerCase().includes("mpegurl");
-          const canNative =
-            !isLiveSource &&
-            config?.audio_backend !== "WebAudio" &&
-            Math.abs((config?.playback_speed || 1.0) - 1.0) < 0.01 &&
-            typeof (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== "undefined";
-          let usedNative = false;
-          if (canNative) {
-            try {
-              await api.audioStartTrack({
-                videoId: currentSong.id,
-                streamUrl: info.stream_url,
-                mimeType: info.mime_type,
-                bitrateKbps: info.bitrate_kbps,
-                sourceLabel: info.source_label,
-                loudnessDb: info.loudness_db ?? null,
-                volume: effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
-              });
-              if (stale()) return;
-              nativeAudioActiveRef.current = true;
-              setNativeAudioActive(true);
-              usedNative = true;
-            } catch {
-              if (stale()) return;
-              usedNative = false;
-            }
-          }
-          if (!usedNative) {
-            nativeAudioActiveRef.current = false;
-            setNativeAudioActive(false);
-            await engineRef.current?.loadAndPlay(info.stream_url, config?.playback_speed || 1.0);
-          }
-          if (stale()) return;
-          const requestedSeek = pendingSeekRef.current;
-          pendingSeekRef.current = null;
-          if (requestedSeek !== null) {
-            if (usedNative) await api.audioControl("seek", requestedSeek * 1000);
-            else engineRef.current?.seek(requestedSeek);
-            currentSecRef.current = requestedSeek;
-            setCurrentSec(requestedSeek);
-          }
-          if (stale()) return;
-          if (!playingRef.current) {
-            if (usedNative) await api.audioControl("pause").catch(() => {});
-            else engineRef.current?.pause();
-          }
-          if (stale()) return;
-          audioReadyRef.current = true;
-          setAudioReady(true);
-          if (pendingTransferRef.current?.trackId === currentSong.id) {
-            const xfer = pendingTransferRef.current;
-            pendingTransferRef.current = null;
-            const projected = xfer.seekSec + (xfer.shouldPlay && xfer.projectionStartedAt ? Math.max(0, Date.now() - xfer.projectionStartedAt) / 1000 : 0);
-            const target = Math.min(optimisticDur || Number.MAX_SAFE_INTEGER, projected);
-            if (target > 0) {
-              seekLockUntilRef.current = Date.now() + 550;
-              if (usedNative) {
-                await api.audioControl("seek", target * 1000).catch(() => {});
-              } else {
-                engineRef.current?.seek(target);
-              }
-              setCurrentSec(target);
-              setSeekEpoch((e) => e + 1);
-            }
-            if (xfer.sourceDeviceId && xfer.shouldPlay) {
-              api.connectSendCommand({ to: xfer.sourceDeviceId, action: "pause" }).catch((error) => showToast(String(error)));
-            }
-            if (!xfer.shouldPlay) {
-              if (usedNative) {
-                await api.audioControl("pause").catch(() => {});
-              } else {
-                engineRef.current?.pause();
-              }
-              playingRef.current = false;
-              setPlaying(false);
-              api.coreSetPlaybackStatus("Paused", Math.round(target * 1000)).catch(() => {});
-            }
-          }
-          api
-            .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
-            .catch(() => {});
-        } catch (e) {
-          const msg = String(e);
-          if (stale() || msg.includes("AbortError")) return;
-          const decision = nextRecoveryAction(recoveryStateRef.current, currentSong.id, msg);
-          recoveryStateRef.current = decision.nextState;
-          if (!decision.shouldRetry) {
-            setPlaying(false);
-            playingRef.current = false;
-            setPlaybackError(msg);
-            setStreamBuffering(false);
-            setAudioReady(false);
-            showToast(`Playback failed: ${msg}`);
-            return;
-          }
-          try {
-            const retryInfo = await api.resolveStreamInfo(
-              currentSong.id,
-              currentSong.title,
-              currentSong.artist,
-              decision.refreshUrl
-            );
-            if (stale()) return;
-            setStreamInfo(retryInfo);
-            engineRef.current?.setTrackLoudnessDb(retryInfo.loudness_db ?? null);
-            await engineRef.current?.loadAndPlay(retryInfo.stream_url, config?.playback_speed || 1.0);
-            if (stale()) return;
-            if (pendingSeekRef.current !== null) engineRef.current?.seek(pendingSeekRef.current);
-            pendingSeekRef.current = null;
-            if (!playingRef.current) engineRef.current?.pause();
-            audioReadyRef.current = true;
-            setAudioReady(true);
-            api
-              .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
-              .catch(() => {});
-          } catch (retryErr) {
-            const retryMsg = String(retryErr);
-            if (!stale() && !retryMsg.includes("AbortError")) {
-              setPlaying(false);
-              playingRef.current = false;
-              setPlaybackError(retryMsg);
-              setStreamBuffering(false);
-              setAudioReady(false);
-              showToast(`Playback failed: ${retryMsg}`);
-            }
-          }
-        }
-      })();
-    }
-
-    requestLyrics(handoffInfo?.duration_sec ?? knownDurationS);
-
-    if (!isLocalTrack) {
-      api
-        .fetchSponsorblock(currentSong.id)
-        .then((segs) => {
-          if (!stale()) setSkipSegments(segs);
-        })
-        .catch(() => {});
-    }
-
-    api
-      .fetchSongBio(currentSong.title, currentSong.artist)
-      .then((b) => {
-        if (!stale()) setBio(b);
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      if (prefetchTimer !== null) window.clearTimeout(prefetchTimer);
-      engineRef.current?.stopImmediate();
-      if (nativeAudioActiveRef.current) {
-        if (gaplessSkipStopRef.current) {
-          gaplessSkipStopRef.current = false;
-        } else {
-          nativeAudioActiveRef.current = false;
-          setNativeAudioActive(false);
-          api.audioControl("stop").catch(() => {});
-        }
-      }
-    };
-  }, [activeVideoKey]);
-
-  // Poll native WASAPI playback clock, gapless pre-buffering/handoff & telemetry
-  useEffect(() => {
-    if (!nativeAudioActive) return;
-    let alive = true;
-    let polling = false;
-    let lastUiClock = 0;
-    const id = window.setInterval(async () => {
-      if (polling) return;
-      polling = true;
-      try {
-        const st = await api.audioControl("state");
-        if (!alive || !nativeAudioActiveRef.current) return;
-        const cur = st.position_ms / 1000;
-        const dur = st.duration_ms > 0 ? st.duration_ms / 1000 : durationSecRef.current;
-
-        const song = currentSongRef.current;
-        const gwCount = st.gapless_transitions ?? 0;
-        const transitioned =
-          Boolean(song) &&
-          ((Boolean(st.current_track_id) && st.current_track_id !== song!.id) ||
-            gwCount > lastGaplessCountRef.current) &&
-          gaplessHandoffIdRef.current !== st.current_track_id;
-
-        if (transitioned && song) {
-          const target = peekNextQueueIndex({
-            queueLen: queueRef.current.length,
-            queueIndex: queueIndexRef.current,
-            repeatMode: repeatModeRef.current,
-          });
-          const nextTrack = target ? queueRef.current[target.nextIdx] : null;
-          if (target && nextTrack && (!st.current_track_id || st.current_track_id === nextTrack.id)) {
-            lastGaplessCountRef.current = gwCount;
-            reportCompletedListen(target.nextIdx);
-            gaplessHandoffIdRef.current = nextTrack.id;
-            gaplessSkipStopRef.current = true;
-            gaplessQueuedForRef.current = null;
-            gaplessResolvingKeyRef.current = null;
-            scrobbledCurrentRef.current = null;
-            ytmReportedRef.current = null;
-            playStartWallRef.current = Date.now();
-            playHeardMsRef.current = 0;
-            lastHeardPosition.current = cur;
-            lastTickWallMsRef.current = Date.now();
-            streamGuardRef.current += 1;
-            const res = await api.coreNextTrack(true).catch(() => null);
-            if (!alive || !res) return;
-            const projected = applyCoreResult(res);
-            if (!projected || projected.currentIndex < 0) return;
-            const authoritativeNext = projected.tracks[projected.currentIndex] ?? nextTrack;
-            currentSongRef.current = authoritativeNext;
-            setPlaySeq((s) => s + 1);
-            setCurrentSec(cur);
-            if (st.duration_ms > 0) setDurationSec(dur);
-            api.coreSetPlaybackStatus("Playing", Math.round(cur * 1000)).catch(() => {});
-            recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
-            api.recordPlay(authoritativeNext, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
-            return;
-          }
-        }
-
-        const clockNow = Date.now();
-        if (!isScrubbingRef.current && clockNow >= seekLockUntilRef.current) {
-          currentSecRef.current = cur;
-          if (st.paused || clockNow - lastUiClock >= 235) {
-            lastUiClock = clockNow;
-            setCurrentSec(cur);
-          }
-        }
-        if (st.duration_ms > 0) setDurationSec(dur);
-
-        const nowWall = Date.now();
-        const previousPosition = lastHeardPosition.current;
-        if (!st.paused && previousPosition !== null && cur > previousPosition && nowWall >= seekLockUntilRef.current && lastTickWallMsRef.current > 0) {
-          const deltaMs = nowWall - lastTickWallMsRef.current;
-          if (deltaMs > 0 && deltaMs < 2500) {
-            playHeardMsRef.current += Math.min(deltaMs, (cur - previousPosition) * 1000);
-            if (song) {
-              recoveryStateRef.current = recordHealthyPlaybackProgress(
-                recoveryStateRef.current,
-                song.id,
-                deltaMs,
-              );
-            }
-          }
-        }
-        lastHeardPosition.current = cur;
-        lastTickWallMsRef.current = nowWall;
-
-        const segs = skipSegmentsRef.current;
-        if (segs.length > 0 && !st.paused && nowWall - lastSkipCheckRef.current > 700) {
-          const hit = segs.find((s) => st.position_ms >= s.start_ms && st.position_ms < s.end_ms - 600);
-          if (hit) {
-            lastSkipCheckRef.current = nowWall;
-            api.audioControl("seek", hit.end_ms).catch(() => {});
-          }
-        }
-
-        if (song && dur > 0) {
-          if (
-            shouldReportYouTubePlay(song.id, playHeardMsRef.current, dur * 1000) &&
-            ytmReportedRef.current !== `${song.id}:${playStartWallRef.current}`
-          ) {
-            ytmReportedRef.current = `${song.id}:${playStartWallRef.current}`;
-            api.reportYtmPlay(song.id, Math.floor(playHeardMsRef.current / 1000)).catch(() => {});
-          }
-          if (dur > 30 && scrobbledCurrentRef.current !== song.id && cur >= Math.min(dur * 0.5, 240)) {
-            scrobbledCurrentRef.current = song.id;
-            api
-              .scrobbleEvent(song, true, playStartWallRef.current, Math.round(dur * 1000))
-              .catch(() => {});
-          }
-        }
-
-        const nextTarget = peekNextQueueIndex({
-          queueLen: queueRef.current.length,
-          queueIndex: queueIndexRef.current,
-          repeatMode: repeatModeRef.current,
-        });
-        const nextTrack = nextTarget ? queueRef.current[nextTarget.nextIdx] : null;
-        const pairKey =
-          song && nextTrack && nextTarget
-            ? `${song.id}:${queueIndexRef.current}->${nextTrack.id}:${nextTarget.nextIdx}`
-            : null;
-        if (
-          song &&
-          nextTrack &&
-          nextTarget &&
-          pairKey &&
-          !st.paused &&
-          !st.ended &&
-          (cur >= 4 || (dur > 0 && cur >= dur * 0.35)) &&
-          gaplessResolvingKeyRef.current !== pairKey &&
-          gaplessQueuedForRef.current?.nextId !== nextTrack.id &&
-          Math.abs((configRef.current?.playback_speed || 1.0) - 1.0) < 0.01
-        ) {
-          gaplessResolvingKeyRef.current = pairKey;
-          const capturedSongId = song.id;
-          const capturedNextIdx = nextTarget.nextIdx;
-          api
-            .resolveStreamInfo(nextTrack.id, nextTrack.title, nextTrack.artist)
-            .then(async (nextInfo) => {
-              if (
-                !alive ||
-                !nativeAudioActiveRef.current ||
-                currentSongRef.current?.id !== capturedSongId
-              ) {
-                return;
-              }
-              const nextMap = gaplessNextStreamMapRef.current;
-              nextMap.delete(nextTrack.id);
-              nextMap.set(nextTrack.id, nextInfo);
-              while (nextMap.size > 4) {
-                const oldest = nextMap.keys().next().value;
-                if (oldest === undefined) break;
-                nextMap.delete(oldest);
-              }
-              await api.audioQueueNext({
-                videoId: nextTrack.id,
-                streamUrl: nextInfo.stream_url,
-                mimeType: nextInfo.mime_type,
-                bitrateKbps: nextInfo.bitrate_kbps,
-                sourceLabel: nextInfo.source_label,
-                loudnessDb: nextInfo.loudness_db ?? null,
-                volume: effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
-              });
-              if (
-                alive &&
-                nativeAudioActiveRef.current &&
-                currentSongRef.current?.id === capturedSongId
-              ) {
-                gaplessQueuedForRef.current = {
-                  currentId: capturedSongId,
-                  nextId: nextTrack.id,
-                  nextIdx: capturedNextIdx,
-                };
-              }
-            })
-            .catch(() => {
-              if (gaplessResolvingKeyRef.current === pairKey) {
-                gaplessResolvingKeyRef.current = null;
-              }
-            });
-        }
-
-        if (st.ended) {
-          // Guard against premature native EOF mid-song (expired URL / chunk hiccup):
-          // apply bounded recovery policy before skipping or restarting.
-          const isPremature = Boolean(song) && dur >= 15 && cur > 0.5 && cur < dur - 5;
-          if (isPremature && song) {
-            if (recoveryInFlightRef.current) return;
-            const decision = nextRecoveryAction(
-              recoveryStateRef.current,
-              song.id,
-              "premature EOF",
-              { isPrematureEof: true },
-            );
-            recoveryStateRef.current = decision.nextState;
-            if (decision.shouldRetry) {
-              recoveryInFlightRef.current = true;
-              const recoverEpoch = playbackEpochRef.current;
-              const recoverGuard = streamGuardRef.current;
-              const resumeSec = cur;
-              clearRecoveryTimer();
-              recoveryTimerRef.current = window.setTimeout(() => {
-                recoveryTimerRef.current = null;
-                if (
-                  !alive ||
-                  recoverEpoch !== playbackEpochRef.current ||
-                  recoverGuard !== streamGuardRef.current ||
-                  currentSongRef.current?.id !== song.id
-                ) {
-                  recoveryInFlightRef.current = false;
-                  return;
-                }
-                api
-                  .resolveStreamInfo(song.id, song.title, song.artist, decision.refreshUrl)
-                  .then(async (fresh) => {
-                    if (
-                      !alive ||
-                      recoverEpoch !== playbackEpochRef.current ||
-                      recoverGuard !== streamGuardRef.current ||
-                      currentSongRef.current?.id !== song.id
-                    ) return;
-                    setStreamInfo(fresh);
-                    await api.audioStartTrack({
-                      videoId: song.id,
-                      streamUrl: fresh.stream_url,
-                      mimeType: fresh.mime_type,
-                      bitrateKbps: fresh.bitrate_kbps,
-                      sourceLabel: fresh.source_label,
-                      loudnessDb: fresh.loudness_db ?? null,
-                      volume: effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
-                    });
-                    if (!alive || recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
-                    await api.audioControl("seek", resumeSec * 1000).catch(() => {});
-                    if (!playingRef.current) await api.audioControl("pause").catch(() => {});
-                  })
-                  .catch(() => {
-                    if (!alive || recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
-                    const nextCheck = nextRecoveryAction(
-                      recoveryStateRef.current,
-                      song.id,
-                      "native premature EOF retry failed",
-                      { isPrematureEof: true },
-                    );
-                    if (!nextCheck.shouldRetry) {
-                      nativeAudioActiveRef.current = false;
-                      setNativeAudioActive(false);
-                      showToast(`Skipped "${song.title}": stream unavailable`);
-                      stepQueueRef.current(1, true);
-                    }
-                  })
-                  .finally(() => {
-                    recoveryInFlightRef.current = false;
-                  });
-              }, decision.delayMs);
-              return;
-            }
-            showToast(`Skipped "${song.title}": stream could not recover`);
-          }
-          const isRepeatOne = repeatModeRef.current === "one";
-          if (isRepeatOne) {
-            // Keep nativeAudioActiveRef true briefly so stepQueue knows to restart the native WASAPI track cleanly.
-            stepQueueRef.current(1, true);
-          } else {
-            nativeAudioActiveRef.current = false;
-            setNativeAudioActive(false);
-            stepQueueRef.current(1, true);
-          }
-        }
-      } catch {
-        // ignore transient IPC error
-      } finally { polling = false; }
-    }, 125);
-    return () => {
-      alive = false;
-      window.clearInterval(id);
-    };
-  }, [nativeAudioActive]);
+  useNativeAudioPoll({
+    nativeAudioActive,
+    nativeAudioActiveRef,
+    currentSongRef,
+    playingRef,
+    currentSecRef,
+    durationSecRef,
+    queueRef,
+    queueIndexRef,
+    repeatModeRef,
+    configRef,
+    volumeRef,
+    mutedRef,
+    preMuteVolumeRef,
+    skipSegmentsRef,
+    isScrubbingRef,
+    seekLockUntilRef,
+    lastHeardPosition,
+    lastTickWallMsRef,
+    lastSkipCheckRef,
+    playHeardMsRef,
+    playStartWallRef,
+    recordedPlayAtRef,
+    ytmReportedRef,
+    scrobbledCurrentRef,
+    lastGaplessCountRef,
+    gaplessHandoffIdRef,
+    gaplessSkipStopRef,
+    gaplessQueuedForRef,
+    gaplessResolvingKeyRef,
+    gaplessNextStreamMapRef,
+    recoveryStateRef,
+    recoveryInFlightRef,
+    recoveryTimerRef,
+    playbackEpochRef,
+    streamGuardRef,
+    stepQueueRef,
+    clearRecoveryTimer,
+    reportCompletedListenRef,
+    applyCoreResult,
+    setPlaySeq,
+    setCurrentSec,
+    setDurationSec,
+    setRecent,
+    setStreamInfo,
+    setNativeAudioActive,
+    showToast,
+  });
 
   const seekSecSynced = useCallback(
     (sec: number) => {
@@ -2195,6 +1740,7 @@ export const App: React.FC = () => {
       })
       .catch(() => {});
   }, [applyCoreResult]);
+  reportCompletedListenRef.current = reportCompletedListen;
 
   const toggleShuffle = useCallback(() => {
     if (remoteStateParsed) {
@@ -2423,7 +1969,7 @@ export const App: React.FC = () => {
       }
     },
     [
-      reportCompletedListen,
+      reportCompletedListenRef,
       applyCoreResult,
       beginLocalTrackTransition,
       rememberPlaybackContext,
@@ -2797,7 +2343,7 @@ export const App: React.FC = () => {
       config?.auto_play_radio,
       applyCoreResult,
       beginLocalTrackTransition,
-      reportCompletedListen,
+      reportCompletedListenRef,
       seekSecSynced,
       remoteStateParsed,
       effectiveCurrentSec,

@@ -16,6 +16,7 @@ pub mod releases;
 pub mod social;
 pub mod spotify_matcher;
 pub mod stream;
+pub use stream::{PoTokenBundle, apply_potoken_to_payload, attach_stream_po_token};
 pub mod subsonic;
 pub mod ytm_api;
 

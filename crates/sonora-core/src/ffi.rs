@@ -239,6 +239,25 @@ fn dispatch_inner(handle: &SonoraHandle, action: &str, payload: &str) -> Result<
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
+        "resolve_stream_potoken" => {
+            let args: StreamPoTokenArg =
+                serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
+            let bundle = sonora_ytm::PoTokenBundle {
+                player_po_token: args.player_po_token,
+                streaming_po_token: args.streaming_po_token,
+                visitor_data: args.visitor_data,
+            };
+            let res = handle
+                .tokio
+                .block_on(handle.core.resolve_stream_with_potoken(
+                    &args.video_id,
+                    args.title.as_deref(),
+                    args.artist.as_deref(),
+                    Some(&bundle),
+                ))
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
         "set_liked" => {
             let args: SetLikeArg = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
             handle

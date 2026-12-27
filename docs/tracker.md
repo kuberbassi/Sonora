@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 00:11 +0530
+**Last updated:** 2026-12-28 00:19 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -1965,3 +1965,21 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
   - `npm --prefix launcher test`: `15/15` passed.
   - `.\gradlew.bat :app:compileDebugKotlin --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 40s` (`0` errors, `0` warnings).
 - Protected paths (`AudioDsp.kt`, `Cargo.lock`) untouched. Zero em dashes added. Pushing to `origin/main` only.
+
+## Batch 6: Wave 7 Opt-In Android PoToken Bridge & App.tsx Under 4k Lines, 2026-12-28 00:19 +0530
+
+- **Wave 7 opt-in PoToken bridge (default `StreamResolver.kt` path untouched):**
+  - `crates/sonora-ytm/src/stream.rs`: added `PoTokenBundle`, `apply_potoken_to_payload`, `attach_stream_po_token`, and `resolve_stream_with_potoken` (existing `resolve_stream_with_quality` delegates with `None`, preserving desktop behavior); re-exported from `crates/sonora-ytm/src/lib.rs`.
+  - Added 2 unit tests in `crates/sonora-ytm/src/stream/tests.rs` (`apply_potoken_to_payload_sets_non_empty_token_only`, `attach_stream_po_token_appends_without_duplicating`).
+  - `crates/sonora-core/src/runtime.rs`, `ffi/args.rs`, `ffi.rs`: added `resolve_stream_with_potoken` and `"resolve_stream_potoken"` FFI action (`StreamPoTokenArg`).
+  - `core/src/main/java/com/sonora/core/RustCore.kt`: added `resolveStreamWithPoToken(...)` wired to `"resolve_stream_potoken"`.
+- **Desktop `App.tsx` reduced `4,431` -> `3,977` lines (`-4,747` from original `8,724`, `-54.4%`):**
+  - Extracted `launcher/src/hooks/useTrackLoader.ts` (`441` lines) and `launcher/src/hooks/useNativeAudioPoll.ts` (`433` lines).
+  - Hoisted `reportCompletedListenRef` and removed 5 unused imports in `App.tsx`.
+- Fixed the `useAudioBridge.ts` / `useLibraryActions.ts` line-count typo in `docs/quality.md` (`437`/`405` -> `552`/`502`).
+- Verification:
+  - `cargo test -p sonora-ytm -p sonora-core --offline`: `71/71` (`1` ignored) and `73/73` passed, `0` warnings; `Cargo.lock` restored clean.
+  - `.\gradlew.bat :core:compileDebugKotlin --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 40s` (`0` errors; 1 pre-existing warning at `RustCore.kt:1355`).
+  - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `0` chunk warnings, `index-Bymzpb8B.js` `440.52 kB` / `130.28 kB` gzip).
+  - `npm --prefix launcher test`: `15/15` passed.
+- Protected paths (`AudioDsp.kt`, `Cargo.lock`) clean. Zero em dashes added. Pushing to `origin/main` only.
