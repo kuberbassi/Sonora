@@ -1,0 +1,225 @@
+    #[test]
+    fn aac_bitrate_requires_container_and_full_size() {
+        let prefix = b"\x00\x00\x00\x18ftypM4A ";
+        assert_eq!(super::verified_aac_bitrate(prefix, Some(7_200_000), 180), Some(320));
+        assert_eq!(super::verified_aac_bitrate(prefix, Some(2_160_000), 180), None);
+        assert_eq!(super::verified_aac_bitrate(b"<html>not audio", Some(7_200_000), 180), None);
+        assert_eq!(super::verified_aac_bitrate(prefix, None, 180), None);
+        assert_eq!(super::verified_aac_bitrate(prefix, Some(u64::MAX), 180), None);
+    }
+    use super::*;
+
+    #[test]
+    fn prefers_highest_bitrate_opus_audio() {
+        let mock = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    { "mimeType": "video/mp4; codecs=\"avc1\"", "bitrate": 1200000, "url": "https://example.com/v" },
+                    { "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 130000, "url": "https://example.com/aac" },
+                    { "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 162000, "url": "https://example.com/opus" }
+                ]
+            }
+        });
+        let picked = pick_best_audio_format("vid1", &mock, "UA").unwrap();
+        assert_eq!(picked.url, "https://example.com/opus");
+        assert_eq!(picked.mime_type, "audio/webm");
+        assert_eq!(picked.bitrate_kbps, 162);
+    }
+
+    #[test]
+    fn rejects_slowed_and_sped_up_version_mismatches() {
+        assert!(!strict_track_match(
+            "Stereo Love",
+            "icxn",
+            "Stereo Love (Super Slowed)",
+            "icxn"
+        ));
+        assert!(!strict_track_match(
+            "Stereo Love (Slowed)",
+            "icxn",
+            "Stereo Love (Super Slowed)",
+            "icxn"
+        ));
+        assert!(!strict_track_match(
+            "Stereo Love (Slowed)",
+            "icxn",
+            "Stereo Love (Sped Up)",
+            "icxn"
+        ));
+        assert!(!strict_track_match_with_album(
+            "Softly",
+            "Karan Aujla",
+            "Softly",
+            "Karan Aujla, DJ Shadow",
+            Some("Softly (Club Remix)")
+        ));
+        assert!(!strict_track_match(
+            "Lose Control",
+            "Teddy Swims",
+            "Lose Control (Live From The Village)",
+            "Teddy Swims"
+        ));
+        assert!(strict_track_match(
+            "Stereo Love (Super Slowed)",
+            "icxn",
+            "Stereo Love (Super Slowed)",
+            "icxn"
+        ));
+        assert!(strict_track_match(
+            "Starboy (feat. Daft Punk)",
+            "The Weeknd, Daft Punk",
+            "Starboy",
+            "The Weeknd"
+        ));
+    }
+
+    #[test]
+    fn rejects_rasputin_remixes_and_unexpected_lead_artists() {
+        assert!(!strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin",
+            "Majestic, Boney M."
+        ));
+        assert!(!strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin (Majestic)",
+            "Boney M."
+        ));
+        assert!(!strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin (7\" Version)",
+            "Boney M."
+        ));
+        assert!(!strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin (Radio Edit)",
+            "Boney M."
+        ));
+        assert!(!strict_track_match_with_album(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin",
+            "Boney M.",
+            Some("Rasputin (Club Mix)")
+        ));
+        assert!(strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin",
+            "Boney M"
+        ));
+        assert!(strict_track_match(
+            "Rasputin",
+            "Boney M.",
+            "Rasputin (Remastered)",
+            "Boney M."
+        ));
+        assert!(strict_track_match(
+            "Softly",
+            "Karan Aujla",
+            "Softly",
+            "Karan Aujla, Ikky"
+        ));
+    }
+
+    #[test]
+    fn extracts_progressive_mux_fallback_when_adaptive_missing() {
+        let mock = json!({
+            "videoDetails": { "lengthSeconds": "215" },
+            "streamingData": {
+                "adaptiveFormats": [
+                    { "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160000, "signatureCipher": "s=abc&url=https://example.com" }
+                ],
+                "formats": [
+                    { "itag": 18, "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", "bitrate": 500000, "url": "https://example.com/prog18.mp4" }
+                ]
+            }
+        });
+        assert!(pick_best_audio_format("vid2", &mock, "UA").is_none());
+        let mux = pick_mux_fallback("vid2", &mock, "UA", Some("https://www.youtube.com")).unwrap();
+        assert_eq!(mux.url, "https://example.com/prog18.mp4");
+        assert_eq!(mux.mime_type, "video/mp4");
+        assert_eq!(mux.duration_sec, Some(215));
+    }
+
+    #[test]
+    fn extracts_player_js_url_and_deciphers_audio_candidates() {
+        let iframe_js = r#"var scriptUrl='https:\/\/www.youtube.com\/s\/player\/abcd1234\/player_ias.vflset\/en_US\/base.js';"#;
+        let (key, url) = extract_player_js_url(iframe_js).unwrap();
+        assert_eq!(key, "abcd1234");
+        assert_eq!(
+            url,
+            "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js"
+        );
+
+        let mock = json!({
+            "videoDetails": { "lengthSeconds": "200" },
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "mimeType": "audio/webm; codecs=\"opus\"",
+                        "bitrate": 160000,
+                        "signatureCipher": "s=abcdef&sp=sig&url=https%3A%2F%2Faudio.example.com%2Fvideoplayback%3Fitag%3D251"
+                    }
+                ]
+            }
+        });
+        assert!(streaming_data_has_cipher(&mock));
+        assert!(pick_audio_candidates("vid3", &mock, "UA", None).is_empty());
+
+        let ops = [
+            CipherOp::Swap { index: 2 },
+            CipherOp::Reverse,
+            CipherOp::Slice { count: 1 },
+        ];
+        let decoded = pick_audio_candidates_with_cipher("vid3", &mock, "UA", None, Some(&ops));
+        assert_eq!(decoded.len(), 1);
+        assert!(decoded[0].url.contains("sig=edabc"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_youtube_stream_resolves_and_streams_audio_bytes() {
+        let ytm = YtmClient::new(None).unwrap();
+        let songs = ytm.search_songs("Karan Aujla Tell Me", None).await.unwrap();
+        assert!(!songs.is_empty(), "expected search results from YT Music");
+        let first = &songs[0];
+        println!("Testing live track: {} - {} ({})", first.title, first.artist, first.id);
+
+        let resolved = ytm
+            .resolve_stream_with_quality(
+                &first.id,
+                None,
+                None,
+                false,
+                true,
+                Some((&first.title, &first.artist)),
+            )
+            .await
+            .expect("resolve_stream_with_quality failed");
+        println!(
+            "Resolved: {} | {} kbps | {}",
+            resolved.source_label, resolved.bitrate_kbps, resolved.mime_type
+        );
+
+        let resp = ytm
+            .http_client()
+            .get(&resolved.url)
+            .header("User-Agent", &resolved.user_agent)
+            .header("Range", "bytes=0-4095")
+            .send()
+            .await
+            .expect("audio byte range fetch failed");
+        let status = resp.status();
+        let bytes = resp.bytes().await.unwrap();
+        println!("Audio fetch HTTP {} ({} bytes)", status, bytes.len());
+        assert!(
+            status.is_success() || status.as_u16() == 206,
+            "expected HTTP 200/206 from media server, got {status}"
+        );
+        assert!(bytes.len() >= 1024, "expected real audio bytes, got {}", bytes.len());
+    }

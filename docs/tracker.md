@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-27 22:30 +0530
+**Last updated:** 2026-12-27 22:50 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -178,6 +178,19 @@ Sorted by priority and dependency. Status values: `confirmed`, `implemented`, `u
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-27 22:50 +0530 | Monolith Split Batch 2 (8 Files) & Dependabot Triage (Pushed to `main` Only)
+- Split 8 more monoliths without behavioral changes:
+  - `crates/sonora-ytm/src/social.rs`: `2,498` -> `2,100` lines + `social/parse.rs` (`402`; 10 `pub(super)` helpers + moved doc comment).
+  - `crates/sonora-ytm/src/stream.rs`: `2,304` -> `1,498` lines + `stream/select.rs` (`585`; 2 `pub(super)` helpers) + `stream/tests.rs` (`225`).
+  - `crates/sonora-ytm/src/lyrics.rs`: `1,916` -> `605` lines + `lyrics/parse.rs` (`1,142`; 16 `pub(super)` helpers, 3 test-only gated behind `#[cfg(test)]`) + `lyrics/tests.rs` (`174`).
+  - `crates/sonora-ytm/src/spotify_matcher.rs`: `1,766` -> `1,545` lines + `spotify_matcher/spotify_precision_tests.rs` (`220`).
+  - `crates/sonora-core/src/connect_session.rs`: `1,662` -> `1,418` lines + `connect_session/tests.rs` (`243`).
+  - `launcher/src-tauri/src/audio_proxy.rs`: `1,500` -> `1,290` lines + `audio_proxy/tests.rs` (`209`).
+  - `app/src/main/java/com/sonora/ui/BottomChrome.kt`: `1,563` -> `1,105` lines + `BottomDockParts.kt` (`565`; widened `TabOrb` and `MINI_ROW` to `internal`).
+  - `app/src/main/java/com/sonora/ui/browse/BrowseScreens.kt`: `1,700` -> `1,025` lines + `BrowseCollection.kt` (`798`; widened `LIST_PARALLAX` to `internal`, replaced 2 moved em dashes).
+- Triaged all `39` open Dependabot alerts via `gh api`: **100% live in `web/pnpm-lock.yaml`** (`1` critical, `27` high, `11` medium across `css-what`, `domutils`, `happy-dom`, `minimatch`, `react-router`, `semver`, `tar`, `vite`). Zero alerts in Rust `Cargo.lock`, Android Gradle, or desktop `launcher/package-lock.json`.
+- Verified: `cargo test -p sonora-ytm -p sonora-core --offline` (**0 warnings; `69/69` (1 ignored), `73/73`**); `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib` (**`19/19` (1 ignored)**; `Cargo.lock` restored clean); `.\gradlew.bat :app:compileDebugKotlin --offline --no-daemon --console=plain` (**BUILD SUCCESSFUL**, `2m 19s`, 0 warnings on touched files). Pushed to `origin/main` only (no `release` build triggered).
 
 ### 2026-12-27 22:30 +0530 | `release` Branch Workflow & 6 More Monolith Splits `[skip ci]`
 - Switched `.github/workflows/release.yml` `on.push.branches` from `["main"]` to `["release"]`, updated version-stamp pushback to `release` (also staging `Cargo.lock` and `launcher/package-lock.json` so lockfiles stay aligned with `set-version.mjs`), and updated `desktop-release.yml`, `pages.yml`, `docs/releases.md`, and `README.md` to match. Everyday development pushes to `main` no longer trigger Windows/Android release builds; push/fast-forward `release` when ready to ship.
