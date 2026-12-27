@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 00:43 +0530
+**Last updated:** 2026-12-28 01:11 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -2017,3 +2017,19 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
   - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `0` chunk warnings, `index-CwLp5ygE.js` `443.48 kB` / `131.06 kB` gzip).
   - `npm --prefix launcher test`: `15/15` passed.
 - Protected paths (`AudioDsp.kt`, `Cargo.lock`) clean. Zero em dashes added. Pushing to `origin/main` only.
+
+## Batch 9: Debug-Only `RustCore`-First Playback Path Verified on `CPH2707`, 2026-12-28 01:11 +0530
+
+- **Debug-only `RustCore`-first stream resolution (production `release` APKs unchanged):**
+  - `core/src/main/java/com/sonora/data/innertube/InnerTubeXResolver.kt`: added `internal suspend fun mintPoTokenForRust(videoId)` (2.5s timeout against existing warmed `PoTokenGenerator`).
+  - `core/src/main/java/com/sonora/data/innertube/StreamResolver.kt`: added bounded LRU `rustHeaders` (`max 48`), checked `rustHeaders[url]` in `mediaHeadersFor(url)`, and added `rustCoreStream(videoId)` gated on `BuildConfig.DEBUG`. Caches `loudnessDb`, records `sourceEngines[videoId] = "RustCore ($source)"`, logs metadata only (`Wave7RustPlay`), and falls straight back to `InnerTubeX` / `own` / `NewPipe` on any error.
+- **Physical-device build & verification (`CPH2707`, Android 17, `arm64-v8a`):**
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 2m 24s` (`0` errors; 3 pre-existing warnings in `StreamResolver.kt`).
+  - Verified `package='com.sonora.debug'` via `aapt2 dump badging` before `adb install -r` (**Success**).
+  - Confirmed production `com.sonora` remains untouched (`versionName=0.5.1`, `lastUpdateTime=2026-12-27 02:08:49`, `Fingerprint:5F8470FA7EE60FAE0728C610DAEC0527B9EAF5F3EF4C87B51D14329387E41A29`).
+  - Launched `com.sonora.debug` (`PID 372`):
+    - `Wave7RustPlay: SERVED id=-IrHSWo-MIY ms=3019 source=OPUS · 160 kbps kbps=160 mime=audio/webm hasPot=true isLive=false` (cold BotGuard WebView spin-up accounted for ~`2s` inside that first resolve).
+    - `Wave7PoTokenShadow: OK id=dQw4w9WgXcQ ms=984 source=AAC · 130 kbps kbps=130 mime=audio/mp4 hasPot=true`.
+    - Zero crashes, zero `FATAL`/`AndroidRuntime` errors.
+- Next for Wave 7: play/seek/skip multiple tracks and live HLS inside **Sonora Debug** to verify audible stability, seeking, backgrounding, and warm latency before considering a release opt-in or retiring `StreamResolver.kt`/`Innertube.kt`/`InnertubeParser.kt`.
+- Protected paths (`AudioDsp.kt`, `Cargo.lock`, `core/src/main/jniLibs/`) clean/unstaged. Zero em dashes added. Pushing to `origin/main` only.

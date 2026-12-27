@@ -136,6 +136,20 @@ object InnerTubeXResolver {
             ?.drop(KEPT_PLAYERS)?.forEach { it.delete() }
     }
 
+    internal suspend fun mintPoTokenForRust(
+        videoId: String,
+    ): com.metrolist.innertubex.extraction.PoTokenResult? {
+        val vd = runCatching { Innertube.ensureVisitorData() }.getOrNull() ?: return null
+        val token = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+            poTokens?.getWebClientPoToken(videoId, vd)
+        } ?: return null
+        return PoTokenResult(
+            playerRequestToken = token.playerRequestPoToken,
+            streamingDataToken = token.streamingDataPoToken,
+            visitorData = vd,
+        )
+    }
+
     @Volatile
     private var lastShadowVideoId: String? = null
 

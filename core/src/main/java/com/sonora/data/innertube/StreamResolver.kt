@@ -19,8 +19,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.ConnectionPool
@@ -763,12 +765,89 @@ object StreamResolver {
      * The headers a media fetch for [url] has to send: InnerTubeX's own for a
      * URL it minted, otherwise the minting client's, read off the URL.
      */
+    private val rustHeaders: MutableMap<String, Map<String, String>> =
+        java.util.Collections.synchronizedMap(
+            object : java.util.LinkedHashMap<String, Map<String, String>>(32, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<String, Map<String, String>>?,
+                ): Boolean = size > 48
+            },
+        )
+
+    private suspend fun rustCoreStream(videoId: String): Stream? {
+        if (!com.sonora.core.BuildConfig.DEBUG || !com.sonora.core.RustCore.available) return null
+        val start = SystemClock.elapsedRealtime()
+        val pot = runCatching { InnerTubeXResolver.mintPoTokenForRust(videoId) }.getOrNull()
+        val res = try {
+            withContext(Dispatchers.IO) {
+                com.sonora.core.RustCore.resolveStreamWithPoToken(
+                    videoId = videoId,
+                    playerPoToken = pot?.playerRequestToken,
+                    streamingPoToken = pot?.streamingDataToken,
+                    visitorData = pot?.visitorData,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TrackLog.w("Wave7RustPlay", "FALLBACK id=$videoId ms=${SystemClock.elapsedRealtime() - start} ex=${e::class.simpleName}")
+            return null
+        }
+        val elapsed = SystemClock.elapsedRealtime() - start
+        when (res) {
+            is com.sonora.core.RustCore.ContractResult.Ok -> {
+                val obj = res.data as? JsonObject ?: run {
+                    TrackLog.w("Wave7RustPlay", "FALLBACK id=$videoId ms=$elapsed reason=empty_payload")
+                    return null
+                }
+                val url = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("https://") } ?: run {
+                    TrackLog.w("Wave7RustPlay", "FALLBACK id=$videoId ms=$elapsed reason=bad_url")
+                    return null
+                }
+                val mime = obj["mime_type"]?.jsonPrimitive?.contentOrNull ?: "audio/mp4"
+                val kbps = obj["bitrate_kbps"]?.jsonPrimitive?.intOrNull ?: 0
+                val ua = obj["user_agent"]?.jsonPrimitive?.contentOrNull
+                val origin = obj["origin"]?.jsonPrimitive?.contentOrNull
+                val source = obj["source_label"]?.jsonPrimitive?.contentOrNull ?: "RustCore"
+                val loudnessDb = obj["loudness_db"]?.jsonPrimitive?.doubleOrNull
+                val isLive = source.startsWith("LIVE") || mime.contains("mpegurl", ignoreCase = true)
+                val headers = buildMap {
+                    if (!ua.isNullOrBlank()) put("User-Agent", ua)
+                    if (!origin.isNullOrBlank()) {
+                        put("Origin", origin)
+                        put("Referer", "${origin.trimEnd('/')}/")
+                    }
+                }
+                if (headers.isNotEmpty()) rustHeaders[url] = headers
+                loudnessDb?.let { keepLoudness(videoId, it) }
+                sourceEngines[videoId] = "RustCore ($source)"
+                TrackLog.d(
+                    "Wave7RustPlay",
+                    "SERVED id=$videoId ms=$elapsed source=$source kbps=$kbps mime=$mime hasPot=${url.contains("pot=")} isLive=$isLive",
+                )
+                return Stream(url, kbps, mime)
+            }
+            is com.sonora.core.RustCore.ContractResult.Err -> {
+                TrackLog.w(
+                    "Wave7RustPlay",
+                    "FALLBACK id=$videoId ms=$elapsed code=${res.error.code} err=${res.error.message.take(120)}",
+                )
+                return null
+            }
+        }
+    }
+
     fun mediaHeadersFor(url: String): Map<String, String> =
-        InnerTubeXResolver.headersFor(url) ?: PlayerClient.forStreamUrl(url).mediaHeaders()
+        rustHeaders[url] ?: InnerTubeXResolver.headersFor(url) ?: PlayerClient.forStreamUrl(url).mediaHeaders()
 
     private suspend fun resolveUncached(videoId: String): Stream {
         val resolveStart = SystemClock.elapsedRealtime()
         val stream = try {
+            val rustFirst = if (com.sonora.core.BuildConfig.DEBUG) {
+                timed("$videoId rustCoreStream") { rustCoreStream(videoId) }
+            } else {
+                null
+            }
             val own: suspend () -> Stream? = {
                 timed("$videoId playerStream") { playerStream(videoId, ::rankForPlayback) }
                     ?: timed("$videoId authenticatedWebRemixStream") { authenticatedWebRemixStream(videoId, ::rankForPlayback) }
@@ -780,7 +859,8 @@ object StreamResolver {
             // the other is the fallback, and NewPipe's extraction is the last resort.
             val first = if (engine == Engine.INNERTUBEX) itx else own
             val second = if (engine == Engine.INNERTUBEX) own else itx
-            first()?.also { onEngineWorked(if (first === itx) Engine.INNERTUBEX else Engine.OWN, videoId) }
+            rustFirst
+                ?: first()?.also { onEngineWorked(if (first === itx) Engine.INNERTUBEX else Engine.OWN, videoId) }
                 ?: second()?.also { onEngineWorked(if (second === itx) Engine.INNERTUBEX else Engine.OWN, videoId) }
                 ?: run {
                     TrackLog.w(TAG, "every player client and InnerTubeX failed for $videoId; falling back to extraction")
