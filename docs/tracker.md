@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 00:30 +0530
+**Last updated:** 2026-12-28 00:43 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -2001,3 +2001,19 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
     - Zero crashes, zero `FATAL`/`AndroidRuntime` errors. Raw BotGuard response was NOT saved to any file.
 - Next for Wave 7: test sustained playback (normal tracks, live HLS, skips, backgrounding) inside `Sonora Debug` before flipping an opt-in playback switch or retiring `StreamResolver.kt`/`Innertube.kt`/`InnertubeParser.kt`.
 - Protected paths (`AudioDsp.kt`, `Cargo.lock`, `core/src/main/jniLibs/`) clean/unstaged. Zero em dashes added. Pushing to `origin/main` only.
+
+## Batch 8: Live `CPH2707` Playback Log Check & Queue/Room Hook Extraction, 2026-12-28 00:43 +0530
+
+- **Live dual-app playback check on `CPH2707` (read-only `adb`):**
+  - `com.sonora.debug` (`PID 2456`): `PLAYING(3)`, `Boom Shaka` by `KR$NA & Dhanda Nyoliwala` (`position=23874`, `buffered=48621`, `error=null`).
+  - `com.sonora` (`PID 26102`): untouched and running side-by-side, showing live Connect playback from `ZENBOOK-KUBERB` (`Sitting in a Café`, `PLAYING(3)`, `position=90364`).
+  - **Wave 7 PoToken shadow vs `InnerTubeX` on live track `cL0KKSPjZf8`:**
+    - `Wave7PoTokenShadow: OK id=cL0KKSPjZf8 ms=490 source=AAC · 130 kbps kbps=130 mime=audio/mp4 hasPot=true`
+    - `InnerTubeX`: tried `VISIONOS` -> `WEB_REMIX` (SABR skipped) -> `WEB_EMBEDDED_PLAYER` (unavailable) -> `TVHTML5_SIMPLY` (PoToken `101ms`) -> `EjsChallengeSolver` failed (`kind=sig failed`, `kind=n failed`, `solved=0`, `9,780ms`), then fell back to `StreamResolver.kt` (`ANDROID_VR`).
+    - Earlier track `EhPSaaMx-3s` was served by `InnerTubeX` via `VISIONOS` at `148 kbps` (`306ms`). Zero crashes/`FATAL`/`AndroidRuntime` errors. (Note: `MusicBrainz answered 503` appeared once for `AlbumCovers`.)
+- **Desktop `App.tsx` reduced `3,977` -> `3,538` lines (`-5,186` / `-59.4%` from original `8,724`):**
+  - Extracted `launcher/src/hooks/useQueueActions.ts` (`709` lines) and `launcher/src/hooks/useTogetherRoom.ts` (`224` lines); removed unused imports (`RoomCode`, `roomIdentity`, `RoomSession` value, `connectTrack`, `fromRoomTrack`, `toRoomTrack`).
+- Verification:
+  - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `0` chunk warnings, `index-CwLp5ygE.js` `443.48 kB` / `131.06 kB` gzip).
+  - `npm --prefix launcher test`: `15/15` passed.
+- Protected paths (`AudioDsp.kt`, `Cargo.lock`) clean. Zero em dashes added. Pushing to `origin/main` only.

@@ -54,8 +54,7 @@ const SettingsView = React.lazy(() => import("./components/SettingsView").then((
 import { ShelfCard } from "./components/ShelfCard";
 import { PageHeader } from "./components/PageChrome";
 const TogetherView = React.lazy(() => import("./components/TogetherView").then((m) => ({ default: m.TogetherView })));
-import { RoomCode, roomIdentity } from "./together/crypto";
-import { RoomSession, type RoomPlayer, type RoomView } from "./together/session";
+import { type RoomSession, type RoomPlayer, type RoomView } from "./together/session";
 import { UsersRound } from "lucide-react";
 import { ArtistView } from "./components/views/artist";
 import { BrowseView } from "./components/views/browse";
@@ -63,6 +62,8 @@ import { useAppEvents } from "./hooks/useAppEvents";
 import { useAudioBridge } from "./hooks/useAudioBridge";
 import { useLibraryActions } from "./hooks/useLibraryActions";
 import { useNativeAudioPoll } from "./hooks/useNativeAudioPoll";
+import { useQueueActions } from "./hooks/useQueueActions";
+import { useTogetherRoom } from "./hooks/useTogetherRoom";
 import { useTrackLoader } from "./hooks/useTrackLoader";
 import { useConnectSync, type RemoteOptimisticState } from "./hooks/useConnectSync";
 import { useShortcuts } from "./hooks/useShortcuts";
@@ -90,14 +91,11 @@ import {
 import {
   RECENT_CONTEXTS_STORAGE_KEY,
   cleanShelfArtist,
-  connectTrack,
-  fromRoomTrack,
   inferToastVariant,
   isArtistCard,
   isRegularSpotifyPlaylist,
   loadStoredContexts,
   parseDurationTextSec,
-  toRoomTrack,
   type PlaybackContextRef,
 } from "./utils/appHelpers";
 import type {
@@ -1904,537 +1902,100 @@ export const App: React.FC = () => {
     api.recordPlay(song, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
   }, []);
 
-  const playFromList = useCallback(
-    async (
-      list: Track[],
-      index: number,
-      opts?: {
-        forceLocal?: boolean;
-        preserveAutoplayIds?: boolean;
-        preserveShuffleOrder?: boolean;
-        pushPrevToHistory?: boolean;
-        prependToBackStack?: Track[];
-        context?: PlaybackContextRef | null;
-      }
-    ) => {
-      const song = list[index];
-      if (!song) return;
-      if (!opts?.forceLocal && roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
-        const shared = toRoomTrack(song);
-        if (shared) roomRef.current.suggest(shared, roomPicksPlayNow);
-        else showToast("This track cannot be shared in a room");
-        return;
-      }
-      if (opts && "context" in opts) {
-        rememberPlaybackContext(opts.context ?? null);
-      }
-      if (!opts?.forceLocal && remoteStateParsed) {
-        const cTracks: ConnectCTrack[] = list.slice(index, index + 60).map((t) => ({
-          id: t.id,
-          title: t.title,
-          artist: t.artist,
-          thumb: t.thumbnail_url ?? null,
-          length: t.duration_text ?? null,
-          album: t.album_name ?? null,
-        }));
-        setRemoteOptimistic({
-          devId: remoteStateParsed.dev.id,
-          track: cTracks[0],
-          queue: cTracks.slice(1),
-          playing: true,
-          posSec: 0,
-          at: Date.now(),
-        });
-        api
-          .connectTransferTo(remoteStateParsed.dev.id, cTracks, 0, 0, true)
-          .catch((e) => showToast(String(e)));
-        return;
-      }
-      if (!opts?.preserveAutoplayIds) {
-        reportCompletedListen();
-      }
-      streamGuardRef.current += 1;
-      const preserveShuffle = !opts?.preserveShuffleOrder && shuffledRef.current;
-      try {
-        const res = await api.corePlayTracks(list, index, opts?.context?.id ?? null, false, {
-          preserveShuffle,
-          seed: Date.now(),
-        });
-        const projected = applyCoreResult(res);
-        if (!projected || projected.currentIndex < 0) return;
-        const active = projected.tracks[projected.currentIndex] ?? res.active ?? song;
-        beginLocalTrackTransition(active);
-      } catch (e) {
-        showToast(String(e));
-      }
-    },
-    [
-      reportCompletedListenRef,
-      applyCoreResult,
-      beginLocalTrackTransition,
-      rememberPlaybackContext,
-      remoteStateParsed,
-      roomPicksPlayNow,
-      showToast,
-    ]
-  );
+  const {
+    playFromList,
+    playShuffled,
+    selectQueueIndex,
+    insertPlayNext,
+    appendToQueue,
+    removeQueueItem,
+    moveQueueItem,
+    clearUpcoming,
+    saveQueuePlaylist,
+    startRadioFor,
+    stepQueue,
+  } = useQueueActions({
+    config,
+    playlists,
+    effectiveQueue,
+    effectiveQueueIndex,
+    effectivePlaying,
+    effectiveCurrentSec,
+    remoteStateParsed,
+    roomPicksPlayNow,
+    roomRef,
+    activeRadioRef,
+    audioReadyRef,
+    playingRef,
+    currentSecRef,
+    currentSongRef,
+    queueRef,
+    queueIndexRef,
+    repeatModeRef,
+    shuffledRef,
+    playbackEpochRef,
+    streamGuardRef,
+    nativeAudioActiveRef,
+    engineRef,
+    scrobbledCurrentRef,
+    ytmReportedRef,
+    playStartWallRef,
+    recordedPlayAtRef,
+    playHeardMsRef,
+    lastHeardPosition,
+    lastTickWallMsRef,
+    stepQueueRef,
+    recoveryStateRef,
+    resetPlaybackRecovery,
+    applyCoreResult,
+    beginLocalTrackTransition,
+    rememberPlaybackContext,
+    reportCompletedListen,
+    reportCompletedListenRef,
+    seekSecSynced,
+    togglePlay,
+    touchPlaylist,
+    setRemoteOptimistic,
+    setPlaylists,
+    setRecent,
+    setCurrentSec,
+    setSeekEpoch,
+    setNativeAudioActive,
+    setAudioReady,
+    setPlaying,
+    showToast,
+  });
 
-  const playShuffled = useCallback(
-    async (list: Track[], context?: PlaybackContextRef | null) => {
-      if (list.length === 0) return;
-      if (context !== undefined) rememberPlaybackContext(context ?? null);
-      reportCompletedListen();
-      streamGuardRef.current += 1;
-      try {
-        const res = await api.corePlayTracks(list, 0, context?.id ?? null, false, {
-          startShuffled: true,
-          seed: Date.now(),
-        });
-        const projected = applyCoreResult(res);
-        if (!projected || projected.currentIndex < 0) return;
-        const active = projected.tracks[projected.currentIndex] ?? res.active;
-        if (active) beginLocalTrackTransition(active);
-      } catch (e) {
-        showToast(String(e));
-      }
-    },
-    [rememberPlaybackContext, reportCompletedListen, applyCoreResult, beginLocalTrackTransition, showToast]
-  );
-
-  const selectQueueIndex = useCallback(
-    async (idx: number) => {
-      if (remoteStateParsed) {
-        if (idx === 0 && remoteStateParsed.track) { if (!effectivePlaying) togglePlay(); return; }
-        const track = effectiveQueue[idx];
-        if (!track) return;
-        await api.connectSendCommand({to:remoteStateParsed.dev.id, action:"jump", pos:idx - effectiveQueueIndex - 1, track:{id:track.id,title:track.title,artist:track.artist,thumb:track.thumbnail_url,length:track.duration_text,album:track.album_name}}).catch(error=>showToast(String(error)));
-        return;
-      }
-      if (idx < 0 || idx >= queueRef.current.length) return;
-      if (idx === queueIndexRef.current) {
-        if (!effectivePlaying) togglePlay();
-        return;
-      }
-      reportCompletedListen(idx);
-      streamGuardRef.current += 1;
-      try {
-        const res = await api.coreJumpToIndex(idx);
-        const projected = applyCoreResult(res);
-        if (!projected || projected.currentIndex < 0) return;
-        const active = projected.tracks[projected.currentIndex] ?? res.track;
-        if (active) beginLocalTrackTransition(active);
-      } catch (e) {
-        showToast(String(e));
-      }
-    },
-    [effectivePlaying, togglePlay, reportCompletedListen, applyCoreResult, beginLocalTrackTransition, remoteStateParsed, effectiveQueue, effectiveQueueIndex, showToast]
-  );
-
-  const insertPlayNext = useCallback(
-    (track: Track) => {
-      if (roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
-        const shared = toRoomTrack(track);
-        if (shared) roomRef.current.suggest(shared, false);
-        else showToast("This track cannot be shared in a room");
-        return;
-      }
-      if (remoteStateParsed) {
-        api.connectSendCommand({to:remoteStateParsed.dev.id, action:"playNext", tracks:[{id:track.id,title:track.title,artist:track.artist,thumb:track.thumbnail_url,length:track.duration_text,album:track.album_name}]}).catch(error=>showToast(String(error)));
-        return;
-      }
-      if (queueRef.current.length === 0 || queueIndexRef.current < 0) {
-        void playFromList([track], 0);
-        return;
-      }
-      api
-        .coreEnqueueNext([track])
-        .then((res) => {
-          applyCoreResult(res);
-          showToast(`Playing "${track.title}" next`);
-        })
-        .catch((e) => showToast(String(e)));
-    },
-    [remoteStateParsed, applyCoreResult, playFromList, showToast]
-  );
-
-  const appendToQueue = useCallback(
-    (track: Track) => {
-      if (roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
-        const shared = toRoomTrack(track);
-        if (shared) roomRef.current.suggest(shared, false);
-        else showToast("This track cannot be shared in a room");
-        return;
-      }
-      if (remoteStateParsed) {
-        api.connectSendCommand({to:remoteStateParsed.dev.id, action:"addToQueue", tracks:[{id:track.id,title:track.title,artist:track.artist,thumb:track.thumbnail_url,length:track.duration_text,album:track.album_name}]}).catch(error=>showToast(String(error)));
-        return;
-      }
-      if (queueRef.current.length === 0 || queueIndexRef.current < 0) {
-        void playFromList([track], 0);
-        return;
-      }
-      api
-        .coreEnqueueLast([track])
-        .then((res) => {
-          applyCoreResult(res);
-          showToast(`Added "${track.title}" to queue`);
-        })
-        .catch((e) => showToast(String(e)));
-    },
-    [remoteStateParsed, applyCoreResult, playFromList, showToast]
-  );
-
-  const removeQueueItem = useCallback(async (index: number) => {
-    if (remoteStateParsed) {
-      const track = effectiveQueue[index];
-      if (!track || index <= effectiveQueueIndex) return;
-      await api.connectSendCommand({to:remoteStateParsed.dev.id, action:"remove", pos:index-effectiveQueueIndex-1, track:connectTrack(track)}).catch(error=>showToast(String(error)));
-      return;
-    }
-    const current = queueIndexRef.current;
-    if (index <= current || index >= queueRef.current.length) return;
-    try {
-      const res = await api.coreRemoveQueueItem(index);
-      const projected = applyCoreResult(res);
-      if (projected && res.changed !== null && res.changed !== undefined && projected.currentIndex >= 0) {
-        const active = projected.tracks[projected.currentIndex];
-        if (active) beginLocalTrackTransition(active);
-      }
-    } catch (e) {
-      showToast(String(e));
-    }
-  }, [remoteStateParsed, effectiveQueue, effectiveQueueIndex, applyCoreResult, beginLocalTrackTransition, showToast]);
-
-  const moveQueueItem = useCallback(async (from: number, to: number) => {
-    if (remoteStateParsed) {
-      const track = effectiveQueue[from];
-      if (!track || from <= effectiveQueueIndex || to <= effectiveQueueIndex) return;
-      await api.connectSendCommand({to:remoteStateParsed.dev.id, action:"move", pos:from-effectiveQueueIndex-1, value:to-effectiveQueueIndex-1, track:connectTrack(track)}).catch(error=>showToast(String(error)));
-      return;
-    }
-    const current = queueIndexRef.current;
-    if (from <= current || to <= current || from >= queueRef.current.length || to >= queueRef.current.length) return;
-    try {
-      const res = await api.coreMoveQueueItem(from, to);
-      applyCoreResult(res);
-    } catch (e) {
-      showToast(String(e));
-    }
-  }, [remoteStateParsed, effectiveQueue, effectiveQueueIndex, applyCoreResult, showToast]);
-
-  const clearUpcoming = useCallback(async () => {
-    if (remoteStateParsed) {
-      try {
-        for (let index=effectiveQueue.length-1; index>effectiveQueueIndex; index--) {
-          await api.connectSendCommand({to:remoteStateParsed.dev.id, action:"remove",pos:index-effectiveQueueIndex-1,track:connectTrack(effectiveQueue[index])});
-        }
-      } catch (error) { showToast(String(error)); }
-      return;
-    }
-    try {
-      const res = await api.coreClearUpcoming();
-      applyCoreResult(res);
-    } catch (e) {
-      showToast(String(e));
-    }
-  }, [remoteStateParsed, effectiveQueue, effectiveQueueIndex, applyCoreResult, showToast]);
-
-  const saveQueuePlaylist = useCallback(async () => {
-    if (!effectiveQueue.length) return;
-    const name = `Queue \u00b7 ${new Date().toLocaleDateString()}`;
-    try {
-      const existing = new Set(playlists.map(playlist=>playlist.id));
-      const updated = await api.createPlaylist(name);
-      const created = updated.find(playlist=>!existing.has(playlist.id) && playlist.name===name);
-      if (!created) throw new Error("Couldn't identify the new playlist");
-      for (const track of effectiveQueue) await api.addTrackToPlaylist(created.id,track);
-      setPlaylists((await api.bootstrap()).playlists);
-      touchPlaylist(created.id);
-      showToast(`Saved "${name}"`);
-    } catch (error) { showToast(String(error)); }
-  }, [effectiveQueue,playlists,touchPlaylist,showToast]);
-
-  const radioRequestEpochRef = useRef<number>(0);
-  const startRadioFor = useCallback(
-    async (seed: Track) => {
-      const radioEpoch = ++radioRequestEpochRef.current;
-      const contextSnapshot = queueRef.current;
-      // Start playing the seed immediately so radio never stalls waiting for upstream discovery.
-      await playFromList([seed], 0, { preserveShuffleOrder: true });
-      const activeEpoch = playbackEpochRef.current;
-      const activeGuard = streamGuardRef.current;
-      showToast(`Starting radio from ${seed.title}`);
-      try {
-        const nextTracks = await api.fetchRecommendedUpNext(seed, contextSnapshot);
-        // Discard stale responses if the user started a different song or radio.
-        if (
-          radioRequestEpochRef.current !== radioEpoch ||
-          playbackEpochRef.current !== activeEpoch ||
-          streamGuardRef.current !== activeGuard ||
-          currentSongRef.current?.id !== seed.id
-        ) {
-          return;
-        }
-        const res = await api.coreAppendAutoplay(nextTracks, Date.now());
-        applyCoreResult(res);
-        if (res.added === 0) {
-          showToast("No additional radio tracks found");
-          return;
-        }
-        showToast(`Radio ready (${res.added} up next)`);
-      } catch (e) {
-        if (radioRequestEpochRef.current === radioEpoch) {
-          showToast(String(e));
-        }
-      }
-    },
-    [playFromList, applyCoreResult, showToast]
-  );
-
-  const lastManualStepAtRef = useRef(0);
-  const stepQueue = useCallback(
-    async (delta: number, autoEnded = false) => {
-      if (activeRadioRef.current) return;
-      if (autoEnded && !audioReadyRef.current) return;
-      if (!autoEnded) {
-        const now = performance.now();
-        if (now - lastManualStepAtRef.current < 160) return;
-        lastManualStepAtRef.current = now;
-      } else {
-        // Disarm immediately so a duplicate ended/error event from the same song can never double-skip.
-        audioReadyRef.current = false;
-      }
-      if (roomRef.current && !roomRef.current.hosting && roomRef.current.view.phase === "live") {
-        if (!autoEnded) roomRef.current.intercept({kind:delta >= 0 ? "next" : "previous"});
-        return;
-      }
-      if (!autoEnded && remoteStateParsed) {
-        if (delta < 0 && effectiveCurrentSec > 3.0) {
-          seekSecSynced(0);
-          return;
-        }
-        setRemoteOptimistic((prev) => ({
-          devId: remoteStateParsed.dev.id,
-          ...(prev && prev.devId === remoteStateParsed.dev.id ? prev : {}),
-          posSec: 0,
-          at: Date.now(),
-        }));
-        api
-          .connectSendCommand({
-            to: remoteStateParsed.dev.id,
-            action: delta >= 0 ? "next" : "previous",
-          })
-          .catch(() => {});
-        return;
-      }
-      const curQueue = queueRef.current;
-      const curIdx = queueIndexRef.current;
-      const activeSong = curIdx >= 0 ? curQueue[curIdx] ?? null : null;
-      if (curQueue.length === 0) return;
-
-      // Repeat One on natural track completion: advance RustCore epoch cleanly & restart audio.
-      if (autoEnded && repeatModeRef.current === "one") {
-        reportCompletedListen();
-        resetPlaybackRecovery(activeSong?.id ?? null);
-        scrobbledCurrentRef.current = null;
-        ytmReportedRef.current = null;
-        playStartWallRef.current = Date.now();
-        recordedPlayAtRef.current = Math.max(Date.now(), recordedPlayAtRef.current + 1);
-        const res = await api.coreNextTrack(true).catch(() => null);
-        if (res) applyCoreResult(res);
-        if (activeSong) api.recordPlay(activeSong, null, recordedPlayAtRef.current).then(setRecent).catch(() => {});
-        playHeardMsRef.current = 0;
-        lastHeardPosition.current = null;
-        lastTickWallMsRef.current = Date.now();
-        setCurrentSec(0);
-        setSeekEpoch((e) => e + 1);
-        if (nativeAudioActiveRef.current) {
-          nativeAudioActiveRef.current = false;
-          setNativeAudioActive(false);
-          if (activeSong) beginLocalTrackTransition(activeSong);
-          return;
-        }
-        if (engineRef.current) {
-          engineRef.current
-            .restartCurrent()
-            .then(() => {
-              audioReadyRef.current = true;
-              setAudioReady(true);
-              api.coreSetPlaybackStatus("Playing", 0).catch(() => {});
-            })
-            .catch(() => {
-              if (activeSong) beginLocalTrackTransition(activeSong);
-            });
-        } else if (activeSong) {
-          beginLocalTrackTransition(activeSong);
-        }
-        return;
-      }
-
-      // Standard 3-second Previous (|<) rule owned by Rust PlaybackQueueEngine::step_previous.
-      if (!autoEnded && delta < 0) {
-        const res = await api.corePreviousTrack(Math.round(currentSecRef.current * 1000)).catch(() => null);
-        if (!res) return;
-        const projected = applyCoreResult(res);
-        if (!projected) return;
-        if (res.restarted) {
-          seekSecSynced(0);
-          return;
-        }
-        if (res.track) {
-          reportCompletedListen();
-          streamGuardRef.current += 1;
-          beginLocalTrackTransition(res.track);
-        }
-        return;
-      }
-
-      // Forward step (delta >= 0) owned by Rust PlaybackQueueEngine::step_next.
-      reportCompletedListen(curIdx + 1);
-      const nextRes = await api.coreNextTrack(autoEnded).catch(() => null);
-      if (!nextRes) return;
-      const nextProjected = applyCoreResult(nextRes);
-      if (!nextProjected) return;
-      if (nextRes.track) {
-        streamGuardRef.current += 1;
-        beginLocalTrackTransition(nextRes.track);
-        return;
-      }
-
-      if (config?.auto_play_radio && activeSong) {
-        const epoch = playbackEpochRef.current;
-        const guard = streamGuardRef.current;
-        try {
-          const more = await api.fetchRecommendedUpNext(activeSong, queueRef.current);
-          if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
-          if (queueRef.current.length > queueIndexRef.current + 1) {
-            void stepQueueRef.current(1, autoEnded);
-            return;
-          }
-          const appendRes = await api.coreAppendAutoplay(more, Date.now());
-          const appendedProjected = applyCoreResult(appendRes);
-          if (!appendedProjected) return;
-          if (appendRes.added > 0) {
-            const advanceRes = await api.coreNextTrack(autoEnded);
-            const advProjected = applyCoreResult(advanceRes);
-            if (advProjected && advanceRes.track) {
-              streamGuardRef.current += 1;
-              beginLocalTrackTransition(advanceRes.track);
-              return;
-            }
-          }
-          playingRef.current = false;
-          setPlaying(false);
-          api.coreSetPlaybackStatus("Ended", Math.round(currentSecRef.current * 1000)).catch(() => {});
-        } catch {
-          if (epoch === playbackEpochRef.current && guard === streamGuardRef.current) {
-            playingRef.current = false;
-            setPlaying(false);
-            api.coreSetPlaybackStatus("Ended", Math.round(currentSecRef.current * 1000)).catch(() => {});
-          }
-        }
-      } else {
-        playingRef.current = false;
-        setPlaying(false);
-        api.coreSetPlaybackStatus("Ended", Math.round(currentSecRef.current * 1000)).catch(() => {});
-      }
-    },
-    [
-      config?.auto_play_radio,
-      applyCoreResult,
-      beginLocalTrackTransition,
-      reportCompletedListenRef,
-      seekSecSynced,
-      remoteStateParsed,
-      effectiveCurrentSec,
-    ]
-  );
-  stepQueueRef.current = stepQueue;
-
-  const roomSeek = (ms: number) => {
-    const sec = Math.max(0, ms / 1000);
-    seekLockUntilRef.current = Date.now() + 550;
-    if (nativeAudioActiveRef.current) void api.audioControl("seek", sec * 1000).catch(() => {});
-    else engineRef.current?.seek(sec);
-    currentSecRef.current = sec;
-    setCurrentSec(sec);
-    setSeekEpoch((e) => e + 1);
-    api
-      .coreSetPlaybackStatus(playingRef.current ? "Playing" : "Paused", Math.round(sec * 1000))
-      .catch(() => {});
-  };
-  const roomPlay = (on: boolean) => {
-    restoredAwaitingPlayRef.current = false;
-    if (nativeAudioActiveRef.current) void api.audioControl(on ? "resume" : "pause").catch(() => {});
-    else if (on) void engineRef.current?.play().catch(() => {});
-    else engineRef.current?.pause();
-    playingRef.current = on;
-    setPlaying(on);
-    api
-      .coreSetPlaybackStatus(on ? "Playing" : "Paused", Math.round(currentSecRef.current * 1000))
-      .catch(() => {});
-  };
-  roomPlayerRef.current = {
-    currentId: () => localSong?.id ?? null,
-    current: () => toRoomTrack(localSong),
-    upcoming: () => queue.slice(queueIndex + 1).map(toRoomTrack).filter((track): track is NonNullable<typeof track> => Boolean(track)),
-    upcomingIds: () => queue.slice(queueIndex + 1).map((track) => track.id),
-    playing: () => playingRef.current,
-    buffering: () => Boolean(pendingTransferRef.current) || Boolean(localSong && !streamInfo),
-    positionMs: () => currentSecRef.current * 1000,
-    setRate: (rate) => { if (!nativeAudioActiveRef.current) engineRef.current?.setSpeed(rate * (config?.playback_speed || 1)); },
-    play: () => roomPlay(true),
-    pause: () => roomPlay(false),
-    seekTo: roomSeek,
-    load: (tracks, startMs, shouldPlay) => {
-      const list = tracks.filter((t) => /^[A-Za-z0-9_-]{11}$/.test(t.id)).map(fromRoomTrack);
-      if (!list.length) return;
-      pendingTransferRef.current = { trackId: list[0].id, seekSec: startMs / 1000, shouldPlay, projectionStartedAt: Date.now() };
-      void playFromList(list, 0, { forceLocal: true, preserveShuffleOrder: true, context: null });
-    },
-    replaceUpcoming: (tracks) => {
-      const valid = tracks.filter((t) => /^[A-Za-z0-9_-]{11}$/.test(t.id)).map(fromRoomTrack);
-      api.coreReplaceUpcoming(valid).then((res) => applyCoreResult(res)).catch(() => {});
-    },
-    addToQueue: (track) => { if (/^[A-Za-z0-9_-]{11}$/.test(track.id)) appendToQueue(fromRoomTrack(track)); },
-    playNow: (track) => { if (/^[A-Za-z0-9_-]{11}$/.test(track.id)) void playFromList([fromRoomTrack(track), ...queue.slice(queueIndex + 1)], 0); },
-    skipNext: () => { void stepQueue(1); },
-    skipPrevious: () => { void stepQueue(-1); },
-  };
-  useEffect(() => { roomRef.current?.playerChanged(); }, [localSong?.id, queue, playing, seekEpoch]);
-  useEffect(() => () => roomRef.current?.stop(false), []);
-  const leaveRoom = () => {
-    roomRef.current?.stop(true);
-    roomRef.current = null;
-    setRoomView(null);
-  };
-  const startRoom = async (name: string, codeText: string | null, askToJoin: boolean) => {
-    if (roomStarting || roomRef.current) return;
-    if (remoteTargetId) { showToast("Switch playback to this computer to listen together"); return; }
-    setRoomStarting(true);
-    try {
-      const hosting = codeText === null;
-      const code = hosting ? RoomCode.generate() : RoomCode.parse(codeText);
-      if (!code) throw new Error("Enter a valid 12-character room code");
-      const identity = await roomIdentity();
-      const proxy = new Proxy({} as RoomPlayer, { get: (_, key) => (...args: unknown[]) => {
-        const player = roomPlayerRef.current;
-        if (!player) return;
-        const method = player[key as keyof RoomPlayer] as (...values: unknown[]) => unknown;
-        return method(...args);
-      } });
-      const room = new RoomSession(identity, await RoomCode.of(code), name.trim().slice(0, 40) || "Listener", hosting, proxy, setRoomView, showToast, askToJoin);
-      roomRef.current = room;
-      setRoomView(room.view);
-      await room.start();
-    } catch (error) {
-      roomRef.current?.stop(false);
-      roomRef.current = null;
-      setRoomView(null);
-      showToast(String(error));
-    } finally { setRoomStarting(false); }
-  };
-
+  const { leaveRoom, startRoom } = useTogetherRoom({
+    localSong,
+    queue,
+    queueIndex,
+    playing,
+    seekEpoch,
+    streamInfo,
+    config,
+    remoteTargetId,
+    roomStarting,
+    roomRef,
+    roomPlayerRef,
+    playingRef,
+    currentSecRef,
+    restoredAwaitingPlayRef,
+    nativeAudioActiveRef,
+    seekLockUntilRef,
+    pendingTransferRef,
+    engineRef,
+    applyCoreResult,
+    playFromList,
+    appendToQueue,
+    stepQueue,
+    setCurrentSec,
+    setSeekEpoch,
+    setPlaying,
+    setRoomView,
+    setRoomStarting,
+    showToast,
+  });
 
   // Keep native gapless pre-buffer aligned if queue, shuffle, or repeat mode changes
   useEffect(() => {
