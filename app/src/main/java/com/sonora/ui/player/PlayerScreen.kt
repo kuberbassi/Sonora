@@ -147,81 +147,6 @@ import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
 import com.sonora.ui.components.posterGlass
 
-/** The playback position, refreshed every frame while playing and the caller is on screen (MediaController extrapolates between updates, so this is sm... */
-@Composable
-fun rememberPlaybackPosition(vm: PlayerViewModel): () -> Long {
-    val position = remember { mutableLongStateOf(vm.positionMs()) }
-    LaunchedEffect(vm) {
-        while (true) {
-            if (vm.isPlaying.value) withFrameMillis { } else { com.sonora.playback.AppOnScreen.awaitShown(); delay(250) }
-            // Through a quality switch, where the song is heard rather than the main player's stalled reading.
-            position.longValue =
-                if (com.sonora.data.connect.Connect.controlling.value != null) vm.positionMs()
-                else com.sonora.playback.PlaybackRequests.soundingPosition?.invoke()
-                    ?: vm.positionMs()
-        }
-    }
-    return remember(position) { { position.longValue } }
-}
-
-/** Everything the full player shows, so it can be drawn without a live player. */
-data class PlayerUiState(
-    val song: Song,
-    val isPlaying: Boolean,
-    val isSounding: Boolean,
-    val isBuffering: Boolean,
-    val hasNext: Boolean,
-    val shuffle: Boolean,
-    val repeatMode: Int,
-    val durationMs: Long,
-    val lyrics: LyricsState,
-    val queue: List<Song>,
-    val currentIndex: Int,
-    val upNext: List<Int>,
-    val sound: SoundSettings,
-    val theme: ThemeSettings,
-    val ui: InterfaceSettings = InterfaceSettings(),
-    /** "Playing from" label: an album, a playlist, Search… */
-    val source: String? = null,
-    val audioFormat: AudioFormatInfo? = null,
-    /** Off, shuffle or smart shuffle, for the shuffle button. [shuffle] is the player's own shuffle order. */
-    val shuffleMode: com.sonora.playback.ShuffleMode = if (shuffle) com.sonora.playback.ShuffleMode.ON else com.sonora.playback.ShuffleMode.OFF,
-    /** The queue came from a playlist or album, so the shuffle button offers smart shuffle. */
-    val smartShuffleAvailable: Boolean = false,
-    /** Apple's animated cover for the song, to loop in its cover. */
-    val coverVideo: com.sonora.data.covers.AppleMotionArt.Motion? = null,
-    /** Spotify's Canvas for the song, to loop behind the player. */
-    val canvasVideo: String? = null,
-    val loadingMessage: String? = null,
-    /** The playing song is showing its music video in the cover's place. */
-    val videoMode: Boolean = false,
-    /** The playing song has a music video it can switch to. */
-    val videoAvailable: Boolean = false,
-)
-
-class PlayerActions(
-    val togglePlay: () -> Unit,
-    val next: () -> Unit,
-    val previous: () -> Unit,
-    val toggleShuffle: () -> Unit,
-    val cycleRepeat: () -> Unit,
-    val seekTo: (Long) -> Unit,
-    val playIndex: (Int) -> Unit,
-    val removeIndex: (Int) -> Unit,
-    val collapse: () -> Unit,
-    val moveIndex: (Int, Int) -> Unit = { _, _ -> },
-    val openTogether: () -> Unit = {},
-    val openEqualizer: () -> Unit = {},
-    /** Settings › Your devices (Connect). */
-    val openDevices: () -> Unit = {},
-    /** Switches the playing song between its audio stream and its music video. */
-    val setVideoMode: (Boolean) -> Unit = {},
-    /** Sends the music video into a small window over other apps; null where the phone doesn't allow it. */
-    val pictureInPicture: (() -> Unit)? = null,
-    /** Empties Up next on this device. */
-    val clearUpNext: () -> Unit = {},
-)
-
 @Composable
 fun PlayerScreen(
     vm: PlayerViewModel,
@@ -341,52 +266,7 @@ fun PlayerScreen(
     )
 }
 
-/** A count that rises on each manual seek, for the lyrics clock to take a jump cleanly. */
-@Composable
-fun rememberSeekCount(vm: PlayerViewModel): () -> Long {
-    val count = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(vm) { vm.seeks.collect { count.longValue++ } }
-    return { count.longValue }
-}
-
 private enum class Pane { COVER, LYRICS, QUEUE }
-
-/** How the player keeps the "Skip to chorus" button's next chorus up to date. */
-internal enum class ChorusWatch {
-    /** The button is off, or the song has no chorus found: nothing to look for. */
-    OFF,
-    /** The controls are out of sight: the button keeps what it had, and nothing is looked at. */
-    HOLD,
-    /** Paused: looked at again only when the position moves (a seek). */
-    ON_MOVE,
-    /** Playing, with the button in sight: looked at twice a second. */
-    POLL,
-}
-
-internal fun chorusWatch(buttonOn: Boolean, hasChoruses: Boolean, controlsHidden: Boolean, playing: Boolean): ChorusWatch = when {
-    !buttonOn || !hasChoruses -> ChorusWatch.OFF
-    controlsHidden -> ChorusWatch.HOLD
-    playing -> ChorusWatch.POLL
-    else -> ChorusWatch.ON_MOVE
-}
-
-/** Puts one of the system's bars away while [hidden] holds, and brings it back the moment it stops holding. */
-@Composable
-internal fun SystemBarHider(hidden: Boolean, type: Int) {
-    val view = androidx.compose.ui.platform.LocalView.current
-    androidx.compose.runtime.DisposableEffect(hidden) {
-        var ctx: android.content.Context? = view.context
-        while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) ctx =
-            ctx.baseContext
-        val window = (ctx as? android.app.Activity)?.window
-        if (window == null || !hidden) return@DisposableEffect onDispose {}
-        val bars = androidx.core.view.WindowCompat.getInsetsController(window, view)
-        bars.systemBarsBehavior =
-            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        bars.hide(type)
-        onDispose { bars.show(type) }
-    }
-}
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)

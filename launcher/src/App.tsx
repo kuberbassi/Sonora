@@ -3,45 +3,18 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
-  Check,
-  ChevronLeft,
   Compass,
   Download,
   Heart,
   History,
   Home,
   Library,
-  ListMusic,
-  ListPlus,
-  Maximize2,
-  Mic2,
-  Minus,
-  Moon,
-  Music,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Pencil,
-  Plus,
-  QrCode,
   Radio,
-  RefreshCw,
-  Repeat,
-  Repeat1,
-  Search,
-  Settings,
-  Shuffle,
-  SlidersHorizontal,
-  Smartphone,
-  Square,
-  User,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
 import { api } from "./api";
 import { shouldReportYouTubePlay } from "./audio/historyThreshold";
 import {
-  applyRemoteConnectVolume,
   applySliderVolume,
   applyToggleMute,
   effectiveVolume01,
@@ -55,14 +28,11 @@ import {
   reconcilePlayerSession,
   reconcileQueueSnapshot,
   sleepTimerEndsAtMs,
-  toRustRepeatMode,
   type AuthoritativePlayerSessionState,
   type LocalQueueCursor,
   type ProjectedQueueView,
   type QueueSnapshotDto,
 } from "./state/playbackSync";
-import { ArtistLinks } from "./ArtistLinks";
-import { SonoraMark } from "./SonoraMark";
 import {
   EQ_PRESETS,
   SonoraAudioEngine,
@@ -74,34 +44,34 @@ import {
   recordHealthyPlaybackProgress,
   type PlaybackRecoveryState,
 } from "./audio/recoveryPolicy";
-import { CoverArt, upgradeThumbUrl } from "./components/CoverArt";
-import { ConnectDevicesCard } from "./components/ConnectDevicesCard";
-import { CollectionContextMenu, ContextMenu, type CollectionContextState, type TrackContextState } from "./components/ContextMenu";
-import { EqualizerPanel } from "./components/EqualizerPanel";
+import { upgradeThumbUrl } from "./components/CoverArt";
+import { type CollectionContextState, type TrackContextState } from "./components/ContextMenu";
 const FullscreenPlayer = React.lazy(() => import("./components/FullscreenPlayer").then((m) => ({ default: m.FullscreenPlayer })));
-import { GlideSelect } from "./components/GlideSelect";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
-import { OnboardingView } from "./components/OnboardingView";
 import {
   AudiobooksView,
   PodcastsView,
   ReleasesView,
   SubsonicView,
 } from "./components/PhaseDViews";
-import { PhoneQrCard } from "./components/PhoneQrCard";
-import { PulseHeart } from "./components/PulseHeart";
 import { RubberSegment } from "./components/RubberSegment";
 const SettingsView = React.lazy(() => import("./components/SettingsView").then((m) => ({ default: m.SettingsView })));
-import { EditorialMixArtwork, ShelfCard } from "./components/ShelfCard";
+import { ShelfCard } from "./components/ShelfCard";
 import { PageHeader } from "./components/PageChrome";
 import { loadSmartMix } from "./components/SmartPlaylistsPanel";
-import { SignalPathModal } from "./components/SignalPathModal";
 const TogetherView = React.lazy(() => import("./components/TogetherView").then((m) => ({ default: m.TogetherView })));
 import { RoomCode, roomIdentity } from "./together/crypto";
 import { RoomSession, type RoomPlayer, type RoomView } from "./together/session";
 import { UsersRound } from "lucide-react";
 import { ArtistView } from "./components/views/artist";
 import { BrowseView } from "./components/views/browse";
+import { useAppEvents } from "./hooks/useAppEvents";
+import { useConnectSync, type RemoteOptimisticState } from "./hooks/useConnectSync";
+import { useShortcuts } from "./hooks/useShortcuts";
+import { AppOverlays, type AppToastState, type ArtworkLightboxState } from "./components/AppOverlays";
+import { PlayerDock } from "./components/PlayerDock";
+import { Sidebar } from "./components/Sidebar";
+import { TopBar } from "./components/TopBar";
 import { HomeView, type DialItem } from "./components/views/home";
 import { LibraryView } from "./components/views/library";
 import { PlaylistView } from "./components/views/playlist";
@@ -113,21 +83,11 @@ import { LikedView } from "./components/views/liked";
 import { RadioView } from "./components/views/radio";
 import { SearchView } from "./components/views/search";
 const ReplayView = React.lazy(() => import("./components/views/replay").then((m) => ({ default: m.ReplayView })));
-import { SwipeToast, type SwipeToastVariant } from "./components/SwipeToast";
+import { type SwipeToastVariant } from "./components/SwipeToast";
 import {
   clearGlobalTrackSelection,
   setTrackRowPlaybackMirror,
 } from "./components/TrackRow";
-import {
-  LosslessWaveMark,
-  TransportNextGlyph,
-  TransportPauseGlyph,
-  TransportPlayGlyph,
-  TransportPrevGlyph,
-  WaveformBars,
-} from "./components/TransportGlyphs";
-import { ElasticSlider } from "./components/ElasticSlider";
-import { WarmTooltip } from "./components/WarmTooltip";
 
 import {
   RECENT_CONTEXTS_STORAGE_KEY,
@@ -138,7 +98,6 @@ import {
   isArtistCard,
   isRegularSpotifyPlaylist,
   loadStoredContexts,
-  localTrack,
   parseDurationTextSec,
   toRoomTrack,
   type PlaybackContextRef,
@@ -197,13 +156,7 @@ type TabKey =
   | "artist"
   | "browse";
 
-type ToastItem = {
-  key: number;
-  message: string;
-  variant?: SwipeToastVariant;
-  undoLabel?: string;
-  onUndo?: () => void;
-};
+type ToastItem = AppToastState;
 
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -263,17 +216,7 @@ export const App: React.FC = () => {
   const [activeContext, setActiveContext] = useState<PlaybackContextRef | null>(null);
   const [recentContexts, setRecentContexts] = useState<PlaybackContextRef[]>(() => loadStoredContexts());
   const [remoteTargetId, setRemoteTargetId] = useState<string | null>(null);
-  const [remoteOptimistic, setRemoteOptimistic] = useState<{
-    devId: string;
-    playing?: boolean;
-    track?: ConnectCTrack;
-    queue?: ConnectCTrack[];
-    posSec?: number;
-    volumePct?: number;
-    shuffle?: boolean;
-    repeat?: "off" | "all" | "one";
-    at: number;
-  } | null>(null);
+  const [remoteOptimistic, setRemoteOptimistic] = useState<RemoteOptimisticState | null>(null);
   const remoteVolTimerRef = useRef<number | null>(null);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [likedTracks, setLikedTracks] = useState<Track[]>([]);
@@ -422,12 +365,7 @@ export const App: React.FC = () => {
   const speedDialDragRef = useRef<{ x: number; left: number; dragged: boolean } | null>(null);
   const speedDialSuppressClick = useRef(false);
   const [selectedDialKey, setSelectedDialKey] = useState<string | null>(null);
-  const [artworkLightbox, setArtworkLightbox] = useState<{
-    url: string;
-    title: string;
-    subtitle?: string;
-    mix?: { covers: string[]; paletteIndex: number };
-  } | null>(null);
+  const [artworkLightbox, setArtworkLightbox] = useState<ArtworkLightboxState | null>(null);
   const [streamInfo, setStreamInfo] = useState<StreamPlaybackInfo | null>(null);
   const streamInfoRef = useRef<StreamPlaybackInfo | null>(null);
   streamInfoRef.current = streamInfo;
@@ -1219,114 +1157,29 @@ export const App: React.FC = () => {
     })();
   }, [showToast]);
 
-  // Isolated WebView2 YouTube BotGuard & cipher worker bridge (0% CPU when idle)
-  useEffect(() => {
-    const onMessage = (ev: MessageEvent) => {
-      const d = ev.data as { __sonora_yt_worker_res?: boolean; id?: string; result?: unknown } | undefined;
-      if (d?.__sonora_yt_worker_res && d.id) {
-        api.submitYtWorkerResult(d.id, d.result).catch(() => {});
-      }
-    };
-    window.addEventListener("message", onMessage);
-
-    const unlistenPromise = listen<unknown>("sonora://yt-worker", (event) => {
-      const win = ytWorkerRef.current?.contentWindow;
-      if (win && ytWorkerReadyRef.current) {
-        win.postMessage(event.payload, "*");
-      } else {
-        ytWorkerQueueRef.current.push(event.payload);
-      }
-    });
-
-    return () => {
-      window.removeEventListener("message", onMessage);
-      unlistenPromise.then((u) => u());
-    };
-  }, []);
-
-  // Native Google YTM, Spotify & Phone QR Pairing event listeners
-  useEffect(() => {
-    const unlistenYtm = listen<boolean>("sonora://ytm-signed-in", async () => {
-      await refreshIntegrations();
-      showToast("Signed in to YouTube Music");
-      const home = await api.browseYtm("FEmusic_home").catch(() => null);
-      if (home) setHomePage(home);
-    });
-    const unlistenPhone = listen<{ ytm?: boolean; spotify?: boolean; lastfm?: boolean; discord?: boolean; connect?: boolean } | boolean>(
-      "sonora://phone-paired",
-      async (event) => {
-        setAccountOpen(false);
-        setAccountQrOpen(false);
-        await refreshIntegrations();
-        const p = event.payload;
-        if (typeof p === "object" && p) {
-          const extras = [
-            "YouTube Music",
-            p.spotify ? "Spotify" : null,
-            p.lastfm ? "Last.fm" : null,
-            p.discord ? "Discord" : null,
-            p.connect ? "Your devices" : null,
-          ].filter(Boolean);
-          showToast(`Paired ${extras.join(", ")} from Sonora mobile`);
-        } else {
-          showToast("Paired account from Sonora mobile");
-        }
-        const home = await api.browseYtm("FEmusic_home").catch(() => null);
-        if (home) setHomePage(home);
-      }
-    );
-    const unlistenConnect = listen<PlayEntry[]>("sonora://connect-history-updated", (event) => {
-      setRecent(event.payload);
-      api.fetchHomeRecommendations().then((result) => setDailyMixes(result.daily_mixes)).catch(() => {});
-      void refreshIntegrations();
-    });
-    const unlistenConnectView = listen<ConnectSessionView | null>(
-      "sonora://connect-view",
-      (event) => {
-        setConnectView(event.payload ?? null);
-      }
-    );
-    const unlistenSyncUpdated = listen<unknown>("sonora://sync-updated", () => {
-      api.getSyncStatus().then(setSyncStatus).catch(() => {});
-      refreshListening();
-      api.fetchHomeRecommendations().then((result) => setDailyMixes(result.daily_mixes)).catch(() => {});
-      api.bootstrap().then((b) => { setPlaylists(b.playlists); setSpotifySyncs(b.spotify_syncs); setRecent(b.recent); }).catch(() => {});
-      api.listPlaylistFolders().then(setPlaylistFolders).catch(() => {});
-      api.listFollowedArtists().then(setFollowedArtists).catch(() => {});
-    });
-    const unlistenSpProgress = listen<{ current: string; index: number; count: number }>(
-      "sonora://spotify-sync-progress",
-      (event) => {
-        setSpotifySyncProgress(event.payload);
-      }
-    );
-    const unlistenSp = listen<boolean>("sonora://spotify-connected", async () => {
-      await refreshIntegrations();
-      api.getSpotifyMixes().then(setSpotifyMixes).catch(() => {});
-      showToast("Connected Spotify, syncing playlists");
-      if (!beginSpotifySync("all")) return;
-      try {
-        const [pls, links] = await api.syncSpotifyAccount();
-        setPlaylists(pls);
-        setSpotifySyncs(links);
-        showToast(`Synced ${links.length} Spotify playlists`);
-      } catch (e) {
-        showToast(String(e));
-        api.bootstrap().then((b)=>{setPlaylists(b.playlists); setSpotifySyncs(b.spotify_syncs);}).catch(()=>{});
-      } finally {
-        endSpotifySync();
-      }
-    });
-    return () => {
-      unlistenYtm.then((u) => u());
-      unlistenPhone.then((u) => u());
-      unlistenConnect.then((u) => u());
-      unlistenConnectView.then((u) => u());
-      unlistenSyncUpdated.then((u) => u());
-      unlistenSpProgress.then((u) => u());
-      unlistenSp.then((u) => u());
-    };
-  }, [refreshIntegrations, showToast, refreshListening]);
+  useAppEvents({
+    ytWorkerRef,
+    ytWorkerReadyRef,
+    ytWorkerQueueRef,
+    refreshIntegrations,
+    refreshListening,
+    showToast,
+    beginSpotifySync,
+    endSpotifySync,
+    setAccountOpen,
+    setAccountQrOpen,
+    setHomePage,
+    setRecent,
+    setDailyMixes,
+    setConnectView,
+    setSyncStatus,
+    setPlaylists,
+    setSpotifySyncs,
+    setPlaylistFolders,
+    setFollowedArtists,
+    setSpotifySyncProgress,
+    setSpotifyMixes,
+  });
 
   // Lock Desktop shell onto the finalized Matt Brushed Metal aesthetic
   // (graphite foundation, gunmetal surfaces, satin borders, single prism progress hairline).
@@ -3383,486 +3236,94 @@ export const App: React.FC = () => {
     }
   }, [nativeAudioActive, repeatMode, shuffled, queue, queueIndex, currentSong?.id]);
 
-  // Keep dynamic playback/UI state in a ref so Tauri media listeners, MediaSession,
-  // and keyboard shortcuts register once on mount without per-second teardown races.
-  const shortcutCtxRef = useRef({
-    togglePlay,
-    stepQueue,
-    currentSong,
-    handleToggleLike,
-    fullscreenOpen,
-    ctxMenu,
-    navigate,
-    seekSecSynced,
-    inspectorTab,
-    panelKind,
-    playFromList,
-    applyVolume01,
-    commitLocalVolumeState,
-    effectiveCurrentSec,
-    effectiveDurationSec,
-    effectiveVolume,
-    remoteStateParsed,
-    appendToQueue,
-    insertPlayNext,
-    selectQueueIndex,
-    removeQueueItem,
-    moveQueueItem,
-    showToast,
-    toggleMute,
-    toggleShuffle,
-    cycleRepeat,
+  const updateCfgRef = useRef<(patch: Partial<AppConfig>) => Promise<void> | void>(() => {});
+  useShortcuts({
+    context: {
+      togglePlay,
+      stepQueue,
+      currentSong,
+      handleToggleLike,
+      fullscreenOpen,
+      ctxMenu,
+      navigate,
+      seekSecSynced,
+      inspectorTab,
+      panelKind,
+      playFromList,
+      applyVolume01,
+      commitLocalVolumeState,
+      effectiveCurrentSec,
+      effectiveDurationSec,
+      effectiveVolume,
+      remoteStateParsed,
+      appendToQueue,
+      insertPlayNext,
+      selectQueueIndex,
+      removeQueueItem,
+      moveQueueItem,
+      showToast,
+      toggleMute,
+      toggleShuffle,
+      cycleRepeat,
+    },
+    playingRef,
+    volumeRef,
+    mutedRef,
+    preMuteVolumeRef,
+    shuffledRef,
+    queueIndexRef,
+    queueRef,
+    pendingTransferRef,
+    nativeAudioActiveRef,
+    engineRef,
+    searchInputRef,
+    applyCoreResult,
+    updateCfgRef,
+    setRemoteTargetId,
+    setRemoteOptimistic,
+    setPlaying,
+    setArtworkLightbox,
+    setConnectPopoverOpen,
+    setInspectorTab,
+    setInspectorOpen,
+    setPanelKind,
+    setFullscreenOpen,
+    setCtxMenu,
   });
-  shortcutCtxRef.current = {
-    togglePlay,
-    stepQueue,
-    currentSong,
-    handleToggleLike,
-    fullscreenOpen,
-    ctxMenu,
-    navigate,
-    seekSecSynced,
-    inspectorTab,
-    panelKind,
-    playFromList,
-    applyVolume01,
-    commitLocalVolumeState,
-    effectiveCurrentSec,
-    effectiveDurationSec,
-    effectiveVolume,
+
+  const {
+    pullPlaybackFromDevice,
+    handleSelectRemoteTarget,
+    handleSelectLocalTarget,
+    handleTransferredAway,
+  } = useConnectSync({
+    connectView,
+    localSong,
+    playing,
+    currentSec,
+    seekEpoch,
+    queue,
+    queueIndex,
+    volume,
+    shuffled,
+    repeatMode,
     remoteStateParsed,
-    appendToQueue,
-    insertPlayNext,
-    selectQueueIndex,
-    removeQueueItem,
-    moveQueueItem,
+    remoteOptimistic,
+    effectiveCurrentSec,
+    effectivePlaying,
+    roomPhase: roomRef.current?.view.phase,
+    playingRef,
+    nativeAudioActiveRef,
+    currentSecRef,
+    engineRef,
+    pendingTransferRef,
+    playFromList,
     showToast,
-    toggleMute,
-    toggleShuffle,
-    cycleRepeat,
-  };
-
-  // Taskbar / SMTC Media Events & Keyboard Shortcuts (registered once; zero per-tick churn)
-  useEffect(() => {
-    let disposed = false;
-    const unlistenPromise = listen<string>("sonora://media-action", (event) => {
-      const ctx = shortcutCtxRef.current;
-      switch (event.payload) {
-        case "play":
-          if (!playingRef.current) ctx.togglePlay();
-          break;
-        case "pause":
-          if (playingRef.current) ctx.togglePlay();
-          break;
-        case "toggle":
-          ctx.togglePlay();
-          break;
-        case "previous":
-          ctx.stepQueue(-1);
-          break;
-        case "next":
-          ctx.stepQueue(1);
-          break;
-        case "like":
-          if (ctx.currentSong) ctx.handleToggleLike(ctx.currentSong);
-          break;
-      }
-    });
-
-    const unlistenConnectCmd = listen<{
-      from?: string;
-      id?: string;
-      action?: string;
-      pos?: number;
-      value?: number;
-      index?: number | null;
-      mode?: string | null;
-      track?: ConnectCTrack | null;
-      tracks?: ConnectCTrack[];
-    }>("sonora://connect-command", async (event) => {
-      const ctx = shortcutCtxRef.current;
-      const cmd = event.payload;
-      if (!cmd?.action) return;
-      let ok = true;
-      let reason: string | null = null;
-      try {
-        if (ctx.remoteStateParsed) throw new Error("Playback is on another device");
-        switch (cmd.action) {
-          case "play":
-            if (!playingRef.current) ctx.togglePlay();
-            break;
-          case "pause":
-            if (playingRef.current) ctx.togglePlay();
-            break;
-          case "toggle":
-            ctx.togglePlay();
-            break;
-          case "next":
-            void ctx.stepQueue(1);
-            break;
-          case "previous":
-          case "prev":
-            ctx.stepQueue(-1);
-            break;
-          case "seek":
-            if (typeof cmd.pos === "number") {
-              ctx.seekSecSynced(Math.max(0, cmd.pos / 1000));
-            }
-            break;
-          case "volume":
-            if (typeof cmd.value === "number") {
-              const pct = Math.max(0, Math.min(100, Math.round(cmd.value * 100)));
-              const next = applyRemoteConnectVolume(
-                { volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current },
-                pct,
-              );
-              ctx.commitLocalVolumeState(next, false);
-            }
-            break;
-          case "shuffle":
-            if (shuffledRef.current !== (Number(cmd.value) > .5)) ctx.toggleShuffle();
-            break;
-          case "repeat":
-            if (cmd.mode !== "off" && cmd.mode !== "all" && cmd.mode !== "one") throw new Error("Invalid repeat mode");
-            applyCoreResult(await api.coreSetRepeat(toRustRepeatMode(cmd.mode)));
-            break;
-          case "autoplay":
-            await updateCfg({auto_play_radio:Number(cmd.value) > .5});
-            break;
-          case "playTrack":
-            if (!cmd.track || !/^[A-Za-z0-9_-]{11}$/.test(cmd.track.id)) throw new Error("Track unavailable");
-            await ctx.playFromList([localTrack(cmd.track)],0,{forceLocal:true});
-            break;
-          case "addToQueue":
-          case "playNext": {
-            const tracks = (cmd.tracks ?? []).filter(track=>/^[A-Za-z0-9_-]{11}$/.test(track.id));
-            if (!tracks.length) throw new Error("No playable tracks received");
-            for (const track of tracks) {
-              if (cmd.action === "playNext") ctx.insertPlayNext(localTrack(track));
-              else ctx.appendToQueue(localTrack(track));
-            }
-            break;
-          }
-          case "jump":
-          case "remove":
-          case "move": {
-            const index = queueIndexRef.current + 1 + Number(cmd.pos);
-            const track = queueRef.current[index];
-            if (!Number.isInteger(index) || index <= queueIndexRef.current || !track || track.id !== cmd.track?.id) throw new Error("Queue changed; try again");
-            if (cmd.action === "jump") await ctx.selectQueueIndex(index);
-            else if (cmd.action === "remove") await ctx.removeQueueItem(index);
-            else {
-              const destination = queueIndexRef.current + 1 + Number(cmd.value);
-              if (!Number.isInteger(destination) || destination <= queueIndexRef.current || destination >= queueRef.current.length) throw new Error("Queue changed; try again");
-              await ctx.moveQueueItem(index,destination);
-            }
-            break;
-          }
-          default:
-            ok = false;
-            reason = `Unsupported action: ${cmd.action}`;
-        }
-      } catch (err) {
-        ok = false;
-        reason = String(err);
-      }
-      if (cmd.from && cmd.id) {
-        api.connectAckCommand(cmd.from, cmd.id, ok, reason).catch(() => {});
-      }
-    });
-
-    const unlistenConnectTransfer = listen<{
-      transfer?: { queue?: ConnectCTrack[]; index?: number | null; playing?: boolean; from?: string; id?: string };
-      adjusted_pos_ms?: number;
-    }>("sonora://connect-transfer", async (event) => {
-      const ctx = shortcutCtxRef.current;
-      const tr = event.payload?.transfer;
-      if (!tr?.queue || tr.queue.length === 0) return;
-      const mapped: Track[] = tr.queue.map((ct) => ({
-        id: ct.id,
-        title: ct.title,
-        artist: ct.artist || "",
-        album_name: ct.album ?? null,
-        thumbnail_url: ct.thumb ?? null,
-        duration_text: ct.length ?? null,
-        is_explicit: false,
-      }));
-      const idx = Math.max(0, Math.min(mapped.length - 1, tr.index ?? 0));
-      const targetSec =
-        typeof event.payload?.adjusted_pos_ms === "number" && event.payload.adjusted_pos_ms > 0
-          ? event.payload.adjusted_pos_ms / 1000
-          : 0;
-      pendingTransferRef.current = {
-        trackId: mapped[idx].id,
-        seekSec: targetSec,
-        shouldPlay: tr.playing !== false,
-      };
-      setRemoteTargetId(null);
-      setRemoteOptimistic(null);
-      await ctx.playFromList(mapped, idx, { forceLocal: true });
-      if (tr.from && tr.id) api.connectAckCommand(tr.from, tr.id, true).catch(() => {});
-      ctx.showToast(`Switched "${mapped[idx].title}" to desktop`);
-    });
-
-    const unlistenConnectYield = listen<unknown>("sonora://connect-yield", () => {
-      const ctx = shortcutCtxRef.current;
-      if (playingRef.current) {
-        if (nativeAudioActiveRef.current) {
-          api.audioControl("pause").catch(() => {});
-        } else {
-          engineRef.current?.pause();
-        }
-        setPlaying(false);
-        ctx.showToast("Playback moved to another device");
-      }
-    });
-
-    if ("mediaSession" in navigator) {
-      navigator.mediaSession.setActionHandler("play", () => {
-        if (!playingRef.current) shortcutCtxRef.current.togglePlay();
-      });
-      navigator.mediaSession.setActionHandler("pause", () => {
-        if (playingRef.current) shortcutCtxRef.current.togglePlay();
-      });
-      navigator.mediaSession.setActionHandler("previoustrack", () => shortcutCtxRef.current.stepQueue(-1));
-      navigator.mediaSession.setActionHandler("nexttrack", () => shortcutCtxRef.current.stepQueue(1));
-    }
-
-    // Clear sticky focus left on titlebar window controls after minimize/restore so Space plays/pauses.
-    const onWindowFocus = () => {
-      const active = document.activeElement as HTMLElement | null;
-      if (active?.closest(".win-btn, .mac-dot")) {
-        active.blur();
-      }
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      const ctx = shortcutCtxRef.current;
-      const target = e.target as HTMLElement | null;
-      const typing = target?.closest("input, textarea, select, [contenteditable=true], [role=textbox]");
-      const mod = e.ctrlKey || e.metaKey;
-      const k = e.key.toLowerCase();
-
-      if (e.key === "Escape") {
-        setArtworkLightbox(null);
-        setConnectPopoverOpen(false);
-      }
-      if (mod && k === "k") {
-        e.preventDefault();
-        ctx.navigate("search");
-        setTimeout(() => searchInputRef.current?.focus(), 40);
-        return;
-      }
-      if (e.defaultPrevented || typing || target?.closest('[role="dialog"], [role="menu"], [role="listbox"]') || document.querySelector('[aria-modal="true"]')) return;
-      if ((e.code === "Space" || e.key.startsWith("Arrow")) && target?.closest('button, a, [role="slider"], [role="tab"], [role="switch"]')) return;
-
-      if (e.code === "Space") {
-        e.preventDefault();
-        if (!e.repeat) ctx.togglePlay();
-      } else if ((mod || e.altKey) && e.key === "ArrowRight") {
-        e.preventDefault();
-        ctx.stepQueue(1);
-      } else if ((mod || e.altKey) && e.key === "ArrowLeft") {
-        e.preventDefault();
-        ctx.stepQueue(-1);
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        if (ctx.effectiveDurationSec > 0) ctx.seekSecSynced(Math.min(ctx.effectiveDurationSec, ctx.effectiveCurrentSec + 5));
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        if (ctx.effectiveDurationSec > 0) ctx.seekSecSynced(Math.max(0, ctx.effectiveCurrentSec - 5));
-      } else if (mod && e.key === "ArrowUp") {
-        e.preventDefault();
-        const base = ctx.remoteStateParsed ? ctx.effectiveVolume : volumeRef.current;
-        ctx.applyVolume01(Math.min(100, base + 5) / 100);
-      } else if (mod && e.key === "ArrowDown") {
-        e.preventDefault();
-        const base = ctx.remoteStateParsed ? ctx.effectiveVolume : volumeRef.current;
-        ctx.applyVolume01(Math.max(0, base - 5) / 100);
-      } else if (k === "m" && !e.repeat) {
-        e.preventDefault();
-        ctx.toggleMute();
-      } else if (mod && k === "s") {
-        e.preventDefault();
-        ctx.toggleShuffle();
-      } else if (mod && k === "r") {
-        e.preventDefault();
-        ctx.cycleRepeat();
-      } else if (mod && e.shiftKey && k === "l") {
-        e.preventDefault();
-        if (ctx.currentSong) ctx.handleToggleLike(ctx.currentSong);
-      } else if (k === "l" && !e.repeat) {
-        e.preventDefault();
-        setInspectorTab("lyrics");
-        setInspectorOpen((o) => (ctx.panelKind === "inspector" && ctx.inspectorTab === "lyrics" ? !o : true));
-        setPanelKind("inspector");
-      } else if (k === "q" && !e.repeat) {
-        e.preventDefault();
-        setInspectorTab("queue");
-        setInspectorOpen((o) => (ctx.panelKind === "inspector" && ctx.inspectorTab === "queue" ? !o : true));
-        setPanelKind("inspector");
-      } else if (k === "f" && !e.repeat) {
-        e.preventDefault();
-        if (ctx.currentSong) setFullscreenOpen((o) => !o);
-      } else if (e.key === "Escape") {
-        if (ctx.ctxMenu) setCtxMenu(null);
-        else if (ctx.fullscreenOpen) setFullscreenOpen(false);
-      }
-    };
-    window.addEventListener("focus", onWindowFocus);
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      disposed = true;
-      void unlistenPromise.then((u) => { if (disposed) u(); });
-      void unlistenConnectCmd.then((u) => { if (disposed) u(); });
-      void unlistenConnectTransfer.then((u) => { if (disposed) u(); });
-      void unlistenConnectYield.then((u) => { if (disposed) u(); });
-      window.removeEventListener("focus", onWindowFocus);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, []);
-
-  // Report local playback state to Your devices (Connect) when enrolled
-  useEffect(() => {
-    if (!connectView) return;
-    const timer = window.setTimeout(() => {
-      const snapshot = {
-        track: localSong
-          ? {
-              id: localSong.id,
-              title: localSong.title,
-              artist: localSong.artist,
-              thumb: localSong.thumbnail_url ?? null,
-              length: localSong.duration_text ?? null,
-              album: localSong.album_name ?? null,
-            }
-          : null,
-        playing,
-        pos: Math.max(0, Math.round(currentSec * 1000)),
-        queue: queue.slice(Math.max(0, queueIndex + 1), Math.max(0, queueIndex + 1) + 40).map((t) => ({
-          id: t.id,
-          title: t.title,
-          artist: t.artist,
-          thumb: t.thumbnail_url ?? null,
-          length: t.duration_text ?? null,
-          album: t.album_name ?? null,
-        })),
-        volume: Math.max(0, Math.min(1, volume / 100)),
-        shuffle: shuffled,
-        repeat: repeatMode,
-      };
-      api.connectReportLocalState(snapshot).catch(() => {});
-    }, 140);
-    return () => window.clearTimeout(timer);
-  }, [Boolean(connectView), localSong?.id, playing, Math.floor(currentSec / 3), seekEpoch, queue.length, volume, shuffled, repeatMode]);
-
-  const pullPlaybackFromDevice = useCallback(
-    async (dev: ConnectRemoteDevice) => {
-      const st = (dev.state ?? {}) as {
-        track?: ConnectCTrack | null;
-        queue?: ConnectCTrack[];
-        pos?: number;
-        playing?: boolean;
-        volume?: number;
-      };
-      const shown = remoteStateParsed?.dev.id === dev.id ? remoteStateParsed : null;
-      const optimistic = remoteOptimistic?.devId === dev.id && remoteOptimistic.track?.id === shown?.track?.id ? remoteOptimistic : null;
-      const transferTrack = optimistic?.track ?? st.track;
-      if (!transferTrack?.id) {
-        setRemoteTargetId(null);
-        setRemoteOptimistic(null);
-        setConnectPopoverOpen(false);
-        showToast("Switched output to this computer");
-        return;
-      }
-      const tail = optimistic?.queue ?? st.queue ?? [];
-      const rawQueue = [transferTrack, ...(tail[0]?.id === transferTrack.id ? tail.slice(1) : tail)];
-      const mapped: Track[] = rawQueue.map((ct) => ({
-        id: ct.id,
-        title: ct.title,
-        artist: ct.artist || "",
-        album_name: ct.album ?? null,
-        thumbnail_url: ct.thumb ?? null,
-        duration_text: ct.length ?? null,
-        is_explicit: false,
-      }));
-      const idx = 0;
-      const basePosMs = typeof st.pos === "number" ? Math.max(0, st.pos) : 0;
-      const elapsedMs = st.playing && dev.received_at > 0 ? Math.max(0, Date.now() - dev.received_at) : 0;
-      const durationMs = (parseDurationTextSec(transferTrack.length) ?? 0) * 1000;
-      const projectedSec = shown ? effectiveCurrentSec : Math.min(durationMs || Number.MAX_SAFE_INTEGER, basePosMs + elapsedMs) / 1000;
-
-      setRemoteTargetId(null);
-      setRemoteOptimistic(null);
-      pendingTransferRef.current = {
-        trackId: mapped[idx].id,
-        seekSec: projectedSec,
-        shouldPlay: shown?.playing ?? Boolean(st.playing),
-        sourceDeviceId: dev.id,
-        projectionStartedAt: Date.now(),
-      };
-      await playFromList(mapped, idx, { forceLocal: true });
-      setConnectPopoverOpen(false);
-      showToast(`Listening on this computer`);
-    },
-    [playFromList, showToast, remoteStateParsed, remoteOptimistic, effectiveCurrentSec]
-  );
-
-  const handleSelectRemoteTarget = useCallback(
-    async (dev: ConnectRemoteDevice) => {
-      if (roomRef.current?.view.phase === "live") { showToast("Leave the listening room to switch devices"); return; }
-      if (remoteStateParsed?.dev.id === dev.id) return;
-      const remoteSnapshot = remoteStateParsed?.dev.state as { track?: ConnectCTrack; queue?: ConnectCTrack[] } | undefined;
-      const source = remoteSnapshot?.track ? [remoteSnapshot.track, ...(remoteSnapshot.queue ?? []).filter((t) => t.id !== remoteSnapshot.track!.id)] : queue.slice(Math.max(0, queueIndex)).map((t) => ({ id: t.id, title: t.title, artist: t.artist, thumb: t.thumbnail_url ?? null, length: t.duration_text ?? null, album: t.album_name ?? null }));
-      const transferAt = Date.now();
-      try {
-        if (source.length) {
-          await api.connectTransferTo(dev.id, source.slice(0, 60), 0, Math.max(0, Math.round(effectiveCurrentSec * 1000)), effectivePlaying);
-          if (remoteStateParsed) await api.connectSendCommand({ to: remoteStateParsed.dev.id, action: "pause" });
-          else if (playingRef.current) {
-            if (nativeAudioActiveRef.current) await api.audioControl("pause");
-            else engineRef.current?.pause();
-            playingRef.current = false;
-            setPlaying(false);
-            api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
-          }
-        }
-        setRemoteTargetId(dev.id);
-        setRemoteOptimistic(source[0] ? { devId: dev.id, track: source[0], queue: source.slice(1, 60), playing: effectivePlaying, posSec: effectiveCurrentSec, at: transferAt } : null);
-        setConnectPopoverOpen(false);
-        showToast(`Listening on ${dev.name}`);
-      } catch (error) { showToast(String(error)); }
-    }, [remoteStateParsed, queue, queueIndex, effectiveCurrentSec, effectivePlaying, showToast]
-  );
-
-  const handleSelectLocalTarget = useCallback(
-    async (pullFrom?: ConnectRemoteDevice | null) => {
-      if (pullFrom) {
-        await pullPlaybackFromDevice(pullFrom);
-        return;
-      }
-      setRemoteTargetId(null);
-      setRemoteOptimistic(null);
-      setConnectPopoverOpen(false);
-      showToast("Listening on this computer");
-    },
-    [pullPlaybackFromDevice, showToast]
-  );
-
-  const handleTransferredAway = useCallback(() => {
-    if (playingRef.current) {
-      if (nativeAudioActiveRef.current) {
-        api.audioControl("pause").catch(() => {});
-      } else {
-        engineRef.current?.pause();
-      }
-      playingRef.current = false;
-      setPlaying(false);
-      api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
-    }
-    setConnectPopoverOpen(false);
-  }, []);
+    setRemoteTargetId,
+    setRemoteOptimistic,
+    setConnectPopoverOpen,
+    setPlaying,
+  });
 
   const openArtist = async (name: string, browseId?: string | null) => {
     navigate("artist");
@@ -4376,6 +3837,7 @@ export const App: React.FC = () => {
       );
     }
   };
+  updateCfgRef.current = updateCfg;
 
   const appWindow = getCurrentWindow();
   const collapsed = config?.sidebar_collapsed ?? false;
@@ -4644,258 +4106,60 @@ export const App: React.FC = () => {
       </div>
 
       {/* Top Desktop Header Strip */}
-      <header className="top-strip" data-tauri-drag-region>
-        <div className="top-left">
-          <button
-            type="button"
-            className="avatar-btn"
-            title={
-              profile
-                ? `${profile.name} (${profile.handle || "YouTube Music"})`
-                : integrations?.ytm_signed_in
-                ? "YouTube Music connected"
-                : "Sign in or pair phone"
-            }
-            onClick={() => setAccountOpen((o) => !o)}
-          >
-            {profile?.avatar_url ? (
-              <img className="avatar-photo" src={profile.avatar_url} alt="" />
-            ) : (
-              <User size={15} />
-            )}
-            {integrations?.ytm_signed_in && <span className="status-dot-live" />}
-          </button>
-
-          <button type="button" className="brand-pill" onClick={() => navigate("home")}>
-            <SonoraMark size={18} />
-            <span className="brand-word">Sonora</span>
-          </button>
-
-          <button
-            type="button"
-            className="glass-circle-btn"
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            onClick={() => updateCfg({ sidebar_collapsed: !collapsed })}
-          >
-            {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-          </button>
-
-          {historyStack.length > 1 && (
-            <button
-              type="button"
-              className="glass-circle-btn"
-              title="Back"
-              onClick={() => {
-                const nextStack = historyStack.slice(0, -1);
-                setHistoryStack(nextStack);
-                mainScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
-                setTab(nextStack[nextStack.length - 1]);
-              }}
-            >
-              <ChevronLeft size={15} />
-            </button>
-          )}
-        </div>
-
-        <form
-          className="top-search-form"
-          onClick={() => {
-            if (tab !== "search") navigate("search");
-          }}
-          onSubmit={(e) => {
-            e.preventDefault();
-            runSearch(searchQuery);
-          }}
-        >
-          <Search size={14} />
-          <input
-            ref={searchInputRef}
-            className="top-search-input"
-            placeholder="Search songs, albums, artists"
-            value={tab === "search" ? searchQuery : ""}
-            spellCheck={false}
-            onFocus={() => {
-              if (tab !== "search") navigate("search");
-            }}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-          <kbd className="keycap">Ctrl K</kbd>
-        </form>
-
-        <div className="top-right">
-          {sleepRemainingMin !== null && (
-            <button
-              type="button"
-              className="chip active"
-              onClick={() => setSleepPopoverOpen((o) => !o)}
-            >
-              <Moon size={13} />
-              <span>{sleepRemainingMin}m</span>
-            </button>
-          )}
-
-          <button type="button" className={`glass-circle-btn${inspectorOpen && panelKind === "together" ? " active" : ""}${roomView ? " room-active" : ""}`} title="Listen together" aria-label="Listen together" aria-pressed={inspectorOpen && panelKind === "together"} onClick={() => togglePanel("together")}><UsersRound size={14} strokeWidth={1.65} /></button>
-          <button
-            type="button"
-            className={`glass-circle-btn${inspectorOpen && panelKind === "inspector" ? " active" : ""}`}
-            title="Queue and player panels"
-            aria-label="Queue and player panels"
-            aria-pressed={inspectorOpen && panelKind === "inspector"}
-            onClick={() => togglePanel("inspector")}
-          >
-            <ListMusic size={14} strokeWidth={1.65} />
-          </button>
-
-          {config?.window_controls === "MacOsTrafficLights" ? (
-            <div className="mac-dots">
-              <button
-                type="button"
-                className="mac-dot zoom"
-                title="Maximize"
-                onClick={(e) => { e.currentTarget.blur(); void appWindow.toggleMaximize(); }}
-              >
-                +
-              </button>
-              <button
-                type="button"
-                className="mac-dot min"
-                title="Minimize"
-                onClick={(e) => { e.currentTarget.blur(); void appWindow.minimize(); }}
-              >
-                −
-              </button>
-              <button
-                type="button"
-                className="mac-dot close"
-                title="Close"
-                onClick={(e) => { e.currentTarget.blur(); void appWindow.close(); }}
-              >
-                ×
-              </button>
-            </div>
-          ) : (
-            <div className="win-buttons">
-              <button type="button" className="win-btn" title="Minimize" onClick={(e) => { e.currentTarget.blur(); void appWindow.minimize(); }}>
-                <Minus size={14} />
-              </button>
-              <button
-                type="button"
-                className="win-btn"
-                title="Maximize"
-                onClick={(e) => { e.currentTarget.blur(); void appWindow.toggleMaximize(); }}
-              >
-                <Square size={12} />
-              </button>
-              <button
-                type="button"
-                className="win-btn close"
-                title="Close"
-                onClick={(e) => { e.currentTarget.blur(); void appWindow.close(); }}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          )}
-        </div>
-      </header>
+      <TopBar
+        profile={profile}
+        integrations={integrations}
+        config={config}
+        collapsed={collapsed}
+        canGoBack={historyStack.length > 1}
+        searchActive={tab === "search"}
+        searchQuery={searchQuery}
+        searchInputRef={searchInputRef}
+        sleepRemainingMin={sleepRemainingMin}
+        inspectorOpen={inspectorOpen}
+        panelKind={panelKind}
+        roomActive={Boolean(roomView)}
+        onToggleAccount={() => setAccountOpen((o) => !o)}
+        onNavigateHome={() => navigate("home")}
+        onToggleSidebar={() => updateCfg({ sidebar_collapsed: !collapsed })}
+        onGoBack={() => {
+          const nextStack = historyStack.slice(0, -1);
+          setHistoryStack(nextStack);
+          mainScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
+          setTab(nextStack[nextStack.length - 1]);
+        }}
+        onFocusSearch={() => {
+          if (tab !== "search") navigate("search");
+        }}
+        onSearchChange={setSearchQuery}
+        onSearchSubmit={runSearch}
+        onToggleSleepPopover={() => setSleepPopoverOpen((o) => !o)}
+        onTogglePanel={togglePanel}
+        onMinimize={() => void appWindow.minimize()}
+        onToggleMaximize={() => void appWindow.toggleMaximize()}
+        onClose={() => void appWindow.close()}
+      />
 
       {/* Main Workspace */}
       <div className="workspace-body">
-        <aside className={`sidebar-rail${collapsed ? " collapsed" : ""}`}>
-          <div className="sidebar-static-groups">
-            <div className="nav-group">
-              {primaryNavItems.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={`nav-row${item.active ? " active" : ""}`}
-                  title={item.label}
-                  onClick={() => onNavClick(item.key)}
-                >
-                  <span className="nav-icon-box">{item.icon}</span>
-                  {!collapsed && <span className="nav-label">{item.label}</span>}
-                </button>
-              ))}
-            </div>
-
-            <div className="nav-group">
-              {!collapsed && <div className="nav-group-title">Library</div>}
-              {libraryNavItems.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={`nav-row${item.active ? " active" : ""}`}
-                  title={item.label}
-                  onClick={() => onNavClick(item.key)}
-                >
-                  <span className="nav-icon-box">{item.icon}</span>
-                  {!collapsed && <span className="nav-label">{item.label}</span>}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="sidebar-playlists-section">
-            {!collapsed && (
-              <div className="sidebar-playlists-head">
-                <span className="sidebar-playlists-head-title">Playlists</span>
-                <button
-                  type="button"
-                  className="sidebar-playlists-add"
-                  title="New playlist"
-                  aria-label="New playlist"
-                  onClick={async () => {
-                    const name = `Playlist ${playlists.length + 1}`;
-                    setPlaylists(await api.createPlaylist(name));
-                  }}
-                >
-                  <Plus size={13} />
-                </button>
-              </div>
-            )}
-            <div className="sidebar-playlists-scroll">
-              {sidebarPlaylists.map((p) => {
-                const isActive = tab === "playlist" && activePlaylist?.summary.id === p.id;
-                const isPlayingSource = effectiveContextId === `playlist:${p.id}`;
-                const spCover = spotifySyncByLocalId.get(p.id)?.cover_url;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`sidebar-pl-row${isActive ? " active" : ""}${isPlayingSource ? " is-playing-source" : ""}`}
-                    title={`${p.name} · ${p.track_count} songs`}
-                    onClick={() => openLocalPlaylistById(p.id, p)}
-                  >
-                    <CoverArt
-                      src={p.cover_url || spCover}
-                      collageUrls={p.collage_urls}
-                      className="sidebar-pl-thumb"
-                      sizePx={120}
-                    />
-                    {!collapsed && <span className="sidebar-pl-name">{p.name}</span>}
-                    {!collapsed && isPlayingSource && (
-                      <WaveformBars playing={effectivePlaying} size="sm" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="sidebar-footer">
-            <button
-              type="button"
-              className={`nav-row${tab === "settings" ? " active" : ""}`}
-              title="Settings"
-              onClick={() => onNavClick("settings")}
-            >
-              <span className="nav-icon-box">
-                <Settings size={15} strokeWidth={1.7} />
-              </span>
-              {!collapsed && <span className="nav-label">Settings</span>}
-            </button>
-          </div>
-        </aside>
+        <Sidebar
+          collapsed={collapsed}
+          primaryNavItems={primaryNavItems}
+          libraryNavItems={libraryNavItems}
+          sidebarPlaylists={sidebarPlaylists}
+          activePlaylistId={tab === "playlist" ? activePlaylist?.summary.id ?? null : null}
+          effectiveContextId={effectiveContextId}
+          effectivePlaying={effectivePlaying}
+          spotifySyncByLocalId={spotifySyncByLocalId}
+          settingsActive={tab === "settings"}
+          onNavClick={(key) => void onNavClick(key as TabKey)}
+          onCreatePlaylist={async () => {
+            const name = `Playlist ${playlists.length + 1}`;
+            setPlaylists(await api.createPlaylist(name));
+          }}
+          onOpenPlaylist={(p) => void openLocalPlaylistById(p.id, p)}
+          onOpenSettings={() => void onNavClick("settings")}
+        />
 
         <main className="main-scroll" ref={mainScrollRef}>
           <div className="main-container page-transition" key={`${tab}:${tab === "playlist" ? activePlaylist?.summary.id : tab === "browse" ? browseDetail?.browseId || browseDetail?.title : tab === "artist" ? artistView?.browseId || artistView?.name : ""}`}>
@@ -5518,9 +4782,31 @@ export const App: React.FC = () => {
       </div>
 
       {/* Bottom Desktop Player Dock */}
-      <footer
-        className={`player-dock${remoteStateParsed ? " is-remote-target" : ""}`}
-        onContextMenu={(e) => {
+      <PlayerDock
+        activeRadio={activeRadio}
+        currentSong={currentSong}
+        currentLiked={currentLiked}
+        streamInfo={streamInfo}
+        remoteDeviceName={remoteStateParsed?.dev.name ?? null}
+        connectDeviceCount={connectView?.devices.length ?? 0}
+        effectivePlaying={effectivePlaying}
+        effectiveBuffering={effectiveBuffering}
+        playbackFailed={Boolean(playbackError && !remoteStateParsed)}
+        effectiveShuffled={effectiveShuffled}
+        effectiveRepeatMode={effectiveRepeatMode}
+        effectiveCurrentSec={effectiveCurrentSec}
+        effectiveDurationSec={effectiveDurationSec}
+        scrubPreviewSec={scrubPreviewSec}
+        effectiveVolume={remoteStateParsed ? effectiveVolume : volume}
+        effectiveMuted={effectiveMuted}
+        inspectorOpen={inspectorOpen}
+        panelKind={panelKind}
+        inspectorTab={inspectorTab}
+        eqPopoverOpen={eqPopoverOpen}
+        sleepEndAt={sleepEndAt}
+        connectPopoverOpen={connectPopoverOpen}
+        fullscreenOpen={fullscreenOpen}
+        onDockContextMenu={(e) => {
           e.preventDefault();
           if (!currentSong || activeRadio) return;
           setCtxMenu({
@@ -5538,312 +4824,36 @@ export const App: React.FC = () => {
             },
           });
         }}
-      >
-        <div className="dock-left">
-          {activeRadio ? (
-            <>
-              <div className="dock-cover" style={{ display: "grid", placeItems: "center" }}>
-                {activeRadio.favicon ? (
-                  <img className="dock-cover" src={activeRadio.favicon} alt="" />
-                ) : (
-                  <Radio size={18} />
-                )}
-              </div>
-              <div className="dock-meta">
-                <div className="dock-title-row">
-                  <div className="dock-title">{activeRadio.name}</div>
-                  <span className="audio-tier-tag">LIVE</span>
-                </div>
-                <div className="dock-artist">{activeRadio.country || "Live radio"}</div>
-              </div>
-            </>
-          ) : currentSong ? (
-            <>
-              <button
-                type="button"
-                className="dock-cover-btn"
-                onClick={() => setFullscreenOpen(true)}
-                title="Open fullscreen player"
-              >
-                <CoverArt
-                  src={currentSong.thumbnail_url}
-                  videoId={currentSong.id}
-                  fallbackArtist={currentSong.artist}
-                  title={currentSong.title}
-                  className="dock-cover"
-                  sizePx={240}
-                />
-              </button>
-              <div className="dock-meta">
-                <div className="dock-title-row">
-                  <div className="dock-title" onClick={() => setFullscreenOpen(true)}>
-                    {currentSong.title}
-                  </div>
-                  {remoteStateParsed ? (
-                    <button
-                      type="button"
-                      className="audio-tier-tag is-remote"
-                      onClick={() => setConnectPopoverOpen(true)}
-                      title={`Playing on ${remoteStateParsed.dev.name}`}
-                    >
-                      <Smartphone size={10} />
-                      <span>{remoteStateParsed.dev.name}</span>
-                    </button>
-                  ) : (
-                    streamInfo && (
-                      <button
-                        type="button"
-                        className={`audio-tier-tag${streamInfo.lossless ? " is-lossless" : ""}`}
-                        onClick={() => setSignalPathOpen(true)}
-                        title="Inspect audio signal path"
-                      >
-                        {streamInfo.lossless && <LosslessWaveMark size={11} />}
-                        <span>
-                          {streamInfo.lossless
-                            ? "Lossless"
-                            : streamInfo.offline
-                              ? "Offline"
-                              : streamInfo.source_label.startsWith("LIVE") || streamInfo.mime_type.toLowerCase().includes("mpegurl")
-                                ? "Live"
-                                : "Hi-Res"}
-                        </span>
-                      </button>
-                    )
-                  )}
-                </div>
-                <div className="dock-artist">
-                  <ArtistLinks
-                    artist={currentSong.artist}
-                    artistId={currentSong.artist_id}
-                    onOpenArtist={openArtist}
-                  />
-                </div>
-              </div>
-              <div className="dock-left-actions">
-                <WarmTooltip label={currentLiked ? "Remove from Liked" : "Save to Liked"}>
-                  <PulseHeart
-                    liked={currentLiked}
-                    onToggle={() => handleToggleLike(currentSong)}
-                    size={18}
-                    compactInline
-                    label={currentLiked ? "Unlike" : "Like"}
-                  />
-                </WarmTooltip>
-                <WarmTooltip label="Add to playlist">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => setPlaylistPickerTrack(currentSong)}
-                    aria-label="Add to playlist"
-                  >
-                    <ListPlus size={17} />
-                  </button>
-                </WarmTooltip>
-              </div>
-            </>
-          ) : (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, color: "#343941" }}>
-              <Music size={16} />
-              <span style={{ fontSize: 13 }}>Select a track to play</span>
-            </div>
-          )}
-        </div>
-
-        <div className="dock-center">
-          <div className="dock-transport">
-            <WarmTooltip label={effectiveShuffled ? "Disable shuffle" : "Shuffle"}>
-              <button
-                type="button"
-                className={`icon-btn${effectiveShuffled ? " lit" : ""}`}
-                aria-pressed={effectiveShuffled}
-                onClick={toggleShuffle}
-                aria-label="Shuffle"
-              >
-                <Shuffle size={17} />
-              </button>
-            </WarmTooltip>
-            <WarmTooltip label="Previous">
-              <button
-                type="button"
-                className="dock-transport-glyph-btn"
-                onClick={() => stepQueue(-1)}
-                aria-label="Previous"
-              >
-                <TransportPrevGlyph size={22} />
-              </button>
-            </WarmTooltip>
-            <WarmTooltip label={effectiveBuffering ? "Buffering, pause" : playbackError && !remoteStateParsed ? "Retry playback" : effectivePlaying ? "Pause" : "Play"}>
-              <button
-                type="button"
-                className={`dock-transport-play-btn${effectiveBuffering ? " transport-buffering" : ""}`}
-                onClick={togglePlay}
-                aria-label={effectiveBuffering ? "Pause buffering track" : playbackError && !remoteStateParsed ? "Retry playback" : effectivePlaying ? "Pause" : "Play"}
-              >
-                {playbackError && !remoteStateParsed ? <RefreshCw size={23}/> : effectivePlaying ? (
-                  <TransportPauseGlyph size={26} />
-                ) : (
-                  <TransportPlayGlyph size={26} />
-                )}
-              </button>
-            </WarmTooltip>
-            <WarmTooltip label="Next">
-              <button
-                type="button"
-                className="dock-transport-glyph-btn"
-                onClick={() => stepQueue(1)}
-                aria-label="Next"
-              >
-                <TransportNextGlyph size={22} />
-              </button>
-            </WarmTooltip>
-            <WarmTooltip label={`Repeat: ${effectiveRepeatMode}`}>
-              <button
-                type="button"
-                className={`icon-btn${effectiveRepeatMode !== "off" ? " lit" : ""}`}
-                aria-pressed={effectiveRepeatMode !== "off"}
-                onClick={cycleRepeat}
-                aria-label={`Repeat: ${effectiveRepeatMode}`}
-              >
-                {effectiveRepeatMode === "one" ? <Repeat1 size={17} /> : <Repeat size={17} />}
-              </button>
-            </WarmTooltip>
-          </div>
-
-          <div className="dock-scrub">
-            {activeRadio ? <span className="live-broadcast-indicator"><span/> Live broadcast</span> : <>
-            <span className="scrub-time">{formatDuration(scrubPreviewSec ?? effectiveCurrentSec)}</span>
-            <ElasticSlider
-              ariaLabel="Playback position"
-              formatValueBubble={formatDuration}
-              min={0}
-              max={effectiveDurationSec > 0 ? effectiveDurationSec : 1}
-              step={0.25}
-              value={Math.min(effectiveCurrentSec, effectiveDurationSec || 1)}
-              disabled={!currentSong || effectiveDurationSec <= 0}
-              playing={effectivePlaying}
-              commitOnRelease
-              onPreviewChange={(v) => {
-                isScrubbingRef.current = v !== null;
-                setScrubPreviewSec(v);
-              }}
-              onChange={(val) => {
-                isScrubbingRef.current = false;
-                setScrubPreviewSec(null);
-                seekSecSynced(val);
-              }}
-            />
-            <span className="scrub-time">{formatDuration(effectiveDurationSec)}</span>
-            </>}
-          </div>
-        </div>
-
-        <div className="dock-right">
-          <div className="dock-tool-cluster">
-            <WarmTooltip label="Lyrics">
-              <button
-                type="button"
-                className={`icon-btn${inspectorOpen && panelKind === "inspector" && inspectorTab === "lyrics" ? " lit" : ""}`}
-                aria-pressed={inspectorOpen && panelKind === "inspector" && inspectorTab === "lyrics"}
-                aria-label="Lyrics"
-                onClick={() => {
-                  setInspectorTab("lyrics");
-                  setInspectorOpen((o) => (panelKind === "inspector" && inspectorTab === "lyrics" ? !o : true));
-                  setPanelKind("inspector");
-                }}
-              >
-                <Mic2 size={17} />
-              </button>
-            </WarmTooltip>
-
-            <WarmTooltip label="Sound & equalizer">
-              <button
-                type="button"
-                className={`icon-btn${eqPopoverOpen ? " lit" : ""}`}
-                aria-pressed={eqPopoverOpen}
-                aria-label="Sound & equalizer"
-                onClick={() => setEqPopoverOpen((o) => !o)}
-              >
-                <SlidersHorizontal size={17} />
-              </button>
-            </WarmTooltip>
-
-            <WarmTooltip label={sleepEndAt ? "Sleep timer active" : "Sleep timer"}>
-              <button
-                type="button"
-                className={`icon-btn${sleepEndAt ? " lit" : ""}`}
-                aria-pressed={Boolean(sleepEndAt)}
-                aria-label="Sleep timer"
-                onClick={() => setSleepPopoverOpen((o) => !o)}
-              >
-                <Moon size={17} />
-              </button>
-            </WarmTooltip>
-
-            <WarmTooltip
-              label={
-                remoteStateParsed
-                  ? `Listening on ${remoteStateParsed.dev.name}`
-                  : "Connect to a device"
-              }
-            >
-              <button
-                type="button"
-                className={`icon-btn dock-connect-btn${connectPopoverOpen || Boolean(remoteStateParsed) ? " lit" : ""}`}
-                aria-pressed={connectPopoverOpen || Boolean(remoteStateParsed)}
-                aria-label="Connect to a device"
-                onClick={() => setConnectPopoverOpen((o) => !o)}
-              >
-                <Smartphone size={17} />
-                {connectView && connectView.devices.length > 0 && (
-                  <span className="dock-connect-dot" />
-                )}
-              </button>
-            </WarmTooltip>
-          </div>
-
-          <span className="dock-right-divider" aria-hidden="true" />
-
-          <div className="volume-wrap">
-            <WarmTooltip label={effectiveMuted ? "Unmute" : "Mute"}>
-              <button
-                type="button"
-                className={`icon-btn${effectiveMuted ? " lit" : ""}`}
-                aria-pressed={effectiveMuted}
-                onClick={toggleMute}
-                aria-label={effectiveMuted ? "Unmute" : "Mute"}
-              >
-                {effectiveMuted ? <VolumeX size={17} /> : <Volume2 size={17} />}
-              </button>
-            </WarmTooltip>
-            <ElasticSlider
-              ariaLabel="Volume"
-              min={0}
-              max={100}
-              step={1}
-              wheelControl
-              formatValueBubble={(v) => `${Math.round(v)}%`}
-              value={Math.round(remoteStateParsed ? effectiveVolume : volume)}
-              onChange={(v) => {
-                applyVolume01(Math.round(v) / 100);
-              }}
-            />
-          </div>
-
-          {currentSong && (
-            <WarmTooltip label="Fullscreen player">
-              <button
-                type="button"
-                className={`icon-btn${fullscreenOpen ? " lit" : ""}`}
-                aria-pressed={fullscreenOpen}
-                aria-label="Fullscreen player"
-                onClick={() => setFullscreenOpen(true)}
-              >
-                <Maximize2 size={17} />
-              </button>
-            </WarmTooltip>
-          )}
-        </div>
-      </footer>
+        onOpenFullscreen={() => setFullscreenOpen(true)}
+        onOpenConnectPopover={() => setConnectPopoverOpen(true)}
+        onOpenSignalPath={() => setSignalPathOpen(true)}
+        onOpenArtist={openArtist}
+        onToggleLike={handleToggleLike}
+        onAddToPlaylist={setPlaylistPickerTrack}
+        onToggleShuffle={toggleShuffle}
+        onStepQueue={stepQueue}
+        onTogglePlay={togglePlay}
+        onCycleRepeat={cycleRepeat}
+        onScrubPreview={(v) => {
+          isScrubbingRef.current = v !== null;
+          setScrubPreviewSec(v);
+        }}
+        onSeekSec={(val) => {
+          isScrubbingRef.current = false;
+          setScrubPreviewSec(null);
+          seekSecSynced(val);
+        }}
+        onToggleLyrics={() => {
+          setInspectorTab("lyrics");
+          setInspectorOpen((o) => (panelKind === "inspector" && inspectorTab === "lyrics" ? !o : true));
+          setPanelKind("inspector");
+        }}
+        onToggleEqPopover={() => setEqPopoverOpen((o) => !o)}
+        onToggleSleepPopover={() => setSleepPopoverOpen((o) => !o)}
+        onToggleConnectPopover={() => setConnectPopoverOpen((o) => !o)}
+        onToggleMute={toggleMute}
+        onVolumeChange01={applyVolume01}
+      />
 
       {/* Immersive Fullscreen Player */}
       <AnimatePresence initial={false}>
@@ -5898,457 +4908,110 @@ export const App: React.FC = () => {
       )}
       </AnimatePresence>
 
-      {/* Account Popover (Google Profile + Phone QR Login, zero manual secret boxes) */}
-      <AnimatePresence initial={false}>
-      {accountOpen && (
-        <React.Fragment key="account-popover">
-          <div
-            className="popover-backdrop"
-            onClick={() => {
-              setAccountOpen(false);
-              setAccountQrOpen(false);
-            }}
-          />
-          <motion.div className="floating-popover left-popover account-popover" initial={reducedMotion?false:{opacity:0,y:-6,scale:.98}} animate={{opacity:1,y:0,scale:1}} exit={reducedMotion?{opacity:0}:{opacity:0,y:-5,scale:.98}} transition={{duration:reducedMotion?0:.18,ease:[.22,1,.36,1]}}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                {profile?.avatar_url && (
-                  <img className="account-avatar-lg" src={profile.avatar_url} alt="" />
-                )}
-                <div>
-                  <div className="settings-title">
-                    {profile
-                      ? profile.name
-                      : integrations?.ytm_signed_in
-                      ? "YouTube Music connected"
-                      : "Sign in to Sonora"}
-                  </div>
-                  {profile?.handle && <div className="settings-desc">{profile.handle}</div>}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => {
-                  setAccountOpen(false);
-                  setAccountQrOpen(false);
-                }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            <p className="settings-desc" style={{ marginTop: 8 }}>
-              Scan a pairing QR code from Sonora on your phone.
-            </p>
-
-            <div className="account-popover-actions">
-              {integrations?.ytm_signed_in && (
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={async () => {
-                    await api.signOutYtm();
-                    await refreshIntegrations();
-                    setAccountOpen(false);
-                  }}
-                >
-                  Sign out
-                </button>
-              )}
-
-              <button
-                type="button"
-                className={`pill-btn${accountQrOpen ? " primary" : ""}`}
-                onClick={() => setAccountQrOpen((q) => !q)}
-              >
-                <QrCode size={14} />
-                <span>{accountQrOpen ? "Hide QR" : "Phone QR"}</span>
-              </button>
-
-              <button
-                type="button"
-                className="pill-btn"
-                onClick={() => {
-                  setAccountOpen(false);
-                  setAccountQrOpen(false);
-                  navigate("settings");
-                }}
-              >
-                All services
-              </button>
-            </div>
-
-            {accountQrOpen && (
-              <div style={{ marginTop: 12 }}>
-                <PhoneQrCard />
-              </div>
-            )}
-          </motion.div>
-        </React.Fragment>
-      )}
-      </AnimatePresence>
-
-      {/* Equalizer Popover */}
-      {eqPopoverOpen && config && (
-        <>
-          <div className="popover-backdrop" onClick={() => setEqPopoverOpen(false)} />
-          <div className="floating-popover eq-popover">
-            <EqualizerPanel
-              config={config}
-              onUpdateConfig={updateCfg}
-              onOpenSignalPath={() => {
-                setEqPopoverOpen(false);
-                setSignalPathOpen(true);
-              }}
-            />
-          </div>
-        </>
-      )}
-
-      <SignalPathModal
-        open={signalPathOpen}
-        onClose={() => setSignalPathOpen(false)}
-        nativeActive={nativeAudioActive}
+      <AppOverlays
+        reducedMotion={Boolean(reducedMotion)}
+        config={config}
+        profile={profile}
+        integrations={integrations}
+        accountOpen={accountOpen}
+        accountQrOpen={accountQrOpen}
+        eqPopoverOpen={eqPopoverOpen}
+        signalPathOpen={signalPathOpen}
+        nativeAudioActive={nativeAudioActive}
         webaudioRateHz={engineRef.current?.getSampleRateHz() ?? null}
         streamInfo={streamInfo}
-        softwareVolume01={volume / 100}
+        volume={volume}
         durationSec={durationSec}
-      />
-
-      {/* Dock Connect Devices Handoff Popover */}
-      {connectPopoverOpen && (
-        <>
-          <div className="popover-backdrop" onClick={() => setConnectPopoverOpen(false)} />
-          <div className="floating-popover connect-dock-popover">
-            <ConnectDevicesCard
-              compactPopover
-              connectView={connectView}
-              syncStatus={syncStatus}
-              activeTargetId={remoteStateParsed?.dev.id ?? null}
-              currentQueue={queue.map((t) => ({
-                id: t.id,
-                title: t.title,
-                artist: t.artist,
-                thumb: t.thumbnail_url ?? null,
-                length: t.duration_text ?? null,
-                album: t.album_name ?? null,
-              }))}
-              currentIndex={queueIndex}
-              positionMs={Math.round(currentSec * 1000)}
-              playing={playing}
-              onSelectLocalTarget={handleSelectLocalTarget}
-              onSelectRemoteTarget={handleSelectRemoteTarget}
-              onPullFromDevice={pullPlaybackFromDevice}
-              onTransferredAway={handleTransferredAway}
-              onRefresh={async () => {
-                const [cv, ss] = await Promise.allSettled([
-                  api.connectGetView(),
-                  api.getSyncStatus(),
-                ]);
-                if (cv.status === "fulfilled") setConnectView(cv.value);
-                if (ss.status === "fulfilled") setSyncStatus(ss.value);
-              }}
-              onNotify={showToast}
-            />
-          </div>
-        </>
-      )}
-
-      {/* Large Album / Single / Playlist Artwork Lightbox */}
-      {artworkLightbox && (
-        <div
-          className="artwork-lightbox-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={artworkLightbox.title}
-          onClick={() => setArtworkLightbox(null)}
-        >
-          <div
-            className="artwork-lightbox-stage"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              className="artwork-lightbox-close"
-              aria-label="Close artwork"
-              onClick={() => setArtworkLightbox(null)}
-            >
-              <X size={18} />
-            </button>
-            {artworkLightbox.mix ? <EditorialMixArtwork title={artworkLightbox.title} coverUrl={artworkLightbox.url} collageUrls={artworkLightbox.mix.covers} paletteIndex={artworkLightbox.mix.paletteIndex} className="mix-lightbox-art"/> :             <img
-              src={artworkLightbox.url}
-              alt={artworkLightbox.title}
-              className="artwork-lightbox-img"
-            />}
-            <div className="artwork-lightbox-caption">
-              <div className="artwork-lightbox-title">{artworkLightbox.title}</div>
-              {artworkLightbox.subtitle && (
-                <div className="artwork-lightbox-sub">{artworkLightbox.subtitle}</div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Sleep Timer Popover */}
-      {sleepPopoverOpen && (
-        <>
-          <div className="popover-backdrop" onClick={() => setSleepPopoverOpen(false)} />
-          <div className="floating-popover sleep-popover">
-            <div className="settings-title" style={{ marginBottom: 10 }}>Sleep timer</div>
-            <div className="chip-row" style={{ marginBottom: 0 }}>
-              {[15, 30, 45, 60].map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className="chip"
-                  onClick={() => {
-                    api
-                      .coreSetSleepTimer("minutes", m)
-                      .then((player) => applyCorePlayerState(player))
-                      .catch((e) => showToast(String(e)));
-                    setSleepPopoverOpen(false);
-                    showToast(`Sleep timer set for ${m} minutes`);
-                  }}
-                >
-                  {m} min
-                </button>
-              ))}
-              {sleepEndAt && (
-                <button
-                  type="button"
-                  className="chip active"
-                  onClick={() => {
-                    api
-                      .coreSetSleepTimer("off")
-                      .then((player) => applyCorePlayerState(player))
-                      .catch((e) => showToast(String(e)));
-                    setSleepPopoverOpen(false);
-                  }}
-                >
-                  Off
-                </button>
-              )}
-            </div>
-          </div>
-        </>
-      )}
-
-      {/* Add to Playlist Picker Modal (Collapsed Create + Duplicate Prevention) */}
-      {playlistPickerTrack && (
-        <>
-          <div
-            className="popover-backdrop"
-            onClick={() => {
-              setPlaylistPickerTrack(null);
-              setNewPlaylistDraft("");
-              setShowCreateInPicker(false);
-            }}
-          />
-          <div className="floating-popover center-modal playlist-picker-modal">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <span className="settings-title">Add to playlist</span>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => {
-                  setPlaylistPickerTrack(null);
-                  setNewPlaylistDraft("");
-                  setShowCreateInPicker(false);
-                }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-            <p className="settings-desc" style={{ marginBottom: 12 }}>
-              {playlistPickerTrack.title} · {playlistPickerTrack.artist}
-            </p>
-            {showCreateInPicker ? (
-              <form
-                className="inline-form"
-                style={{ marginBottom: 10 }}
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const name = newPlaylistDraft.trim();
-                  if (!name) return;
-                  const pls = await api.createPlaylist(name);
-                  const created = pls.find((p) => p.name === name) ?? pls[pls.length - 1];
-                  if (created) {
-                    const updated = await api.addTrackToPlaylist(created.id, playlistPickerTrack);
-                    setPlaylists(updated);
-                    showToast(`Created "${name}" & added song`);
-                  } else {
-                    setPlaylists(pls);
-                  }
-                  setNewPlaylistDraft("");
-                  setShowCreateInPicker(false);
-                  setPlaylistPickerTrack(null);
-                }}
-              >
-                <input
-                  className="field-input"
-                  placeholder="New playlist name"
-                  value={newPlaylistDraft}
-                  onChange={(e) => setNewPlaylistDraft(e.target.value)}
-                  autoFocus
-                />
-                <button type="submit" className="pill-btn primary">
-                  <Plus size={14} />
-                  <span>Create</span>
-                </button>
-              </form>
-            ) : (
-              <button
-                type="button"
-                className="nav-row playlist-picker-new-btn"
-                style={{ marginBottom: 10, height: 40 }}
-                onClick={() => setShowCreateInPicker(true)}
-              >
-                <Plus size={15} />
-                <span style={{ flex: 1, textAlign: "left" }}>Create new playlist</span>
-              </button>
-            )}
-            <input
-              className="field-input"
-              style={{ marginBottom: 10, width: "100%" }}
-              placeholder="Find a playlist..."
-              value={playlistFilterDraft}
-              onChange={(e) => setPlaylistFilterDraft(e.target.value)}
-            />
-            <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 260, overflowY: "auto" }}>
-              {playlists.length === 0 ? (
-                <div className="settings-desc" style={{ padding: "8px 4px" }}>
-                  No playlists yet. Create one above to add this track.
-                </div>
-              ) : (
-                playlists
-                  .filter(
-                    (p) =>
-                      !playlistFilterDraft.trim() ||
-                      p.name.toLowerCase().includes(playlistFilterDraft.trim().toLowerCase())
-                  )
-                  .map((p) => {
-                    const alreadyAdded = pickerExistingIds.has(p.id);
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        disabled={alreadyAdded}
-                        aria-disabled={alreadyAdded}
-                        className={`nav-row playlist-picker-item${alreadyAdded ? " is-added" : ""}`}
-                        style={{ height: 46 }}
-                        onClick={async () => {
-                          if (alreadyAdded) return;
-                          await addTrackWithUndoToast(p.id, p.name, playlistPickerTrack);
-                          setPlaylistPickerTrack(null);
-                          setPlaylistFilterDraft("");
-                          setShowCreateInPicker(false);
-                        }}
-                      >
-                        <CoverArt
-                          src={p.cover_url}
-                          collageUrls={p.collage_urls}
-                          title={p.name}
-                          className="queue-art"
-                          sizePx={120}
-                        />
-                        <span style={{ flex: 1, textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          {p.name}
-                        </span>
-                        <span className="playlist-picker-meta">
-                          {alreadyAdded ? (
-                            <>
-                              <Check size={13} />
-                              <span>Added</span>
-                            </>
-                          ) : (
-                            p.track_count
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })
-              )}
-            </div>
-          </div>
-        </>
-      )}
-
-      {playlistEditOpen && activePlaylist && (
-        <div className="artwork-lightbox-backdrop" onClick={() => { if (!playlistEditSaving && !playlistImageLoading) setPlaylistEditOpen(false); }}>
-          <form className="playlist-edit-modal" role="dialog" aria-modal="true" aria-label="Edit playlist" onClick={(e) => e.stopPropagation()}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (playlistEditSaving || playlistImageLoading) return;
-              if (!playlistRenameDraft?.trim()) { showToast("Enter a playlist name"); return; }
-              const cover = playlistCoverDraft.trim();
-              if (cover && !cover.startsWith("data:image/")) {
-                try {
-                  const url = new URL(cover);
-                  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Invalid image URL");
-                } catch { showToast("Enter a valid HTTP or HTTPS image URL"); return; }
-              }
-              const id = activePlaylist.summary.id;
-              setPlaylistEditSaving(true);
-              try {
-                let updated = await api.updatePlaylistDetails({ playlistId: id, name: playlistRenameDraft?.trim(), description: playlistDescDraft, coverUrl: cover });
-                if ((activePlaylist.summary.folder_id ?? "") !== playlistFolderDraft) {
-                  updated = await api.movePlaylistToFolder(id, playlistFolderDraft || null);
-                  setPlaylistFolders(await api.listPlaylistFolders());
-                }
-                setPlaylists(updated);
-                const summary = updated.find((p) => p.id === id);
-                if (summary) setActivePlaylist((prev) => prev?.summary.id === id ? { ...prev, summary } : prev);
-                setPlaylistEditOpen(false);
-                setPlaylistRenameDraft(null);
-                showToast("Updated playlist details");
-              } catch (error) { showToast(String(error)); }
-              finally { setPlaylistEditSaving(false); }
-            }}>
-            <h2 className="section-heading">Edit playlist</h2>
-            <div className="playlist-edit-cover-row">
-              <button type="button" className="playlist-edit-cover" disabled={playlistImageLoading || playlistEditSaving} aria-label="Upload cover image" onClick={() => playlistUploadRef.current?.click()}>
-                <CoverArt src={playlistCoverDraft} title={playlistRenameDraft} /><span className="playlist-art-hover"><Pencil size={20}/>Change cover</span>
-              </button>
-              <div className="playlist-edit-cover-actions">
-                <input ref={playlistUploadRef} hidden type="file" accept="image/*" onChange={async (e) => {
-                  const file = e.currentTarget.files?.[0];
-                  e.currentTarget.value = "";
-                  if (!file) return;
-                  setPlaylistImageLoading(true);
-                  const url = URL.createObjectURL(file);
-                  try {
-                    const image = new Image(); image.src = url; await image.decode();
-                    const scale = Math.min(1, 640 / Math.max(image.naturalWidth, image.naturalHeight));
-                    const canvas = document.createElement("canvas");
-                    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-                    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-                    const ctx = canvas.getContext("2d");
-                    if (!ctx) throw new Error("Image processing unavailable");
-                    ctx.fillStyle = "#17191b"; ctx.fillRect(0, 0, canvas.width, canvas.height);
-                    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-                    setPlaylistCoverDraft(canvas.toDataURL("image/jpeg", .88));
-                  } catch (error) { showToast(String(error)); }
-                  finally { URL.revokeObjectURL(url); setPlaylistImageLoading(false); }
-                }} />
-                <button type="button" className="pill-btn" disabled={playlistImageLoading || playlistEditSaving} onClick={() => playlistUploadRef.current?.click()}>{playlistImageLoading ? "Preparing image" : "Upload image"}</button>
-                <button type="button" className="pill-btn" disabled={playlistImageLoading || playlistEditSaving} onClick={() => setPlaylistCoverDraft("")}>Clear cover</button>
-                <input className="field-input" disabled={playlistImageLoading || playlistEditSaving} aria-label="Image URL" placeholder="Or paste image URL" value={playlistCoverDraft.startsWith("data:") ? "" : playlistCoverDraft} onChange={(e) => setPlaylistCoverDraft(e.target.value)} />
-              </div>
-            </div>
-            <label>Name<input className="field-input" required value={playlistRenameDraft ?? ""} onChange={(e) => setPlaylistRenameDraft(e.target.value)} /></label>
-            <label>Description<textarea className="field-input" value={playlistDescDraft} onChange={(e) => setPlaylistDescDraft(e.target.value)} /></label>
-            <label>Folder<GlideSelect ariaLabel="Folder" value={playlistFolderDraft} onChange={setPlaylistFolderDraft} placement="top" options={[{ value: "", label: "No folder" }, ...playlistFolders.map((f) => ({ value: f.id, label: f.name }))]} /></label>
-            <div className="playlist-edit-actions"><button type="button" className="pill-btn" disabled={playlistEditSaving || playlistImageLoading} onClick={() => setPlaylistEditOpen(false)}>Cancel</button><button type="submit" className="pill-btn primary" disabled={playlistEditSaving || playlistImageLoading}>{playlistEditSaving ? "Saving" : "Save details"}</button></div>
-          </form>
-        </div>
-      )}
-      <CollectionContextMenu state={collectionMenu} onClose={() => setCollectionMenu(null)} />
-      <ContextMenu
-        state={ctxMenu}
+        connectPopoverOpen={connectPopoverOpen}
+        connectView={connectView}
+        syncStatus={syncStatus}
+        activeRemoteTargetId={remoteStateParsed?.dev.id ?? null}
+        queue={queue}
+        queueIndex={queueIndex}
+        currentSec={currentSec}
+        playing={playing}
+        artworkLightbox={artworkLightbox}
+        sleepPopoverOpen={sleepPopoverOpen}
+        sleepEndAt={sleepEndAt}
+        playlistPickerTrack={playlistPickerTrack}
+        newPlaylistDraft={newPlaylistDraft}
+        showCreateInPicker={showCreateInPicker}
+        playlistFilterDraft={playlistFilterDraft}
+        pickerExistingIds={pickerExistingIds}
         playlists={playlists}
-        onClose={() => setCtxMenu(null)}
+        playlistFolders={playlistFolders}
+        activePlaylist={activePlaylist}
+        playlistEditOpen={playlistEditOpen}
+        playlistEditSaving={playlistEditSaving}
+        playlistImageLoading={playlistImageLoading}
+        playlistRenameDraft={playlistRenameDraft}
+        playlistDescDraft={playlistDescDraft}
+        playlistCoverDraft={playlistCoverDraft}
+        playlistFolderDraft={playlistFolderDraft}
+        playlistUploadRef={playlistUploadRef}
+        collectionMenu={collectionMenu}
+        ctxMenu={ctxMenu}
+        toast={toast}
+        onCloseAccount={() => {
+          setAccountOpen(false);
+          setAccountQrOpen(false);
+        }}
+        onToggleAccountQr={() => setAccountQrOpen((q) => !q)}
+        onSignOutYtm={async () => {
+          await api.signOutYtm();
+          await refreshIntegrations();
+          setAccountOpen(false);
+        }}
+        onOpenSettings={() => {
+          setAccountOpen(false);
+          setAccountQrOpen(false);
+          navigate("settings");
+        }}
+        onCloseEq={() => setEqPopoverOpen(false)}
+        onUpdateConfig={updateCfg}
+        onOpenSignalPath={() => setSignalPathOpen(true)}
+        onCloseSignalPath={() => setSignalPathOpen(false)}
+        onCloseConnect={() => setConnectPopoverOpen(false)}
+        onSelectLocalTarget={handleSelectLocalTarget}
+        onSelectRemoteTarget={handleSelectRemoteTarget}
+        onPullFromDevice={pullPlaybackFromDevice}
+        onTransferredAway={handleTransferredAway}
+        onRefreshConnect={async () => {
+          const [cv, ss] = await Promise.allSettled([api.connectGetView(), api.getSyncStatus()]);
+          if (cv.status === "fulfilled") setConnectView(cv.value);
+          if (ss.status === "fulfilled") setSyncStatus(ss.value);
+        }}
+        onCloseArtworkLightbox={() => setArtworkLightbox(null)}
+        onCloseSleep={() => setSleepPopoverOpen(false)}
+        onSetSleepTimer={(mode, minutes) => {
+          api
+            .coreSetSleepTimer(mode, minutes)
+            .then((player) => applyCorePlayerState(player))
+            .catch((e) => showToast(String(e)));
+          setSleepPopoverOpen(false);
+          if (mode === "minutes" && minutes) showToast(`Sleep timer set for ${minutes} minutes`);
+        }}
+        onClosePlaylistPicker={() => {
+          setPlaylistPickerTrack(null);
+          setNewPlaylistDraft("");
+          setShowCreateInPicker(false);
+        }}
+        onSetNewPlaylistDraft={setNewPlaylistDraft}
+        onSetShowCreateInPicker={setShowCreateInPicker}
+        onSetPlaylistFilterDraft={setPlaylistFilterDraft}
+        onSetPlaylists={setPlaylists}
+        onSetPlaylistFolders={setPlaylistFolders}
+        onSetActivePlaylist={setActivePlaylist}
+        onAddTrackWithUndoToast={addTrackWithUndoToast}
+        onSetPlaylistEditOpen={setPlaylistEditOpen}
+        onSetPlaylistEditSaving={setPlaylistEditSaving}
+        onSetPlaylistImageLoading={setPlaylistImageLoading}
+        onSetPlaylistRenameDraft={setPlaylistRenameDraft}
+        onSetPlaylistDescDraft={setPlaylistDescDraft}
+        onSetPlaylistCoverDraft={setPlaylistCoverDraft}
+        onSetPlaylistFolderDraft={setPlaylistFolderDraft}
+        onCloseCollectionMenu={() => setCollectionMenu(null)}
+        onCloseCtxMenu={() => setCtxMenu(null)}
         onPlayNow={(t) => playFromList([t], 0)}
         onPlayNext={insertPlayNext}
         onAddQueue={appendToQueue}
@@ -6357,52 +5020,13 @@ export const App: React.FC = () => {
         onOpenAlbum={openBrowse}
         onToggleLike={handleToggleLike}
         onDownload={handleDownload}
-        onOpenPlaylistPicker={(t) => {
+        onOpenPlaylistPickerForTrack={(t) => {
           setPlaylistFilterDraft("");
           setPlaylistPickerTrack(t);
         }}
-        onQuickAddPlaylist={async (pid, t) => {
-          const plName = playlists.find((p) => p.id === pid)?.name ?? "playlist";
-          await addTrackWithUndoToast(pid, plName, t);
-        }}
-        onCreatePlaylistWithTrack={async (name, t) => {
-          const pls = await api.createPlaylist(name);
-          const created = pls.find((p) => p.name === name) ?? pls[pls.length - 1];
-          if (created) {
-            setPlaylists(await api.addTrackToPlaylist(created.id, t));
-            showToast(`Created "${name}" & added song`);
-          } else {
-            setPlaylists(pls);
-          }
-        }}
-        onCopyLink={(t) => {
-          navigator.clipboard
-            ?.writeText(`https://music.youtube.com/watch?v=${t.id}`)
-            .then(() => showToast("Copied YouTube Music link"))
-            .catch(() => {});
-        }}
+        onNotify={showToast}
+        onClearToast={clearToast}
       />
-
-      {config && !config.onboarding_done && (
-        <OnboardingView
-          config={config}
-          ytmSignedIn={integrations?.ytm_signed_in ?? false}
-          spotifyConnected={integrations?.spotify_connected ?? false}
-          onComplete={updateCfg}
-        />
-      )}
-
-      {toast && (
-        <SwipeToast
-          toastKey={toast.key}
-          title={toast.message}
-          variant={toast.variant}
-          undoLabel={toast.undoLabel}
-          onUndo={toast.onUndo}
-          compact
-          onClose={clearToast}
-        />
-      )}
     </div>
   );
 };

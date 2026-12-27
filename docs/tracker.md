@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-27 23:01 +0530
+**Last updated:** 2026-12-27 23:45 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -1921,3 +1921,27 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
   - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `0` chunk warnings, `index-Cqc3tIAY.js` `425.81 kB` / `123.95 kB` gzip).
   - `npm --prefix launcher test`: `15/15` contract tests passed.
 - Protected paths (`AudioDsp.kt`, `Cargo.lock`) clean. Zero em dashes and zero trailing EOF blank lines in new/modified files. Pushing to `origin/main` only (`origin/release` remains at `9a183e06` to avoid triggering a release build).
+
+## Monolith Decomposition Batch 4 & Web Security Patches, 2026-12-27 23:45 +0530
+
+- Desktop `launcher/src/App.tsx` reduced from `6,407` -> `5,032` lines (`8,724` originally, `-3,692` lines total):
+  - Extracted shell/dock/overlays: `components/TopBar.tsx` (`239`), `components/Sidebar.tsx` (`135`), `components/PlayerDock.tsx` (`441`), `components/AppOverlays.tsx` (`839`).
+  - Extracted domain hooks: `hooks/useAppEvents.ts` (`207`), `hooks/useShortcuts.ts` (`452`), `hooks/useConnectSync.ts` (`321`).
+  - Added `updateCfgRef` inside `App.tsx` so `useShortcuts` avoids TDZ references while staying mounted once without per-tick listener churn.
+  - Updated `launcher/src/contract.test.mjs` to assert moved safeguards inside `TopBar.tsx` and `useShortcuts.ts` alongside `App.tsx` (zero weakened assertions).
+- Android monolith splits:
+  - `app/src/main/java/com/sonora/ui/settings/SettingsScreen.kt` (`2,415` -> `1,845` lines) -> `SettingsHelpers.kt` (`165`) + `SettingsDialogs.kt` (`525`, `SettingsDialogState` holder + ~35 dialogs).
+  - `app/src/main/java/com/sonora/ui/player/PlayerScreen.kt` (`2,677` -> `2,557` lines) -> `PlayerState.kt` (`123`).
+  - `core/src/main/java/com/sonora/playback/PlaybackService.kt` (`3,920` -> `3,871` lines) -> `PlaybackDiscord.kt` (`50`).
+- `web/` Dependabot security updates (non-breaking minor/patch updates via `pnpm@12.11.2 --lockfile-only --ignore-scripts`; supply-chain policies passed on 537 entries):
+  - `web/app/package.json`: `vite` `^8.3.4` -> `^8.3.7` (`8.4.6` locked), `happy-dom` `^21.0.1` -> `^21.0.4` (`21.0.4` locked), `react-router` `^8.4.0` -> `^8.5.1` (`8.5.5` locked).
+  - `web/desktop/package.json`: `vite` `^8.3.4` -> `^8.3.7`.
+  - `web/pnpm-workspace.yaml` scoped overrides: `css-what@^8.0.0` (`8.1.0` locked), `domutils@^4.0.0` (`4.1.2` locked), `semver@^7.0.0` (`7.8.6` locked), `ws@^8.0.0` (`8.23.4` locked).
+  - Note: `web/` `node_modules` are not installed locally, so `web/` builds/tests remain unverified. Major-version transitive alerts (`tar@7.5.24`, `minimatch@9.0.9`/`10.2.6` under `electron-builder`/`@electron/universal`/`node-gyp`, and `domutils@3.2.2` under `htmlparser2@10.1.0`) were intentionally left un-forced to avoid blind breaking changes.
+- Wave 7 check: `adb devices` returned no connected Android device, so `StreamResolver.kt`, `InnertubeParser.kt`, and `Innertube.kt` remain active until live on-device PoToken verification can run.
+- Verification:
+  - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `0` chunk warnings, `index-Df6LH3ej.js` `434.08 kB` / `127.74 kB` gzip).
+  - `npm --prefix launcher test`: `15/15` passed.
+  - `.\gradlew.bat :app:compileDebugKotlin --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 1m 22s` (`0` errors; `0` warnings in modified/added files except 2 pre-existing warnings in `PlayerScreen.kt:213`).
+  - `npx --yes pnpm@12.11.2 --dir web install --lockfile-only --ignore-scripts`: passed in `5s` (`537` lockfile entries verified).
+- Protected paths (`AudioDsp.kt`, `Cargo.lock`) untouched. Zero em dashes added. Pushing to `origin/main` only (`origin/release` remains untouched).

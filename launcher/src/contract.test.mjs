@@ -328,9 +328,10 @@ test("SMTC play/pause, tray clean shutdown, and App.tsx togglePlay avoid stale s
   assert.ok(trayRs.includes("crate::shutdown_cleanly(app);"));
 
   const appTsx = fs.readFileSync(path.resolve(import.meta.dirname, "./App.tsx"), "utf8");
+  const shortcutsTs = fs.readFileSync(path.resolve(import.meta.dirname, "./hooks/useShortcuts.ts"), "utf8");
   assert.ok(appTsx.includes("const nextPlaying = !playingRef.current;"));
-  assert.match(appTsx, /case "play":\s+if \(!playingRef\.current\) ctx\.togglePlay\(\);/);
-  assert.match(appTsx, /case "pause":\s+if \(playingRef\.current\) ctx\.togglePlay\(\);/);
+  assert.match(shortcutsTs, /case "play":\s+if \(!playingRef\.current\) ctx\.togglePlay\(\);/);
+  assert.match(shortcutsTs, /case "pause":\s+if \(playingRef\.current\) ctx\.togglePlay\(\);/);
   // Sleep timer must disarm audioReadyRef immediately on expiry so Repeat One cannot restart during fade-out.
   assert.ok(appTsx.includes("audioReadyRef.current = false;\r\n        playingRef.current = false;") || appTsx.includes("audioReadyRef.current = false;\n        playingRef.current = false;"));
 });
@@ -392,21 +393,25 @@ test("Playback recovery policy classifies errors and bounds retries with healthy
 
 test("Desktop Space-bar focus, tray restore, MediaSession, and BeautifulLyrics EOF safeguards", () => {
   const appTsx = fs.readFileSync(path.resolve(import.meta.dirname, "./App.tsx"), "utf8");
+  const shortcutsTs = fs.readFileSync(path.resolve(import.meta.dirname, "./hooks/useShortcuts.ts"), "utf8");
+  const topBarTsx = fs.readFileSync(path.resolve(import.meta.dirname, "./components/TopBar.tsx"), "utf8");
   const trayRs = fs.readFileSync(path.resolve(import.meta.dirname, "../src-tauri/src/tray.rs"), "utf8");
   const lyricsTsx = fs.readFileSync(path.resolve(import.meta.dirname, "./components/BeautifulLyrics.tsx"), "utf8");
 
   // Window control buttons blur on click and on focus restore so Space never re-minimizes.
-  assert.ok(appTsx.includes('e.currentTarget.blur(); void appWindow.minimize();'));
-  assert.ok(appTsx.includes('active?.closest(".win-btn, .mac-dot")'));
+  assert.ok(topBarTsx.includes("e.currentTarget.blur();\n              onMinimize();") ||
+    topBarTsx.includes("e.currentTarget.blur();\r\n              onMinimize();"));
+  assert.ok(appTsx.includes("onMinimize={() => void appWindow.minimize()}"));
+  assert.ok(shortcutsTs.includes('active?.closest(".win-btn, .mac-dot")'));
   // Auto-repeat Space must not flip playback repeatedly.
-  assert.ok(appTsx.includes("if (!e.repeat) ctx.togglePlay();"));
+  assert.ok(shortcutsTs.includes("if (!e.repeat) ctx.togglePlay();"));
   // Dedicated MediaSession play/pause never blindly toggle.
-  assert.ok(appTsx.includes('setActionHandler("play", () => {\n        if (!playingRef.current) shortcutCtxRef.current.togglePlay();') ||
-    appTsx.includes('setActionHandler("play", () => {\r\n        if (!playingRef.current) shortcutCtxRef.current.togglePlay();'));
-  assert.ok(appTsx.includes('setActionHandler("pause", () => {\n        if (playingRef.current) shortcutCtxRef.current.togglePlay();') ||
-    appTsx.includes('setActionHandler("pause", () => {\r\n        if (playingRef.current) shortcutCtxRef.current.togglePlay();'));
+  assert.ok(shortcutsTs.includes('setActionHandler("play", () => {\n        if (!playingRef.current) shortcutCtxRef.current.togglePlay();') ||
+    shortcutsTs.includes('setActionHandler("play", () => {\r\n        if (!playingRef.current) shortcutCtxRef.current.togglePlay();'));
+  assert.ok(shortcutsTs.includes('setActionHandler("pause", () => {\n        if (playingRef.current) shortcutCtxRef.current.togglePlay();') ||
+    shortcutsTs.includes('setActionHandler("pause", () => {\r\n        if (playingRef.current) shortcutCtxRef.current.togglePlay();'));
   // Keydown + Tauri listener effect runs once on mount (zero per-tick teardown).
-  assert.ok(appTsx.includes("window.addEventListener(\"focus\", onWindowFocus);"));
+  assert.ok(shortcutsTs.includes("window.addEventListener(\"focus\", onWindowFocus);"));
   // Tray restores minimized windows instead of hiding them.
   assert.ok(trayRs.includes("let _ = win.unminimize();"));
   assert.ok(trayRs.includes("should_hide_on_tray_click(visible, minimized)"));

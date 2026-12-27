@@ -12,6 +12,12 @@ minimumReleaseAgeExclude:
 patchedDependencies:
   '@uimaxbai/am-lyrics@1.8.2': patches/@uimaxbai__am-lyrics@1.8.2.patch
 
+overrides:
+  'css-what@^8.0.0': '^8.1.0'
+  'domutils@^4.0.0': '^4.1.0'
+  'semver@^7.0.0': '^7.8.6'
+  'ws@^8.0.0': '^8.23.0'
+
 # Install scripts are refused unless named here. Electron's downloads its binary and checks it
 # against the checksums the package ships; Squirrel's installer helper isn't used (the Windows
 # build is NSIS), so its script stays off.

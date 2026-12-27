@@ -132,14 +132,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
 
-/** One searchable row: what it's called and the words it can be found by. */
-private class Entry(val title: String, val summary: String = "", val content: @Composable () -> Unit)
-
-private class Section(val title: String, val entries: List<Entry>)
-
-/** A setting placed on its page: the category it's on and the subsection under it. */
-private class Placed(val entry: Entry, val category: SettingsCategory, val group: String)
-
 /**
  * Settings as a short list of categories, each opening its own page of
  * subsections (see [SETTINGS_CATEGORIES]). Searching from the main page looks
@@ -348,92 +340,6 @@ fun SettingsScreen(
     }
 }
 
-/** What the Audio sources row says: how many lossless sources are on, or that there are none yet. */
-@Composable
-private fun audioSourcesSummary(): String {
-    val addons by com.sonora.data.addons.AddonStore.addons.collectAsState()
-    val on = addons.count { it.enabled && !it.ownerOff }
-    return when {
-        addons.isEmpty() -> com.sonora.i18n.Tr.t("Add lossless sources and choose their order")
-        on == 1 -> com.sonora.i18n.Tr.t("1 lossless source on · choose the order")
-        else -> com.sonora.i18n.Tr.f("{0} lossless sources on · choose the order", on)
-    }
-}
-
-/** A developer profile on the About page. */
-@Composable
-private fun DeveloperCard(name: String, avatarUrl: String, profileUrl: String) {
-    val context = LocalContext.current
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, profileUrl.toUri())) } }
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box {
-            Artwork(avatarUrl, Modifier.size(60.dp), CircleShape)
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
-                    .border(2.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape),
-            ) {
-                Icon(githubLogo, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        Column(Modifier.weight(1f).padding(start = 16.dp)) {
-            Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text("GitHub", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Icon(ImageVector.vectorResource(AppIcons.OpenInNew), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/** The last row of a folded subsection: "See more" with how many are tucked away, or "See less". */
-@Composable
-private fun SeeMoreRow(open: Boolean, hidden: Int, onClick: () -> Unit) {
-    val turn by animateFloatAsState(if (open) 180f else 0f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow), label = "seeMore")
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 72.dp, end = 24.dp, top = 16.dp, bottom = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            if (open) "See less" else com.sonora.i18n.Tr.f("See {0} more", hidden),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(1f),
-        )
-        Icon(ImageVector.vectorResource(AppIcons.ExpandMore), null, Modifier.graphicsLayer { rotationZ = turn }, tint = MaterialTheme.colorScheme.primary)
-    }
-}
-
-/**
- * Puts every setting on its category page, in the order [SETTINGS_CATEGORIES]
- * lists them; one it doesn't name goes under "More" on its old section's page.
- */
-private fun place(sections: List<Section>): List<Placed> {
-    val byTitle = sections.flatMap { s -> s.entries.map { it to s.title } }.associateBy { it.first.title }
-    val used = mutableSetOf<String>()
-    val out = mutableListOf<Placed>()
-    // Every named setting first, so a page's "More" only gets what no page claims.
-    SETTINGS_CATEGORIES.forEach { c ->
-        c.groups.forEach { (group, titles) ->
-            titles.forEach { t -> byTitle[t]?.let { (e, _) -> out += Placed(e, c, group); used += t } }
-        }
-    }
-    SETTINGS_CATEGORIES.forEach { c ->
-        byTitle.values.filter { (e, section) -> e.title !in used && SECTION_HOME[section] == c.key }
-            .forEach { (e, _) -> out += Placed(e, c, "More"); used += e.title }
-    }
-    // Anything left (a section with no page) still shows, on About.
-    val about = SETTINGS_CATEGORIES.last()
-    byTitle.values.filter { (e, _) -> e.title !in used }.forEach { (e, _) -> out += Placed(e, about, "More") }
-    return out
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun settingsSections(
@@ -459,28 +365,10 @@ private fun settingsSections(
     val account by AccountStore.account.collectAsState()
     val accounts by AccountStore.accounts.collectAsState()
     val done by Downloads.done.collectAsState(Downloads.doneNow())
-    var downloadQualityDialog by remember { mutableStateOf(false) }
-    var downloadedPlaybackDialog by remember { mutableStateOf(false) }
-    var lyricsSourcesDialog by remember { mutableStateOf(false) }
-    var lastFmDialog by remember { mutableStateOf(false) }
-    var serverDialog by remember { mutableStateOf(false) }
-    var listenBrainzDialog by remember { mutableStateOf(false) }
-    var sponsorBlockDialog by remember { mutableStateOf(false) }
-    var update by remember { mutableStateOf<UpdateCheck.Release?>(null) }
-    var showWhatsNew by remember { mutableStateOf(false) }
+    val d = rememberSettingsDialogState()
     var checkingUpdates by remember { mutableStateOf(false) }
     val pendingUpdate by UpdateCheck.pending.collectAsState()
     var updateBytes by remember { mutableStateOf(0L) }
-    var playerStyleDialog by remember { mutableStateOf(false) }
-    var automixPerformanceDialog by remember { mutableStateOf(false) }
-    var profileDialog by remember { mutableStateOf(false) }
-    var appIconDialog by remember { mutableStateOf(false) }
-    var fontDialog by remember { mutableStateOf(false) }
-    var languageDialog by remember { mutableStateOf(false) }
-    var recommenderDialog by remember { mutableStateOf(false) }
-    var historyTargetDialog by remember { mutableStateOf(false) }
-    var followedDialog by remember { mutableStateOf(false) }
-    var hiddenDialog by remember { mutableStateOf(false) }
     val hidden by LibraryStore.hidden.collectAsState()
     val followedArtists by NewReleases.followed.collectAsState()
     val listenBrainz by ListenBrainz.account.collectAsState()
@@ -488,43 +376,20 @@ private fun settingsSections(
     val musicServer by Subsonic.server.collectAsState()
     val telegram by com.sonora.data.telegram.Telegram.state.collectAsState()
     val telegramLibrary by com.sonora.data.telegram.Telegram.library.collectAsState()
-    var lyricsAnimationDialog by remember { mutableStateOf(false) }
-    var dockMotionDialog by remember { mutableStateOf(false) }
-    var dockLensDialog by remember { mutableStateOf(false) }
-    var glassStyleDialog by remember { mutableStateOf(false) }
-    var sheetStyleDialog by remember { mutableStateOf(false) }
-    var pageLayoutDialog by remember { mutableStateOf(false) }
-    var choiceMenusDialog by remember { mutableStateOf(false) }
-    var artistShadeDialog by remember { mutableStateOf(false) }
-    var listBackgroundDialog by remember { mutableStateOf(false) }
-    var pageButtonsDialog by remember { mutableStateOf(false) }
-    var pageTransitionDialog by remember { mutableStateOf(false) }
-    var coverChangeDialog by remember { mutableStateOf(false) }
-    var controlStyleDialog by remember { mutableStateOf(false) }
     val lastFm by LastFm.account.collectAsState()
     val scrobblesWaiting by LastFm.queued.collectAsState()
     val lyricsSettings by AppSettings.lyrics.collectAsState()
-    var confirmSignOut by remember { mutableStateOf(false) }
-    var listenAsOpen by remember { mutableStateOf(false) }
-    if (listenAsOpen) ListenAsSheet(
-        onDismiss = { listenAsOpen = false },
-        onAddAccount = { listenAsOpen = false; onSignIn() },
-        onSignOutActive = { confirmSignOut = true },
-    )
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(update) { updateBytes = withContext(Dispatchers.IO) { Updater.cachedBytes(context) } }
+    LaunchedEffect(d.update) { updateBytes = withContext(Dispatchers.IO) { Updater.cachedBytes(context) } }
     val theme by AppSettings.theme.collectAsState()
     val pb by AppSettings.playback.collectAsState()
     val ui by AppSettings.ui.collectAsState()
     val lib by AppSettings.library.collectAsState()
-    // What other settings decide, for the rows they make do nothing: those are shown greyed out,
-    // with what turns them on, and keep what they're set to for when it does.
     val poster = ui.pageLayout == com.sonora.data.settings.PageLayout.POSTER
     val reduced = ui.reduceAnimation
     val appleStyle = ui.playerStyle == PlayerStyle.APPLE_MUSIC
     val amoledPlayer = theme.playerBackground == PlayerBackground.AMOLED
-    // The tabs are in a rail down the side in this window (AppRoot picks it the same way), not the dock.
     val railShown = with(androidx.compose.ui.platform.LocalDensity.current) {
         val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
         com.sonora.ui.appLayout(window.width.toDp().value.toInt(), window.height.toDp().value.toInt(), hasSong = false, wideLayout = ui.wideLayout).nav == com.sonora.ui.NavChrome.RAIL
@@ -535,27 +400,18 @@ private fun settingsSections(
     val spotifyProblem by com.sonora.ui.spotify.SpotifyConnection.problem.collectAsState()
     val spotifySync by com.sonora.data.spotify.SpotifySync.status.collectAsState()
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { com.sonora.ui.spotify.SpotifyConnection.refresh() } }
-    var qualityDialog by remember { mutableStateOf<Boolean?>(null) } // true = Wi-Fi, false = mobile
-    var audioAddons by remember { mutableStateOf(false) }
-    if (audioAddons) AudioAddonsSheet { audioAddons = false }
-    var folderDialog by remember { mutableStateOf(false) }
-    // Outside the sheet: the sheet closes as the picker opens, and the picker's answer still lands.
     val pickMusicFolder = com.sonora.ui.library.rememberMusicFolderPicker()
     var cacheBytes by remember { mutableLongStateOf(0L) }
-    var message by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { cacheBytes = withContext(Dispatchers.IO) { AudioCache.usedBytes(context) } }
     var playlistCacheBytes by remember { mutableLongStateOf(0L) }
     LaunchedEffect(lib.cachePlaylists) {
         playlistCacheBytes = if (lib.cachePlaylists) withContext(Dispatchers.IO) { com.sonora.data.library.LibraryCache.playlistBytes() } else 0L
     }
 
-    var pendingImport by remember { mutableStateOf<Pair<kotlinx.serialization.json.JsonElement, com.sonora.data.backup.BackupPreviewSummary>?>(null) }
-    var confirmClearHistory by remember { mutableStateOf(false) }
-
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
-            message = runCatching {
+            d.message = runCatching {
                 withContext(Dispatchers.IO) {
                     val baseDoc = buildJsonObject {
                         put("app", "Sonora")
@@ -581,403 +437,14 @@ private fun settingsSections(
                     AppSettings.json.parseToJsonElement(bytes.decodeToString())
                 }
                 val summary = com.sonora.data.backup.summarizeSonoraBackup(doc)
-                pendingImport = doc to summary
+                d.pendingImport = doc to summary
             }.getOrElse {
-                message = com.sonora.i18n.Tr.f("Invalid backup: {0}", it.message)
+                d.message = com.sonora.i18n.Tr.f("Invalid backup: {0}", it.message)
             }
         }
     }
 
-    if (confirmClearHistory) {
-        com.sonora.ui.components.FloatingDialog(
-            onDismissRequest = { confirmClearHistory = false },
-            title = { Text("Clear listening history?") },
-            text = { Text("This removes your Recents, Replay and Wrapped history on this device. Export a backup first if you may want it back.") },
-            confirmButton = {
-                com.sonora.ui.components.SheetButton(
-                    "Clear history",
-                    onClick = {
-                        confirmClearHistory = false
-                        History.clear()
-                        com.sonora.data.history.ListenedCollections.clear()
-                        message = "Listening history cleared."
-                    },
-                )
-            },
-            dismissButton = {
-                com.sonora.ui.components.SheetButton("Cancel", onClick = { confirmClearHistory = false }, closes = true)
-            },
-        )
-    }
-
-    pendingImport?.let { (doc, summary) ->
-        com.sonora.ui.components.FloatingDialog(
-            onDismissRequest = { pendingImport = null },
-            title = { Text("Preview backup") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "${summary.source} backup v${summary.schemaVersion}" +
-                            if (summary.checksumVerified) " · SHA-256 verified" else "",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "${summary.playlistCount} playlists · ${summary.likedCount} liked songs · " +
-                            "${summary.historyCount} plays · ${summary.wrappedMinutes} Wrapped min",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (summary.warnings.isNotEmpty()) {
-                        Text(
-                            summary.warnings.joinToString(" "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                com.sonora.ui.components.SheetButton(
-                    "Import",
-                    onClick = {
-                        pendingImport = null
-                        scope.launch {
-                            message = runCatching {
-                                withContext(Dispatchers.IO) {
-                                    com.sonora.data.backup.restoreAnySonoraBackup(doc)
-                                }
-                                "Imported ${summary.playlistCount} playlists, ${summary.likedCount} liked songs and ${summary.historyCount} plays."
-                            }.getOrElse {
-                                if (it.suppressed.isNotEmpty()) "Import failed and the previous data could not be fully restored."
-                                else com.sonora.i18n.Tr.f("Import failed: {0}", it.message)
-                            }
-                        }
-                    },
-                )
-            },
-            dismissButton = {
-                com.sonora.ui.components.SheetButton("Cancel", onClick = { pendingImport = null }, closes = true)
-            },
-        )
-    }
-
-    var videoQualityDialog by remember { mutableStateOf<Boolean?>(null) } // true = Wi-Fi, false = mobile
-    videoQualityDialog?.let { wifi ->
-        ChoiceSheet(
-            title = if (wifi) "Video quality on Wi-Fi" else "Video quality on mobile data",
-            options = com.sonora.data.innertube.VideoQuality.CHOICES,
-            selected = if (wifi) pb.wifiVideoQuality else pb.mobileVideoQuality,
-            label = { if (it == com.sonora.data.innertube.VideoQuality.AUTO) "Auto · follows the connection" else com.sonora.data.innertube.VideoQuality.label(it) },
-            onSelect = { q -> AppSettings.updatePlayback { com.sonora.data.innertube.VideoQuality.withChoice(it, metered = !wifi, rung = q) } },
-            onDismiss = { videoQualityDialog = null },
-        )
-    }
-    qualityDialog?.let { wifi ->
-        ChoiceSheet(
-            title = if (wifi) "Quality on Wi-Fi" else "Quality on mobile data",
-            options = AudioQuality.entries,
-            selected = if (wifi) pb.wifiQuality else pb.mobileQuality,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { q -> AppSettings.updatePlayback { if (wifi) it.copy(wifiQuality = q) else it.copy(mobileQuality = q) } },
-            onDismiss = { qualityDialog = null },
-        )
-    }
-    if (lyricsSourcesDialog) LyricsSourcesDialog(onDismiss = { lyricsSourcesDialog = false })
-    if (lastFmDialog) LastFmDialog(onDismiss = { lastFmDialog = false })
-    if (serverDialog) ServerDialog(onDismiss = { serverDialog = false })
-    if (listenBrainzDialog) ListenBrainzDialog(onDismiss = { listenBrainzDialog = false })
-    if (sponsorBlockDialog) SponsorBlockDialog(onDismiss = { sponsorBlockDialog = false })
-    update?.let { UpdateDialog(it, onDismiss = { update = null }) }
-    if (showWhatsNew) com.sonora.ui.components.WhatsNewSheet(
-        com.sonora.ui.components.WhatsNew.since(null, BuildConfig.VERSION_NAME, BuildConfig.CHANGELOG),
-        BuildConfig.VERSION_NAME, onDismiss = { showWhatsNew = false },
-    )
-    if (followedDialog) FollowedArtistsDialog(onDismiss = { followedDialog = false })
-    if (hiddenDialog) HiddenDialog(onDismiss = { hiddenDialog = false })
-    if (appIconDialog) AppIconDialog { appIconDialog = false }
-    if (fontDialog) com.sonora.ui.theme.FontSettingsSheet { fontDialog = false }
-    if (profileDialog) {
-        ChoiceSheet(
-            title = "Performance profile",
-            options = com.sonora.data.settings.PerformanceProfile.entries,
-            selected = ui.performanceProfile,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { profile ->
-                val (newUi, newPb) = com.sonora.data.settings.performanceApplied(AppSettings.ui.value, AppSettings.playback.value, profile)
-                AppSettings.updateUi { newUi }
-                AppSettings.updatePlayback { newPb }
-                // The glass's costlier layers go with Battery saver, and come back with High performance.
-                when (profile) {
-                    com.sonora.data.settings.PerformanceProfile.BATTERY_SAVER -> com.sonora.ui.components.GlassPerformance.choose(true)
-                    com.sonora.data.settings.PerformanceProfile.PERFORMANCE -> com.sonora.ui.components.GlassPerformance.choose(false)
-                    else -> Unit
-                }
-            },
-            onDismiss = { profileDialog = false },
-        )
-    }
-    if (automixPerformanceDialog) {
-        ChoiceSheet(
-            title = "Automix performance",
-            options = com.sonora.data.settings.AutomixPerformance.entries,
-            selected = pb.automixPerformance,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { v -> AppSettings.updatePlayback { it.copy(automixPerformance = v) } },
-            onDismiss = { automixPerformanceDialog = false },
-        )
-    }
-    if (playerStyleDialog) {
-        ChoiceSheet(
-            title = "Player layout",
-            options = PlayerStyle.entries,
-            selected = ui.playerStyle,
-            label = { "${it.label} · ${it.summary}" },
-            // The Apple-inspired style is edge-to-edge artwork, so choosing it turns that on; it can be turned off after.
-            onSelect = { v -> AppSettings.updateUi { it.copy(playerStyle = v, fullScreenCover = it.fullScreenCover || v == PlayerStyle.APPLE_MUSIC) } },
-            onDismiss = { playerStyleDialog = false },
-        )
-    }
-    if (languageDialog) {
-        ChoiceSheet(
-            title = com.sonora.ui.theme.tr("App language"),
-            options = com.sonora.ui.theme.AppLanguage.entries,
-            selected = com.sonora.ui.theme.AppLanguages.selected(context),
-            label = { it.label },
-            onSelect = { language -> languageDialog = false; com.sonora.ui.theme.AppLanguages.select(context, language) },
-            onDismiss = { languageDialog = false },
-        )
-    }
-    if (historyTargetDialog) {
-        ChoiceSheet(
-            title = "Sync listening history",
-            options = com.sonora.data.history.ListeningHistoryTarget.entries,
-            selected = pb.listeningHistoryTarget,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { target -> AppSettings.updatePlayback { it.copy(listeningHistoryTarget = target) } },
-            onDismiss = { historyTargetDialog = false },
-        )
-    }
-    if (recommenderDialog) {
-        ChoiceSheet(
-            title = "Recommendations",
-            options = Recommender.entries,
-            selected = pb.recommender,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { r ->
-                com.sonora.data.MusicRepository.refreshHomeRecommendations()
-                com.sonora.ui.ScreenCache.invalidate(com.sonora.ui.home.homeCacheKey(r))
-                AppSettings.updatePlayback { it.copy(recommender = r) }
-            },
-            onDismiss = { recommenderDialog = false },
-        )
-    }
-    if (controlStyleDialog && ui.playerStyle != PlayerStyle.APPLE_MUSIC) {
-        ChoiceSheet(
-            title = "Player buttons",
-            options = ControlStyle.entries,
-            selected = ui.controlStyle,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { c -> AppSettings.updateUi { it.copy(controlStyle = c) } },
-            onDismiss = { controlStyleDialog = false },
-        )
-    }
-    if (dockMotionDialog) {
-        ChoiceSheet(
-            title = "Dock animation",
-            options = DockMotion.entries,
-            selected = ui.dockMotion,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { m -> AppSettings.updateUi { it.copy(dockMotion = m) } },
-            onDismiss = { dockMotionDialog = false },
-        )
-    }
-    if (dockLensDialog) {
-        ChoiceSheet(
-            title = "Dock lens",
-            options = DockLens.entries,
-            selected = ui.dockLens,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { l -> AppSettings.updateUi { it.copy(dockLens = l) } },
-            onDismiss = { dockLensDialog = false },
-        )
-    }
-    if (artistShadeDialog) {
-        ChoiceSheet(
-            title = "Artist page shade",
-            options = com.sonora.data.settings.ArtistShade.entries,
-            selected = ui.artistShade,
-            label = { "${com.sonora.i18n.Tr.t(it.label)} · ${com.sonora.i18n.Tr.t(it.summary)}" },
-            onSelect = { m -> AppSettings.updateUi { it.copy(artistShade = m) } },
-            onDismiss = { artistShadeDialog = false },
-        )
-    }
-    if (listBackgroundDialog) {
-        ChoiceSheet(
-            title = "Playlist page background",
-            options = com.sonora.data.settings.ListBackground.entries,
-            selected = ui.listBackground,
-            label = { "${com.sonora.i18n.Tr.t(it.label)} · ${com.sonora.i18n.Tr.t(it.summary)}" },
-            onSelect = { m -> AppSettings.updateUi { it.copy(listBackground = m) } },
-            onDismiss = { listBackgroundDialog = false },
-        )
-    }
-    if (pageButtonsDialog) {
-        ChoiceSheet(
-            title = "Page buttons",
-            options = com.sonora.data.settings.PageButtons.entries,
-            selected = ui.pageButtons,
-            label = { "${com.sonora.i18n.Tr.t(it.label)} · ${com.sonora.i18n.Tr.t(it.summary)}" },
-            onSelect = { b -> AppSettings.updateUi { it.copy(pageButtons = b) } },
-            onDismiss = { pageButtonsDialog = false },
-        )
-    }
-    if (choiceMenusDialog) {
-        ChoiceSheet(
-            title = "Choice menus",
-            options = ChoiceMenuStyle.entries,
-            selected = ui.choiceMenus,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { m -> AppSettings.updateUi { it.copy(choiceMenus = m) } },
-            onDismiss = { choiceMenusDialog = false },
-        )
-    }
-    if (pageLayoutDialog) {
-        ChoiceSheet(
-            title = "Page layout",
-            options = com.sonora.data.settings.PageLayout.entries,
-            selected = ui.pageLayout,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { l -> AppSettings.updateUi { it.copy(pageLayout = l) } },
-            onDismiss = { pageLayoutDialog = false },
-        )
-    }
-    if (sheetStyleDialog) {
-        ChoiceSheet(
-            title = "Sheet style",
-            options = com.sonora.data.settings.SheetStyle.entries,
-            selected = ui.sheetStyle,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { s -> AppSettings.updateUi { it.copy(sheetStyle = s) } },
-            onDismiss = { sheetStyleDialog = false },
-        )
-    }
-    if (glassStyleDialog) {
-        ChoiceSheet(
-            title = "Glass style",
-            options = GlassStyle.entries,
-            selected = ui.glassStyle,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { g -> AppSettings.updateUi { it.copy(glassStyle = g) } },
-            onDismiss = { glassStyleDialog = false },
-        )
-    }
-    if (pageTransitionDialog) {
-        ChoiceSheet(
-            title = "Page transitions",
-            options = PageTransition.entries,
-            selected = ui.pageTransition,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { t -> AppSettings.updateUi { it.copy(pageTransition = t) } },
-            onDismiss = { pageTransitionDialog = false },
-        )
-    }
-    if (coverChangeDialog) {
-        ChoiceSheet(
-            title = "Song change",
-            options = CoverChange.entries,
-            selected = ui.coverChange,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { c -> AppSettings.updateUi { it.copy(coverChange = c) } },
-            onDismiss = { coverChangeDialog = false },
-        )
-    }
-    if (lyricsAnimationDialog) {
-        ChoiceSheet(
-            title = "Lyrics animation",
-            options = LyricsAnimation.entries,
-            selected = ui.lyricsAnimation,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { a -> AppSettings.updateUi { it.copy(lyricsAnimation = a) } },
-            onDismiss = { lyricsAnimationDialog = false },
-        )
-    }
-    if (downloadQualityDialog) {
-        ChoiceSheet(
-            title = "Download quality",
-            options = AudioQuality.entries.filterNot { it == AudioQuality.AUTO },
-            selected = lib.downloadQuality,
-            label = { "${it.label} · ${if (it == AudioQuality.MAX) "Lossless from add-ons when available; YouTube fallback" else it.summary}" },
-            onSelect = { q -> AppSettings.updateLibrary { it.copy(downloadQuality = q) } },
-            onDismiss = { downloadQualityDialog = false },
-        )
-    }
-    if (downloadedPlaybackDialog) {
-        val pb by AppSettings.playback.collectAsState()
-        ChoiceSheet(
-            title = "Stream downloaded songs",
-            options = com.sonora.data.download.DownloadedPlayback.entries,
-            selected = pb.downloadedPlayback,
-            label = { "${it.label} · ${it.summary}" },
-            onSelect = { c -> AppSettings.updatePlayback { it.withDownloadedPlayback(c) } },
-            onDismiss = { downloadedPlaybackDialog = false },
-        )
-    }
-    if (confirmSignOut) {
-        FloatingDialog(
-            onDismissRequest = { confirmSignOut = false },
-            title = { Text("Sign out?") },
-            text = { Text("Your likes and playlists on this device stay. YouTube Music stops seeing what you play here.") },
-            confirmButton = {
-                SheetButton("Sign out", tone = SheetTone.Danger, onClick = {
-                    confirmSignOut = false
-                    AccountStore.signOut()
-                    // Every cookie goes, so Spotify's sign-in is put back afterwards.
-                    com.sonora.ui.spotify.SpotifyConnection.keepingSpotify { android.webkit.CookieManager.getInstance().removeAllCookies(it) }
-                })
-            },
-            dismissButton = { SheetButton("Cancel", onClick = { confirmSignOut = false }, closes = true) },
-        )
-    }
-    if (folderDialog) {
-        var folders by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
-        LaunchedEffect(Unit) { folders = runCatching { LocalMusic.folders(context) }.getOrDefault(emptyList()) }
-        // Besides the phone's audio folders: the folder picked through Android's picker (read on
-        // its own, without access to every audio file), and a row to pick one.
-        // Never one of MediaStore's folders: those don't start with "//".
-        val pickedRow = "//picked"
-        val pickRow = "//pick"
-        ChoiceSheet(
-            title = "Local music folder",
-            options = listOf<String?>(null) + folders.map { it.first } + listOfNotNull(lib.localTree?.let { pickedRow }) + pickRow,
-            selected = if (lib.localTree != null) pickedRow else lib.localFolder,
-            label = { f ->
-                when (f) {
-                    null -> "All audio folders · Every song on the phone"
-                    pickRow -> "Choose a folder… · Sonora reads only that folder and its subfolders"
-                    pickedRow -> com.sonora.i18n.Tr.f("{0} · The folder you picked", lib.localTreeName ?: com.sonora.i18n.Tr.t("Picked folder"))
-                    else -> {
-                        val n = folders.firstOrNull { it.first == f }?.second ?: 0
-                        "$f · $n ${if (n == 1) "song" else "songs"}"
-                    }
-                }
-            },
-            onSelect = { f ->
-                when (f) {
-                    pickRow -> pickMusicFolder()
-                    pickedRow -> Unit
-                    else -> {
-                        // One of the phone's own folders: the picked folder steps aside.
-                        if (lib.localTree != null) com.sonora.data.local.MusicFolder.forget(context)
-                        AppSettings.updateLibrary { it.copy(localFolder = f) }
-                    }
-                }
-            },
-            onDismiss = { folderDialog = false },
-        )
-    }
-    message?.let { m ->
-        FloatingDialog(onDismissRequest = { message = null }, confirmButton = { SheetButton("OK", onClick = { message = null }, closes = true) }, text = { Text(m) })
-    }
+    SettingsDialogs(d, context, scope, ui, pb, lib, onSignIn, pickMusicFolder)
 
     return listOf(
         Section(
@@ -995,7 +462,7 @@ private fun settingsSections(
                         val who = listeningAs ?: own.ifBlank { com.sonora.i18n.Tr.t("Your own profile") }
                         // The accounts signed in here live in this page now, with their profiles.
                         val summary = if (accounts.size > 1) com.sonora.i18n.Tr.f("{0} · {1} accounts", who, accounts.size) else who
-                        NavRow("Listen as", { listenAsOpen = true }, summary = summary, icon = ImageVector.vectorResource(AppIcons.AccountCircle))
+                        NavRow("Listen as", { d.listenAsOpen = true }, summary = summary, icon = ImageVector.vectorResource(AppIcons.AccountCircle))
                     }
                 } else null,
                 if (signedIn) {
@@ -1053,7 +520,7 @@ private fun settingsSections(
                 },
                 if (signedIn) {
                     Entry("Sign out", "logout account") {
-                        CentredAction(if (accounts.size > 1) "Sign out of this account" else "Sign out", danger = true) { confirmSignOut = true }
+                        CentredAction(if (accounts.size > 1) "Sign out of this account" else "Sign out", danger = true) { d.confirmSignOut = true }
                     }
                 } else null,
             ),
@@ -1063,10 +530,10 @@ private fun settingsSections(
             listOfNotNull(
                 // The two look alike; the one for the network in use now says so.
                 Entry("On Wi-Fi", "stream quality bitrate") {
-                    NavRow("On Wi-Fi", { qualityDialog = true }, summary = if (!metered) "In use now" else null, icon = ImageVector.vectorResource(AppIcons.Wifi), value = pb.wifiQuality.label)
+                    NavRow("On Wi-Fi", { d.qualityDialog = true }, summary = if (!metered) "In use now" else null, icon = ImageVector.vectorResource(AppIcons.Wifi), value = pb.wifiQuality.label)
                 },
                 Entry("On mobile data", "stream quality bitrate cellular") {
-                    NavRow("On mobile data", { qualityDialog = false }, summary = if (metered) "In use now" else null, icon = ImageVector.vectorResource(AppIcons.NetworkCell), value = pb.mobileQuality.label)
+                    NavRow("On mobile data", { d.qualityDialog = false }, summary = if (metered) "In use now" else null, icon = ImageVector.vectorResource(AppIcons.NetworkCell), value = pb.mobileQuality.label)
                 },
                 if (pb.mobileQuality == AudioQuality.MAX || pb.losslessStreaming) Entry("Lossless on mobile data", "lossless mobile data wifi") {
                     ToggleRow("Lossless on mobile data", !pb.losslessWifiOnly, { v -> AppSettings.updatePlayback { it.copy(losslessWifiOnly = !v) } }, summary = "Uses more mobile data when a lossless source is available", icon = ImageVector.vectorResource(AppIcons.NetworkCell))
@@ -1079,7 +546,7 @@ private fun settingsSections(
                 } else null,
                 // On the main Settings page; here only so searching finds it.
                 Entry("Audio sources", "audio add-ons addons source URL manifest order priority lossless flac high res") {
-                    NavRow("Audio sources", { audioAddons = true }, summary = audioSourcesSummary(), icon = ImageVector.vectorResource(AppIcons.Extension))
+                    NavRow("Audio sources", { d.audioAddons = true }, summary = audioSourcesSummary(), icon = ImageVector.vectorResource(AppIcons.Extension))
                 },
                 Entry("Background playback", "battery optimization doze killed stops samsung") {
                     val ignoring = remember { context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true }
@@ -1174,10 +641,10 @@ private fun settingsSections(
                         enabled = ui.videoFocus && !reduced, disabledReason = if (reduced) "Off while Reduce animation is on" else "Only with Video takes the screen on")
                 } else null,
                 if (pb.videoModeEnabled) Entry("Video quality on Wi-Fi", "music video resolution 1080p 720p hd size") {
-                    NavRow("Video quality on Wi-Fi", { videoQualityDialog = true }, summary = if (!metered) "In use now" else null, icon = ImageVector.vectorResource(AppIcons.Wifi), value = com.sonora.data.innertube.VideoQuality.label(pb.wifiVideoQuality))
+                    NavRow("Video quality on Wi-Fi", { d.videoQualityDialog = true }, summary = if (!metered) "In use now" else null, icon = ImageVector.vectorResource(AppIcons.Wifi), value = com.sonora.data.innertube.VideoQuality.label(pb.wifiVideoQuality))
                 } else null,
                 if (pb.videoModeEnabled) Entry("Video quality on mobile data", "music video resolution 480p 360p size cellular") {
-                    NavRow("Video quality on mobile data", { videoQualityDialog = false }, summary = if (metered) "In use now" else null, icon = ImageVector.vectorResource(AppIcons.NetworkCell), value = com.sonora.data.innertube.VideoQuality.label(pb.mobileVideoQuality))
+                    NavRow("Video quality on mobile data", { d.videoQualityDialog = false }, summary = if (metered) "In use now" else null, icon = ImageVector.vectorResource(AppIcons.NetworkCell), value = com.sonora.data.innertube.VideoQuality.label(pb.mobileVideoQuality))
                 } else null,
                 Entry("Automix", "auto mix dj blend beat transition seamless") {
                     ToggleRow(
@@ -1191,7 +658,7 @@ private fun settingsSections(
                     )
                 },
                 if (pb.automix) Entry("Automix performance", "automix threads analysis speed battery heat efficient balanced performance") {
-                    NavRow("Automix performance", { automixPerformanceDialog = true }, summary = pb.automixPerformance.summary, icon = ImageVector.vectorResource(AppIcons.Speed), value = pb.automixPerformance.label)
+                    NavRow("Automix performance", { d.automixPerformanceDialog = true }, summary = pb.automixPerformance.summary, icon = ImageVector.vectorResource(AppIcons.Speed), value = pb.automixPerformance.label)
                 } else null,
                 if (pb.automix) Entry("Automix length", "automix blend length seconds long short auto duration") {
                     SettingRow(
@@ -1292,14 +759,14 @@ private fun settingsSections(
                 Entry("Recommendations", "recommendation engine spotify jiosaavn saavn youtube music radio suggestions similar songs") {
                     NavRow(
                         "Recommendations",
-                        { recommenderDialog = true },
+                        { d.recommenderDialog = true },
                         summary = "Whose picks autoplay and Home recommendations use",
                         icon = ImageVector.vectorResource(AppIcons.AutoAwesome),
                         value = pb.recommender.label,
                     )
                 },
                 Entry("Sync listening history", "youtube account privacy sync spotify history") {
-                    NavRow("Sync listening history", { historyTargetDialog = true },
+                    NavRow("Sync listening history", { d.historyTargetDialog = true },
                         summary = "YouTube Music needs sign-in. Spotify doesn't accept outside plays",
                         icon = ImageVector.vectorResource(AppIcons.History), value = pb.listeningHistoryTarget.label)
                 },
@@ -1330,7 +797,7 @@ private fun settingsSections(
                     val count = hidden.songs.size + hidden.artists.size
                     NavRow(
                         "Hidden songs and artists",
-                        { hiddenDialog = true },
+                        { d.hiddenDialog = true },
                         summary = if (count == 0) "Kept out of autoplay, radio and Home. Nothing hidden yet"
                         else listOfNotNull(
                             hidden.songs.size.takeIf { it > 0 }?.let { if (it == 1) "1 song" else com.sonora.i18n.Tr.f("{0} songs", it) },
@@ -1352,7 +819,7 @@ private fun settingsSections(
                     ToggleRow("Skip non-music parts", pb.sponsorBlock, { v -> AppSettings.updatePlayback { it.copy(sponsorBlock = v) } }, summary = "Skips talking and sponsors in music videos", icon = ImageVector.vectorResource(AppIcons.FastForward))
                 },
                 if (pb.sponsorBlock) Entry("SponsorBlock categories", "sponsorblock skip categories") {
-                    NavRow("What to skip", { sponsorBlockDialog = true }, summary = pb.sponsorBlockCategories.mapNotNull { SponsorBlock.CATEGORIES[it]?.label }.joinToString().ifEmpty { "Nothing" }, icon = ImageVector.vectorResource(AppIcons.FastForward))
+                    NavRow("What to skip", { d.sponsorBlockDialog = true }, summary = pb.sponsorBlockCategories.mapNotNull { SponsorBlock.CATEGORIES[it]?.label }.joinToString().ifEmpty { "Nothing" }, icon = ImageVector.vectorResource(AppIcons.FastForward))
                 } else null,
                 Entry("Stop music on close from recents", "swipe away") {
                     ToggleRow("Stop music on close from recents", pb.stopOnTaskRemoved, { v -> AppSettings.updatePlayback { it.copy(stopOnTaskRemoved = v) } }, summary = "Stops playback when swiped away from recent apps", icon = ImageVector.vectorResource(AppIcons.MusicOff))
@@ -1394,12 +861,12 @@ private fun settingsSections(
                 },
                 Entry("Artist page shade", "artist page tint light dark deep soft shade colour photo background") {
                     // The shade is of the photo's colour, so with that off there's nothing to shade.
-                    NavRow("Artist page shade", { artistShadeDialog = true }, summary = ui.artistShade.summary,
+                    NavRow("Artist page shade", { d.artistShadeDialog = true }, summary = ui.artistShade.summary,
                         icon = ImageVector.vectorResource(AppIcons.AutoAwesome), value = ui.artistShade.label,
                         enabled = ui.artistPageTint, disabledReason = "Only when Artist pages take the photo's colour is on")
                 },
                 Entry("Playlist page background", "playlist album liked spotify page background cover colour accent blur fade plain dark light") {
-                    NavRow("Playlist page background", { listBackgroundDialog = true }, summary = ui.listBackground.summary, icon = ImageVector.vectorResource(AppIcons.AutoAwesome), value = ui.listBackground.label)
+                    NavRow("Playlist page background", { d.listBackgroundDialog = true }, summary = ui.listBackground.summary, icon = ImageVector.vectorResource(AppIcons.AutoAwesome), value = ui.listBackground.label)
                 },
                 Entry("Material You", "wallpaper dynamic color") {
                     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -1448,14 +915,14 @@ private fun settingsSections(
                     )
                 },
                 Entry("App language", "language locale hindi punjabi english भाषा ਭਾਸ਼ਾ") {
-                    NavRow("App language", { languageDialog = true }, icon = ImageVector.vectorResource(AppIcons.Language),
+                    NavRow("App language", { d.languageDialog = true }, icon = ImageVector.vectorResource(AppIcons.Language),
                         value = com.sonora.ui.theme.AppLanguages.selected(context).label)
                 },
                 Entry("App icon", "launcher icon design glass pearl midnight rose sunset ocean aurora gold neon") {
-                    NavRow("App icon", { appIconDialog = true }, summary = "Choose the Sonora icon on your home screen", icon = ImageVector.vectorResource(AppIcons.Palette))
+                    NavRow("App icon", { d.appIconDialog = true }, summary = "Choose the Sonora icon on your home screen", icon = ImageVector.vectorResource(AppIcons.Palette))
                 },
                 Entry("Fonts & readability", "font typeface text weight bold thin ttf otf import custom") {
-                    NavRow("Fonts & readability", { fontDialog = true }, summary = "Built-in fonts, text weight and your own font file", icon = ImageVector.vectorResource(AppIcons.TextFields), value = theme.font.label)
+                    NavRow("Fonts & readability", { d.fontDialog = true }, summary = "Built-in fonts, text weight and your own font file", icon = ImageVector.vectorResource(AppIcons.TextFields), value = theme.font.label)
                 },
                 Entry("Material look", "material you material design expressive m3 flat google pixel android 16 rounded colourful colorful no glass no blur performance slow phone low end battery simple") {
                     ToggleRow(
@@ -1474,7 +941,7 @@ private fun settingsSections(
                     ToggleRow("Pure black", theme.pureBlack, { v -> AppSettings.updateTheme { it.copy(pureBlack = v) } }, summary = "Black backgrounds with neutral gray cards in dark theme", icon = ImageVector.vectorResource(AppIcons.Wallpaper))
                 },
                 Entry("Player layout", "player style layout vinyl record lyrics minimal classic screen") {
-                    NavRow("Player layout", { playerStyleDialog = true }, summary = ui.playerStyle.summary, icon = ImageVector.vectorResource(AppIcons.Album), value = ui.playerStyle.label)
+                    NavRow("Player layout", { d.playerStyleDialog = true }, summary = ui.playerStyle.summary, icon = ImageVector.vectorResource(AppIcons.Album), value = ui.playerStyle.label)
                 },
                 Entry("Player beside the page", "tablet foldable large screen side pane docked player split landscape") {
                     ToggleRow(
@@ -1491,7 +958,7 @@ private fun settingsSections(
                     // The Apple Music inspired player always draws its own buttons, so the design
                     // chosen here does nothing there: shown dimmed, and kept for the other layouts.
                     NavRow(
-                        "Player buttons", { controlStyleDialog = true },
+                        "Player buttons", { d.controlStyleDialog = true },
                         summary = ui.controlStyle.summary,
                         icon = ImageVector.vectorResource(AppIcons.PlayCircle), value = ui.controlStyle.label, enabled = !appleStyle,
                         disabledReason = "Not with the Apple Music inspired player, which has buttons of its own",
@@ -1499,13 +966,13 @@ private fun settingsSections(
                 },
                 Entry("Dock animation", "navigation bar dock fold hide scroll animation motion squash pop") {
                     // The side rail has no dock to fold.
-                    NavRow("Dock animation", { dockMotionDialog = true }, summary = ui.dockMotion.summary, icon = ImageVector.vectorResource(AppIcons.Dock), value = ui.dockMotion.label,
+                    NavRow("Dock animation", { d.dockMotionDialog = true }, summary = ui.dockMotion.summary, icon = ImageVector.vectorResource(AppIcons.Dock), value = ui.dockMotion.label,
                         enabled = !railShown,
                         disabledReason = "Not with the side rail this wide window uses")
                 },
                 Entry("Dock lens", "navigation bar dock tab highlight selection pill indicator jelly stretch glide jump hop poster") {
                     // Reduced motion always glides.
-                    NavRow("Dock lens", { dockLensDialog = true },
+                    NavRow("Dock lens", { d.dockLensDialog = true },
                         summary = ui.dockLens.summary,
                         icon = ImageVector.vectorResource(AppIcons.Lens), value = ui.dockLens.label,
                         enabled = !reduced,
@@ -1539,7 +1006,7 @@ private fun settingsSections(
                 },
                 Entry("Page transitions", "navigation animation screen open back slide fade zoom rise") {
                     // Reduced motion is a short cross-fade whatever the choice (PageMotion).
-                    NavRow("Page transitions", { pageTransitionDialog = true }, summary = ui.pageTransition.summary, icon = ImageVector.vectorResource(AppIcons.SwapHoriz), value = ui.pageTransition.label,
+                    NavRow("Page transitions", { d.pageTransitionDialog = true }, summary = ui.pageTransition.summary, icon = ImageVector.vectorResource(AppIcons.SwapHoriz), value = ui.pageTransition.label,
                         enabled = !reduced, disabledReason = "A short fade while Reduce animation is on")
                 },
                 Entry("Double-tap to skip 10 seconds", "double tap cover seek forward back rewind ten seconds gesture") {
@@ -1563,7 +1030,7 @@ private fun settingsSections(
                         icon = ImageVector.vectorResource(AppIcons.AutoAwesome), enabled = glowWhyNot == null, disabledReason = glowWhyNot)
                 },
                 Entry("Song change", "cover change next song skip animation flip carousel deck fade") {
-                    NavRow("Song change", { coverChangeDialog = true }, summary = ui.coverChange.summary, icon = ImageVector.vectorResource(AppIcons.SwapHoriz), value = ui.coverChange.label,
+                    NavRow("Song change", { d.coverChangeDialog = true }, summary = ui.coverChange.summary, icon = ImageVector.vectorResource(AppIcons.SwapHoriz), value = ui.coverChange.label,
                         enabled = !reduced, disabledReason = "Always a fade while Reduce animation is on")
                 },
                 Entry("Player background", "cover blur blurred mesh gradient echo glow colours pure black oled amoled") {
@@ -1584,10 +1051,10 @@ private fun settingsSections(
                         enabled = !reduced, disabledReason = "Off while Reduce animation is on")
                 },
                 Entry("Page layout", "layout poster classic album playlist artist page design look header") {
-                    NavRow("Page layout", { pageLayoutDialog = true }, summary = ui.pageLayout.summary, icon = ImageVector.vectorResource(AppIcons.GridView), value = ui.pageLayout.label)
+                    NavRow("Page layout", { d.pageLayoutDialog = true }, summary = ui.pageLayout.summary, icon = ImageVector.vectorResource(AppIcons.GridView), value = ui.pageLayout.label)
                 },
                 Entry("Page buttons", "play shuffle save follow header buttons glass liquid frosted accent colour color solid fill album playlist liked artist page") {
-                    NavRow("Page buttons", { pageButtonsDialog = true }, summary = ui.pageButtons.summary, icon = ImageVector.vectorResource(AppIcons.AutoAwesome), value = ui.pageButtons.label)
+                    NavRow("Page buttons", { d.pageButtonsDialog = true }, summary = ui.pageButtons.summary, icon = ImageVector.vectorResource(AppIcons.AutoAwesome), value = ui.pageButtons.label)
                 },
                 Entry("Full-screen playlist covers", "playlist album cover art edge full screen header") {
                     // Poster pages always open with their cover edge to edge (fullListCover), so the switch is the Classic layout's.
@@ -1767,12 +1234,12 @@ private fun settingsSections(
                 Entry("Glass style", "glass liquid glass refraction apple lens web frosted blur theme material poster classic") {
                     // Both styles are Liquid Glass, in both page layouts (glass, posterGlass): without a
                     // lens (before Android 13) they're the same frost, and with blur reduced the same fill.
-                    NavRow("Glass style", { glassStyleDialog = true }, summary = ui.glassStyle.summary, icon = ImageVector.vectorResource(AppIcons.BlurOn), value = ui.glassStyle.label,
+                    NavRow("Glass style", { d.glassStyleDialog = true }, summary = ui.glassStyle.summary, icon = ImageVector.vectorResource(AppIcons.BlurOn), value = ui.glassStyle.label,
                         enabled = liquidGlassSupported && !ui.reduceBlur,
                         disabledReason = if (ui.reduceBlur) "Solid fills while Reduce dynamic blur is on" else "Needs Android 13 or newer; frosted glass is used instead")
                 },
                 Entry("Choice menus", "popup sheet screen page list select choose menu dialog") {
-                    NavRow("Choice menus", { choiceMenusDialog = true }, summary = ui.choiceMenus.summary, icon = ImageVector.vectorResource(AppIcons.Tune), value = ui.choiceMenus.label)
+                    NavRow("Choice menus", { d.choiceMenusDialog = true }, summary = ui.choiceMenus.summary, icon = ImageVector.vectorResource(AppIcons.Tune), value = ui.choiceMenus.label)
                 },
                 Entry("Frosted top edge", "status bar blur fade top scroll glass") {
                     ToggleRow("Frosted top edge", ui.frostedTopEdge, { v -> AppSettings.updateUi { it.copy(frostedTopEdge = v) } }, summary = "Pages blur and fade as they scroll under the status bar", icon = ImageVector.vectorResource(AppIcons.Gradient))
@@ -1781,7 +1248,7 @@ private fun settingsSections(
                     ToggleRow("Solid system bars", ui.solidSystemBars, { v -> AppSettings.updateUi { it.copy(solidSystemBars = v) } }, summary = "Gives the system bars the page's solid background", icon = ImageVector.vectorResource(AppIcons.Smartphone))
                 },
                 Entry("Performance profile", "battery saver drain power performance profile balanced smooth heat") {
-                    NavRow("Performance profile", { profileDialog = true }, summary = ui.performanceProfile.summary, icon = ImageVector.vectorResource(AppIcons.Speed), value = ui.performanceProfile.label)
+                    NavRow("Performance profile", { d.profileDialog = true }, summary = ui.performanceProfile.summary, icon = ImageVector.vectorResource(AppIcons.Speed), value = ui.performanceProfile.label)
                 },
                 Entry("High performance mode", "120hz 90hz smooth fps refresh rate frame rate scrolling performance battery unrestricted lag") {
                     HighPerformanceRows(ui)
@@ -1818,7 +1285,7 @@ private fun settingsSections(
                     ToggleRow("Reduce dynamic blur", ui.reduceBlur, { v -> AppSettings.updateUi { it.copy(reduceBlur = v) } }, summary = "Swaps frosted glass for solid fills across the app", icon = ImageVector.vectorResource(AppIcons.BlurOff))
                 },
                 Entry("Sheet style", "sheets blur theme dynamic frosted bottom sheet") {
-                    NavRow("Sheet style", { sheetStyleDialog = true }, summary = ui.sheetStyle.summary, icon = ImageVector.vectorResource(AppIcons.BlurOn), value = ui.sheetStyle.label)
+                    NavRow("Sheet style", { d.sheetStyleDialog = true }, summary = ui.sheetStyle.summary, icon = ImageVector.vectorResource(AppIcons.BlurOn), value = ui.sheetStyle.label)
                 },
                 Entry("Lite mode", "performance tv old phone lag smooth light simple fast low end") {
                     ToggleRow(
@@ -1867,7 +1334,7 @@ private fun settingsSections(
                 },
                 // Animation, glow and blur are how synced lines move (SyncedLyrics); unsynced lyrics are plain text.
                 Entry("Lyrics animation", "style karaoke slide zoom fluid motion") {
-                    NavRow("Lyrics animation", { lyricsAnimationDialog = true }, summary = ui.lyricsAnimation.summary, icon = ImageVector.vectorResource(AppIcons.Animation), value = ui.lyricsAnimation.label,
+                    NavRow("Lyrics animation", { d.lyricsAnimationDialog = true }, summary = ui.lyricsAnimation.summary, icon = ImageVector.vectorResource(AppIcons.Animation), value = ui.lyricsAnimation.label,
                         enabled = ui.syncedLyrics && !reduced,
                         disabledReason = if (!ui.syncedLyrics) "Only with Synced lyrics on" else "Minimal while Reduce animation is on")
                 },
@@ -1942,7 +1409,7 @@ private fun settingsSections(
                 Entry("Lyrics sources", "lrclib youtube order provider") {
                     NavRow(
                         "Lyrics sources",
-                        { lyricsSourcesDialog = true },
+                        { d.lyricsSourcesDialog = true },
                         summary = lyricsSettings.ordered.filter { it.enabled }.joinToString(", then ") { it.source.label }.ifEmpty { "None: lyrics are off" },
                         icon = ImageVector.vectorResource(AppIcons.TextFields),
                     )
@@ -1965,7 +1432,7 @@ private fun settingsSections(
                     )
                 },
                 Entry("Followed artists", "follow artists unfollow") {
-                    NavRow("Followed artists", { followedDialog = true }, summary = if (followedArtists.isEmpty()) "Follow from an artist's page" else com.sonora.i18n.Tr.f("{0} artists", followedArtists.size), icon = ImageVector.vectorResource(AppIcons.Person))
+                    NavRow("Followed artists", { d.followedDialog = true }, summary = if (followedArtists.isEmpty()) "Follow from an artist's page" else com.sonora.i18n.Tr.f("{0} artists", followedArtists.size), icon = ImageVector.vectorResource(AppIcons.Person))
                 },
             ),
         ),
@@ -2027,14 +1494,14 @@ private fun settingsSections(
                         })
                 },
                 Entry("Download quality", "offline bitrate") {
-                    NavRow("Download quality", { downloadQualityDialog = true }, icon = ImageVector.vectorResource(AppIcons.Download), value = lib.downloadQuality.label)
+                    NavRow("Download quality", { d.downloadQualityDialog = true }, icon = ImageVector.vectorResource(AppIcons.Download), value = lib.downloadQuality.label)
                 },
                 Entry("Download on Wi-Fi only", "mobile data metered") {
                     ToggleRow("Download on Wi-Fi only", lib.downloadWifiOnly, { v -> AppSettings.updateLibrary { it.copy(downloadWifiOnly = v) }; com.sonora.data.download.Downloads.requeueWaiting(context) }, summary = "Waits for Wi-Fi before saving songs", icon = ImageVector.vectorResource(AppIcons.Wifi))
                 },
                 Entry("Stream downloaded songs", "downloaded songs play from downloads when online offline file internet mobile data wifi quality") {
                     val pbd by AppSettings.playback.collectAsState()
-                    NavRow("Stream downloaded songs", { downloadedPlaybackDialog = true }, icon = ImageVector.vectorResource(AppIcons.Wifi),
+                    NavRow("Stream downloaded songs", { d.downloadedPlaybackDialog = true }, icon = ImageVector.vectorResource(AppIcons.Wifi),
                         summary = "${com.sonora.i18n.Tr.t(pbd.downloadedPlayback.label)} · ${com.sonora.i18n.Tr.t(pbd.downloadedPlayback.summary)}")
                 },
                 Entry("Prefer the download when it's as good", "downloaded songs downloads file quality lossless data stream only when better") {
@@ -2076,7 +1543,7 @@ private fun settingsSections(
             listOf(
                 Entry("Local music folder", "device files pick choose folder privacy storage access") {
                     NavRow(
-                        "Local music folder", { folderDialog = true },
+                        "Local music folder", { d.folderDialog = true },
                         summary = if (lib.localTree != null) lib.localTreeName ?: "Picked folder" else lib.localFolder ?: "All audio folders",
                         icon = ImageVector.vectorResource(AppIcons.Folder),
                     )
@@ -2128,7 +1595,7 @@ private fun settingsSections(
                         scope.launch {
                             withContext(Dispatchers.IO) { com.sonora.data.library.LibraryCache.clearPlaylists() }
                             playlistCacheBytes = 0
-                            message = "Playlist cache cleared."
+                            d.message = "Playlist cache cleared."
                         }
                     }, summary = if (playlistCacheBytes > 0) com.sonora.i18n.Tr.f("Using {0}", Formatter.formatShortFileSize(context, playlistCacheBytes)) else "None kept",
                         icon = ImageVector.vectorResource(AppIcons.DeleteSweep), enabled = lib.cachePlaylists)
@@ -2138,7 +1605,7 @@ private fun settingsSections(
                         scope.launch {
                             withContext(Dispatchers.IO) { Updater.deleteCached(context) }
                             updateBytes = 0
-                            message = "Downloaded updates deleted."
+                            d.message = "Downloaded updates deleted."
                         }
                     }, summary = if (updateBytes > 0) com.sonora.i18n.Tr.f("Using {0}", Formatter.formatShortFileSize(context, updateBytes)) else "None kept", icon = ImageVector.vectorResource(AppIcons.DeleteSweep))
                 },
@@ -2147,7 +1614,7 @@ private fun settingsSections(
                         val loader = SingletonImageLoader.get(context)
                         loader.memoryCache?.clear()
                         scope.launch { withContext(Dispatchers.IO) { loader.diskCache?.clear() } }
-                        message = "Image cache cleared."
+                        d.message = "Image cache cleared."
                     }, summary = "Frees space used by album artwork", icon = ImageVector.vectorResource(AppIcons.DeleteSweep))
                 },
             ),
@@ -2168,7 +1635,7 @@ private fun settingsSections(
                     NavRow("Import data", { importer.launchSafely(context, arrayOf("application/json")) }, summary = "Previews Android or Desktop backups before restoring", icon = ImageVector.vectorResource(AppIcons.Download))
                 },
                 Entry("Clear listening history", "delete history") {
-                    NavRow("Clear listening history", { confirmClearHistory = true }, summary = "Removes Recents and Replay data", icon = ImageVector.vectorResource(AppIcons.DeleteSweep))
+                    NavRow("Clear listening history", { d.confirmClearHistory = true }, summary = "Removes Recents and Replay data", icon = ImageVector.vectorResource(AppIcons.DeleteSweep))
                 },
             ),
         ),
@@ -2181,9 +1648,9 @@ private fun settingsSections(
                         ServiceKind.Server, "Music server",
                         connectedAs = connected?.let { com.sonora.i18n.Tr.f("{0} on {1}", it.user, it.url.substringAfter("://")) },
                         detail = if (connected == null) "Stream your own FLAC and hi-res files from any Subsonic server" else "Streams stored files as they are",
-                        onClick = { serverDialog = true },
+                        onClick = { d.serverDialog = true },
                         actions = listOf(
-                            ServiceAction("Sign in again") { serverDialog = true },
+                            ServiceAction("Sign in again") { d.serverDialog = true },
                             ServiceAction("Disconnect", danger = true) { Subsonic.disconnect() },
                         ),
                         chevron = false,
@@ -2250,7 +1717,7 @@ private fun settingsSections(
                             scrobblesWaiting > 0 -> com.sonora.i18n.Tr.f("{0} scrobbles waiting to send", scrobblesWaiting)
                             else -> "Songs count after half their length or 4 minutes"
                         },
-                        onClick = { if (who == null) lastFmDialog = true },
+                        onClick = { if (who == null) d.lastFmDialog = true },
                         actions = listOf(ServiceAction("Disconnect", danger = true) { LastFm.signOut() }),
                         chevron = false,
                     )
@@ -2270,7 +1737,7 @@ private fun settingsSections(
                             listensWaiting > 0 -> com.sonora.i18n.Tr.f("{0} listens waiting to send", listensWaiting)
                             else -> "Recommendations from your listens show on Home"
                         },
-                        onClick = { if (who == null) listenBrainzDialog = true },
+                        onClick = { if (who == null) d.listenBrainzDialog = true },
                         actions = listOf(ServiceAction("Disconnect", danger = true) { ListenBrainz.signOut() }),
                         chevron = false,
                     )
@@ -2321,7 +1788,7 @@ private fun settingsSections(
             "Advanced",
             listOf(
                 Entry("What's new", "release notes changelog version highlights") {
-                    NavRow("What's new", { showWhatsNew = true }, summary = com.sonora.i18n.Tr.f("Highlights and improvements in {0}", BuildConfig.VERSION_NAME), icon = ImageVector.vectorResource(AppIcons.FiberNew))
+                    NavRow("What's new", { d.showWhatsNew = true }, summary = com.sonora.i18n.Tr.f("Highlights and improvements in {0}", BuildConfig.VERSION_NAME), icon = ImageVector.vectorResource(AppIcons.FiberNew))
                 },
                 Entry("Show the welcome again", "welcome onboarding first run start intro pick artists setup") {
                     NavRow("Show the welcome again", { com.sonora.data.Welcome.showAgain() }, summary = "Pick artists, choose a look and sign in, as on the first start", icon = ImageVector.vectorResource(AppIcons.WavingHand))
@@ -2329,15 +1796,15 @@ private fun settingsSections(
                 Entry("Check for updates", "new version release download github") {
                     NavRow("Check for updates", {
                         // A release already found opens at once; Update still looks for a newer one first.
-                        pendingUpdate?.let { update = it; return@NavRow }
+                        pendingUpdate?.let { d.update = it; return@NavRow }
                         checkingUpdates = true
                         scope.launch {
                             try {
                                 when (val r = UpdateCheck.checkNow(context)) {
-                                    is UpdateCheck.Result.Newer -> update = r.release
-                                    UpdateCheck.Result.UpToDate -> message = com.sonora.i18n.Tr.f("You have the latest version ({0}).", BuildConfig.VERSION_NAME)
-                                    UpdateCheck.Result.NoReleases -> message = "No releases are published yet. Builds are on the GitHub branch for now."
-                                    is UpdateCheck.Result.Failed -> message = com.sonora.i18n.Tr.f("Couldn't check: {0}", r.reason)
+                                    is UpdateCheck.Result.Newer -> d.update = r.release
+                                    UpdateCheck.Result.UpToDate -> d.message = com.sonora.i18n.Tr.f("You have the latest version ({0}).", BuildConfig.VERSION_NAME)
+                                    UpdateCheck.Result.NoReleases -> d.message = "No releases are published yet. Builds are on the GitHub branch for now."
+                                    is UpdateCheck.Result.Failed -> d.message = com.sonora.i18n.Tr.f("Couldn't check: {0}", r.reason)
                                 }
                             } finally {
                                 checkingUpdates = false
@@ -2376,40 +1843,3 @@ private fun settingsSections(
         ),
     )
 }
-
-/**
- * The website, the project's social accounts, a donation page and the privacy policy, as
- * the dashboard last set them: a row for each one that's set, none for the rest, so a link
- * added, changed or removed there shows here without an update.
- */
-private fun followEntries(links: com.sonora.data.config.AppConfig, context: Context): List<Entry> {
-    fun open(url: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
-    fun shown(url: String) = url.removePrefix("https://").removePrefix("www.").trimEnd('/')
-    val named = listOfNotNull(
-        links.website?.let { Triple("Website", it, AppIcons.Public) },
-    ) + links.socials.map { (key, url) -> Triple(SOCIAL_NAMES[key] ?: key, url, AppIcons.OpenInNew) } + listOfNotNull(
-        links.donate?.let { Triple("Donate", it, AppIcons.Favorite) },
-        links.privacy?.let { Triple("Privacy policy", it, AppIcons.Lock) },
-    )
-    return named.map { (name, url, icon) ->
-        Entry(name, "follow social link $name website community") {
-            NavRow(name, { open(url) }, summary = shown(url), icon = ImageVector.vectorResource(icon))
-        }
-    }
-}
-
-private val SOCIAL_NAMES = mapOf("x" to "X", "instagram" to "Instagram", "youtube" to "YouTube", "telegram" to "Telegram", "reddit" to "Reddit")
-
-/** A fade's length as seconds to a tenth: "0.3", "1.0", "2.5". */
-private fun fadeSeconds(ms: Int): String = "%.1f".format(ms / 1000f)
-
-private fun formatMb(mb: Int): String =if (mb >= 1024) "%.1f GB".format(mb / 1024f) else com.sonora.i18n.Tr.f("{0} MB", mb)
-
-/** A card's own action, as plain centred text across the row: Sign out, Disconnect. */
-@Composable
-private fun CentredAction(label: String, danger: Boolean = false, onClick: () -> Unit) {
-    Box(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
-        Text(label, style = MaterialTheme.typography.titleMedium, color = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified)
-    }
-}
-
