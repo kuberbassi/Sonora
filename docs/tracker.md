@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-27 23:45 +0530
+**Last updated:** 2026-12-28 00:11 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -1945,3 +1945,23 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
   - `.\gradlew.bat :app:compileDebugKotlin --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 1m 22s` (`0` errors; `0` warnings in modified/added files except 2 pre-existing warnings in `PlayerScreen.kt:213`).
   - `npx --yes pnpm@12.11.2 --dir web install --lockfile-only --ignore-scripts`: passed in `5s` (`537` lockfile entries verified).
 - Protected paths (`AudioDsp.kt`, `Cargo.lock`) untouched. Zero em dashes added. Pushing to `origin/main` only (`origin/release` remains untouched).
+
+## Batch 5: App.tsx Hooks, SettingsAppearance Split, Dependabot Rescan & Physical Phone Check, 2026-12-28 00:11 +0530
+
+- Desktop `launcher/src/App.tsx` reduced from `5,032` -> `4,431` lines (`-4,293` from original `8,724`):
+  - Extracted `launcher/src/hooks/useAudioBridge.ts` (WebAudio engine init + config sync) and `launcher/src/hooks/useLibraryActions.ts` (artist/mix/playlist/Spotify/browse/search/download actions).
+  - Kept shared `lastHeardPosition`, `lastSkipCheckRef`, and hoisted `liveReconnectTimerRef` in `App.tsx`.
+- Android `app/src/main/java/com/sonora/ui/settings/SettingsScreen.kt` reduced from `1,845` -> `1,362` lines (now under `1,500`; `-1,053` from original `2,415`) by extracting `SettingsAppearance.kt` (`557` lines).
+- **Physical Android device check (read-only `adb`, no installs/data changes/test runners):**
+  - Device: `CPH2707` (`OP6131L1`, Android `17`, `arm64-v8a`, `3C15B4007BH00000`).
+  - Installed package: `com.sonora` `versionName=0.5.1`, `versionCode=5001` (`minSdk=26`, `targetSdk=36`), installed `2026-12-27 02:08:49`.
+  - Signing certificate pin **verified on device**: `5F8470FA7EE60FAE0728C610DAEC0527B9EAF5F3EF4C87B51D14329387E41A29` (`SHA384withRSA`, short `26630a25`) matches `SONORA_KEYSTORE_SHA256` exactly.
+  - Launched `com.sonora` (`PID 26102`): `libquickjs.so` loaded cleanly from `base.apk!/lib/arm64-v8a/`, Connect relay `Ping`/`Pong` active, zero `ERROR`/`FATAL`/`Exception` entries.
+  - `PoTokenWebView` verified live on Android 17: `supported=true, badImpl=false`, BotGuard challenge completed in ~`0.88s`, integrity token expires in `43200s`, streaming PoToken (`529B`) and player PoToken (`87B`) generated cleanly (warning logged that sizes fall outside expected `110-128` range). Raw BotGuard response was NOT persisted to docs.
+  - Wave 7 assessment: do not retire `StreamResolver.kt`/`Innertube.kt`/`InnertubeParser.kt` yet; next step is bridging Android `PoTokenWebView` token minting into `sonora-ytm::stream` (shadow mode first) and verifying live PoToken-gated playback through RustCore.
+- **Dependabot rescan after `33e564a9`:** open alerts dropped `39` -> `30` (**0 critical**; `vite`, `happy-dom`, `react-router`, `css-what`, `semver`, `ws` cleared). Remaining: `domutils` (`6`: `2` high, `4` medium), `minimatch` (`2` medium), `tar` (`22`: `21` high, `1` medium) under `web/pnpm-lock.yaml`.
+- Verification:
+  - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `0` chunk warnings, `index-DAtvKvs3.js` `437.11 kB` / `129.51 kB` gzip).
+  - `npm --prefix launcher test`: `15/15` passed.
+  - `.\gradlew.bat :app:compileDebugKotlin --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 40s` (`0` errors, `0` warnings).
+- Protected paths (`AudioDsp.kt`, `Cargo.lock`) untouched. Zero em dashes added. Pushing to `origin/main` only.

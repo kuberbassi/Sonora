@@ -58,7 +58,6 @@ import { RubberSegment } from "./components/RubberSegment";
 const SettingsView = React.lazy(() => import("./components/SettingsView").then((m) => ({ default: m.SettingsView })));
 import { ShelfCard } from "./components/ShelfCard";
 import { PageHeader } from "./components/PageChrome";
-import { loadSmartMix } from "./components/SmartPlaylistsPanel";
 const TogetherView = React.lazy(() => import("./components/TogetherView").then((m) => ({ default: m.TogetherView })));
 import { RoomCode, roomIdentity } from "./together/crypto";
 import { RoomSession, type RoomPlayer, type RoomView } from "./together/session";
@@ -66,6 +65,8 @@ import { UsersRound } from "lucide-react";
 import { ArtistView } from "./components/views/artist";
 import { BrowseView } from "./components/views/browse";
 import { useAppEvents } from "./hooks/useAppEvents";
+import { useAudioBridge } from "./hooks/useAudioBridge";
+import { useLibraryActions } from "./hooks/useLibraryActions";
 import { useConnectSync, type RemoteOptimisticState } from "./hooks/useConnectSync";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { AppOverlays, type AppToastState, type ArtworkLightboxState } from "./components/AppOverlays";
@@ -1285,84 +1286,6 @@ export const App: React.FC = () => {
     };
   }, [config?.onboarding_done, tasteKey, hydrateTrackListDurations]);
 
-  // Apply AudioEngine settings whenever config changes
-  useEffect(() => {
-    const eng = engineRef.current;
-    if (!eng || !config) return;
-    eng.setSpeed(config.playback_speed || 1.0);
-    eng.setCrossfadeMs(config.crossfade_ms || 0);
-    eng.setNormalization(config.normalize_volume, config.normalization_level || "Normal");
-    eng.setEqEnabled(Boolean(config.eq_enabled ?? true) && !config.ab_bypass_matched);
-    eng.setEqualizer(config.eq_bands?.length === 10 ? config.eq_bands : EQ_PRESETS.Flat);
-    eng.setBassBoost(config.bass_boost_db || 0);
-    eng.setStereoWidth(config.stereo_width || 1.0);
-    eng.setReverbLevel(config.reverb_level || 0);
-    eng.setPitchLinked(config.pitch_linked ?? true);
-    eng.setEightDSpeed(config.eight_d_speed || "Off");
-    eng.setSpace3DSpeed(config.space_3d_speed || "Off");
-    eng.setSpatialMode(config.spatial_mode || "Off");
-    eng.setDacPassthrough(Boolean(config.dac_passthrough));
-    eng.setOutputDevice(config.output_device_id ?? null).catch(() => {});
-    if (nativeAudioActiveRef.current) {
-      const needsWebAudio =
-        !config.dac_passthrough &&
-        (Math.abs((config.playback_speed || 1.0) - 1.0) >= 0.01 ||
-          (config.reverb_level || 0) >= 0.02 ||
-          (config.eight_d_speed || "Off") !== "Off" ||
-          (config.space_3d_speed || "Off") !== "Off");
-      if (needsWebAudio && streamInfo?.stream_url && currentSongRef.current) {
-        const resumeAt = currentSecRef.current;
-        const wasPlaying = playingRef.current;
-        nativeAudioActiveRef.current = false;
-        setNativeAudioActive(false);
-        api.audioControl("stop").catch(() => {});
-        eng.setVolume(volumeRef.current / 100);
-        eng.setMuted(mutedRef.current);
-        eng.loadAndPlay(streamInfo.stream_url, config.playback_speed || 1.0)
-          .then(() => {
-            if (resumeAt > 0.5) eng.seek(resumeAt);
-            if (!wasPlaying) eng.pause();
-            eng.setVolume(volumeRef.current / 100);
-            eng.setMuted(mutedRef.current);
-            eng.setSpeed(config.playback_speed || 1.0);
-            eng.setPitchLinked(config.pitch_linked ?? true);
-            eng.setBassBoost(config.bass_boost_db || 0);
-            eng.setStereoWidth(config.stereo_width || 1.0);
-            eng.setReverbLevel(config.reverb_level || 0);
-            eng.setEightDSpeed(config.eight_d_speed || "Off");
-            eng.setSpace3DSpeed(config.space_3d_speed || "Off");
-            eng.setSpatialMode(config.spatial_mode || "Off");
-          })
-          .catch(() => {});
-      } else {
-        api.audioSyncProcessing(
-          effectiveVolume01({ volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current }),
-          streamInfo?.loudness_db ?? null,
-        ).catch(() => {});
-      }
-    }
-  }, [
-    config?.playback_speed,
-    config?.pitch_linked,
-    config?.eight_d_speed,
-    config?.space_3d_speed,
-    config?.crossfade_ms,
-    config?.normalize_volume,
-    config?.normalization_level,
-    config?.eq_enabled,
-    config?.ab_bypass_matched,
-    config?.eq_bands,
-    config?.spatial_mode,
-    config?.audio_backend,
-    config?.bass_boost_db,
-    config?.stereo_width,
-    config?.reverb_level,
-    config?.dac_passthrough,
-    config?.output_device_id,
-    volume,
-    streamInfo?.loudness_db,
-  ]);
-
   const stepQueueRef = useRef<(delta: number, autoEnded?: boolean) => void>(() => {});
   const configRef = useRef<AppConfig | null>(null);
   configRef.current = config;
@@ -1374,7 +1297,6 @@ export const App: React.FC = () => {
   currentSongRef.current = currentSong;
   const playingRef = useRef<boolean>(false);
   playingRef.current = playing;
-  const lastHeardPosition = useRef<number | null>(null);
   const currentSecRef = useRef<number>(0);
   currentSecRef.current = currentSec;
   const durationSecRef = useRef<number>(0);
@@ -1385,309 +1307,59 @@ export const App: React.FC = () => {
   queueIndexRef.current = queueIndex;
   const skipSegmentsRef = useRef<SkipSegment[]>([]);
   skipSegmentsRef.current = skipSegments;
+  const lastHeardPosition = useRef<number | null>(null);
   const lastSkipCheckRef = useRef<number>(0);
+  const liveReconnectTimerRef = useRef<number | null>(null);
 
-  // Initialize singleton WebAudio engine
-  useEffect(() => {
-    const engine = new SonoraAudioEngine({
-      onTimeUpdate: (cur, dur) => {
-        if (activeRadioRef.current) {
-          setCurrentSec(cur);
-          return;
-        }
-        if (!isScrubbingRef.current && pendingSeekRef.current === null && Date.now() >= seekLockUntilRef.current) {
-          setCurrentSec(cur);
-        }
-        if (dur > 0 && Number.isFinite(dur)) setDurationSec(dur);
 
-        const nowWall = Date.now();
-        const previousPosition = lastHeardPosition.current;
-        if (playingRef.current && previousPosition !== null && cur > previousPosition && nowWall >= seekLockUntilRef.current && lastTickWallMsRef.current > 0) {
-          const deltaMs = nowWall - lastTickWallMsRef.current;
-          if (deltaMs > 0 && deltaMs < 2500) {
-            playHeardMsRef.current += Math.min(deltaMs, (cur - previousPosition) * 1000 / Math.max(.25, configRef.current?.playback_speed || 1));
-            const curSongId = currentSongRef.current?.id;
-            if (curSongId) {
-              recoveryStateRef.current = recordHealthyPlaybackProgress(
-                recoveryStateRef.current,
-                curSongId,
-                deltaMs,
-              );
-            }
-          }
-        }
-        lastHeardPosition.current = cur;
-        lastTickWallMsRef.current = nowWall;
-
-        const ms = cur * 1000;
-        if (Date.now() - lastSkipCheckRef.current > 400) {
-          lastSkipCheckRef.current = Date.now();
-          for (const seg of skipSegmentsRef.current) {
-            if (ms >= seg.start_ms && ms < seg.end_ms - 500) {
-              engine.seek(seg.end_ms / 1000);
-              showToast(`Skipped ${seg.category.replace("_", " ")}`);
-              break;
-            }
-          }
-        }
-
-        const song = currentSongRef.current;
-        if (song && dur > 0 && Number.isFinite(dur)) {
-          if (!song.duration_text || !song.duration_ms) {
-            const secInt = Math.round(dur);
-            if (secInt > 0) {
-              const fmt = formatDuration(secInt);
-              api.updateTrackDuration(song.id, secInt).catch(() => {});
-              applyResolvedDurations({ [song.id]: fmt });
-            }
-          }
-          if (shouldReportYouTubePlay(song.id, playHeardMsRef.current, dur * 1000) && ytmReportedRef.current !== `${song.id}:${playStartWallRef.current}`) {
-            ytmReportedRef.current = `${song.id}:${playStartWallRef.current}`;
-            api.reportYtmPlay(song.id, Math.floor(playHeardMsRef.current / 1000)).catch(() => {});
-          }
-        }
-        if (song && dur > 30 && scrobbledCurrentRef.current !== song.id) {
-          if (cur >= Math.min(dur * 0.5, 240)) {
-            scrobbledCurrentRef.current = song.id;
-            api
-              .scrobbleEvent(song, true, playStartWallRef.current, Math.round(dur * 1000))
-              .catch(() => {});
-          }
-        }
-      },
-      onEnded: () => {
-        const liveStation = activeRadioRef.current;
-        if (liveStation) {
-          // Bounded backoff reconnect so flaky live radio EOF never spins in a 0ms loop.
-          const decision = nextRecoveryAction(
-            recoveryStateRef.current,
-            `radio:${liveStation.id}`,
-            "live stream ended",
-            { isLive: true },
-          );
-          recoveryStateRef.current = decision.nextState;
-          if (!decision.shouldRetry) {
-            setPlaying(false);
-            showToast(`Station disconnected: ${liveStation.name}`);
-            return;
-          }
-          clearRecoveryTimer();
-          const streamTarget =
-            proxyPort > 0
-              ? `http://127.0.0.1:${proxyPort}/radio?url=${encodeURIComponent(liveStation.stream_url)}`
-              : liveStation.stream_url;
-          recoveryTimerRef.current = window.setTimeout(() => {
-            recoveryTimerRef.current = null;
-            if (activeRadioRef.current?.id !== liveStation.id) return;
-            engineRef.current?.loadAndPlay(streamTarget, 1.0).catch(() => {
-              if (activeRadioRef.current?.id === liveStation.id) {
-                setPlaying(false);
-              }
-            });
-          }, decision.delayMs);
-          return;
-        }
-        // Guard YouTube live stations (e.g. "Listen together") played as track items.
-        const activeInfo = streamInfoRef.current;
-        if (
-          activeInfo?.source_label?.startsWith("LIVE") ||
-          activeInfo?.mime_type?.toLowerCase().includes("mpegurl")
-        ) {
-          const liveSong = currentSongRef.current;
-          const liveSongId = liveSong?.id ?? "live";
-          const liveEpoch = playbackEpochRef.current;
-          const liveGuard = streamGuardRef.current;
-          const decision = nextRecoveryAction(
-            recoveryStateRef.current,
-            liveSongId,
-            "live stream ended",
-            { isLive: true },
-          );
-          recoveryStateRef.current = decision.nextState;
-          if (!decision.shouldRetry) {
-            setPlaying(false);
-            api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
-            showToast("Live stream paused after repeated drops");
-            return;
-          }
-          if (liveReconnectTimerRef.current !== null) {
-            window.clearTimeout(liveReconnectTimerRef.current);
-          }
-          liveReconnectTimerRef.current = window.setTimeout(() => {
-            liveReconnectTimerRef.current = null;
-            if (
-              playbackEpochRef.current !== liveEpoch ||
-              streamGuardRef.current !== liveGuard ||
-              currentSongRef.current?.id !== liveSongId
-            ) {
-              return;
-            }
-            engineRef.current?.loadAndPlay(activeInfo.stream_url, 1.0).catch(() => {
-              if (playbackEpochRef.current === liveEpoch && streamGuardRef.current === liveGuard) {
-                setPlaying(false);
-                api.coreSetPlaybackStatus("Paused", Math.round(currentSecRef.current * 1000)).catch(() => {});
-              }
-            });
-          }, decision.delayMs);
-          return;
-        }
-        // Guard against premature EOF mid-song (e.g. expired signed URL or network hiccup):
-        // classify, apply bounded backoff, refresh the stream URL, and resume at eofCur.
-        const eofSong = currentSongRef.current;
-        const eofDur = durationSecRef.current;
-        const eofCur = currentSecRef.current;
-        if (eofSong && eofDur >= 15 && eofCur > 0.5 && eofCur < eofDur - 5) {
-          if (recoveryInFlightRef.current) return;
-          const decision = nextRecoveryAction(
-            recoveryStateRef.current,
-            eofSong.id,
-            "premature EOF",
-            { isPrematureEof: true },
-          );
-          recoveryStateRef.current = decision.nextState;
-          if (decision.shouldRetry) {
-            recoveryInFlightRef.current = true;
-            const recoverEpoch = playbackEpochRef.current;
-            const recoverGuard = streamGuardRef.current;
-            clearRecoveryTimer();
-            recoveryTimerRef.current = window.setTimeout(() => {
-              recoveryTimerRef.current = null;
-              if (
-                recoverEpoch !== playbackEpochRef.current ||
-                recoverGuard !== streamGuardRef.current ||
-                currentSongRef.current?.id !== eofSong.id
-              ) {
-                recoveryInFlightRef.current = false;
-                return;
-              }
-              api
-                .resolveStreamInfo(eofSong.id, eofSong.title, eofSong.artist, decision.refreshUrl)
-                .then(async (fresh) => {
-                  if (
-                    recoverEpoch !== playbackEpochRef.current ||
-                    recoverGuard !== streamGuardRef.current ||
-                    currentSongRef.current?.id !== eofSong.id
-                  ) return;
-                  setStreamInfo(fresh);
-                  await engineRef.current?.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
-                  if (recoverEpoch !== playbackEpochRef.current || recoverGuard !== streamGuardRef.current) return;
-                  engineRef.current?.seek(eofCur);
-                  if (!playingRef.current) engineRef.current?.pause();
-                  audioReadyRef.current = true;
-                  setAudioReady(true);
-                })
-                .catch(() => {
-                  if (recoverEpoch === playbackEpochRef.current && recoverGuard === streamGuardRef.current) {
-                    const retryAgain = nextRecoveryAction(
-                      recoveryStateRef.current,
-                      eofSong.id,
-                      "premature EOF retry failed",
-                      { isPrematureEof: true },
-                    );
-                    if (!retryAgain.shouldRetry) {
-                      showToast(`Skipped "${eofSong.title}": stream unavailable`);
-                      stepQueueRef.current(1, true);
-                    }
-                  }
-                })
-                .finally(() => {
-                  recoveryInFlightRef.current = false;
-                });
-            }, decision.delayMs);
-            return;
-          }
-          showToast(`Skipped "${eofSong.title}": stream could not recover`);
-        }
-        stepQueueRef.current(1, true);
-      },
-      onPlayState: (isPlaying) => {
-        if (audioReadyRef.current || activeRadioRef.current) {
-          playingRef.current = isPlaying;
-          setPlaying(isPlaying);
-          if (!activeRadioRef.current) {
-            api
-              .coreSetPlaybackStatus(isPlaying ? "Playing" : "Paused", Math.round(currentSecRef.current * 1000))
-              .catch(() => {});
-          }
-        }
-      },
-      onBuffering: setStreamBuffering,
-      onError: async (msg) => {
-        if (activeRadioRef.current) {
-          setPlaying(false);
-          showToast(`Station stream failed: ${msg}`);
-          return;
-        }
-        const song = currentSongRef.current;
-        const epoch = playbackEpochRef.current;
-        const guard = streamGuardRef.current;
-        if (song && !recoveryInFlightRef.current) {
-          const decision = nextRecoveryAction(recoveryStateRef.current, song.id, msg);
-          recoveryStateRef.current = decision.nextState;
-          if (decision.shouldRetry) {
-            recoveryInFlightRef.current = true;
-            const resumePosition = pendingSeekRef.current ?? currentSecRef.current;
-            audioReadyRef.current = false;
-            setAudioReady(false);
-            engine.stopImmediate();
-            clearRecoveryTimer();
-            recoveryTimerRef.current = window.setTimeout(async () => {
-              recoveryTimerRef.current = null;
-              try {
-                if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current || currentSongRef.current?.id !== song.id) return;
-                const fresh = await api.resolveStreamInfo(song.id, song.title, song.artist, decision.refreshUrl);
-                if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current || currentSongRef.current?.id !== song.id) return;
-                setStreamInfo(fresh);
-                await engine.loadAndPlay(fresh.stream_url, configRef.current?.playback_speed || 1.0);
-                if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
-                engine.seek(pendingSeekRef.current ?? resumePosition);
-                pendingSeekRef.current = null;
-                if (!playingRef.current) engine.pause();
-                audioReadyRef.current = true;
-                setAudioReady(true);
-                setPlaybackError(null);
-              } catch (retryErr) {
-                if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
-                const errText = String(retryErr);
-                const exhausted = !nextRecoveryAction(recoveryStateRef.current, song.id, errText).shouldRetry;
-                if (exhausted) {
-                  engine.pause();
-                  audioReadyRef.current = false;
-                  setAudioReady(false);
-                  setStreamBuffering(false);
-                  setPlaybackError(errText);
-                  playingRef.current = false;
-                  setPlaying(false);
-                  api.coreSetPlaybackStatus("Error", Math.round(currentSecRef.current * 1000)).catch(() => {});
-                  showToast(errText);
-                }
-              } finally {
-                recoveryInFlightRef.current = false;
-              }
-            }, decision.delayMs);
-            return;
-          }
-        }
-        if (epoch !== playbackEpochRef.current || guard !== streamGuardRef.current) return;
-        engine.pause();
-        audioReadyRef.current = false;
-        setAudioReady(false);
-        setStreamBuffering(false);
-        setPlaybackError(msg);
-        playingRef.current = false;
-        setPlaying(false);
-        api.coreSetPlaybackStatus("Error", Math.round(currentSecRef.current * 1000)).catch(() => {});
-        showToast(msg);
-      },
-    });
-    engine.setVolume(volumeRef.current / 100);
-    engine.setMuted(mutedRef.current);
-    engineRef.current = engine;
-    return () => {
-      clearRecoveryTimer();
-      engine.destroy();
-    };
-  }, []);
+  useAudioBridge({
+    config,
+    volume,
+    proxyPort,
+    streamInfo,
+    configRef,
+    volumeRef,
+    mutedRef,
+    preMuteVolumeRef,
+    currentSongRef,
+    playingRef,
+    currentSecRef,
+    durationSecRef,
+    skipSegmentsRef,
+    lastHeardPosition,
+    lastSkipCheckRef,
+    nativeAudioActiveRef,
+    engineRef,
+    activeRadioRef,
+    streamInfoRef,
+    isScrubbingRef,
+    pendingSeekRef,
+    seekLockUntilRef,
+    lastTickWallMsRef,
+    playHeardMsRef,
+    playStartWallRef,
+    ytmReportedRef,
+    scrobbledCurrentRef,
+    audioReadyRef,
+    playbackEpochRef,
+    streamGuardRef,
+    recoveryStateRef,
+    recoveryTimerRef,
+    recoveryInFlightRef,
+    liveReconnectTimerRef,
+    stepQueueRef,
+    clearRecoveryTimer,
+    applyResolvedDurations,
+    showToast,
+    setNativeAudioActive,
+    setCurrentSec,
+    setDurationSec,
+    setStreamInfo,
+    setAudioReady,
+    setStreamBuffering,
+    setPlaybackError,
+    setPlaying,
+  });
 
   // Sleep timer countdown (exact one-shot timeout so expiry never overshoots by 10s,
   // and disarms audioReadyRef immediately so Repeat One cannot restart during fade-out).
@@ -2937,7 +2609,6 @@ export const App: React.FC = () => {
   }, [effectiveQueue,playlists,touchPlaylist,showToast]);
 
   const radioRequestEpochRef = useRef<number>(0);
-  const liveReconnectTimerRef = useRef<number | null>(null);
   const startRadioFor = useCallback(
     async (seed: Track) => {
       const radioEpoch = ++radioRequestEpochRef.current;
@@ -3325,320 +2996,48 @@ export const App: React.FC = () => {
     setPlaying,
   });
 
-  const openArtist = async (name: string, browseId?: string | null) => {
-    navigate("artist");
-    setFullscreenOpen(false);
-    setArtistView({ name, browseId: browseId ?? null, page: null, heroUrl: null });
-    try {
-      let resolvedId = browseId && browseId.startsWith("UC") ? browseId : null;
-      let page: BrowsePage;
-      if (resolvedId) {
-        page = await api.browseYtm(resolvedId);
-      } else {
-        const artistMatch = await api.resolveArtist(name);
-        if (artistMatch?.browse_id) {
-          resolvedId = artistMatch.browse_id;
-          page = await api.browseYtm(resolvedId);
-        } else {
-          const all = await api.searchAll(name);
-          page = { title: name, sections: [], tracks: all.songs };
-        }
-      }
-      const displayName = page.title || name;
-      setArtistView({ name: displayName, browseId: resolvedId, page, heroUrl: null });
-
-      const titles = [
-        ...page.tracks.map((t) => t.title),
-        ...page.sections.flatMap((s) => s.items.map((it) => it.title)),
-      ].slice(0, 40);
-      api
-        .getArtistHeroArt(displayName, resolvedId || displayName, titles)
-        .then((hero) => {
-          if (hero?.hero_url) {
-            setArtistView((cur) =>
-              cur && cur.name === displayName ? { ...cur, heroUrl: hero.hero_url } : cur
-            );
-          }
-        })
-        .catch(() => {});
-    } catch {
-      setArtistView({ name, browseId: browseId ?? null, page: { title: name, sections: [], tracks: [] }, heroUrl: null });
-    }
-  };
-
-  const openDailyMix = useCallback((mix: GeneratedMix) => {
-    const covers = Array.from(new Set(mix.tracks.map((track) => track.thumbnail_url).filter((v): v is string => Boolean(v)))).slice(0, 4);
-    setActivePlaylist({ summary: { id: mix.id, name: mix.title, position: 0, track_count: mix.tracks.length, cover_url: covers[0] ?? null, collage_urls: covers, description: mix.subtitle, source: "sonora-mix", is_editable: false }, tracks: mix.tracks });
-    setPlaylistRenameDraft(null);
-    setPlaylistEditOpen(false);
-    setPlaylistMenuOpen(false);
-    setPlaylistSelectMode(false);
-    setPlaylistSelectedPos([]);
-    navigate("playlist");
-  }, [navigate]);
-  useEffect(() => {
-    setActivePlaylist(previous => {
-      if (!previous || previous.summary.source !== "sonora-mix" || previous.summary.id.startsWith("smart:")) return previous;
-      const mix = dailyMixes.find(entry => entry.id === previous.summary.id);
-      if (!mix?.tracks.length) return previous;
-      const covers = Array.from(new Set(mix.tracks.map(track=>track.thumbnail_url).filter((url):url is string=>Boolean(url)))).slice(0,4);
-      return {summary:{...previous.summary, name:mix.title, description:mix.subtitle, track_count:mix.tracks.length, cover_url:covers[0] ?? null, collage_urls:covers}, tracks:mix.tracks};
-    });
-    setRecentContexts(previous => {
-      let changed = false;
-      const updated = previous.map(context => {
-        const mix = dailyMixes.find(item => context.id === `mix:${item.id}` || context.playlistId === item.id);
-        if (!mix?.tracks.length) return context;
-        const cover = mix.tracks.find(track => track.thumbnail_url)?.thumbnail_url ?? null;
-        const subtitle = `${mix.tracks.length} songs`;
-        if (context.cover === cover && context.title === mix.title && context.subtitle === subtitle) return context;
-        changed = true;
-        return {...context, cover, title: mix.title, subtitle};
-      });
-      if (changed) {
-        try { localStorage.setItem(RECENT_CONTEXTS_STORAGE_KEY, JSON.stringify(updated)); } catch {}
-      }
-      return changed ? updated : previous;
-    });
-  }, [dailyMixes]);
-
-  const resolveGeneratedMix = useCallback(async (id: string) => {
-    if (id.startsWith("smart:")) return loadSmartMix(id);
-    const known = dailyMixes.find((mix) => mix.id === id);
-    if (known?.tracks.length) return known;
-    const refreshed = await api.fetchHomeRecommendations();
-    setDailyMixes(refreshed.daily_mixes);
-    return refreshed.daily_mixes.find((mix) => mix.id === id) ?? null;
-  }, [dailyMixes]);
-
-  const openLocalPlaylistById = useCallback(
-    async (localId: string, fallbackMeta?: Partial<PlaylistSummary>) => {
-      if (/^(smart:|daily-|mix-)/.test(localId) || dailyMixes.some((mix) => mix.id === localId)) {
-        const mix = await resolveGeneratedMix(localId);
-        if (mix) openDailyMix(mix);
-        return;
-      }
-      const [freshPlaylists, tracks] = await Promise.all([
-        api.bootstrap().then((b) => b.playlists).catch(() => null),
-        api.getPlaylistTracks(localId),
-      ]);
-      if (freshPlaylists) setPlaylists(freshPlaylists);
-      const matchedSummary = (freshPlaylists ?? playlists).find((p) => p.id === localId);
-      if (!matchedSummary && !tracks.length && !spotifySyncByLocalId.has(localId)) {
-        const mix = await resolveGeneratedMix(localId).catch(() => null);
-        if (mix) { openDailyMix(mix); return; }
-        showToast("This playlist is no longer available");
-        return;
-      }
-      touchPlaylist(localId);
-      const spMeta = spotifySyncByLocalId.get(localId);
-      const summary: PlaylistSummary = {
-        ...fallbackMeta,
-        ...matchedSummary,
-        id: localId,
-        name: matchedSummary?.name ?? fallbackMeta?.name ?? spMeta?.title ?? "Playlist",
-        position: matchedSummary?.position ?? 0,
-        track_count: tracks.length || matchedSummary?.track_count || 0,
-        cover_url:
-          matchedSummary?.cover_url || spMeta?.cover_url || fallbackMeta?.cover_url || null,
-        collage_urls: matchedSummary?.collage_urls ?? fallbackMeta?.collage_urls ?? [],
-        source: matchedSummary?.source || fallbackMeta?.source || (spMeta ? "spotify" : null),
-        folder_name:
-          matchedSummary?.folder_name ?? fallbackMeta?.folder_name ?? spMeta?.folder_name ?? null,
-        owner_name:
-          matchedSummary?.owner_name ?? fallbackMeta?.owner_name ?? spMeta?.owner_name ?? null,
-        spotify_revision:
-          matchedSummary?.spotify_revision ??
-          fallbackMeta?.spotify_revision ??
-          spMeta?.revision ??
-          null,
-      };
-      setActivePlaylist({ summary, tracks });
-      setPlaylistRenameDraft(null);
-      setPlaylistEditOpen(false);
-      setPlaylistMenuOpen(false);
-      setPlaylistSelectMode(false);
-      setPlaylistSelectedPos([]);
-      setFullscreenOpen(false);
-      navigate("playlist");
-      hydrateTrackListDurations(tracks);
-    },
-    [playlists, spotifySyncByLocalId, navigate, hydrateTrackListDurations, dailyMixes, resolveGeneratedMix, openDailyMix, touchPlaylist, showToast]
-  );
-
-  const syncAllSpotify = async () => {
-    if (!beginSpotifySync("all")) return;
-    try {
-      const [pls, links] = await api.syncSpotifyAccount();
-      setPlaylists(pls);
-      setSpotifySyncs(links);
-      api.getSpotifyMixes().then(setSpotifyMixes).catch(() => {});
-      showToast(`Synced ${links.length} Spotify playlists`);
-    } catch (error) {
-      showToast(String(error));
-      api.bootstrap().then(result => { setPlaylists(result.playlists); setSpotifySyncs(result.spotify_syncs); }).catch(() => {});
-    } finally {
-      endSpotifySync();
-    }
-  };
-
-  const openSpotifyMixOrPlaylist = useCallback(
-    async (mix: { id: string; title: string; cover_url?: string | null }) => {
-      const existingLink = spotifySyncs.find(
-        (s) => s.id === mix.id || s.source_url.includes(mix.id)
-      );
-      if (existingLink && existingLink.track_count > 0) {
-        await openLocalPlaylistById(existingLink.local_playlist_id, {
-          name: existingLink.title,
-          cover_url: existingLink.cover_url ?? mix.cover_url,
-          source: "spotify",
-          folder_name: existingLink.folder_name,
-          owner_name: existingLink.owner_name,
-        });
-        return;
-      }
-      if (!beginSpotifySync(mix.id)) return;
-      showToast(`Syncing ${mix.title}`);
-      try {
-        const res = await api.syncSpotifyPlaylist(
-          `https://open.spotify.com/playlist/${mix.id}`,
-          true
-        );
-        setSpotifySyncs((prev) => [
-          ...prev.filter((x) => x.id !== res.link.id),
-          res.link,
-        ]);
-        await openLocalPlaylistById(res.link.local_playlist_id, {
-          name: res.link.title,
-          cover_url: res.link.cover_url ?? mix.cover_url,
-          source: "spotify",
-          folder_name: res.link.folder_name,
-          owner_name: res.link.owner_name,
-        });
-        if (res.matched_tracks.length === 0) {
-          showToast(`Synced "${res.link.title}" (no playable matches found)`);
-        } else {
-          showToast(`Opened "${res.link.title}" (${res.matched_tracks.length} tracks)`);
-        }
-      } catch (e) {
-        showToast(String(e));
-      } finally {
-        endSpotifySync();
-      }
-    },
-    [spotifySyncs, openLocalPlaylistById, showToast]
-  );
-
-  const browseRequestRef = useRef(0);
-  const openBrowse = async (
-    title: string,
-    browseId: string,
-    params?: string | null,
-    playlistId?: string | null,
-    initialThumb?: string | null,
-    artist?: string | null
-  ) => {
-    const request = ++browseRequestRef.current;
-    navigate("browse");
-    setFullscreenOpen(false);
-    setBrowseDetail({ title, browseId, initialThumb: initialThumb ?? null, artist: artist ?? null, page: null });
-    try {
-      let page = params
-        ? await api.browseYtmParams(browseId, params)
-        : await api.browseYtm(browseId);
-      const mixPid = playlistId || browseId.replace(/^VL/, "");
-      if (page.tracks.length === 0 && (mixPid.startsWith("RD") || Boolean(playlistId))) {
-        const mixTracks = await api.fetchMixQueue(mixPid).catch(() => []);
-        if (mixTracks.length > 0) {
-          page = {
-            ...page,
-            playlist_id: page.playlist_id ?? mixPid,
-            thumbnail_url: page.thumbnail_url ?? initialThumb ?? mixTracks[0]?.thumbnail_url,
-            tracks: mixTracks,
-          };
-        }
-      }
-      if (request !== browseRequestRef.current) return;
-      const resolvedArtist =
-        artist || page.tracks[0]?.artist || cleanShelfArtist(page.subtitle) || null;
-      setBrowseDetail({
-        title: page.title || title,
-        browseId,
-        initialThumb: initialThumb ?? page.thumbnail_url ?? null,
-        artist: resolvedArtist,
-        page,
-      });
-    } catch (e) {
-      const mixPid = playlistId || browseId.replace(/^VL/, "");
-      if (mixPid.startsWith("RD") || Boolean(playlistId)) {
-        try {
-          const mixTracks = await api.fetchMixQueue(mixPid);
-          if (request !== browseRequestRef.current) return;
-          setBrowseDetail({
-            title,
-            browseId,
-            initialThumb: initialThumb ?? mixTracks[0]?.thumbnail_url ?? null,
-            artist: artist ?? mixTracks[0]?.artist ?? null,
-            page: {
-              title,
-              playlist_id: mixPid,
-              thumbnail_url: initialThumb ?? mixTracks[0]?.thumbnail_url,
-              sections: [],
-              tracks: mixTracks,
-            },
-          });
-          return;
-        } catch {
-          // fall through to toast
-        }
-      }
-      if (request !== browseRequestRef.current) return;
-      showToast(String(e));
-      setBrowseDetail({
-        title,
-        browseId,
-        initialThumb: initialThumb ?? null,
-        artist: artist ?? null,
-        page: { title, sections: [], tracks: [] },
-      });
-    }
-  };
-
-  const searchRequestRef = useRef(0);
-  const runSearch = async (q: string) => {
-    if (!q.trim()) return;
-    const request = ++searchRequestRef.current;
-    setSearching(true);
-    navigate("search");
-    try {
-      const bundle = await api.searchAll(q);
-      if (request !== searchRequestRef.current) return;
-      setSearchBundle(bundle);
-    } catch (e) {
-      if (request !== searchRequestRef.current) return;
-      showToast(String(e));
-    } finally {
-      if (request === searchRequestRef.current) setSearching(false);
-    }
-  };
-
-  const handleDownload = async (track: Track) => {
-    if (downloadedIds.has(track.id) || downloadingIds.has(track.id)) return;
-    setDownloadingIds((s) => new Set([...s, track.id]));
-    try {
-      const list = await api.downloadTrack(track);
-      setDownloads(list);
-      showToast(`Downloaded ${track.title}`);
-    } catch (e) {
-      showToast(`Download failed: ${String(e)}`);
-    } finally {
-      setDownloadingIds((s) => {
-        const n = new Set(s);
-        n.delete(track.id);
-        return n;
-      });
-    }
-  };
+  const {
+    openArtist,
+    openDailyMix,
+    resolveGeneratedMix,
+    openLocalPlaylistById,
+    syncAllSpotify,
+    openSpotifyMixOrPlaylist,
+    openBrowse,
+    runSearch,
+    handleDownload,
+  } = useLibraryActions({
+    dailyMixes,
+    playlists,
+    spotifySyncs,
+    spotifySyncByLocalId,
+    downloadedIds,
+    downloadingIds,
+    navigate,
+    showToast,
+    beginSpotifySync,
+    endSpotifySync,
+    touchPlaylist,
+    hydrateTrackListDurations,
+    setFullscreenOpen,
+    setArtistView,
+    setActivePlaylist,
+    setPlaylistRenameDraft,
+    setPlaylistEditOpen,
+    setPlaylistMenuOpen,
+    setPlaylistSelectMode,
+    setPlaylistSelectedPos,
+    setRecentContexts,
+    setDailyMixes,
+    setPlaylists,
+    setSpotifySyncs,
+    setSpotifyMixes,
+    setBrowseDetail,
+    setSearching,
+    setSearchBundle,
+    setDownloadingIds,
+    setDownloads,
+  });
 
   const openTrackMenu = useCallback(
     (e: React.MouseEvent, track: Track, onRemove?: () => void) => {
