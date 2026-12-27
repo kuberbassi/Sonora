@@ -633,7 +633,7 @@ class ConnectSessionTest {
         b.plays(y)
         eventually("a shows b") { a.view.value.activeId == "b" }
         onLoop { b.player.playing = false; b.session.localChanged() }
-        Thread.sleep(50)
+        eventually("a sees b paused") { a.view.value.activeId == "b" && a.view.value.controlling?.state?.playing == false }
         a.restart()
         Thread.sleep(300)
         pair(a, b)

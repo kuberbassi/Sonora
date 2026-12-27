@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-27 22:50 +0530
+**Last updated:** 2026-12-27 23:01 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -1903,3 +1903,21 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
 - Final workspace Rust test passed, including all nine matcher precision regressions. Final frontend build passed after the queue hover alignment and lyric render optimization. Local checks verified exact provider syllable spacing/timing, line-only sweep bounds, 15 repeated artwork requests coalescing to one, and maximum four concurrent artwork lookups. The desktop bundled Outfit font bytes match Android exactly. Final offline locked release build passed, and the new Vite JS/CSS were confirmed byte-for-byte in the executable by decompressing the generated Tauri assets. Launched the release directly as PID 9600 with responsive Sonora window. Android JNI rebuilding is in progress. No GUI control/capture capability was available for interactive screenshot verification; the desktop remains open for review.
 - The last corroborated soundtrack rule was committed separately and pushed to `origin/main` as `6ec0f1b1`, keeping the desktop interface follow-up local for review. Rebuilt Android `libsonora_core.so` for arm64-v8a, armeabi-v7a and x86_64 using offline locked Cargo. Android APK packaging is running. The phone was disconnected on the last ADB check.
 - `:app:assembleDebug --offline --console=plain` passed in 32 seconds. Verified byte-identical JNI libraries for all three rebuilt ABIs inside `app/build/outputs/apk/debug/app-debug.apk`. ADB listed no devices at completion, so no install was attempted. The latest desktop executable remains running and responsive. Verified zero em dashes in changed project text and empty protected DSP, Cargo.lock and staged diffs. Matcher checkpoint and follow-up are pushed; the new UI pass remains local for the user to review.
+
+## Monolith Decomposition Batch 3 & ConnectSessionTest Flake Fix, 2026-12-27 23:01 +0530
+
+- Split 3 remaining Rust monoliths so every `.rs` file across all 10 crates is now under ~`1,550` lines:
+  - `crates/sonora-ytm/src/social.rs` (`2,100` -> `1,075` lines) + `crates/sonora-ytm/src/social/extras.rs` (`1,030` lines).
+  - `crates/sonora-core/src/ffi.rs` (`1,984` -> `1,441` lines) + `crates/sonora-core/src/ffi/args.rs` (`322` lines) + `crates/sonora-core/src/ffi/exports.rs` (`227` lines).
+  - `crates/sonora-core/src/runtime.rs` (`1,905` -> `1,158` lines) + `crates/sonora-core/src/runtime/media.rs` (`751` lines).
+- Extracted 6 more desktop view modules under `launcher/src/components/views/`, dropping `launcher/src/App.tsx` from `8,724` (originally) -> `6,407` total lines (`6,205` non-blank) and removing 14 unused imports plus the duplicate local `DialItem` type:
+  - `library.tsx` (`444`), `browse.tsx` (`351`), `artist.tsx` (`420`), `spotify.tsx` (`378`), `playlist.tsx` (`816`), `home.tsx` (`1,086`).
+- Fixed the `ConnectSessionTest > aPausedDeviceStartingConnectAgainDoesntTakeTheMusicBack` timing flake in `core/src/test/java/com/sonora/data/connect/ConnectSessionTest.kt` by replacing `Thread.sleep(50)` with `eventually("a sees b paused") { ... }`.
+- Updated `docs/quality.md` with the completed splits and the remaining non-Rust monolith inventory (`App.tsx`, `PlaybackService.kt`, `PlayerScreen.kt`, `StreamResolver.kt`, `SettingsScreen.kt`, `InnertubeParser.kt`, `Innertube.kt`, `RustCore.kt`).
+- Verification:
+  - `cargo test -p sonora-ytm -p sonora-core --offline`: `69/69` (`1` ignored) and `73/73` passed, `0` warnings.
+  - `cargo build -p sonora-core --offline`: succeeded (`dev` host `sonora_core.dll` rebuilt in `1.82s`).
+  - `.\gradlew.bat :core:testDebugUnitTest --tests com.sonora.data.connect.ConnectSessionTest --offline --no-daemon --console=plain`: `39/39` passed (`0` failed, `0` skipped, `11.013s`).
+  - `npm --prefix launcher run build`: passed (`tsc --noEmit` `0` errors, `vite build` `0` chunk warnings, `index-Cqc3tIAY.js` `425.81 kB` / `123.95 kB` gzip).
+  - `npm --prefix launcher test`: `15/15` contract tests passed.
+- Protected paths (`AudioDsp.kt`, `Cargo.lock`) clean. Zero em dashes and zero trailing EOF blank lines in new/modified files. Pushing to `origin/main` only (`origin/release` remains at `9a183e06` to avoid triggering a release build).
