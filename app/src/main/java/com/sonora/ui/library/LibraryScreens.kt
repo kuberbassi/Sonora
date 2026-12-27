@@ -90,7 +90,7 @@ internal fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit, modifier: Mo
 private val audioPermission = LocalMusic.audioPermission
 
 /** The device page's own colour, for its tint when no cover colours it. */
-private val DEVICE_SEED = androidx.compose.ui.graphics.Color(0xFF5E7A8C)
+private val DEVICE_SEED = com.sonora.ui.theme.SonoraColors.DeviceSeed
 
 /** How many device songs the page lays out at a time; see LocalMusicScreen. */
 private const val LOCAL_PAGE_SIZE = 50

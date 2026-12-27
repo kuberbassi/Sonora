@@ -93,9 +93,9 @@ internal fun ConnectionNoticeLayout(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val face = if (online) { if (dark) Color(0xff183b2e) else Color(0xffc6efdf) }
-        else { if (dark) Color(0xff492b30) else Color(0xffffd8dc) }
-    val ink = if (dark) Color.White else Color(0xff171b19)
+    val face = if (online) { if (dark) com.sonora.ui.theme.SonoraColors.BannerOnlineDarkBg else com.sonora.ui.theme.SonoraColors.BannerOnlineLightBg }
+        else { if (dark) com.sonora.ui.theme.SonoraColors.BannerOfflineDarkBg else com.sonora.ui.theme.SonoraColors.BannerOfflineLightBg }
+    val ink = if (dark) Color.White else com.sonora.ui.theme.SonoraColors.BannerLightInk
     // Where the page sits, set as the notice is measured and read while drawing; the page
     // itself is the same piece of UI each time, so it isn't built again as the notice moves.
     val pageTop = remember { mutableFloatStateOf(0f) }

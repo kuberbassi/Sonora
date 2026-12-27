@@ -159,7 +159,9 @@ object Recognizer {
     }
     /** [song] on YouTube Music: the first song a search for its title and artist finds, to play or like. */
     suspend fun match(song: Recognized): com.sonora.data.model.Song? =
-        runCatching { com.sonora.data.MusicRepository.search("${song.title} ${song.artist}", com.sonora.data.model.SearchFilter.SONGS) }.getOrNull()
+        runCatching { com.sonora.data.MusicRepository.search("${song.title} ${song.artist}", com.sonora.data.model.SearchFilter.SONGS) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrNull()
             ?.firstNotNullOfOrNull {
                 (it as? com.sonora.data.model.SearchResult.Track)?.song ?: (it as? com.sonora.data.model.SearchResult.TopTrack)?.song
             }
@@ -176,7 +178,7 @@ object Recognizer {
         scope.launch(Dispatchers.IO) {
             val match = runCatching {
                 com.sonora.data.MusicRepository.search("${song.title} ${song.artist}", com.sonora.data.model.SearchFilter.ALL)
-            }.getOrNull()?.firstNotNullOfOrNull {
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()?.firstNotNullOfOrNull {
                 (it as? com.sonora.data.model.SearchResult.TopTrack)?.song ?: (it as? com.sonora.data.model.SearchResult.Track)?.song
             } ?: return@launch
             val store = com.sonora.data.library.LibraryStore

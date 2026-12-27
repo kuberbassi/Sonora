@@ -198,10 +198,12 @@ object Cast {
             }
         }
         // A YouTube song: AAC in MP4, which every device plays, through the phone.
-        val type = runCatching { youtube(id, fresh = false).second }.getOrElse {
-            Log.w(TAG, "no stream for $id", it)
-            return@withContext null
-        }
+        val type = runCatching { youtube(id, fresh = false).second }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrElse {
+                Log.w(TAG, "no stream for $id", it)
+                return@withContext null
+            }
         media(CastServer.publish(CastServer.Source.Web(type) { fresh -> youtube(id, fresh).first.let { it to StreamResolver.mediaHeadersFor(it) } }, host), type)
     }
 
@@ -210,6 +212,7 @@ object Cast {
         val id = item.mediaId
         if (Radio.isRadio(id) || LocalMusic.isLocal(id) || Subsonic.isSubsonic(id) || com.sonora.data.telegram.Telegram.isTelegram(id) || Downloads.fileFor(id) != null) return@withContext
         runCatching { youtube(id, fresh = false) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         Unit
     }
 
@@ -219,7 +222,9 @@ object Cast {
         // AAC in MP4 plays on every receiver; WebM/Opus doesn't on many amplifiers (a Denon among
         // them), so AAC is asked for twice before settling for WebM.
         val found = runCatching { StreamResolver.resolveForDownload(id, maxKbps = 320, requireM4a = true).url to "audio/mp4" }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             .recoverCatching { StreamResolver.resolveForDownload(id, maxKbps = 320, requireM4a = true).url to "audio/mp4" }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             .getOrElse { StreamResolver.resolve(id) to "audio/webm" }
         streams[id] = found
         return found

@@ -1,23 +1,11 @@
 import React, {useEffect, useRef, useState} from "react";
 import { Copy, Link2, LogOut, Mic, Play, QrCode, Send, Square, UsersRound, UserPlus } from "lucide-react";
-import type { Track } from "../types";
-import type { RoomSession, RoomTrack, RoomView } from "../together/session";
+import type { RoomSession, RoomView } from "../together/session";
 import { CoverArt } from "./CoverArt";
 import { recordVoice, type VoiceClip } from "../together/voice";
 import { inviteQr } from "../together/inviteQr";
 import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
-
-export function toRoomTrack(track: Track | null | undefined): RoomTrack | null {
-  if (!track || !/^[A-Za-z0-9_-]{11}$/.test(track.id)) return null;
-  return { id: track.id, title: track.title, artist: track.artist, thumb: track.thumbnail_url, length: track.duration_text, album: track.album_name };
-}
-
-export function fromRoomTrack(track: RoomTrack): Track {
-  const parts = track.length?.split(":").map(Number) ?? [];
-  const duration = parts.length && parts.every(Number.isFinite) ? parts.reduce((total, part) => total * 60 + part, 0) * 1000 : null;
-  return { id: track.id, title: track.title, artist: track.artist, thumbnail_url: track.thumb, duration_text: track.length, duration_ms: duration, album_name: track.album, is_explicit: false };
-}
 
 type Props = {
   compact?: boolean;

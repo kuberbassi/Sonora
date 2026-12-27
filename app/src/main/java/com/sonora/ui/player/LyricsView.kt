@@ -291,7 +291,7 @@ internal fun SelectionBar(count: Int, onCancel: () -> Unit, onShare: () -> Unit,
             .padding(horizontal = 16.dp)
             .shadow(24.dp, pill, clip = false, ambientColor = Color.Black.copy(alpha = 0.5f), spotColor = Color.Black.copy(alpha = 0.5f))
             .clip(pill)
-            .background(Color(0xEB16161A))
+            .background(com.sonora.ui.theme.SonoraColors.LyricsPillBg)
             .border(1.dp, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.04f))), pill)
             .padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,

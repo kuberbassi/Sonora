@@ -311,8 +311,8 @@ private fun TrackInfo(source: String, specs: List<String>, pcmKbps: Long?, picke
                 answers.forEachIndexed { index, a ->
                     Row(verticalAlignment = Alignment.Top) {
                         val dot = when (a.outcome) {
-                            SourceAnswer.Outcome.CHOSEN -> Color(0xFF4ADE80)
-                            SourceAnswer.Outcome.TROUBLE -> Color(0xFFFBBF24)
+                            SourceAnswer.Outcome.CHOSEN -> com.sonora.ui.theme.SonoraColors.StatusChosen
+                            SourceAnswer.Outcome.TROUBLE -> com.sonora.ui.theme.SonoraColors.StatusTrouble
                             SourceAnswer.Outcome.NONE -> colors.onSurfaceVariant.copy(alpha = 0.6f)
                         }
                         Box(Modifier.padding(top = 6.dp).size(8.dp).clip(CircleShape).background(dot))
@@ -516,7 +516,7 @@ private fun StageRow(stage: Stage, last: Boolean, reportNodeY: (LayoutCoordinate
                         .onGloballyPositioned { reportNodeY(it) }
                         .size(NODE_SIZE)
                         .clip(CircleShape)
-                        .background(Color(0xFF131315)),
+                        .background(com.sonora.ui.theme.SonoraColors.SignalNodeBg),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(stage.icon, null, tint = colors.onSurface.copy(alpha = 0.9f), modifier = Modifier.size(17.dp))

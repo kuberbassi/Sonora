@@ -89,9 +89,13 @@ object AccountStore {
      */
     suspend fun profiles(): List<com.sonora.data.model.AccountChannel> {
         if (!_signedIn.value) return emptyList()
-        val fromSwitcher = runCatching { InnertubeParser.parseAccountChannels(Innertube.accountSwitcher()) }.getOrDefault(emptyList())
+        val fromSwitcher = runCatching { InnertubeParser.parseAccountChannels(Innertube.accountSwitcher()) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrDefault(emptyList())
         if (fromSwitcher.isNotEmpty()) return fromSwitcher
-        return runCatching { InnertubeParser.parseAccountChannels(Innertube.accountsList()) }.getOrDefault(emptyList())
+        return runCatching { InnertubeParser.parseAccountChannels(Innertube.accountsList()) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrDefault(emptyList())
     }
 
     /** Listens as [channel] from now on, on the active account; remembered for it. */
@@ -289,7 +293,7 @@ object AccountStore {
                 val result = runCatching {
                     Innertube.ensureSessionScope()
                     InnertubeParser.parseAccount(Innertube.accountMenu())
-                }
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                 if (!_signedIn.value || activeId != target) return@launch
                 // No profile in the answer is treated like no answer: the one from last time stays.
                 val a = result.getOrNull()

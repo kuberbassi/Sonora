@@ -1378,8 +1378,14 @@ object RustCore {
     fun lastFmStartAuth(apiKey: String, secret: String): JsonElement? =
         dispatchData("lastfm_start_auth", buildJsonObject { put("api_key", apiKey); put("secret", secret) }.toString())
 
+    fun lastFmStartAuthResult(apiKey: String, secret: String): ContractResult =
+        dispatchContract("lastfm_start_auth", buildJsonObject { put("api_key", apiKey); put("secret", secret) }.toString())
+
     fun lastFmFinishAuth(apiKey: String, secret: String, token: String): JsonElement? =
         dispatchData("lastfm_finish_auth", buildJsonObject { put("api_key", apiKey); put("secret", secret); put("token", token) }.toString())
+
+    fun lastFmFinishAuthResult(apiKey: String, secret: String, token: String): ContractResult =
+        dispatchContract("lastfm_finish_auth", buildJsonObject { put("api_key", apiKey); put("secret", secret); put("token", token) }.toString())
 
     fun lastFmNowPlaying(apiKey: String, secret: String, sessionKey: String, trackJson: JsonElement, durationS: Long? = null): Boolean =
         dispatchData("lastfm_now_playing", buildJsonObject {

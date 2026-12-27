@@ -3,13 +3,13 @@
 These rules apply to every AI agent, automated coding assistant, and human contributor working in `kuberbassi/Sonora`. They are mandatory.
 
 > Companion documents:
-> - Long-term plan: [SONORA_COMPLETION_ROADMAP.md](SONORA_COMPLETION_ROADMAP.md)
-> - Live status, timestamped changelog, blockers, and next tasks: [SONORA_IMPLEMENTATION_TRACKER.md](SONORA_IMPLEMENTATION_TRACKER.md)
+> - Long-term plan: [docs/roadmap.md](docs/roadmap.md)
+> - Live status, timestamped changelog, blockers, and next tasks: [docs/tracker.md](docs/tracker.md)
 > - Module-specific instructions: [crates/AGENTS.md](crates/AGENTS.md), [launcher/AGENTS.md](launcher/AGENTS.md), [app/AGENTS.md](app/AGENTS.md), [web/AGENTS.md](web/AGENTS.md)
 
 ## 1. Understand before modifying
 
-- Read this file, the applicable nested `AGENTS.md`, and the relevant sections of `SONORA_IMPLEMENTATION_TRACKER.md` before starting work.
+- Read this file, the applicable nested `AGENTS.md`, and the relevant sections of `docs/tracker.md` before starting work.
 - Inspect existing implementations before creating new ones.
 - Search for existing components, hooks, services, utilities, FFI actions, and state stores before duplicating functionality.
 - Understand module dependencies and consumers before changing public interfaces.
@@ -63,7 +63,7 @@ Before editing:
 After editing:
 1. Review `git diff` and `git diff --check` (remove temporary code, unused imports, and em dashes).
 2. Run relevant formatting, type checks, builds, and unit tests.
-3. Update `SONORA_IMPLEMENTATION_TRACKER.md` with a **timestamped entry** (`YYYY-MM-DD HH:MM +0530`) recording changes, exact verification results, blockers, and follow-ups.
+3. Update `docs/tracker.md` with a **timestamped entry** (`YYYY-MM-DD HH:MM +0530`) recording changes, exact verification results, blockers, and follow-ups.
 4. Never claim a test, build, or device check passed without executing it.
 
 ## 7. Prohibited practices

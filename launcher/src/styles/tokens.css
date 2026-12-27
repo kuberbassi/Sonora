@@ -1,0 +1,513 @@
+@font-face {
+  font-family: "Geist Sans";
+  src: url("/fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ==========================================================================
+   SONORA: MATT BRUSHED METAL
+   Greyish brushed slate/gunmetal canvas, floating brushed-steel sidebar island,
+   machined brushed-silver/aluminium playback instrument, and Geist Sans throughout.
+   ========================================================================== */
+:root {
+  /* Core Palette */
+  --graphite: #17191b;
+  --gunmetal: #292c2f;
+  --steel: #777b7e;
+  --titanium: #a5a8a8;
+  --silver: #c4c6c6;
+  --aluminium: #e5e5e2;
+  --offwhite: #f4f4f1;
+  --paper-light: #f7f7f5;
+  --prism-sky: #38bdf8;
+  --offwhite-a08: rgba(244, 244, 241, 0.08);
+  --offwhite-a10: rgba(244, 244, 241, 0.1);
+  --offwhite-a12: rgba(244, 244, 241, 0.12);
+  --offwhite-a14: rgba(244, 244, 241, 0.14);
+  --offwhite-a16: rgba(244, 244, 241, 0.16);
+  --offwhite-a18: rgba(244, 244, 241, 0.18);
+  --offwhite-a22: rgba(244, 244, 241, 0.22);
+  --offwhite-a28: rgba(244, 244, 241, 0.28);
+  --white-a08: rgba(255, 255, 255, 0.08);
+  --white-a12: rgba(255, 255, 255, 0.12);
+  --white-a14: rgba(255, 255, 255, 0.14);
+  --white-a18: rgba(255, 255, 255, 0.18);
+  --white-a22: rgba(255, 255, 255, 0.22);
+  --white-a72: rgba(255, 255, 255, 0.72);
+  --shadow-a22: rgba(0, 0, 0, 0.22);
+  --shadow-a34: rgba(0, 0, 0, 0.34);
+  --shadow-a52: rgba(0, 0, 0, 0.52);
+
+  /* In-between Greyish Brushed Metal Canvas & Surfaces */
+  --bg: #23262c;
+  --shell-bg:
+    radial-gradient(ellipse 74% 58% at 56% 10%, #4b505a 0%, #2f333b 48%, #1e2026 100%);
+  --rail-bg:
+    linear-gradient(180deg, rgba(88, 92, 102, 0.72) 0%, rgba(48, 51, 58, 0.84) 100%);
+  --surface:
+    linear-gradient(145deg, rgba(86, 90, 100, 0.52) 0%, rgba(54, 57, 65, 0.64) 100%);
+  --surface-solid: #2b2e35;
+  --surface-raised: rgba(112, 117, 128, 0.42);
+  --surface-hover: rgba(196, 198, 198, 0.16);
+  --surface-brushed:
+    linear-gradient(
+      104deg,
+      #b7bbc3 0%,
+      #dcdfe5 30%,
+      #eef0f3 49%,
+      #cfd3da 72%,
+      #b1b5be 100%
+    );
+
+  /* Compatibility aliases consumed across existing components */
+  --glass-bg: linear-gradient(160deg, rgba(76, 80, 89, 0.88) 0%, rgba(45, 48, 55, 0.94) 100%);
+  --glass-border: rgba(229, 229, 226, 0.22);
+  --glass-rim:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --glass-blur: none;
+  --hairline: rgba(229, 229, 226, 0.15);
+  --satin-strong: rgba(244, 244, 241, 0.34);
+
+  /* Text Roles */
+  --text: var(--offwhite);
+  --text-secondary: #cfd2d6;
+  --text-muted: var(--titanium);
+
+  /* Controls & Accents */
+  --accent: var(--offwhite);
+  --accent-soft: rgba(229, 229, 226, 0.16);
+  --btn-solid-bg: var(--aluminium);
+  --btn-solid-ink: var(--graphite);
+  --artwork-ink: var(--silver);
+  --prism-line: linear-gradient(90deg, #e79bc9 0%, #9b9ef4 42%, #7edbf0 82%, #f4f4f1 100%);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  color-scheme: dark;
+  font-family: "Geist Sans", system-ui, -apple-system, sans-serif;
+  font-feature-settings: "tnum" 1;
+}
+
+a,
+a:visited,
+a.pill-btn,
+.no-underline-btn {
+  text-decoration: none !important;
+  color: inherit;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+/* Home Brushed-Metal Hero & Section Rules */
+.home-metal-hero {
+  position: relative;
+  padding: 6px 0 18px;
+}
+
+.home-metal-rule {
+  width: 28px;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(244, 244, 241, 0.65);
+  margin-bottom: 12px;
+}
+
+.home-metal-eyebrow {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--silver);
+  margin-bottom: 4px;
+}
+
+.home-metal-title {
+  font-size: clamp(2.4rem, 4vw, 3.35rem);
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1.04;
+  color: var(--offwhite);
+  margin: 0 0 16px;
+}
+
+.home-metal-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.metal-cta-pill {
+  height: 42px;
+  padding: 0 22px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #f2f3f5 0%, #d4d7dd 100%);
+  color: var(--graphite);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 8px 22px rgba(0, 0, 0, 0.24);
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  transition: transform 140ms var(--ease), filter 140ms var(--ease);
+}
+
+.metal-cta-pill:hover {
+  filter: brightness(1.04);
+}
+
+.metal-circle-action {
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  background: rgba(120, 125, 136, 0.36);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-rim);
+  color: var(--offwhite);
+  display: grid;
+  place-items: center;
+  transition: background-color 140ms var(--ease);
+}
+
+.metal-circle-action:hover {
+  background: rgba(165, 168, 168, 0.34);
+}
+
+.metal-section-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.metal-section-head .section-heading {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.metal-section-rule {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(229, 229, 226, 0.24) 0%, rgba(229, 229, 226, 0.04) 100%);
+}
+
+.continue-cards-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.continue-metal-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px 12px 12px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(104, 109, 120, 0.56) 0%, rgba(62, 66, 75, 0.68) 100%);
+  border: 1px solid rgba(229, 229, 226, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 10px 26px rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.continue-metal-card:hover {
+  border-color: rgba(244, 244, 241, 0.44);
+  transform: translateY(-1px);
+}
+
+.continue-metal-cover {
+  width: 60px;
+  height: 60px;
+  border-radius: 11px;
+  object-fit: cover;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+}
+
+.continue-metal-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.continue-metal-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--offwhite);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.continue-metal-artist {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--silver);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.continue-metal-play {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--offwhite);
+  color: var(--graphite);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+}
+
+.hero-title {
+  font-size: clamp(2rem, 3.1vw, 2.7rem);
+  font-weight: 500;
+  letter-spacing: -0.028em;
+  line-height: 1.06;
+  color: var(--offwhite);
+}
+
+/* Layered 3D Machined Brushed-Silver Circular Arcs (Sonora Signature Motif) */
+.metal-shell-arcs {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.metal-shell-arcs::before,
+.metal-shell-arcs::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.metal-shell-arcs::before {
+  top: 6%;
+  right: -9vw;
+  width: 58vw;
+  height: 58vw;
+  border: 1.5px solid rgba(244, 246, 250, 0.28);
+  background:
+    radial-gradient(circle at 26% 22%, rgba(248, 249, 252, 0.12) 0%, rgba(196, 198, 198, 0.03) 36%, transparent 62%),
+    conic-gradient(
+      from 215deg at 50% 50%,
+      rgba(255, 255, 255, 0.08) 0deg,
+      rgba(23, 25, 27, 0.18) 95deg,
+      rgba(244, 244, 241, 0.1) 185deg,
+      rgba(16, 18, 22, 0.22) 280deg,
+      rgba(255, 255, 255, 0.08) 360deg
+    );
+  box-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, 0.34),
+    inset 0 -10px 28px rgba(12, 14, 18, 0.46),
+    -18px 26px 64px rgba(10, 12, 16, 0.42),
+    0 0 0 1px rgba(18, 20, 24, 0.38);
+}
+
+.metal-shell-arcs::after {
+  top: 18%;
+  right: -17vw;
+  width: 53vw;
+  height: 53vw;
+  border: 1.5px solid rgba(238, 240, 243, 0.2);
+  background:
+    radial-gradient(circle at 30% 18%, rgba(244, 244, 241, 0.09) 0%, rgba(41, 44, 47, 0.12) 48%, transparent 68%);
+  box-shadow:
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.26),
+    inset 0 -12px 30px rgba(10, 12, 16, 0.48),
+    -16px 22px 54px rgba(8, 10, 14, 0.4),
+    0 0 0 1px rgba(16, 18, 22, 0.32);
+}
+
+/* Signature Audio Instrument: Bright Brushed-Aluminium Playback Dock */
+.player-dock {
+  background: var(--surface-brushed) !important;
+  backdrop-filter: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.64) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(23, 25, 27, 0.14),
+    0 18px 42px rgba(0, 0, 0, 0.36) !important;
+  border-radius: 20px !important;
+  color: var(--graphite) !important;
+}
+
+.player-dock .dock-title {
+  color: #15171a !important;
+  font-weight: 600;
+}
+
+.player-dock .dock-artist,
+.player-dock .dock-artist .artist-link,
+.player-dock .scrub-time {
+  color: #3d4148 !important;
+}
+
+.player-dock .dock-artist .artist-link:hover {
+  color: #111315 !important;
+}
+
+.player-dock .icon-btn,
+.player-dock .pulse-heart-btn:not(.is-liked) {
+  color: #26292e !important;
+}
+
+.player-dock .icon-btn:hover {
+  background: rgba(23, 25, 27, 0.08) !important;
+  color: #111315 !important;
+}
+
+.player-dock .icon-btn.lit {
+  background: #17191b !important;
+  color: #f4f4f1 !important;
+}
+
+.player-dock .play-btn-md {
+  width: 42px;
+  height: 42px;
+  background: linear-gradient(180deg, #ffffff 0%, #eaedf1 100%) !important;
+  color: #17191b !important;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 4px 14px rgba(23, 25, 27, 0.18),
+    inset 0 1px 0 #ffffff !important;
+}
+
+.player-dock .quality-pill {
+  background: rgba(248, 249, 251, 0.78) !important;
+  color: #1c1e22 !important;
+  border: 1px solid rgba(255, 255, 255, 0.8) !important;
+  font-weight: 600;
+}
+
+.player-dock .elastic-slider-track {
+  background: rgba(23, 25, 27, 0.16) !important;
+}
+
+/* Single Restrained Iridescent Prism Progress Hairline */
+.elastic-slider-track.is-wavy .elastic-slider-wave-strip,
+.player-dock .elastic-slider-fill,
+.player-sheet .elastic-slider-fill {
+  background: var(--prism-line) !important;
+  box-shadow: none;
+}
+
+.player-dock .elastic-slider-thumb,
+.elastic-slider-end-dot {
+  background: #ffffff !important;
+  box-shadow: 0 2px 6px rgba(23, 25, 27, 0.28);
+}
+
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.desktop-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--shell-bg);
+  overflow: hidden;
+}
+
+@keyframes ambientDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(18px, 12px, 0) scale(1.04);
+  }
+}
+
+.ambient-wash {
+  position: fixed;
+  inset: -40px;
+  pointer-events: none;
+  opacity: 0.44;
+  background:
+    radial-gradient(980px 520px at 24% 4%, var(--ambient-tint, rgba(56, 189, 248, 0.36)), transparent 64%),
+    radial-gradient(780px 480px at 78% 18%, color-mix(in srgb, var(--ambient-tint, #38bdf8) 52%, #1d4ed8), transparent 68%),
+    radial-gradient(840px 440px at 52% 88%, color-mix(in srgb, var(--ambient-tint, #0ea5e9) 28%, transparent), transparent 72%);
+  filter: blur(52px) saturate(1.25);
+  animation: ambientDrift 22s var(--ease) infinite;
+  transition: opacity 280ms var(--ease);
+  z-index: 0;
+}
+
+:root[data-theme="light"] .ambient-wash {
+  opacity: 0.28;
+}
+
+@keyframes viewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.view-enter {
+  animation: viewEnter 200ms var(--ease);
+}
+
+@keyframes spinLoop {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spinLoop 900ms linear infinite;
+}

@@ -31,21 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * Blends the end of each song into the start of the next: a crossfade of a
- * set length, or Automix, which reads both songs and shapes the blend to them.
- *
- * The main player remains the media session's player. A second player buffers
- * the incoming song before its cue point, blends it over the outgoing song,
- * then keeps it audible until the main player is ready to take over the same
- * stream. Buffering and pauses do not advance the blend clock.
- *
- * A seek, or a skip once the blend is under way, cancels it; a pause or
- * audio-focus loss pauses both players. With fades on pause, play and skip
- * turned on, a skip by hand is itself a short blend (see [blendSkip]). Songs
- * of one album played in its order are never blended (see [albumRunsOn]).
- * The second player is released when playback returns to the main one.
- */
+/** Blends the end of each song into the start of the next: a crossfade of a set length, or Automix, which reads both songs and shapes the blend to them. */
 @OptIn(UnstableApi::class)
 internal class Crossfade(
     private val scope: CoroutineScope,
@@ -57,10 +43,7 @@ internal class Crossfade(
     /** The stream address to analyze for [item], or null to skip analysis. */
     private val analysisUri: (MediaItem) -> Uri?,
     private val analyzer: MixAnalyzer,
-    /**
-     * The main player's bass and the rest of its sound, each 0..1 against its volume, 1 and 1
-     * untouched, for the bass swap (see [com.sonora.playback.dsp.BassSwap]).
-     */
+    /** The main player's bass and the rest of its sound, each 0..1 against its volume, 1 and 1 untouched, for the bass swap (see [com.sonora.playback.dsp.... */
     private val mainBass: (bass: Float, rest: Float) -> Unit,
     /** True while something else (a quality swap) is moving the main player. */
     private val busy: () -> Boolean,
@@ -74,19 +57,10 @@ internal class Crossfade(
     private val durationOf: (MediaItem) -> Long? = { null },
     /** Called as a mix starts: a search for a better stream for the ending song is called off, as it can't help now. */
     private val beforeMix: () -> Unit = {},
-    /**
-     * True while songs aren't to be mixed for now: casting, where another device makes the
-     * sound and follows this player's every seek, so a mix's line-up seeks made it skip the
-     * first seconds of each song and jump about, and the next song showed while it still
-     * played the last.
-     */
+    /** True while songs aren't to be mixed for now: casting, where another device makes the sound and follows this player's every seek, so a mix's line-up... */
     private val held: () -> Boolean = { false },
 ) {
-    /**
-     * A second player and what to do when it's finished with. [level] gives it the
-     * loudness gain of the song it has loaded, the same the main player will give
-     * that song, so nothing jumps when the main player takes it over.
-     */
+    /** A second player and what to do when it's finished with. */
     class Tail(
         val player: ExoPlayer,
         /** Its bass and the rest of its sound, against its volume, 1 and 1 untouched, for the bass swap. */
@@ -131,11 +105,7 @@ internal class Crossfade(
     @Volatile private var latePlan: MixPlan? = null
     /** The readings [plan] was made from, for the log line at the mix. */
     private var readFor: Pair<com.sonora.playback.mix.Ending?, com.sonora.playback.mix.Opening?>? = null
-    /**
-     * How long, from asking the second player to play, until its sound is heard, learned from
-     * each mix: the next song is cued this much further in, so it comes in on the beat rather
-     * than being moved onto it once it plays.
-     */
+    /** How long, from asking the second player to play, until its sound is heard, learned from each mix: the next song is cued this much further in, so it... */
     private var startLagMs = START_LAG_MS
     /** Where the playing song's sound stops, as read from it; null when it couldn't be read. */
     @Volatile private var soundEndsMs: Long? = null
@@ -256,10 +226,7 @@ internal class Crossfade(
             return SOON_MS
         }
         if (mix?.isActive == true || !enabled || BitPerfectUsb.active) return POLL_MS
-        // Under repeat one the song is its own next entry — the player's own
-        // next-entry index still names the queue's next song, which repeat
-        // never reaches, and a lone song has no next entry at all. It is
-        // brought in over its own ending, like any other next song.
+        // Under repeat one the song is its own next entry - the player's own next-entry index still names the queue's next song, which repeat never reaches...
         if (!main.isPlaying) return POLL_MS
         if (main.repeatMode != Player.REPEAT_MODE_ONE && !main.hasNextMediaItem()) return POLL_MS
         // The sleep timer stops at the end of this song: nothing of the next is brought in. A mix
@@ -311,10 +278,7 @@ internal class Crossfade(
         // so it works whether or not the song could be read ahead.
         val silent = left in MIN_LEFT_MS..SILENCE_WINDOW_MS && position > duration / 2 && silentMs() >= SILENCE_NOTICED_MS &&
                 endedForGood(item, position, duration) && silentMs() >= silenceNeeded(position)
-        // Still reading the songs: plan without them if time is short. The reading goes on, and
-        // its plan is still taken if it comes in before the mix (see latePlan).
-        // Whichever of the two readings is in already is used: one slow side (the next song's start
-        // fetched over a slow network) held back the other, and both songs were mixed blind.
+        // Still reading the songs: plan without them if time is short.
         val p = plan ?: if (silent || left <= quickPlanLeft()) quickPlan(duration, gotEnding, gotOpening).also {
             plan = it
             planIsQuick = true
@@ -359,13 +323,7 @@ internal class Crossfade(
             adjacent = to == from + 1 && !main.shuffleModeEnabled)
     }
 
-    /**
-     * A skip by hand to entry [target], blended: the song picked comes in on the second player
-     * over [lengthMs], then the main player takes it over as at a song's end. False when it
-     * can't be (nothing to blend with, a blend already under way, songs not to be mixed, one
-     * album running on), and the skip is made the caller's way. Once true, the skip is made
-     * whatever happens: if the song can't be brought in, [fallback] makes it the plain way.
-     */
+    /** A skip by hand to entry [target], blended: the song picked comes in on the second player over [lengthMs], then the main player takes it over as at... */
     fun blendSkip(target: Int, lengthMs: Long, fallback: () -> Unit): Boolean {
         if (!enabled || BitPerfectUsb.active || tail != null || mix?.isActive == true || busy()) return false
         if (!main.isPlaying || main.repeatMode == Player.REPEAT_MODE_ONE || main.pauseAtEndOfMediaItems) return false
@@ -381,25 +339,14 @@ internal class Crossfade(
         return begin(MixPlan(mixAtMs = now, outEndMs = now + length, inFromMs = 0L, blendMs = length), now = false, into = target, onSkipFailed = fallback)
     }
 
-    /**
-     * How long the playing song, at [position], must have been silent (as it's decoded) to start
-     * the next one now: a moment once its reading, or a read of the rest of its file, says its sound
-     * is over; longer when nothing is known, so a pause before a last chord isn't taken for the end.
-     * Decoded ahead of being heard, a short silence starts the next song about as the quiet is heard.
-     */
+    /** How long the playing song, at [position], must have been silent (as it's decoded) to start the next one now: a moment once its reading, or a read o... */
     private fun silenceNeeded(position: Long): Long = when {
         soundEndsMs?.let { position >= it - END_SLACK_MS } == true -> SURE_SILENCE_MS
         restSilent == true -> SURE_SILENCE_MS
         else -> SILENCE_SKIP_MS
     }
 
-    /**
-     * Whether the quiet the playing song has gone into is its end, not a pause in it. Read
-     * from the song: past where its sound stops. Not read: the rest of the file is checked
-     * to be silent first (in the background; false until it's known), and failing that the
-     * quiet has to last [UNSURE_SILENCE_MS]. So a quiet moment before a last chord never
-     * starts the next song early.
-     */
+    /** Whether the quiet the playing song has gone into is its end, not a pause in it. */
     private fun endedForGood(item: MediaItem, position: Long, duration: Long): Boolean {
         soundEndsMs?.let { return position >= it - END_SLACK_MS }
         val key = main.currentMediaItemIndex to item.mediaId
@@ -439,10 +386,7 @@ internal class Crossfade(
         val together = settings.automixPerformance.threads > 1
         var ending: com.sonora.playback.mix.Ending? = null
         var opening: com.sonora.playback.mix.Opening? = null
-        // A reading that fails (the end not fetched yet, a network blip) is tried again while
-        // there's time: planned without it, the blend ran into the song's silent end or the next
-        // one's silent start. The playing song's end comes from the network only once it's near,
-        // by when the player would be fetching it anyway.
+        // A reading that fails (the end not fetched yet, a network blip) is tried again while there's time: planned without it, the blend ran into the song's...
         var tries = 0
         while (true) {
             tries++
@@ -482,25 +426,7 @@ internal class Crossfade(
     /** What the player says while two songs blend, in place of the quality badge. */
     private fun label() = "Mixing"
 
-    /**
-     * One transition, start to finish:
-     *
-     * 1. The next song loads on the second player, paused at its cue point, while the
-     *    playing song carries on: by the mix point it's buffered and starts at once.
-     * 2. At the mix point (or straight away, when the playing song has gone silent) it
-     *    starts, silent, at the playing song's tempo, and is put on its beat.
-     * 3. The two blend, the bass traded over, until the playing song's end.
-     * 4. The next song eases back to its own tempo.
-     * 5. The main player moves to the same stream of the next song, silently, lines up
-     *    with the second player, and takes the sound over in a crossover of two copies of
-     *    the same moment, which can't be heard.
-     *
-     * If the next song can't load before the playing one ends, nothing is blended and the
-     * songs play back to back as without a crossfade.
-     *
-     * For a skip by hand, [into] is the song picked and [onSkipFailed] makes the skip the
-     * plain way if it can't be brought in. False when nothing was started.
-     */
+    /** One transition, start to finish: 1. */
     private fun begin(p: MixPlan, now: Boolean, into: Int = main.nextMediaItemIndex, onSkipFailed: (() -> Unit)? = null): Boolean {
         val nextIndex = into
         if (nextIndex == C.INDEX_UNSET) return false
@@ -720,18 +646,10 @@ internal class Crossfade(
         return true
     }
 
-    /**
-     * How much further into the next song to cue it for [plan], played at [inSpeed]: by as much
-     * as it plays in the time its player takes to be heard, so it comes in on the beat it was cued
-     * on. Only for a plan that keeps the two in step.
-     */
+    /** How much further into the next song to cue it for [plan], played at [inSpeed]: by as much as it plays in the time its player takes to be heard, so... */
     private fun cueLead(plan: MixPlan, inSpeed: Float): Long = if (plan.beatMs == null) 0L else (startLagMs * inSpeed).toLong()
 
-    /**
-     * The main player, silent, onto the next song at the second player's place, on the very
-     * stream the second player chose (so the two are the same recording), lined up with it,
-     * then a crossover in a breath.
-     */
+    /** The main player, silent, onto the next song at the second player's place, on the very stream the second player chose (so the two are the same recor... */
     private suspend fun handOver(tp: ExoPlayer, next: MediaItem, nextIndex: Int) {
         val chosen = tp.currentMediaItem?.let(sameStream)
         handingOver = true
@@ -784,11 +702,7 @@ internal class Crossfade(
         }
     }
 
-    /**
-     * Moves the next song (still all but silent) so its beats fall on the playing song's, and
-     * learns from how far off it came in how late its player starts (see [startLagMs]), so the
-     * next mix needs no move. Says how far off the beat it was, before and after.
-     */
+    /** Moves the next song (still all but silent) so its beats fall on the playing song's, and learns from how far off it came in how late its player star... */
     private suspend fun putOnBeat(tp: ExoPlayer, p: MixPlan, inSpeed: Float): MixLog.Step {
         // A seek restarts the sound a little after the moment asked for; learned from each try.
         var lead = SEEK_LEAD_MS
@@ -811,12 +725,7 @@ internal class Crossfade(
     }
 
 
-    /**
-     * Brings [follower] to [leader]'s place in the same song, to within [ALIGNED_MS].
-     * Each position counts from when its sound is heard, so once both have been playing a
-     * moment they can be compared directly; a seek puts the follower right, and its
-     * start-up delay is learned from each try.
-     */
+    /** Brings [follower] to [leader]'s place in the same song, to within [ALIGNED_MS]. */
     private suspend fun lineUp(follower: ExoPlayer, leader: ExoPlayer): Boolean {
         var lead = TAIL_LEAD_MS
         repeat(ALIGN_TRIES) {
@@ -878,11 +787,7 @@ internal class Crossfade(
     /** A mix ended by something other than its own course, after the next song was heard. */
     private class Interrupted(message: String) : Exception(message)
 
-    /**
-     * Whether the song the transition is bringing in is still in the queue where it's expected.
-     * Once it's being heard, a change elsewhere in the queue (a song played by hand dropped from
-     * before it, one added) only moves it: it's followed to its new place rather than given up.
-     */
+    /** Whether the song the transition is bringing in is still in the queue where it's expected. */
     private fun stillExpected(): Boolean {
         val expected = expectedNext ?: return true
         if (expected.first in 0 until main.mediaItemCount && main.getMediaItemAt(expected.first).mediaId == expected.second) return true
@@ -908,15 +813,7 @@ internal class Crossfade(
         phase == Phase.HANDOVER || t.player.volume >= HEARD_VOLUME ||
             (phase == Phase.BLENDING && (main.currentMediaItemIndex != playing || main.playbackState == Player.STATE_ENDED))
 
-    /**
-     * Puts the main player onto [next] at the place the second player has it, for a mix that
-     * can't finish its own way once the next song has been heard: the main player was otherwise
-     * left at full level wherever it was, on the outgoing song (which then ran into the next one
-     * from its start) or on the next song from its own start, muted while the second player
-     * played it. A second player still playing keeps the sound until the main one is heard.
-     * Logs both places. False when there's nothing to keep (the song isn't in the queue, or it
-     * was barely heard while the outgoing one still plays).
-     */
+    /** Puts the main player onto [next] at the place the second player has it, for a mix that can't finish its own way once the next song has been heard... */
     private suspend fun takeBack(t: Tail, next: MediaItem, nextIndex: Int, playing: Int, why: String, known: Boolean = false): Boolean {
         val tp = t.player
         val mainAt = main.currentPosition
@@ -954,11 +851,7 @@ internal class Crossfade(
         return true
     }
 
-    /**
-     * The mix is given up: the second player's song fades out quickly. The listener moved on
-     * (a seek, a skip), or, with [keepPlace], something else ended it ([why]): then, once the
-     * next song has been heard, the main player goes on with it from where it was heard.
-     */
+    /** The mix is given up: the second player's song fades out quickly. */
     private fun bail(keepPlace: Boolean = false, why: String = "") {
         skipFallback = null
         mix?.cancel()
@@ -1038,11 +931,7 @@ internal class Crossfade(
         const val MAX_START_LAG_MS = 400L
         /** How much of each mix's measured start lag goes into the next guess. */
         const val LAG_LEARNING = 0.5
-        /**
-         * The bass is set this far ahead of the blend's place: it's changed in the effects, as the
-         * sound is processed, which is about this far ahead of when it's heard (the output's buffer),
-         * while the volumes act as it's heard.
-         */
+        /** The bass is set this far ahead of the blend's place: it's changed in the effects, as the sound is processed, which is about this far ahead of when... */
         const val BASS_LEAD_MS = 250L
 
         /** Silence this long counts as the end when the rest of the song couldn't be checked. */
@@ -1086,10 +975,7 @@ internal class Crossfade(
     }
 }
 
-/**
- * Whether two songs are blending now, and how far through, for the player to
- * show "Mixing" where the quality badge sits while it happens.
- */
+/** Whether two songs are blending now, and how far through, for the player to show "Mixing" where the quality badge sits while it happens. */
 object MixState {
     data class Mix(val label: String, val progress: Float)
 
@@ -1116,10 +1002,7 @@ object MixState {
     /** The next transition, as planned: the two songs, where and how they meet; [reading] while they're still being read. */
     data class Picture(val out: Side, val into: Side, val plan: MixPlan, val automix: Boolean, val reading: Boolean = false)
 
-    /**
-     * Where the playing song is, on its own clock, for the transition view's playhead; carried
-     * on through the blend by the song coming in. Read on the main thread only.
-     */
+    /** Where the playing song is, on its own clock, for the transition view's playhead; carried on through the blend by the song coming in. */
     @Volatile var clock: (() -> Long)? = null
         internal set
 
@@ -1135,11 +1018,7 @@ object MixState {
     internal fun progress(p: Float) { _now.value?.let { _now.value = it.copy(progress = p.coerceIn(0f, 1f)) } }
     internal fun end() { _now.value = null; _showing.value = null }
 
-    /**
-     * The song a mix is bringing in, for the player to show from the moment the mix starts
-     * rather than once the main player takes it over: which queue entry it is, and its
-     * time, read from the second player. Only ever read on the main thread.
-     */
+    /** The song a mix is bringing in, for the player to show from the moment the mix starts rather than once the main player takes it over: which queue en... */
     class Showing(val item: MediaItem, val index: Int, val durationMs: () -> Long, val positionMs: () -> Long)
 
     private val _showing = kotlinx.coroutines.flow.MutableStateFlow<Showing?>(null)
@@ -1147,12 +1026,7 @@ object MixState {
 
     internal fun show(s: Showing?) { _showing.value = s }
 
-    /**
-     * Where the song [id] a mix is bringing in is now, in a queue of [count] entries whose ids
-     * [idAt] reads: still at [hint], the place it had when the mix began, or else the next entry
-     * of that song after [current] (the song going out), round from the start if need be, as the
-     * mix itself follows it there. Null once it's gone from the queue.
-     */
+    /** Where the song [id] a mix is bringing in is now, in a queue of [count] entries whose ids [idAt] reads: still at [hint], the place it had when the m... */
     fun placeOf(id: String, hint: Int, current: Int, count: Int, idAt: (Int) -> String): Int? {
         if (count <= 0) return null
         if (hint in 0 until count && idAt(hint) == id) return hint

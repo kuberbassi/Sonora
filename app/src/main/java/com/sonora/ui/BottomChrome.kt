@@ -1323,14 +1323,14 @@ internal fun dockInk(): DockInk {
     )
     if (ui.glassStyle == GlassStyle.MATTE) {
         return DockInk(
-            on = Color(0xFF17191B),
-            off = Color(0xFF36393D),
-            search = Color(0xFF17191B),
-            lensTop = Color(0xFFF4F4F1),
-            lensBottom = Color(0xFFE5E5E2),
+            on = com.sonora.ui.theme.SonoraColors.InkDark,
+            off = com.sonora.ui.theme.SonoraColors.InkMuted,
+            search = com.sonora.ui.theme.SonoraColors.InkDark,
+            lensTop = com.sonora.ui.theme.SonoraColors.AluminumLight,
+            lensBottom = com.sonora.ui.theme.SonoraColors.AluminumBase,
             rimTop = Color.White.copy(alpha = 0.72f),
             rimBottom = Color.White.copy(alpha = 0.18f),
-            film = Color(0xDBE5E5E2),
+            film = com.sonora.ui.theme.SonoraColors.GlassMatte,
             shade = null,
         )
     }

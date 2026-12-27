@@ -165,7 +165,7 @@ private data class LibraryPlaylistRow(
 )
 
 /** Liked Music's own colour (the purple of its cover), for the page behind it. */
-internal val LIKED_SEED = Color(0xFF8C6AF0)
+internal val LIKED_SEED = com.sonora.ui.theme.SonoraColors.LikedSeed
 
 /** YouTube Music's Liked Music playlist, by its browse id ("VLLM") or playlist id ("LM"). */
 internal fun isYouTubeLikes(browseId: String?): Boolean = browseId == "VLLM" || browseId == "LM"
@@ -1127,7 +1127,7 @@ private fun NewPlaylistTile(signedIn: Boolean, onClick: () -> Unit, modifier: Mo
 @Composable
 private fun LikedTile(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
     ActionTile("Liked Music", if (count == 0) "Auto playlist" else com.sonora.i18n.Tr.f("Auto playlist · {0} songs", count), onClick, modifier,
-        background = Brush.verticalGradient(listOf(Color(0xFF8C6AF0), Color(0xFFF95AAE))), tone = 0) {
+        background = Brush.verticalGradient(listOf(com.sonora.ui.theme.SonoraColors.LikedSeed, com.sonora.ui.theme.SonoraColors.LikedPinkEnd)), tone = 0) {
         // In the Material look the thumb takes the tonal card's own ink.
         val expressive = com.sonora.ui.theme.expressiveLook()
         Icon(ImageVector.vectorResource(AppIcons.ThumbUp), null, Modifier.size(if (expressive) 56.dp else 72.dp),
@@ -1310,7 +1310,7 @@ private fun PinnableRow(pin: String, modifier: Modifier = Modifier, content: @Co
 }
 
 /** Spotify's green, for the tag on playlists brought over from it. */
-private val SpotifyGreen = androidx.compose.ui.graphics.Color(0xFF1DB954)
+private val SpotifyGreen = com.sonora.ui.theme.SonoraColors.BrandSpotify
 
 /** A small tag naming where a playlist comes from: "Spotify" in Spotify's green. */
 @Composable

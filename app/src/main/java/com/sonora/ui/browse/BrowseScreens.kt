@@ -401,7 +401,7 @@ internal fun rememberCoverTint(url: String?): Color {
 
 /** [seed] at a tone that reads on the page: a mid tone on a dark page, a light one on a light page; grey without a seed. */
 internal fun coverTone(seed: Color?, dark: Boolean): Color {
-    val hct = com.materialkolor.hct.Hct.fromInt((seed ?: Color(0xFF808080)).toArgb())
+    val hct = com.materialkolor.hct.Hct.fromInt((seed ?: com.sonora.ui.theme.SonoraColors.NeutralSeed).toArgb())
     val tone = if (dark) hct.tone.coerceIn(42.0, 62.0) else hct.tone.coerceIn(70.0, 88.0)
     return Color(com.materialkolor.hct.Hct.from(hct.hue, if (seed == null) 0.0 else hct.chroma, tone).toInt())
 }

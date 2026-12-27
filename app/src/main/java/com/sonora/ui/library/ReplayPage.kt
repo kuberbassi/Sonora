@@ -316,7 +316,7 @@ private fun RangeTabs(range: ReplayRange, dark: Boolean, still: Boolean, onPick:
                     Text(
                         r.label, maxLines = 1,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium),
-                        color = if (chosen) Color(0xFF111111) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (chosen) com.sonora.ui.theme.SonoraColors.VinylBlack else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

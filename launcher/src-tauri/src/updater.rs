@@ -1,6 +1,6 @@
 //! Background silent auto-updater for Windows Desktop (NSIS per-user installs).
 //!
-//! Design (RELEASE_STANDARD.md):
+//! Design (docs/releases.md):
 //! - Checks ~10s after startup and every 6h while running.
 //! - Uses strict 3-part semver comparison against `CARGO_PKG_VERSION`.
 //! - Restricts downloads to `https://github.com/kuberbassi/Sonora/releases/download/...`.

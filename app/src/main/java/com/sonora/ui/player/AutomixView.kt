@@ -44,7 +44,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val GainLine = Color(0xFFF5C542)
+private val GainLine = com.sonora.ui.theme.SonoraColors.AutomixGain
 
 /**
  * How the next two songs meet: the end of the playing song over the start of
@@ -73,9 +73,9 @@ internal fun AutomixSheet(onDismiss: () -> Unit) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             SongLine(p.out)
             // Fixed colours, so the two songs never come out alike whatever the theme.
-            val outColor = Color(0xFFF0559B)
-            val inColor = Color(0xFF7B7BFF)
-            val frame = Color(0xFF41A8F2)
+            val outColor = com.sonora.ui.theme.SonoraColors.AutomixOut
+            val inColor = com.sonora.ui.theme.SonoraColors.AutomixIn
+            val frame = com.sonora.ui.theme.SonoraColors.AutomixFrame
             val window = MaterialTheme.colorScheme.surfaceContainerHighest
             Canvas(Modifier.fillMaxWidth().height(280.dp).padding(vertical = 10.dp)) {
                 drawTransition(p, outColor, inColor, frame, window, now)
@@ -125,7 +125,7 @@ private fun SongLine(side: MixState.Side) {
                 // The key on the Camelot wheel, in its colour there, as DJs mark it.
                 side.key?.let { key ->
                     Text(key, Modifier.clip(AppShapes.extraSmall).background(camelotColor(key)).padding(horizontal = 6.dp, vertical = 1.dp),
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFF1B1B24))
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = com.sonora.ui.theme.SonoraColors.AutomixKeyInk)
                 }
                 side.durationMs?.takeIf { it > 0 }?.let {
                     val s = it / 1000

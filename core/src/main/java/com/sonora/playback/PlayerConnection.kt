@@ -33,15 +33,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.guava.await
 
-/**
- * The app's one connection to [PlaybackService], wrapping a [MediaController]
- * behind Compose-friendly state.
- *
- * Everything here is read back from the controller rather than tracked on the
- * side, because the queue also changes from places this class doesn't drive:
- * the service appends autoplay radio and skips tracks that fail, and the
- * notification has its own next/previous buttons.
- */
+/** The app's one connection to [PlaybackService], wrapping a [MediaController] behind Compose-friendly state. */
 class PlayerConnection(private val context: Context) {
 
     private var controller: MediaController? = null
@@ -101,11 +93,7 @@ class PlayerConnection(private val context: Context) {
     val videoSize = _videoSize.asStateFlow()
 
     private val _firstFrames = MutableStateFlow(0)
-    /**
-     * Rises each time the player renders the first frame of a picture onto its surface (a
-     * video starting, another song's video, a new surface): the player's box keeps the cover
-     * until then.
-     */
+    /** Rises each time the player renders the first frame of a picture onto its surface (a video starting, another song's video, a new surface): the playe... */
     val firstFrames = _firstFrames.asStateFlow()
 
     private val _shuffleEnabled = MutableStateFlow(false)
@@ -125,11 +113,7 @@ class PlayerConnection(private val context: Context) {
     private val _durationMs = MutableStateFlow(0L)
     val durationMs = _durationMs.asStateFlow()
     private val _durationOf = MutableStateFlow<Pair<String?, Long>>(null to 0L)
-    /**
-     * The duration together with the item it belongs to. Just after a song
-     * changes, [durationMs] can still hold the last song's for a moment;
-     * this says whose it is.
-     */
+    /** The duration together with the item it belongs to. */
     val durationOf = _durationOf.asStateFlow()
 
     private val _isPlaying = MutableStateFlow(false)
@@ -140,7 +124,7 @@ class PlayerConnection(private val context: Context) {
     val volume = _volume.asStateFlow()
 
     private val _isSounding = MutableStateFlow(false)
-    /** Really sounding right now — playing and ready, not merely meant to play while a stream loads. The Canvas follows this, so it waits frozen until the song itself starts. */
+    /** True only when playing and ready (Canvas stays frozen while buffering). */
     val isSounding = _isSounding.asStateFlow()
 
     private val _isBuffering = MutableStateFlow(false)
@@ -192,11 +176,7 @@ class PlayerConnection(private val context: Context) {
     private val _seeks = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val seeks = _seeks.asSharedFlow()
 
-    /**
-     * Every jump of the position the lyrics have to take at once: the seeks
-     * above, and the gaps Skip silence cuts out. Without the second, a skipped
-     * silence reads as the song speeding up, and the words run ahead after it.
-     */
+    /** Every jump of the position the lyrics have to take at once: the seeks above, and the gaps Skip silence cuts out. */
     private val _jumps = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val jumps = _jumps.asSharedFlow()
 
@@ -351,10 +331,7 @@ class PlayerConnection(private val context: Context) {
             ?: 0L
         _durationMs.value = duration
         _durationOf.value = id to duration
-        // Video mode follows the item's own address, so a swap the service makes
-        // (an upgrade, a recovery) settles the toggle on what is actually playing.
-        // A merged video source publishes its first side's item, whose address
-        // is the picture-only one, so both video addresses count.
+        // Video mode follows the item's own address, so a swap the service makes (an upgrade, a recovery) settles the toggle on what is actually playing.
         _videoMode.value = (mixing?.item ?: player.currentMediaItem)?.localConfiguration?.uri
             ?.let { isVideoUri(it) || isVideoOnlyUri(it) } == true
         _videoAvailable.value = AppSettings.playback.value.videoModeEnabled && id?.let { StreamResolver.hasVideo(it) } == true
@@ -363,11 +340,7 @@ class PlayerConnection(private val context: Context) {
         if (id != null && !_videoAvailable.value && videoCheckId != id && AppSettings.playback.value.videoModeEnabled) {
             videoCheckId = id
             scope.launch {
-                // A song restored paused after a relaunch can be asked about
-                // before the probe's engine has warmed up: that ask comes
-                // back unanswered, which is not a no. Keep asking, a few
-                // seconds apart, while the song stays current and the answer
-                // stays unknown, so the switch still arrives on its own.
+                // A song restored paused after a relaunch can be asked about before the probe's engine has warmed up: that ask comes back unanswered, which is not a no.
                 var tries = 0
                 while (_currentSong.value?.videoId == id && !StreamResolver.videoKnown(id) && tries < 6) {
                     if (StreamResolver.videoAvailable(id)) {
@@ -395,21 +368,14 @@ class PlayerConnection(private val context: Context) {
         if (player.isPlaying) _error.value = null
     }
 
-    /**
-     * Plays [song] as its music video from the start (a video card): the service puts it onto its
-     * picture as it begins. As a plain [play] when music videos are turned off in Settings.
-     * False when nothing could play (the player isn't connected yet).
-     */
+    /** Plays [song] as its music video from the start (a video card): the service puts it onto its picture as it begins. */
     fun playVideo(song: Song, source: String? = null): Boolean {
         if (controller == null) return false
         play(song, source, asVideo = AppSettings.playback.value.videoModeEnabled)
         return true
     }
 
-    /**
-     * Starts [song] on its own, replacing the queue but for the songs queued
-     * by hand, which come next. The service fills in radio after them.
-     */
+    /** Starts [song] on its own, replacing the queue but for the songs queued by hand, which come next. */
     fun play(song: Song, source: String? = null, asVideo: Boolean = false) {
         val controller = controller ?: return
         // Anything played withdraws a video card's request still waiting, unless it is that card.
@@ -435,18 +401,7 @@ class PlayerConnection(private val context: Context) {
         if (controller.mediaItemCount == 0) emptyList()
         else QueueTimeline.upcomingUser(tiers(controller), controller.currentMediaItemIndex).map { controller.getMediaItemAt(it).toSong() }
 
-    /**
-     * Replaces the queue with [songs], starting at [startIndex]. With
-     * [shuffle], the list is shuffled up front and playback starts from its
-     * first track; shuffle shows as on, and turning it off puts the songs to
-     * come back in the list's order. With shuffle already on, a song picked
-     * from the list plays first and the rest come shuffled after it.
-     *
-     * [fromList] says the songs are a playlist, album or other list the user
-     * opened, which smart shuffle can be turned on for; false for a radio
-     * that only arrives as a list. [smart] shuffles with similar songs
-     * mixed in, slotted into the queue as soon as they are found.
-     */
+    /** Replaces the queue with [songs], starting at [startIndex]. */
     fun playAll(
         songs: List<Song>,
         startIndex: Int = 0,
@@ -455,11 +410,7 @@ class PlayerConnection(private val context: Context) {
         startPositionMs: Long = 0L,
         fromList: Boolean = true,
         smart: Boolean = false,
-        /**
-         * Whether the songs queued by hand here come next, as they do for anything started
-         * here. Not for a queue that is another's whole session (a device handing its music
-         * over, a room): its own Up Next is already in [songs].
-         */
+        /** Whether the songs queued by hand here come next, as they do for anything started here. */
         keepQueued: Boolean = true,
     ) {
         PlaybackRequests.startAsVideo(null)
@@ -505,10 +456,7 @@ class PlayerConnection(private val context: Context) {
         if (mixing) startSmartShuffle(origin, songs, seed, landing)
     }
 
-    /**
-     * Shuffle stays on for a list that starts shuffled: turning it off puts the list's songs
-     * still to come back in the list's order, as for shuffle turned on from the player.
-     */
+    /** Shuffle stays on for a list that starts shuffled: turning it off puts the list's songs still to come back in the list's order, as for shuffle turne... */
     private fun rememberListOrder(list: List<Song>, first: Song) {
         val rest = list.toMutableList().apply { remove(first) }
         beforeShuffle = rest.map { MediaItem.Builder().setMediaId(it.videoId).build() }
@@ -520,12 +468,7 @@ class PlayerConnection(private val context: Context) {
     /** Stamps each queue hand-over; a newer playAll supersedes one still landing. */
     private var queueStamp = 0
 
-    /**
-     * Hands [ordered] to the player in chunks: the head — with the start
-     * song in it — goes up at once, so playback begins without waiting for
-     * a long list to cross to the playback service, and the rest follows
-     * behind it. However long the list, the first song starts the same.
-     */
+    /** Hands [ordered] to the player in chunks: the head - with the start song in it - goes up at once, so playback begins without waiting for a long list... */
     private fun setQueue(controller: MediaController, ordered: List<Song>, startIndex: Int, startPositionMs: Long, places: Map<String, Int> = emptyMap()): Job? {
         fun item(song: Song) = song.toMediaItem().let { m -> places[song.videoId]?.let(m::atListPosition) ?: m }
         val stamp = ++queueStamp
@@ -572,21 +515,13 @@ class PlayerConnection(private val context: Context) {
         controller?.setVideoTextureView(view)
     }
 
-    /**
-     * Takes [view] back from the player, if it is still the one drawn into. Media3 ignores a
-     * clear with no view named, so the view leaving has to say which it is; and a newer view
-     * already set is left alone.
-     */
+    /** Takes [view] back from the player, if it is still the one drawn into. */
     fun clearVideoTextureView(view: TextureView) {
         if (videoView === view) videoView = null
         controller?.clearVideoTextureView(view)
     }
 
-    /**
-     * Gives the player a surface to draw the picture into. The player screen keeps one
-     * surface for as long as it shows video, wherever the picture moves (the player, full
-     * screen and back), so the decoder never has to be told of a new one.
-     */
+    /** Gives the player a surface to draw the picture into. */
     fun setVideoSurface(surface: Surface) {
         videoView = surface
         controller?.setVideoSurface(surface)
@@ -598,11 +533,7 @@ class PlayerConnection(private val context: Context) {
         controller?.clearVideoSurface(surface)
     }
 
-    /**
-     * The view or surface the picture should be drawn into, kept so a controller
-     * that connects (or reconnects) after it appeared is handed it too;
-     * otherwise the picture stayed blank until the player was reopened.
-     */
+    /** The view or surface the picture should be drawn into, kept so a controller that connects (or reconnects) after it appeared is handed it too; otherw... */
     private var videoView: Any? = null
 
     /** The sizes the playing song's video can be chosen at: Auto first, then what it's offered at and this phone decodes. */
@@ -621,11 +552,7 @@ class PlayerConnection(private val context: Context) {
         publishShuffle(controller)
     }
 
-    /**
-     * The list's songs after the current one, in the order they had before shuffle took them,
-     * so turning it off puts them back. Null when shuffle isn't on this way. Shared by every
-     * connection to the one player (the app's, and the service's own for Connect).
-     */
+    /** The list's songs after the current one, in the order they had before shuffle took them, so turning it off puts them back. */
     private var beforeShuffle: List<MediaItem>?
         get() = ShuffleMemory.before
         set(value) { ShuffleMemory.before = value }
@@ -633,21 +560,13 @@ class PlayerConnection(private val context: Context) {
     /** Which songs that shuffle moved (see [QueueShuffle.movable]), to put the same ones back. */
     private var shuffled: (MediaItem) -> Boolean = { it.queueTier == QueueTier.CONTEXT }
 
-    /**
-     * The songs [beforeShuffle] holds and turning shuffle off puts back: those shuffle moved,
-     * and AutoPlay's, which it mixes in as they arrive (see [shuffleArrivals]).
-     */
+    /** The songs [beforeShuffle] holds and turning shuffle off puts back: those shuffle moved, and AutoPlay's, which it mixes in as they arrive (see [shuf... */
     private fun restorable(item: MediaItem) = shuffled(item) || item.queueTier == QueueTier.AUTOPLAY
 
     /** The queue's songs while shuffle is on, so the ones AutoPlay adds after can be told apart. */
     private val shuffleKnown = HashSet<String>()
 
-    /**
-     * Shuffle, as a new order for the songs still to come rather than the player's shuffle
-     * mode: the song playing is never touched, and the queue's order is the play order, so
-     * rows can still be dragged. Songs queued by hand stay first and AutoPlay's stay last;
-     * only the list's own songs (the album, the playlist) are mixed.
-     */
+    /** Shuffle, as a new order for the songs still to come rather than the player's shuffle mode: the song playing is never touched, and the queue's order... */
     private fun shuffleUpcoming(controller: MediaController) {
         controller.shuffleModeEnabled = false
         beforeSmart = null
@@ -663,13 +582,7 @@ class PlayerConnection(private val context: Context) {
         if (mixed != items) replaceAfter(controller, from, mixed)
     }
 
-    /**
-     * Songs AutoPlay adds while shuffle is on are shuffled in too, rather than all played
-     * last in the order they came: each goes to a random place among AutoPlay's songs still
-     * to come (or, with no list left to shuffle, among all the songs shuffle mixed), never
-     * ahead of the next song or of songs queued by hand. Turning shuffle off puts them back
-     * in the order they came.
-     */
+    /** Songs AutoPlay adds while shuffle is on are shuffled in too, rather than all played last in the order they came: each goes to a random place among... */
     private fun shuffleArrivals(controller: MediaController) {
         val before = beforeShuffle ?: return
         val count = controller.mediaItemCount
@@ -704,19 +617,13 @@ class PlayerConnection(private val context: Context) {
         if (restored != items) replaceAfter(controller, from, restored)
     }
 
-    /**
-     * Hands the player [items] as everything after the current song, in chunks for a long queue.
-     * The song playing stays where it is and keeps playing.
-     */
+    /** Hands the player [items] as everything after the current song, in chunks for a long queue. */
     private fun replaceAfter(controller: MediaController, from: Int, items: List<MediaItem>) {
         controller.removeMediaItems(from, controller.mediaItemCount)
         items.chunked(QUEUE_CHUNK).forEach { controller.addMediaItems(it) }
     }
 
-    /**
-     * The player's shuffle button: off, then shuffle, then — for a queue
-     * from a list — smart shuffle, then off again. Returns the new mode.
-     */
+    /** The player's shuffle button: off, then shuffle, then - for a queue from a list - smart shuffle, then off again. */
     fun cycleShuffle(): ShuffleMode {
         val controller = controller ?: return _shuffleMode.value
         val from = _shuffleMode.value
@@ -748,12 +655,7 @@ class PlayerConnection(private val context: Context) {
         }
     }
 
-    /**
-     * Smart shuffle for the queue that's playing: the songs not played yet
-     * are shuffled into a fixed order after the current one, and the picks
-     * are slotted in when they arrive. Shuffle mode itself goes off, as
-     * the order is now the queue's own.
-     */
+    /** Smart shuffle for the queue that's playing: the songs not played yet are shuffled into a fixed order after the current one, and the picks are slott... */
     private fun smartShuffleOn(controller: MediaController) {
         val origin = SmartShuffle.origin.value ?: return
         val upcoming = controller.upcomingPlayOrder().drop(1)
@@ -780,11 +682,7 @@ class PlayerConnection(private val context: Context) {
         startSmartShuffle(origin, list, seed)
     }
 
-    /**
-     * The songs to come in the order they had before shuffle, while smart shuffle that followed
-     * it is on: smart shuffle mixes them all again, so the order shuffle kept is taken as the
-     * whole queue to come with its shuffled songs put back. Null when there's none to put back.
-     */
+    /** The songs to come in the order they had before shuffle, while smart shuffle that followed it is on: smart shuffle mixes them all again, so the orde... */
     private var beforeSmart: List<MediaItem>? = null
 
     private fun keepOrderForSmart(controller: MediaController) {
@@ -889,10 +787,7 @@ class PlayerConnection(private val context: Context) {
     private fun queueByHand(song: Song, next: Boolean) {
         val controller = controller ?: return
         if (controller.mediaItemCount == 0) return play(song)
-        // Mixing: the song coming in is the one playing, as the player shows it. Counted from the
-        // one going out, Play next went in between the two, which called the mix off (the song
-        // coming in faded back out) and a song played at once from a room or another device
-        // played the song that had been coming in instead.
+        // Mixing: the song coming in is the one playing, as the player shows it.
         val current = shownIndex(controller)
         val at = QueueTimeline.userInsertIndex(tiers(controller), current, next)
         controller.addMediaItem(at, song.copy(queueTier = QueueTier.USER).toMediaItem())
@@ -946,11 +841,7 @@ class PlayerConnection(private val context: Context) {
     /** What [clearUpcoming] took out, for [restoreUpcoming] to put back. */
     class ClearedUpNext internal constructor(internal val cleared: UpNextClear.Cleared)
 
-    /**
-     * Clear Up next: takes out the songs still to come after the one playing (in play order, so
-     * shuffle's order while it's on) and leaves the songs already played, so Previous still
-     * goes back through them. Shuffle stays as it was. Null when nothing was to come.
-     */
+    /** Clear Up next: takes out the songs still to come after the one playing (in play order, so shuffle's order while it's on) and leaves the songs alrea... */
     fun clearUpcoming(): ClearedUpNext? {
         val controller = controller ?: return null
         val cleared = UpNextClear.clear(controller, shownIndex(controller)) ?: return null
@@ -958,10 +849,7 @@ class PlayerConnection(private val context: Context) {
         return ClearedUpNext(cleared)
     }
 
-    /**
-     * Undo for [clearUpcoming]: the same songs back after the one playing, in the order they
-     * were to play. Songs queued since stay: those queued by hand ahead of them, the rest after.
-     */
+    /** Undo for [clearUpcoming]: the same songs back after the one playing, in the order they were to play. */
     fun restoreUpcoming(undo: ClearedUpNext) {
         val controller = controller ?: return
         if (UpNextClear.restore(controller, undo.cleared, shownIndex(controller))) carryShuffle(controller, undo.cleared)
@@ -970,22 +858,12 @@ class PlayerConnection(private val context: Context) {
     /** The song shown as playing: during a mix, the one coming in. */
     private fun shownIndex(controller: MediaController): Int = mixingIndex(controller) ?: controller.currentMediaItemIndex
 
-    /**
-     * Where the song a mix under way is bringing in is in [player]'s queue now; null with no mix,
-     * or once that song has left the queue. Found by the song, not only by the place it had when
-     * the mix began: a played song taken out above it, or the queue reordered (Automix follows its
-     * song when it moves), left that place holding another song, which was then shown as playing,
-     * with an Up next that wasn't this song's.
-     */
+    /** Where the song a mix under way is bringing in is in [player]'s queue now; null with no mix, or once that song has left the queue. */
     private fun mixingIndex(player: Player): Int? = MixState.showing.value?.let { s ->
         MixState.placeOf(s.item.mediaId, s.index, player.currentMediaItemIndex, player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
     }
 
-    /**
-     * The player's own shuffle, handed over to this app's (see [shuffleUpcoming]) once the queue
-     * is laid out as it plays: the button stays on, and turning it off puts the cleared songs,
-     * once back, in the order the queue had them.
-     */
+    /** The player's own shuffle, handed over to this app's (see [shuffleUpcoming]) once the queue is laid out as it plays: the button stays on, and turnin... */
     private fun carryShuffle(controller: MediaController, cleared: UpNextClear.Cleared) {
         beforeSmart = null
         shuffled = QueueShuffle.movable(cleared.queueOrder) { it.queueTier }
@@ -1017,11 +895,7 @@ class PlayerConnection(private val context: Context) {
         controller.seekToPrevious()
     }
 
-    /**
-     * Plays queue row [index]. Further down the queue, the songs queued by
-     * hand are kept coming next, as [QueueTimeline.jump] says; with shuffle on
-     * the rows aren't in play order, so it's a plain jump.
-     */
+    /** Plays queue row [index]. */
     fun playQueueItem(index: Int) {
         val controller = controller ?: return
         val jump = if (controller.shuffleModeEnabled) null else QueueTimeline.jump(tiers(controller), controller.currentMediaItemIndex, index)
@@ -1068,11 +942,7 @@ class PlayerConnection(private val context: Context) {
     /** See [PositionSteadier]; on where the app asks for it ([PlaybackHooks.steadyPosition]). */
     private val steadier = PositionSteadier()
 
-    /**
-     * Plays at [rate] times the Remix speed, pitch unchanged. Listening
-     * together nudges this a few percent either way to close a small gap
-     * with the host without the jump of a seek; 1 puts it back.
-     */
+    /** Plays at [rate] times the Remix speed, pitch unchanged. */
     fun setSyncRate(rate: Float) {
         val c = controller ?: return
         val sound = com.sonora.data.settings.AppSettings.sound.value
@@ -1106,11 +976,7 @@ data class AudioFormatInfo(
     val mime: String? = null,
 )
 
-/**
- * The playing song's bitrate in kbps, best figure first: measured from the audio as it's
- * decoded ([measured], see MeasuredBitrate), exact for uncompressed PCM (rate × depth ×
- * channels), then what the stream or file says, then what the source said.
- */
+/** The playing song's bitrate in kbps, best figure first: measured from the audio as it's decoded ([measured], see MeasuredBitrate), exact for uncompr... */
 fun bestKbps(info: AudioFormatInfo?, measured: Int?, sourceKbps: Int?): Int? {
     val pcm = info?.mime == "audio/raw" || info?.codec?.equals("RAW", ignoreCase = true) == true
     if (pcm) {
@@ -1120,19 +986,12 @@ fun bestKbps(info: AudioFormatInfo?, measured: Int?, sourceKbps: Int?): Int? {
     return measured?.takeIf { it > 0 } ?: info?.bitrateKbps?.takeIf { it > 0 } ?: sourceKbps?.takeIf { it > 0 }
 }
 
-/**
- * Why a Dolby stream didn't play. AC-3 and E-AC-3 have Sonora's own decoder to fall back on
- * (third_party/ffmpeg-dolby); AC-4 has none, as FFmpeg can't decode it.
- */
+/** Why a Dolby stream didn't play. */
 fun dolbyUnplayable(mime: String?): String =
     if (mime == "audio/ac4") "This phone has no Dolby AC-4 decoder. AC-4 plays on phones with Dolby's own decoder, or through a Dolby-capable receiver or TV over HDMI or eARC."
     else "This Dolby audio couldn't be decoded. It also plays through a Dolby-capable receiver or TV over HDMI or eARC."
 
-/**
- * What Dolby format [info] is, as the player names it, or null when it isn't Dolby:
- * Atmos for E-AC-3 with objects (JOC) and for AC-4, Dolby Digital Plus for plain
- * E-AC-3, Dolby Digital for AC-3.
- */
+/** What Dolby format [info] is, as the player names it, or null when it isn't Dolby: Atmos for E-AC-3 with objects (JOC) and for AC-4, Dolby Digital P... */
 fun dolbyName(info: AudioFormatInfo?): String? {
     val mime = info?.mime?.lowercase().orEmpty()
     val codec = info?.codec?.lowercase().orEmpty()
@@ -1154,12 +1013,7 @@ private object ShuffleMemory {
 object AppOnScreen {
     val shown = MutableStateFlow(true)
 
-    /**
-     * Returns at once while the app is on screen, otherwise when it comes back. For loops on a
-     * timer in the screens: the screens stay composed while the app is in the background or the
-     * screen is off, and a plain delay loop kept waking the phone all that time, though nothing it
-     * updated could be seen. (Loops that wait for frames stop by themselves: no frames come then.)
-     */
+    /** Returns at once while the app is on screen, otherwise when it comes back. */
     suspend fun awaitShown() {
         if (!shown.value) shown.first { it }
     }

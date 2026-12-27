@@ -305,7 +305,7 @@ private fun TargetRow(t: PickTarget, adding: Int, picked: Boolean, choosing: Boo
                     some -> com.sonora.i18n.Tr.f("{0} of {1} already in it · {2}", t.already!!, adding, t.detail)
                     else -> t.detail
                 },
-                style = MaterialTheme.typography.bodyMedium, color = if (all) androidx.compose.ui.graphics.Color(0xFF5EEAD4) else c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium, color = if (all) com.sonora.ui.theme.SonoraColors.PickerAllTeal else c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         // The round button: picks the playlist. Its own target, 48dp, so it's easy to hit apart from the row.

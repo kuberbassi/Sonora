@@ -31,7 +31,7 @@ import com.sonora.ui.theme.AppIcons
 private const val DISCORD_LOGIN = "https://discord.com/login"
 
 private const val DISCORD_DESTROY_AFTER_MS = 1_500L
-private val DiscordBlurple = Color(0xFF5865F2)
+private val DiscordBlurple = com.sonora.ui.theme.SonoraColors.BrandDiscord
 
 /**
  * Reads the signed-in account's token from Discord's page. Discord hides it from

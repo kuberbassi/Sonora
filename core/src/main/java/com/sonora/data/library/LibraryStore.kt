@@ -25,13 +25,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
-
-/**
- * The singers a name owns: "Daddy Yankee & Luis Fonsi" holds two, "Ariana
- * Grande feat. Zedd" holds a guest, and a plain name holds one. Everything a
- * name says besides its singers is kept in with them, so "Made famous by Black
- * eyed peas" is one act of its own and not the peas.
- */
 internal fun actParts(artist: String): List<String> {
     val parts = ArrayList<String>()
     val singer = StringBuilder()
@@ -47,44 +40,21 @@ internal fun actParts(artist: String): List<String> {
     return parts
 }
 
-/**
- * True when Amazon's and YouTube Music's names for a song read as the same act,
- * which they do only when what one names beyond the other is no more than an
- * article or a further singer: "The Black Eyed Peas" and "Black Eyed Peas",
- * "Daddy Yankee & Luis Fonsi" and "Luis Fonsi", "P!nk" and "Pink" are each one
- * act. A name carrying any other word of its own is another act — "LMFAO" and
- * "The True Star", or "Made famous by Black eyed peas" for the peas — which is
- * how a cover or a karaoke take is kept from standing in for the song.
- */
+/** True when both credits refer to the same act (ignoring articles, diacritics, and guest splits). */
 internal fun sameArtist(one: String, other: String): Boolean {
-    // Names are the same act only when they run out of things to say: the words
-    // left over on the longer one may be an article or a second singer, never
-    // anything else the name adds on its own — "Made famous by Black eyed peas"
-    // says it is copying the peas, so it is some other act however it reads.
-    // The marks a letter wears are not part of the name it spells: "Beyoncé"
-    // and "Beyonce" are one act's name written twice, so the words are
-    // compared without them.
     val mine = actParts(one).map(::unaccented)
     val theirs = actParts(other).map(::unaccented)
     if (mine.isEmpty() || theirs.isEmpty()) return false
     return mine.any { it in theirs } || aLetterOrTwoLeftOut(mine, theirs)
 }
 
-/**
- * True when one name is the other with a letter or two left out, as "pnk" is
- * "pink" and "keha" is "kesha": a name written differently, not another act. A
- * letter changed rather than left out is a different name — "REMONES" for
- * "Ramones" is the karaoke act that stood in for two plays — so it never counts.
- */
 private fun aLetterOrTwoLeftOut(one: List<String>, other: List<String>): Boolean {
     val longest = maxOf(one.maxOf { it.length }, other.maxOf { it.length })
-    // Three letters or fewer are too few to lose one and still be the same name.
     if (longest < 4) return false
     val room = if (longest <= 8) 1 else 2
     return one.any { mine -> other.any { theirs -> leftOut(mine, theirs, room) } }
 }
 
-/** True when one name is the other with no more than [room] of its letters left out. */
 private fun leftOut(one: String, other: String, room: Int): Boolean {
     val fewer = if (one.length <= other.length) one else other
     val more = if (one.length <= other.length) other else one
@@ -94,11 +64,6 @@ private fun leftOut(one: String, other: String, room: Int): Boolean {
     return at == fewer.length
 }
 
-/**
- * The songs already here, as an import looks them up: a song under the same
- * title and by an act whose name reads the same is one it already has, however
- * differently the two services name the video.
- */
 internal class SongNames(songs: List<SongRef> = emptyList()) {
     private val byTitle = HashMap<String, MutableList<String>>()
 
@@ -112,17 +77,14 @@ internal class SongNames(songs: List<SongRef> = emptyList()) {
 
     fun add(song: Song) = add(SongRef.of(song))
 
-    /** True when [title] is here, sung by [artist] — or by anyone, when nobody is named. */
     fun holds(title: String, artist: String): Boolean {
         val singers = byTitle[songTitle(title)] ?: return false
         return artist.isBlank() || singers.any { sameArtist(artist, it) }
     }
 }
 
-/** The words that say a name holds a further singer: a featuring or a duet. */
 private val guests = setOf("feat", "ft", "featuring", "with", "and", "duet", "vs", "x")
 
-/** A track as stored on the device: enough to show it and play it again. */
 @Serializable
 data class SongRef(
     val videoId: String,
@@ -131,33 +93,13 @@ data class SongRef(
     val thumbnailUrl: String? = null,
     val durationText: String? = null,
     val albumName: String? = null,
-    /** YouTube Music's "E" mark; null for songs saved before it was kept. */
     val explicit: Boolean? = null,
-    /**
-     * In a playlist linked to YouTube Music, this entry's id there, which
-     * removing or moving it takes; null until YouTube Music has said, and
-     * everywhere else. Never copied from a [Song], whose own one names a
-     * slot in some other playlist.
-     */
+    /** Playlist entry ID on YouTube Music; never copied from [Song.setVideoId]. */
     val setVideoId: String? = null,
-    /**
-     * When the song was liked, in epoch milliseconds, for songs in Liked:
-     * the library is shown newest-first by it, so the order lives in the
-     * songs themselves and no sync or merge can scramble it. Zero for
-     * songs saved before it was kept, and everywhere outside Liked.
-     */
     val likedAt: Long = 0,
-    /**
-     * When the song was added to a Spotify list, in epoch milliseconds, for
-     * songs in a playlist kept from Spotify: the list is shown newest-first
-     * by it, so the order lives in the songs themselves and no sync can
-     * scramble it. Zero when Spotify didn't say, and everywhere else.
-     */
     val addedAt: Long = 0,
 ) {
     fun toSong(): Song {
-        // A song taken from storage shows the fullest credit the book
-        // knows for it, even before its stored credit itself is healed.
         val fuller = com.sonora.data.model.fullerArtist(artist, LibraryStore.artistLine(videoId))
         return Song(videoId, title, fuller ?: artist, thumbnailUrl, durationText, albumName = albumName, isExplicit = explicit)
     }
@@ -173,32 +115,16 @@ data class LocalPlaylist(
     val name: String,
     val songs: List<SongRef> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
-    /**
-     * The copy on YouTube Music this playlist is kept in step with (its id,
-     * no `VL`); null for one that lives only on this phone, or whose copy
-     * hasn't been made yet. See [PlaylistSync].
-     */
     val remoteId: String? = null,
-    /** Who can see the copy on YouTube Music; null when there isn't meant to be one. */
     val privacy: PlaylistPrivacy? = null,
-    /** The account (its email) the copy on YouTube Music was made in; null when not known. */
     val account: String? = null,
-    /**
-     * The Spotify playlist this one is a copy of (its id, or
-     * [com.sonora.data.spotify.SpotifyLibrary.LIKED_ID]); null for every
-     * other. Its songs are replaced when Spotify's change. See [com.sonora.data.spotify.SpotifySync].
-     */
     val spotifyId: String? = null,
-    /** Spotify's version of it when last brought over, so an unchanged one isn't read again. */
     val spotifyRevision: String? = null,
-    /** Spotify's cover for it. */
     val coverUrl: String? = null,
 ) {
-    /** Kept in step with YouTube Music, or waiting for its copy to be made there. */
     val synced: Boolean get() = remoteId != null || privacy != null
 }
 
-/** An album or playlist from YouTube Music saved to the library with its heart. */
 @Serializable
 data class SavedList(
     val browseId: String,
@@ -212,69 +138,42 @@ data class SavedList(
 internal data class LibraryDocument(
     val liked: List<SongRef> = emptyList(),
     val playlists: List<LocalPlaylist> = emptyList(),
-    /** Songs marked "Dislike": kept out of autoplay. */
     val disliked: Set<String> = emptySet(),
-    /** Albums and playlists saved with their heart, newest first. */
     val savedLists: List<SavedList> = emptyList(),
-    /** "Not interested": kept out of suggestions, newest first. */
     val hiddenSongs: List<HiddenSong> = emptyList(),
-    /** "Don't play [artist]": their songs kept out of suggestions, newest first. */
     val hiddenArtists: List<HiddenArtist> = emptyList(),
-    /** Lists that fill themselves from rules; see [SmartPlaylists]. */
     val smartPlaylists: List<SmartPlaylist> = emptyList(),
-    /**
-     * The fullest artist credit known for a song, by id. Every stored list
-     * widens it and is healed from it, so a fuller credit learned anywhere
-     * shows everywhere.
-     */
     val artistLines: Map<String, String> = emptyMap(),
-    /** The account the liked sync last ran for; null before the first run. */
     val likedSyncOwner: String? = null,
-    /** The liked ids this phone and YouTube Music last agreed on. */
     val likedSyncedIds: Set<String> = emptySet(),
 )
 
-/**
- * Liked songs and playlists made in the app, kept on the device. Liking also
- * rates the track on YouTube Music when signed in, so likes follow the
- * account too, and a playlist can be linked to a copy on YouTube Music that
- * every change here is passed on to (see [PlaylistSync]).
- */
+/** Local store for likes, playlists, hidden items, smart playlists, and artist-credit healing. */
 object LibraryStore {
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val doc = MutableStateFlow(LibraryDocument())
 
     private val _liked = MutableStateFlow<List<SongRef>>(emptyList())
-    /** Newest like first. */
     val liked: StateFlow<List<SongRef>> = _liked.asStateFlow()
 
     private val _ready = MutableStateFlow(false)
-    /**
-     * True once the stored library has been read at startup. Before that,
-     * an empty list can mean "not read yet" rather than "nothing there",
-     * so a page can show a skeleton instead of an empty state.
-     */
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
     private val _playlists = MutableStateFlow<List<LocalPlaylist>>(emptyList())
     val playlists: StateFlow<List<LocalPlaylist>> = _playlists.asStateFlow()
 
     private val _savedLists = MutableStateFlow<List<SavedList>>(emptyList())
-    /** Albums and playlists saved with their heart, newest first. */
     val savedLists: StateFlow<List<SavedList>> = _savedLists.asStateFlow()
 
     private val _disliked = MutableStateFlow<Set<String>>(emptySet())
-    /** The videoIds marked "Dislike". */
     val disliked: StateFlow<Set<String>> = _disliked.asStateFlow()
 
     private val _smart = MutableStateFlow<List<SmartPlaylist>>(emptyList())
-    /** Smart playlists, newest first. */
     val smartPlaylists: StateFlow<List<SmartPlaylist>> = _smart.asStateFlow()
 
     fun smartPlaylist(id: String): SmartPlaylist? = _smart.value.firstOrNull { it.id == id }
 
-    /** A new smart playlist; returns its id. */
     fun createSmartPlaylist(name: String, rules: SmartRules): String {
         val id = UUID.randomUUID().toString()
         update { d -> d.copy(smartPlaylists = listOf(SmartPlaylist(id, name.trim().ifEmpty { "Smart playlist" }, rules)) + d.smartPlaylists) }
@@ -288,10 +187,8 @@ object LibraryStore {
     fun deleteSmartPlaylist(id: String) = update { d -> d.copy(smartPlaylists = d.smartPlaylists.filterNot { it.id == id }) }
 
     private val _hidden = MutableStateFlow(HiddenList.EMPTY)
-    /** Songs and artists kept out of autoplay, radio, smart shuffle and Home's picks. */
     val hidden: StateFlow<HiddenList> = _hidden.asStateFlow()
 
-    /** Keeps [song] out of suggestions; undone with [unhideSong]. */
     fun hideSong(song: Song): HiddenSong {
         val entry = HiddenSong(song.videoId, song.title, song.artist, song.thumbnailUrl, System.currentTimeMillis())
         update { d -> d.copy(hiddenSongs = listOf(entry) + d.hiddenSongs.filterNot { it.videoId == song.videoId }) }
@@ -300,10 +197,6 @@ object LibraryStore {
 
     fun unhideSong(videoId: String) = update { d -> d.copy(hiddenSongs = d.hiddenSongs.filterNot { it.videoId == videoId }) }
 
-    /**
-     * Keeps every song by [song]'s first credited artist out of suggestions;
-     * null when the song names no artist. Undone with [unhideArtist].
-     */
     fun hideArtist(song: Song): HiddenArtist? {
         val name = HiddenList.mainArtist(song.artist).takeIf { it.isNotBlank() } ?: return null
         val entry = HiddenArtist(name, song.artistId, System.currentTimeMillis())
@@ -315,7 +208,6 @@ object LibraryStore {
 
     fun isSaved(browseId: String): Boolean = _savedLists.value.any { it.browseId == browseId }
 
-    /** Saves [list] to the library, or with [saved] false takes it out. */
     fun setSaved(list: SavedList, saved: Boolean) = update { d ->
         val rest = d.savedLists.filterNot { it.browseId == list.browseId }
         d.copy(savedLists = if (saved) listOf(list.copy(savedAt = System.currentTimeMillis())) + rest else rest)
@@ -328,7 +220,7 @@ object LibraryStore {
     @OptIn(FlowPreview::class)
     fun init(context: Context) {
         val f = com.sonora.data.SavedFile(File(context.filesDir, "library.json"), "LibraryStore").also { saved = it }
-        // A library that won't read is kept aside, never saved over with an empty one.
+        // Never overwrite an unreadable library file with an empty snapshot.
         synchronized(credited) { credited.clear() }
         val existed = f.file.exists()
         val loaded = f.read<LibraryDocument?>(null) { json.decodeFromString(LibraryDocument.serializer(), it) }
@@ -353,7 +245,6 @@ object LibraryStore {
         com.sonora.core.RustCore.projectLibrary(d.liked, d.playlists.filter { !it.synced && it.spotifyId == null })
     }
 
-    /** Saves at once a change still waiting for its save: the app is leaving the screen or closing. */
     fun flush() { saved?.flushIfDirty { json.encodeToString(LibraryDocument.serializer(), doc.value) } }
 
     private var pushedLines: Map<String, String> = emptyMap()
@@ -361,8 +252,6 @@ object LibraryStore {
     private fun publish(raw: LibraryDocument) {
         val d = healCredits(raw)
         doc.value = d
-        // Newest like first, always: the order is read off the songs' own
-        // like times, never off where a write happened to leave them.
         _liked.value = d.liked.sortedByDescending { it.likedAt }
         _playlists.value = d.playlists
         _savedLists.value = d.savedLists
@@ -370,7 +259,6 @@ object LibraryStore {
         _disliked.value = d.disliked
         _smart.value = d.smartPlaylists
         LibraryArtwork.keep(d.liked.map { it.thumbnailUrl } + d.playlists.flatMap { p -> p.songs.map { it.thumbnailUrl } })
-        // The other stores heal from the same book, whenever it grows.
         if (d.artistLines != pushedLines) {
             pushedLines = d.artistLines
             com.sonora.data.history.History.applyArtistLines(d.artistLines)
@@ -378,34 +266,20 @@ object LibraryStore {
         }
     }
 
-    /**
-     * Heals every stored credit from the fullest known lines, learning the
-     * lines from the document itself first: a fuller credit stored anywhere
-     * — a sync, a fresh add — widens the same song in every other list.
-     */
     private fun healCredits(d: LibraryDocument): LibraryDocument = synchronized(credited) { healCreditsSince(d, credited) }
 
-    /** Song credits already learned from, as "id\u0000artist", so each publish reads only what's new. */
     private val credited = HashSet<String>()
 
-    /** The fullest artist credit known for [videoId], when any list has named one. */
     fun artistLine(videoId: String): String? = doc.value.artistLines[videoId]
 
-    /** The fullest artist credits known, by song id. */
     fun artistLines(): Map<String, String> = doc.value.artistLines
 
-    /**
-     * Learns fuller credits seen outside the library (a play, the account's
-     * history). Whatever they widen is healed across the library, the
-     * listening history and the downloads by the next publish.
-     */
     fun learnArtistLines(lines: Map<String, String>) {
         if (lines.isEmpty()) return
         if (widestArtistLines(doc.value.artistLines, lines.toList()) == doc.value.artistLines) return
         update { d -> d.copy(artistLines = widestArtistLines(d.artistLines, lines.toList())) }
     }
 
-    // Locked: the playlist sync writes back from its own thread.
     @Synchronized
     private fun update(t: (LibraryDocument) -> LibraryDocument) = publish(t(doc.value))
 
@@ -413,10 +287,6 @@ object LibraryStore {
 
     fun isDisliked(videoId: String): Boolean = videoId in doc.value.disliked
 
-    /**
-     * Marks [song] as one not to hear again: it's taken out of Liked, kept out
-     * of autoplay from now on, and rated down on YouTube Music when signed in.
-     */
     fun dislike(song: Song) {
         update { d -> d.copy(liked = d.liked.filterNot { it.videoId == song.videoId }, disliked = d.disliked + song.videoId) }
         if (AccountStore.signedIn.value && !song.videoId.startsWith("local:")) {
@@ -427,16 +297,6 @@ object LibraryStore {
         }
     }
 
-    /**
-     * Adds [songs] to Liked here in one go, newest first, without rating each
-     * one on YouTube Music: these are an import's songs, not hearts tapped one
-     * by one. The next liked sync carries them over to the account.
-     *
-     * A song already liked under its name stays as it is, even when the find
-     * landed on another video of it, so a repeat import adds nothing.
-     *
-     * @return how many of [songs] were new.
-     */
     @Synchronized
     fun addLiked(songs: List<Song>): Int {
         if (songs.isEmpty()) return 0
@@ -471,19 +331,9 @@ object LibraryStore {
                     .onFailure { Log.w("LibraryStore", "Couldn't rate ${song.videoId} on YouTube Music", it) }
             }
         }
-        // And in Spotify's Liked Songs, when Spotify is connected.
         com.sonora.data.spotify.SpotifyLikes.liked(song, liked)
     }
 
-    // Every change to a playlist below is made here at once and, for one kept
-    // in step with YouTube Music, queued to be made there too (see
-    // [PlaylistSync]). Each is one locked step, change and queueing both, so
-    // the sync never sees a change it wasn't also handed, or the reverse.
-
-    /**
-     * A new playlist; with [privacy], also made on YouTube Music with that
-     * privacy and kept in step with it from then on.
-     */
     @Synchronized
     fun createPlaylist(name: String, first: Song? = null, privacy: PlaylistPrivacy? = null): String {
         val id = UUID.randomUUID().toString()
@@ -493,7 +343,6 @@ object LibraryStore {
         return id
     }
 
-    /** Makes a YouTube Music copy of a playlist that so far lived only here, songs and all, and links the two. */
     @Synchronized
     fun saveToAccount(id: String, privacy: PlaylistPrivacy) {
         if (playlist(id)?.synced != false) return
@@ -501,13 +350,6 @@ object LibraryStore {
         PlaylistSync.enqueue(PlaylistEdit(PlaylistEdit.Kind.CREATE, id))
     }
 
-    /**
-     * Adds [songs] in order, skipping any already there; one write for the lot.
-     *
-     * @return how many of [songs] the playlist took: none for a playlist kept in
-     * step with Spotify, which refuses them, so a caller counting what it brought
-     * over says what landed rather than what it offered.
-     */
     @Synchronized
     fun addAllToPlaylist(id: String, songs: List<Song>): Int {
         if (playlist(id)?.spotifyId != null) {
@@ -527,7 +369,6 @@ object LibraryStore {
 
     fun addToPlaylist(id: String, song: Song) = addAllToPlaylist(id, listOf(song))
 
-    /** Only called after the remote service has accepted the write. */
     @Synchronized
     internal fun confirmSpotifyAddition(id: String, spotifyId: String, song: Song) {
         editPlaylist(id) { p ->
@@ -544,25 +385,18 @@ object LibraryStore {
         mirror(id) { remote -> PlaylistEdit(PlaylistEdit.Kind.REMOVE, id, remote, videoIds = listOf(gone.videoId), setVideoId = gone.setVideoId) }
     }
 
-    /** Takes every copy of the songs [videoIds] out of playlist [id], as [removeFromPlaylist] would one by one. */
     @Synchronized
     fun removeSongsFromPlaylist(id: String, videoIds: Collection<String>) {
         val p = playlist(id) ?: return
         p.songs.withIndex().filter { it.value.videoId in videoIds }.map { it.index }.sortedDescending().forEach { removeFromPlaylist(id, it) }
     }
 
-    /** A song just taken out of a playlist, which [undoRemove] can put back where it was. */
     class Removed internal constructor(val playlistId: String, val index: Int, val song: SongRef, internal val token: Long)
 
-    /** How long a removal waits before it reaches YouTube Music, so Undo can call it off there. */
     const val UNDO_MS = 8_000L
     private var removals = 0L
     private val waiting = HashMap<Long, kotlinx.coroutines.Job>()
 
-    /**
-     * Takes the song at [index] out of playlist [id] here at once, and on
-     * YouTube Music only once [UNDO_MS] has passed without [undoRemove].
-     */
     @Synchronized
     fun removeUndoably(id: String, index: Int): Removed? {
         val gone = playlist(id)?.songs?.getOrNull(index) ?: return null
@@ -580,7 +414,6 @@ object LibraryStore {
         return removed
     }
 
-    /** Puts [removed] back at its place. Called late, the removal already reached YouTube Music, so it's added there again. */
     @Synchronized
     fun undoRemove(removed: Removed) {
         val p = playlist(removed.playlistId) ?: return
@@ -604,7 +437,6 @@ object LibraryStore {
         editPlaylist(id) { it.copy(songs = songs) }
         val moved = songs[to].videoId
         if (!isYouTubeId(moved)) return
-        // A file on this phone isn't on YouTube Music, so it can't be the one to sit before.
         val before = songs.drop(to + 1).firstOrNull { isYouTubeId(it.videoId) }?.videoId
         mirror(id) { remote -> PlaylistEdit(PlaylistEdit.Kind.MOVE, id, remote, videoIds = listOf(moved), before = before) }
     }
@@ -618,7 +450,6 @@ object LibraryStore {
         mirror(id) { remote -> PlaylistEdit(PlaylistEdit.Kind.RENAME, id, remote, name = new) }
     }
 
-    /** Who can see a linked playlist's copy on YouTube Music. */
     @Synchronized
     fun setPlaylistPrivacy(id: String, privacy: PlaylistPrivacy) {
         val p = playlist(id)?.takeIf { it.synced } ?: return
@@ -627,10 +458,6 @@ object LibraryStore {
         mirror(id) { remote -> PlaylistEdit(PlaylistEdit.Kind.PRIVACY, id, remote, privacy = privacy) }
     }
 
-    /**
-     * Deletes the playlist here; with [alsoOnAccount], its copy on YouTube
-     * Music too. A copy not made yet is never made.
-     */
     @Synchronized
     fun deletePlaylist(id: String, alsoOnAccount: Boolean = false) {
         val p = playlist(id)
@@ -642,14 +469,9 @@ object LibraryStore {
 
     fun playlist(id: String): LocalPlaylist? = _playlists.value.firstOrNull { it.id == id }
 
-    /**
-     * The copy of Spotify playlist [spotifyId]: made at the end of the list the
-     * first time, its name, cover and songs replaced after that.
-     */
     fun putSpotifyPlaylist(spotifyId: String, name: String, songs: List<Song>, revision: String?, coverUrl: String?) =
         putSpotifyPlaylistRefs(spotifyId, name, songs.map(SongRef::of), revision, coverUrl)
 
-    /** As [putSpotifyPlaylist], with the songs already as refs, so what the refs carry (like when each song was added on Spotify) is kept. */
     fun putSpotifyPlaylistRefs(spotifyId: String, name: String, songs: List<SongRef>, revision: String?, coverUrl: String?) {
         val refs = songs.distinctBy { it.videoId }
         update { d ->
@@ -665,7 +487,6 @@ object LibraryStore {
         }
     }
 
-    /** Takes away the copies of Spotify playlists no longer in the Spotify library. */
     fun dropSpotifyPlaylists(keep: Set<String>) = update { d ->
         d.copy(playlists = d.playlists.filter { it.spotifyId == null || it.spotifyId in keep })
     }
@@ -674,24 +495,14 @@ object LibraryStore {
         d.copy(playlists = d.playlists.map { if (it.id == id) t(it) else it })
     }
 
-    /** Queues the edit [make] builds, when playlist [id] is kept in step with YouTube Music. */
     private fun mirror(id: String, make: (remoteId: String?) -> PlaylistEdit) {
         val p = playlist(id)?.takeIf { it.synced } ?: return
         PlaylistSync.enqueue(make(p.remoteId))
     }
 
-    // ---- Written back by [PlaylistSync] --------------------------------------
-
-    /** Records that playlist [id]'s copy on YouTube Music is [remoteId], made in [account]. */
     @Synchronized
     internal fun link(id: String, remoteId: String, account: String?) = editPlaylist(id) { it.copy(remoteId = remoteId, account = account) }
 
-    /**
-     * Signed in as [account]: playlists linked in another account go back to
-     * living only on this phone (see [PlaylistMerge.forOtherAccount]), and
-     * links made before accounts were recorded are taken to be this one's.
-     * Returns the ids of the playlists that lost their link.
-     */
     @Synchronized
     internal fun keepLinksFor(account: String): Set<String> {
         val dropped = HashSet<String>()
@@ -711,11 +522,9 @@ object LibraryStore {
         return dropped
     }
 
-    /** Takes back a copy that couldn't be made, so "Save to YouTube Music" is offered again. */
     @Synchronized
     internal fun unlink(id: String) = editPlaylist(id) { if (it.remoteId == null) it.copy(privacy = null) else it }
 
-    /** Keeps the set-video-ids YouTube Music gave the entries of playlist [id], by video id. */
     @Synchronized
     internal fun rememberEntries(id: String, setVideoIds: Map<String, String>) {
         if (setVideoIds.isEmpty()) return
@@ -724,11 +533,6 @@ object LibraryStore {
         editPlaylist(id) { pl -> pl.copy(songs = pl.songs.map { s -> setVideoIds[s.videoId]?.let { s.copy(setVideoId = it) } ?: s }) }
     }
 
-    /**
-     * Folds what YouTube Music has into linked playlist [id] (see
-     * [PlaylistMerge.pull]); not while changes made here are still on their
-     * way, since YouTube Music is behind until they land.
-     */
     @Synchronized
     internal fun applyRemote(id: String, remote: com.sonora.data.RemotePlaylist) {
         if (PlaylistSync.isWaiting(id)) return
@@ -737,11 +541,9 @@ object LibraryStore {
         if (merged != p) editPlaylist(id) { merged }
     }
 
-    /** What the liked sync last agreed with YouTube Music: the account key, and the ids both sides shared. */
     fun likedSyncState(): Pair<String?, Set<String>> =
         doc.value.let { it.likedSyncOwner to it.likedSyncedIds }
 
-    /** Records a finished liked sync: the reconciled list, and the ids both sides share now. */
     @Synchronized
     internal fun applyLikedSync(owner: String, startedWith: List<SongRef>, liked: List<SongRef>, agreed: Set<String>) =
         update { d -> d.copy(liked = keepLikedEdits(startedWith, d.liked, liked), likedSyncOwner = owner, likedSyncedIds = agreed) }
@@ -755,23 +557,15 @@ object LibraryStore {
         projectionPrefs?.edit()?.remove("paused_after_read_failure")?.apply()
     }
 
-    /** Lines saved before only lines naming several artists were kept: a single name widens nothing. */
     private fun LibraryDocument.withoutSingleNameLines(): LibraryDocument =
         artistLines.filterValues { com.sonora.data.model.namesSeveral(it) }
             .let { kept -> if (kept.size == artistLines.size) this else copy(artistLines = kept) }
 }
 
-/**
- * The fullest credit per song id: [known] widened by every credit in
- * [credits], under the one rule — a credit is only ever widened by one
- * that names it and more, never narrowed, never rewritten.
- */
 internal fun widestArtistLines(known: Map<String, String>, credits: List<Pair<String, String>>): Map<String, String> {
     var out: MutableMap<String, String>? = null
     for ((id, artist) in credits) {
         val wider = com.sonora.data.model.fullerArtist((out ?: known)[id], artist)
-        // Only a line naming several artists can widen another; a song's single name is
-        // left out, so the book doesn't grow by every song ever played or listed.
         if (wider != null && wider != (out ?: known)[id] && com.sonora.data.model.namesSeveral(wider)) {
             if (out == null) out = LinkedHashMap(known)
             out[id] = wider
@@ -780,18 +574,11 @@ internal fun widestArtistLines(known: Map<String, String>, credits: List<Pair<St
     return out ?: known
 }
 
-/**
- * [d] with its credits healed, doing only the work this change needs: credits not seen
- * before (the song just liked, a playlist just synced) are learned into the book, and only
- * songs whose credit isn't their stored line are widened. Every change used to read and rewrite every song in the library on the
- * main thread, which on a phone with a big library held a like back by most of a second.
- * [credited] is the set of credits already learned, kept from one publish to the next.
- */
+/** Incrementally learns unseen credits and widens only entries that differ from stored lines. */
 internal fun healCreditsSince(d: LibraryDocument, credited: MutableSet<String>): LibraryDocument {
     val refs = d.liked.asSequence() + d.playlists.asSequence().flatMap { it.songs.asSequence() }
     val fresh = refs.filter { credited.add(it.videoId + '\u0000' + it.artist) }.toList()
     val lines = if (fresh.isEmpty()) d.artistLines else widestArtistLines(d.artistLines, fresh.map { it.videoId to it.artist })
-    // Only a song whose credit isn't its stored line can widen: a lookup for the rest, no parsing.
     fun heal(r: SongRef) = lines[r.videoId]?.takeIf { it != r.artist }?.let { widenRef(r, lines) } ?: r
     val liked = d.liked.map(::heal)
     val playlists = d.playlists.map { p -> if (p.songs.none { s -> lines[s.videoId]?.let { it != s.artist } == true }) p else p.copy(songs = p.songs.map(::heal)) }
@@ -799,7 +586,6 @@ internal fun healCreditsSince(d: LibraryDocument, credited: MutableSet<String>):
     else d.copy(liked = liked, playlists = playlists, artistLines = lines)
 }
 
-/** [ref] with its credit widened from [lines], when the book knows a fuller one. */
 internal fun widenRef(ref: SongRef, lines: Map<String, String>): SongRef {
     val wider = com.sonora.data.model.fullerArtist(ref.artist, lines[ref.videoId])
     return if (wider != null && wider != ref.artist) ref.copy(artist = wider) else ref

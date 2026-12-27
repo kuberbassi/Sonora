@@ -37,12 +37,26 @@ internal object LrcRed {
     suspend fun lookup(title: String, artist: String, durationMs: Long): Lyrics? {
         val cleaned = TrackNameCleaner.clean(title, artist)
         val isrc = coroutineScope {
-            val bini = async { withTimeoutOrNull(IDENTIFY_MS) { runCatching { identify(cleaned.title, cleaned.artist, durationMs) }.getOrNull() } }
-            val deezer = async { withTimeoutOrNull(IDENTIFY_MS) { runCatching { fromDeezer(cleaned.title, cleaned.artist, durationMs) }.getOrNull() } }
+            val bini = async {
+                withTimeoutOrNull(IDENTIFY_MS) {
+                    runCatching { identify(cleaned.title, cleaned.artist, durationMs) }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                        .getOrNull()
+                }
+            }
+            val deezer = async {
+                withTimeoutOrNull(IDENTIFY_MS) {
+                    runCatching { fromDeezer(cleaned.title, cleaned.artist, durationMs) }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                        .getOrNull()
+                }
+            }
             bini.await().also { if (it != null) deezer.cancel() } ?: deezer.await()
         }
         document(isrc)?.let { url -> fetchTtml(url, durationMs)?.let { return it } }
-        val hits = runCatching { search("${cleaned.title} ${cleaned.artist}".trim()) }.getOrNull().orEmpty()
+        val hits = runCatching { search("${cleaned.title} ${cleaned.artist}".trim()) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrNull().orEmpty()
         val url = document(best(hits, cleaned.title, cleaned.artist, durationMs)?.isrc) ?: return null
         if (url == document(isrc)) return null
         return fetchTtml(url, durationMs)

@@ -1128,7 +1128,7 @@ private fun LiveStatus(r: Together.Room) {
     }
 }
 
-private val LIVE = Color(0xFF4CAF50)
+private val LIVE = com.sonora.ui.theme.SonoraColors.StatusLive
 
 @Composable
 private fun NowInRoom(r: Together.Room) {
@@ -1269,10 +1269,10 @@ private fun Avatar(name: String, size: androidx.compose.ui.unit.Dp, speaking: Bo
             }
             .background(avatarColor(name), CircleShape),
         contentAlignment = Alignment.Center,
-    ) { Text(name.take(1).uppercase(), fontSize = (size.value * 0.4f).sp, fontWeight = FontWeight.Bold, color = Color(0xFF0B0B10)) }
+    ) { Text(name.take(1).uppercase(), fontSize = (size.value * 0.4f).sp, fontWeight = FontWeight.Bold, color = com.sonora.ui.theme.SonoraColors.AvatarDarkInk) }
 }
 
-private val SPEAKING = Color(0xFF4CD964)
+private val SPEAKING = com.sonora.ui.theme.SonoraColors.StatusSpeaking
 
 /** Someone who knocked: let them in or turn them away. */
 @Composable

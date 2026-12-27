@@ -48,7 +48,7 @@ import com.sonora.ui.theme.AppIcons
  * can do with it right there.
  */
 
-private val Connected = Color(0xFF2FA35B)
+private val Connected = com.sonora.ui.theme.SonoraColors.StatusConnected
 
 /** A service's mark: its own logo where the app has one, else its colour with a short monogram or icon. */
 @Composable
@@ -57,8 +57,8 @@ internal fun ServiceMark(kind: ServiceKind, size: androidx.compose.ui.unit.Dp = 
         ServiceKind.YouTubeMusic -> Image(painterResource(R.drawable.ic_youtube_music), "YouTube Music", Modifier.size(size))
         ServiceKind.Spotify -> Image(painterResource(R.drawable.ic_spotify), "Spotify", Modifier.size(size))
         ServiceKind.Discord -> Image(painterResource(R.drawable.ic_discord), "Discord", Modifier.size(size))
-        ServiceKind.LastFm -> Monogram("fm", Color(0xFFD51007), Color.White, size)
-        ServiceKind.ListenBrainz -> Monogram("LB", Color(0xFFEB743B), Color(0xFF353070), size)
+        ServiceKind.LastFm -> Monogram("fm", com.sonora.ui.theme.SonoraColors.BrandLastFm, Color.White, size)
+        ServiceKind.ListenBrainz -> Monogram("LB", com.sonora.ui.theme.SonoraColors.BrandListenBrainzBg, com.sonora.ui.theme.SonoraColors.BrandListenBrainzInk, size)
         ServiceKind.Server -> IconMark(ImageVector.vectorResource(AppIcons.Dns), MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer, size)
         ServiceKind.Devices -> IconMark(ImageVector.vectorResource(AppIcons.Devices), MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer, size)
         // A paper plane on Telegram's blue: the app's own icon, not Telegram's logo.

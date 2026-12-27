@@ -87,6 +87,54 @@ function main() {
     dryRun
   );
 
+  const lockPath = path.join(root, "launcher", "package-lock.json");
+  if (fs.existsSync(lockPath)) {
+    updateFile(
+      root,
+      "launcher/package-lock.json",
+      (s) => {
+        const doc = JSON.parse(s);
+        doc.version = version;
+        if (doc.packages && doc.packages[""]) {
+          doc.packages[""].version = version;
+        }
+        return JSON.stringify(doc, null, 2) + "\n";
+      },
+      dryRun
+    );
+  }
+
+  const cargoLockPath = path.join(root, "Cargo.lock");
+  if (fs.existsSync(cargoLockPath)) {
+    updateFile(
+      root,
+      "Cargo.lock",
+      (s) => {
+        const wsMembers = [
+          "sonora-audio-core",
+          "sonora-config",
+          "sonora-core",
+          "sonora-db",
+          "sonora-dsp",
+          "sonora-launcher",
+          "sonora-mix",
+          "sonora-model",
+          "sonora-spatial",
+          "sonora-wasapi",
+          "sonora-ytm",
+        ];
+        const eol = s.includes("\r\n") ? "\r\n" : "\n";
+        let next = s;
+        for (const name of wsMembers) {
+          const re = new RegExp(`(\\[\\[package\\]\\]\\r?\\nname = "${name}"\\r?\\nversion = )"[^"]+"`, "g");
+          next = next.replace(re, `$1"${version}"`);
+        }
+        return next.replace(/\r?\n/g, eol);
+      },
+      dryRun
+    );
+  }
+
   updateFile(
     root,
     "app/build.gradle.kts",

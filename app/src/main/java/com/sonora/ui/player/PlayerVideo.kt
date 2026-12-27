@@ -61,23 +61,13 @@ import com.sonora.data.model.artworkAt
 import com.sonora.ui.theme.Text
 import kotlin.math.roundToInt
 
-/**
- * The player screen's one picture output: a single texture view, moved
- * between the player and full screen, whose SurfaceTexture is kept across
- * each move. The player draws into the same Surface the whole time, so the
- * decoder is never handed a new one: no black frame, no rebuffer, the
- * stream untouched. A view that leaves and isn't placed again within
- * [KEEP_MS] gives its surface up.
- */
+/** The player screen's one picture output: a single texture view, moved between the player and full screen, whose SurfaceTexture is kept across each m... */
 internal class VideoOutput(
     context: android.content.Context,
     private val attach: (Surface) -> Unit,
     private val detach: (Surface) -> Unit,
 ) {
-    // Not opaque, and no background of its own below: the scheme's
-    // background is pure black in this theme, so anything the surface
-    // paints around the picture reads as black bars. Left clear, whatever
-    // the player itself shows behind the surface shows around the picture.
+    // Not opaque, and no background of its own below: the scheme's background is pure black in this theme, so anything the surface paints around the pict...
     val view: TextureView = TextureView(context).apply { isOpaque = false }
 
     private var texture: SurfaceTexture? = null
@@ -173,11 +163,7 @@ internal fun rememberVideoOutput(connection: PlayerConnection): VideoOutput {
     return output
 }
 
-/**
- * The playing song's music-video picture, drawn by the playback player
- * into [output]'s view: the whole frame fitted inside the box, or with
- * [crop] filling it, the overflow cut off. Only one place shows it at a time.
- */
+/** The playing song's music-video picture, drawn by the playback player into [output]'s view: the whole frame fitted inside the box, or with [crop] fi... */
 @OptIn(markerClass = [UnstableApi::class])
 @Composable
 internal fun VideoSurface(output: VideoOutput, size: VideoSize?, modifier: Modifier = Modifier, crop: Boolean = false) {
@@ -194,10 +180,7 @@ internal fun VideoSurface(output: VideoOutput, size: VideoSize?, modifier: Modif
         modifier.clipToBounds(),
         contentAlignment = Alignment.Center,
     ) {
-        // The view is sized to the picture's own shape. A surface stretched
-        // past the frame paints black around it inside the view itself, so
-        // no colour behind the view ever shows; a view the frame's exact
-        // size leaves only what's behind the surface around the picture.
+        // The view is sized to the picture's own shape.
         val ratio = size?.let(::videoAspect) ?: 0f
         val fit =
             if (ratio > 0f) {
@@ -236,11 +219,7 @@ internal val VIDEO_BOX_EASING = androidx.compose.animation.core.CubicBezierEasin
 internal const val VIDEO_PICTURE_IN_MS = 260
 internal const val VIDEO_PICTURE_OUT_MS = 200
 
-/**
- * The video box's corners: a large card's, not the cover's own. A 16:9 box is little more
- * than half as tall as the cover's square, so the cover's 28dp read as a pill on it. A
- * cover set square in Settings keeps its video square too (see [videoBoxCorner]).
- */
+/** The video box's corners: a large card's, not the cover's own. */
 internal val VIDEO_BOX_CORNER = 12.dp
 
 /** In the edge-to-edge layout the box runs this far past the page's 24dp margin: 14dp short of the screen's edges. */
@@ -249,30 +228,14 @@ internal val VIDEO_BOX_BLEED = 10.dp
 /** The picture's shape taken while its size isn't known yet: most music videos are 16:9. */
 internal const val VIDEO_ASSUMED_ASPECT = 16f / 9f
 
-/**
- * The least of a picture a filled box may show. A wide picture may lose up to 45% of its
- * width, at its sides (a 16:9 one still fills a square box); a tall one only a quarter of
- * its height, as cutting its top and bottom cuts heads off: a 9:16 one shows whole at the
- * box's full height instead.
- */
+/** The least of a picture a filled box may show. */
 internal const val MIN_VISIBLE_WIDE = 0.55f
 internal const val MIN_VISIBLE_TALL = 0.75f
 
 /** The video's box: its size in px, and whether the picture fills it cut to fit ([crop]) or shows whole. */
 internal data class VideoBoxSpec(val width: Float, val height: Float, val crop: Boolean)
 
-/**
- * The box the music video shows in, inside a cover region [regionW] by [regionH].
- *
- * With [fill] (the edge-to-edge layout) the box takes the picture's own shape: the
- * largest box of that shape the region holds, shown whole and never cut to fill the
- * region. In the square layouts it is as wide as the cover's square and as tall as the
- * picture needs, up to the square's height. A picture whose shape differs a little
- * from the box's fills it, centred and cut at the sides that overflow, never
- * stretched; one that would lose more than [MIN_VISIBLE_WIDE] (wide) or
- * [MIN_VISIBLE_TALL] (tall) allows shows whole instead, in a box at its own shape as
- * large as the region holds. [aspect] 0 (not known yet) is taken as 16:9.
- */
+/** The box the music video shows in, inside a cover region [regionW] by [regionH]. */
 internal fun videoBoxSpec(regionW: Float, regionH: Float, aspect: Float, fill: Boolean): VideoBoxSpec {
     if (regionW <= 0f || regionH <= 0f) return VideoBoxSpec(0f, 0f, false)
     val a = if (aspect.isFinite() && aspect > 0f) aspect else VIDEO_ASSUMED_ASPECT
@@ -296,11 +259,7 @@ internal fun videoBoxSpec(regionW: Float, regionH: Float, aspect: Float, fill: B
 internal fun videoBoxCorner(edgeToEdge: Boolean, coverCorner: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp =
     if (edgeToEdge) VIDEO_BOX_CORNER else minOf(coverCorner, VIDEO_BOX_CORNER)
 
-/**
- * Where a layout draws its cover when no video shows, in the cover region's own px: the
- * part that's seen ([clip]), where the whole square image sits, which may run past the
- * clip (the edge-to-edge cover is cut by the screen's sides), and the corner radius.
- */
+/** Where a layout draws its cover when no video shows, in the cover region's own px: the part that's seen ([clip]), where the whole square image sits... */
 internal data class CoverPlace(val clip: Rect, val image: Rect, val corner: Float)
 
 /** The square layouts' cover: a square as large as the region holds, centred, rounded by [corner]. */
@@ -314,11 +273,7 @@ internal fun squareCoverPlace(width: Float, height: Float, corner: Float): Cover
 @androidx.compose.runtime.Immutable
 internal data class EdgeCoverAt(val offset: Offset, val playerWidth: Float, val coverHeight: Float, val solid: Float)
 
-/**
- * Where the edge-to-edge layout's backdrop draws the cover ([fullCoverHeight]), in the
- * region's px. The image is a square as tall as the cover, centred across the player and
- * cut by its sides; the clip is the part of it drawn solid, above its fade into the backdrop.
- */
+/** Where the edge-to-edge layout's backdrop draws the cover ([fullCoverHeight]), in the region's px. */
 internal fun edgeCoverPlace(at: EdgeCoverAt): CoverPlace {
     val image = Rect((at.playerWidth - at.coverHeight) / 2f, 0f, (at.playerWidth + at.coverHeight) / 2f, at.coverHeight)
     val clip = Rect(0f, 0f, at.playerWidth, at.coverHeight * at.solid)
@@ -328,11 +283,7 @@ internal fun edgeCoverPlace(at: EdgeCoverAt): CoverPlace {
 /** One frame of the morph: where the box is cut, where the cover's image sits in it, and how round it is. */
 internal data class MorphFrame(val clip: Rect, val image: Rect, val corner: Float)
 
-/**
- * The morph at [t]: 0 is the cover exactly as [cover] draws it, 1 the video's [box] rounded
- * by [boxCorner]. The cut, the image's square and the corner move together, so the box is
- * one shape on its way; at 1 the image fills the box centred, as the picture does.
- */
+/** The morph at [t]: 0 is the cover exactly as [cover] draws it, 1 the video's [box] rounded by [boxCorner]. */
 internal fun morphFrame(cover: CoverPlace, box: Rect, boxCorner: Float, t: Float, filled: Rect? = null): MorphFrame {
     val k = t.coerceIn(0f, 1f)
     val side = maxOf(box.width, box.height)
@@ -357,11 +308,7 @@ internal fun MorphFrame.scaledAbout(scale: Float, pivot: Offset): MorphFrame {
     return MorphFrame(clip.s(), image.s(), corner * scale)
 }
 
-/**
- * The cover's slow drift and zoom (livingArt, in Motion.kt) at this moment, for an image [w]
- * by [h]: its scale about its centre, and how far it moves. The same sums as livingArt's, so
- * the box's cover starts on the very frame of the drift the layout's own cover was showing.
- */
+/** The cover's slow drift and zoom (livingArt, in Motion.kt) at this moment, for an image [w] by [h]: its scale about its centre, and how far it moves... */
 internal fun coverDrift(motion: com.sonora.ui.components.ArtworkMotion, w: Float, h: Float): Triple<Float, Float, Float> {
     val t = motion.time()
     val amount = motion.amount()
@@ -397,11 +344,7 @@ private fun Modifier.placedPx(w: Int, h: Int): Modifier = layout { measurable, _
 }
 
 /** For tests: the last frame of the morph drawn, in the cover region's px. */
-/**
- * Who is holding the screen awake — the video pane, the full screen — each
- * under its own name: the window's flag is the sum of the holders, so one
- * letting go (or leaving the tree) never drops another's hold.
- */
+/** Who is holding the screen awake - the video pane, the full screen - each under its own name: the window's flag is the sum of the holders, so one le... */
 internal object ScreenHolds {
     private val holders = mutableSetOf<String>()
 
@@ -416,26 +359,7 @@ internal object VideoMorphProbe {
     @Volatile var last: MorphFrame? = null
 }
 
-/**
- * The music video in the cover's place.
- *
- * The box fills the layout's cover region: edge to edge, nearly the screen's width (14dp
- * short of each side) and the region's whole height; in the square layouts, as wide as the
- * cover and as tall as the picture needs. The picture fills it, cut to fit where its shape
- * differs a little, shown whole where cutting would lose too much ([videoBoxSpec]); never
- * stretched. The corners are a card's ([videoBoxCorner]).
- *
- * Turning the video on or off is one continuous morph driven by [morph] (0 the cover, 1
- * the box): the box starts exactly where and as the cover is drawn (the backdrop's
- * edge-to-edge cover, or the square), with the cover drawn in it, and its cut, the image in
- * it and its corners move together to the video's box, all while drawing, nothing laid out
- * again. The cover stays in the box until a frame of the picture has been drawn ([ready]),
- * however long the video takes to load, and only then does the picture fade in over it.
- * Going back, the picture fades back to the cover as the box grows into it again.
- *
- * The picture is a TextureView ([VideoOutput]): drawn by the UI's own renderer, it is cut
- * to the rounded corners like anything else, where a SurfaceView would ignore the clip.
- */
+/** The music video in the cover's place. */
 @Composable
 internal fun VideoCoverPane(
     artworkUrl: String?,
@@ -476,10 +400,7 @@ internal fun VideoCoverPane(
     picture: @Composable androidx.compose.foundation.layout.BoxScope.(crop: Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
-    // A playing picture holds the screen awake only while it is the one being
-    // watched: the pane stays composed under the cover in song mode, so the
-    // playing state alone must never hold it. Held under the pane's own name
-    // (see ScreenHolds), so the full screen's hold is never dropped by it.
+    // A playing picture holds the screen awake only while it is the one being watched: the pane stays composed under the cover in song mode, so the playi...
     val holdScreen = isPlaying && showVideo
     val screenView = LocalView.current
     SideEffect { ScreenHolds.set(screenView, "video pane", holdScreen) }
@@ -511,11 +432,7 @@ internal fun VideoCoverPane(
     val coverHidden by remember { androidx.compose.runtime.derivedStateOf { pictureIn.value >= 1f } }
     // The picture's own buttons come with it, not over the cover of a video still loading.
     val pictureSeen by remember { androidx.compose.runtime.derivedStateOf { pictureIn.value > 0f } }
-    // With grow on, a picture that keeps playing for a few seconds fills the
-    // whole pane, the way it did before the box; a pause shrinks it back. The
-    // wait counts only while the picture itself is on screen: a song can be
-    // playing under its cover, with the video still to come, and the cover
-    // must not grow in the picture's place.
+    // With grow on, a picture that keeps playing for a few seconds fills the whole pane, the way it did before the box; a pause shrinks it back.
     val grownState = remember { androidx.compose.runtime.mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(grow, isPlaying, pictureSeen) {
         grownState.value = if (grow && isPlaying && pictureSeen) {
@@ -571,14 +488,7 @@ internal fun VideoCoverPane(
                 val target = androidx.compose.ui.geometry.lerp(boxNow.value, grown, g)
                 // The edge-to-edge cover never shrinks on a pause; the box does, as it comes in.
                 val k = if (edgeToEdge) 1f + (scale.value - 1f) * t else scale.value
-                // The image lands in the box at the cover's own shape, so the whole
-                // way there is one smooth move, never a swap of how it is drawn at
-                // the end. Until the cover has loaded its shape is unknown and it
-                // lands in the box's square, as it always did.
-                // It lands covering the box, cut to it, never fitted inside it: a
-                // square cover fitted in a 16:9 box left the box's rounded corners
-                // empty and showed the cover's own square, sharp corners in the
-                // middle of it until the picture's first frame came.
+                // The image lands in the box at the cover's own shape, so the whole way there is one smooth move, never a swap of how it is drawn at the end.
                 val intr = coverPainter.intrinsicSize
                 val artAspect = if (intr.width.isFinite() && intr.height.isFinite() && intr.width > 0f && intr.height > 0f) {
                     intr.width / intr.height
@@ -587,13 +497,7 @@ internal fun VideoCoverPane(
                     val fw = maxOf(target.width, target.height * artAspect)
                     Rect(Offset(target.center.x - fw / 2f, target.center.y - fw / artAspect / 2f), Size(fw, fw / artAspect))
                 } else null
-                // The cover's end of the way, in the same shape: the art at its own
-                // shape, covering the cover's square. Lerping the square itself
-                // would change the drawn shape's aspect on the way, and the painter
-                // re-cropping to it frame by frame is what reads as the art
-                // stretching; at a fixed shape the art only travels, rigid, and
-                // the moving cut reveals it. At the cover the visible part is the
-                // same centre of the art the square's own crop showed.
+                // The cover's end of the way, in the same shape: the art at its own shape, covering the cover's square.
                 val start = if (artAspect > 0f) {
                     val c = cover.image
                     val w = maxOf(c.width, c.height * artAspect)
@@ -630,10 +534,7 @@ internal fun VideoCoverPane(
                         spotShadowColor = Color.Black.copy(alpha = 0.16f)
                     },
             ) {
-                // The picture, laid out once at the box's size and carried to the box's cut on
-                // its way, filling it centred. Always drawn whole, under the cover: the cover
-                // fades off it rather than it fading in, so the view is drawn (and hears its
-                // frames) from the moment it's placed, and no buffer is made to fade a video.
+                // The picture, laid out once at the box's size and carried to the box's cut on its way, filling it centred.
                 if (pictureOn) Box(
                     Modifier
                         .placedPx(spec.width.roundToInt(), spec.height.roundToInt())
@@ -648,12 +549,7 @@ internal fun VideoCoverPane(
                         },
                     contentAlignment = Alignment.Center,
                 ) { picture(spec.crop) }
-                // The cover over it, where the layout draws it to begin with: what the box
-                // starts as, and what shows in it until the picture's first frame, however
-                // long the video takes to load. Its image covers the cut on its way
-                // and sits in the box at its own shape once it lands.
-                // Drawn where it belongs on a layer the stage's own size, never a moved layer
-                // of its own, so it can't be cut to where such a layer was laid out.
+                // The cover over it, where the layout draws it to begin with: what the box starts as, and what shows in it until the picture's first frame, however l...
                 val drift = artworkMotion.takeIf { moving && !coverHidden }
                 Box(
                     Modifier

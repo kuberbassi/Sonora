@@ -158,11 +158,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
 
-/**
- * The full player's backdrop, in the style chosen in settings. With
- * [fullCover] the artwork itself runs edge to edge across the top and fades
- * into the background below it.
- */
+/** The full player's backdrop, in the style chosen in settings. */
 @Composable
 fun PlayerBackdrop(
     style: PlayerBackground,
@@ -190,20 +186,12 @@ fun PlayerBackdrop(
     canvasBehindText: Boolean = false,
     /** Told when the Canvas has drawn a frame, and when the next song's takes its place undrawn. */
     onCanvasDrawn: ((Boolean) -> Unit)? = null,
-    /**
-     * Whether the full cover shows, read while drawing: it turns off and on as the cover flies
-     * between the lists' header and its full place, and passed as a plain value it rebuilt the
-     * whole backdrop (its blur or mesh, the cover art) in the frame the cover set off and again
-     * in the frame it landed, which is where the fold stuttered.
-     */
+    /** Whether the full cover shows, read while drawing: it turns off and on as the cover flies between the lists' header and its full place, and passed a... */
     fullCoverVisible: () -> Boolean = { true },
     artworkMotion: com.sonora.ui.components.ArtworkMotion? = null,
     /** Apple's animated cover for the playing song, looped over the full-screen still. */
     video: com.sonora.data.covers.AppleMotionArt.Motion? = null,
-    /**
-     * Whether the full cover's art is built at all. Off only while the music video has its
-     * box and nothing of the cover is left to see; [fullCover] still sets the colours.
-     */
+    /** Whether the full cover's art is built at all. */
     fullCoverArt: Boolean = true,
     /** How much of the full cover shows, read while drawing: it fades as the video's box grows out of it. */
     fullCoverAlpha: () -> Float = { 1f },
@@ -223,7 +211,7 @@ fun PlayerBackdrop(
     // backdrop on each frame without composing it again.
     val tones = rememberCoverTones(artworkUrl)
     Box(modifier.drawBehind {
-        if (matte) drawRect(Brush.verticalGradient(listOf(Color(0xFF2B2E35), Color(0xFF1E2026))))
+        if (matte) drawRect(Brush.verticalGradient(listOf(com.sonora.ui.theme.SonoraColors.GraphiteTop, com.sonora.ui.theme.SonoraColors.GraphiteBottom)))
         else drawRect(if (amoled) Color.Black else matched ?: tones.now().base)
     }) {
         if (!matte && matched == null && !amoled) {
@@ -278,10 +266,7 @@ fun PlayerBackdrop(
         } else if (fullCover && fullCoverArt && !amoled) {
             // (The music video isn't drawn here: it has its own rounded box in the cover's place; see VideoCoverPane.)
             CoverSwap(CoverShown(artworkUrl, index, songId), change) { url, motion ->
-                // The cover runs from the top down to just behind the title and
-                // fades out there into whatever backdrop is below it, with a light
-                // scrim at the top so the status line stays readable. It's never
-                // shorter than it is wide; taller, it's cropped at the sides.
+                // The cover runs from the top down to just behind the title and fades out there into whatever backdrop is below it, with a light scrim at the top so...
                 androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().graphicsLayer { alpha = if (fullCoverVisible()) fullCoverAlpha().coerceIn(0f, 1f) else 0f }) {
                     val height = fullCoverHeight(maxWidth, fullCoverBottom)
                     val solid = fullCoverSolid(height)
@@ -323,20 +308,7 @@ fun PlayerBackdrop(
     }
 }
 
-/**
- * Spotify's Canvas filling the player, sharp at the top, with the chosen look
- * from just above the title down to the bottom, where the title, seek bar and
- * buttons sit, so they read over any clip. Each look comes in gradually over
- * the first stretch rather than starting at a line:
- *
- * - Tint: the clip fades into the song's own colour.
- * - Dark: it fades to near black.
- * - Frosted: frosted glass, the clip blurred behind it with a lit rim along the
- *   top. The clip is drawn by a TextureView, which a Compose blur can't see, so
- *   the frost is made from small frames taken from it and drawn soft; it works
- *   on every phone, blurred further where Android can blur (12 and up).
- * - Plain: only a light darkening behind the controls.
- */
+/** Spotify's Canvas filling the player, sharp at the top, with the chosen look from just above the title down to the bottom, where the title, seek bar... */
 @Composable
 private fun CanvasBackdrop(canvas: String, playing: Boolean, titleTop: Dp?, behindText: Boolean, modifier: Modifier, onDrawn: ((Boolean) -> Unit)? = null) {
     val ui by com.sonora.data.settings.AppSettings.ui.collectAsState()
@@ -404,15 +376,7 @@ private fun CanvasBackdrop(canvas: String, playing: Boolean, titleTop: Dp?, behi
     }
 }
 
-/**
- * Frosted glass over the Canvas from [from] down: small frames of the clip from [frames],
- * taken about 15 times a second (twice a second while paused), drawn scaled up and
- * blurred, faded in over [ramp], with a soft white sheen and a lit rim along its top
- * edge, as liquid glass. A frame 1/16 the size is little work, so this
- * costs far less than blurring the clip at full size.
- * The frames are blurred as they're taken ([softenFrame]), so the glass is frosted
- * on every phone.
- */
+/** Frosted glass over the Canvas from [from] down: small frames of the clip from [frames], taken about 15 times a second (twice a second while paused)... */
 /** Where the frost's frames come from: how big the picture is now, and a copy of it scaled into a bitmap. */
 internal interface FrostFrames {
     fun size(): androidx.compose.ui.unit.IntSize?
@@ -506,11 +470,7 @@ private class FrostPixels {
     var b = IntArray(0)
 }
 
-/**
- * Blurs [bitmap] in place: three box blurs each way, which come out close to a
- * Gaussian. On a frame 1/16 the clip's size each way this is a few thousand
- * pixels, and the frost is soft on every phone, not only where Android blurs.
- */
+/** Blurs [bitmap] in place: three box blurs each way, which come out close to a Gaussian. */
 private fun softenFrame(bitmap: android.graphics.Bitmap, work: FrostPixels) {
     val w = bitmap.width
     val h = bitmap.height
@@ -559,12 +519,7 @@ private val FROST_BLUR = 8.dp
 /** How far above the title the Canvas frost starts, and half the stretch it takes to come in fully. */
 private val CANVAS_FROST_LEAD = 56.dp
 
-/**
- * A cover whose [url] may be swapped for a sharper copy while it's shown:
- * the first stays drawn underneath until the new one has loaded and covers
- * it, so there's no blank frame between them. [overlay] goes on top, inside
- * the same frame.
- */
+/** A cover whose [url] may be swapped for a sharper copy while it's shown: the first stays drawn underneath until the new one has loaded and covers it... */
 @Composable
 private fun UpgradingArtwork(
     url: String?,
@@ -592,22 +547,13 @@ private fun UpgradingArtwork(
 internal val FULL_COVER_OVERLAP = 44.dp
 private val FULL_COVER_FADE = 210.dp
 
-/**
- * How tall the full-screen cover is, from the top of the player: never shorter than it is
- * wide, and a little past where its area ends ([bottom], when known). The music video's box
- * grows out of exactly this.
- */
+/** How tall the full-screen cover is, from the top of the player: never shorter than it is wide, and a little past where its area ends ([bottom], when... */
 internal fun fullCoverHeight(width: Dp, bottom: Dp?): Dp = maxOf(width / 0.9f, (bottom ?: 0.dp) + FULL_COVER_OVERLAP)
 
 /** The share of the full-screen cover's height drawn solid; below it the cover fades out. */
 internal fun fullCoverSolid(height: Dp): Float = (1f - FULL_COVER_FADE / height).coerceIn(0.4f, 0.8f)
 
-/**
- * Wide, soft patches of the cover's own colours, several of them, laid over
- * the whole player and drifting slowly into each other, like Apple Music's
- * animated backgrounds. Darker toward the bottom so the controls read.
- * Still when [animate] is false.
- */
+/** Wide, soft patches of the cover's own colours, several of them, laid over the whole player and drifting slowly into each other, like Apple Music's... */
 @Composable
 private fun MeshGradient(artworkUrl: String?, animate: Boolean, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
@@ -687,15 +633,7 @@ internal fun smoothBackdrop(): Boolean {
     return !ui.liteMode && !com.sonora.ui.components.GlassPerformance.lite
 }
 
-/**
- * The cover itself behind the player, blurred smooth, the way the album and
- * playlist pages' headers show it: all of its colours blend into each other
- * rather than a few picked out as patches. It sits on the song's own tone, so
- * a dark cover still carries some colour, drifts and zooms slowly while
- * [moving], and darkens toward the bottom for the title and controls.
- * The cover is drawn tiny and stretched, which blends its colours on its
- * own, then blurred; before Android 12, which has no blur, the stretch alone does it.
- */
+/** The cover itself behind the player, blurred smooth, the way the album and playlist pages' headers show it: all of its colours blend into each other... */
 @Composable
 private fun CoverBlur(artworkUrl: String?, moving: Boolean, modifier: Modifier = Modifier, tones: (() -> CoverTones)? = null) {
     val scheme = MaterialTheme.colorScheme
@@ -774,11 +712,7 @@ private fun CoverBlur(artworkUrl: String?, moving: Boolean, modifier: Modifier =
     }
 }
 
-/**
- * A box blur run [passes] times over a [side] by [side] image of ARGB [px],
- * along rows then columns, edges held: three passes come close to a
- * Gaussian. For Cover blur's tiny image, where it costs next to nothing.
- */
+/** A box blur run [passes] times over a [side] by [side] image of ARGB [px], along rows then columns, edges held: three passes come close to a Gaussian. */
 internal fun softenSquare(px: IntArray, side: Int, radius: Int, passes: Int) {
     val tmp = IntArray(px.size)
     fun pass(src: IntArray, dst: IntArray, step: Int, line: Int) {
@@ -815,10 +749,7 @@ private val MESH_PATHS = arrayOf(
     floatArrayOf(0.4f, 0.98f, -2f, 1f, 2.2f),
 )
 
-/**
- * Large cover art. It eases smaller while paused, crossfades on a track
- * change, and can be swiped sideways to skip.
- */
+/** Large cover art. */
 @Composable
 fun ArtworkPane(
     song: Song,
@@ -839,10 +770,7 @@ fun ArtworkPane(
     position: () -> Long = { 0L },
     /** Apple's animated cover for this song, looped over the still one. */
     video: com.sonora.data.covers.AppleMotionArt.Motion? = null,
-    /**
-     * Spotify's Canvas is playing behind the player: the still cover over it fades away,
-     * keeping its place, so the clip shows and swipes and taps on it still work.
-     */
+    /** Spotify's Canvas is playing behind the player: the still cover over it fades away, keeping its place, so the clip shows and swipes and taps on it s... */
     canvasShowing: Boolean = false,
     /** How round the cover's corners are. */
     corner: androidx.compose.ui.unit.Dp = 28.dp,
@@ -938,28 +866,17 @@ fun ArtworkPane(
     }
 }
 
-/**
- * Double-tap the cover's left side to go back ten seconds, its right side
- * to go on: a ripple spreads from the finger over that half and a label
- * says how far, adding up while the taps keep coming.
- */
+/** Double-tap the cover's left side to go back ten seconds, its right side to go on: a ripple spreads from the finger over that half and a label says... */
 @Composable
 internal fun SeekTaps(
     onSeekBy: (Long) -> Unit,
     scale: Float,
     modifier: Modifier,
-    /**
-     * Where the picture tapped is, in the window, when it's smaller than the taps' area (the music
-     * video's box inside the square the cover takes): the taps and their ripple stay inside it.
-     * Null: the whole area, rounded at 28dp.
-     */
+    /** Where the picture tapped is, in the window, when it's smaller than the taps' area (the music video's box inside the square the cover takes): the ta... */
     area: (() -> androidx.compose.ui.geometry.Rect?)? = null,
     /** [area]'s corners. */
     areaCorner: androidx.compose.ui.unit.Dp = 28.dp,
-    /**
-     * What the taps go round. Wrapped, not covered: a layer laid over a cover took its
-     * touches, so the swipes under it (next song, up to lyrics and the queue) never saw them.
-     */
+    /** What the taps go round. */
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {},
 ) {
     val haptics = com.sonora.ui.components.rememberHaptics()
@@ -1077,10 +994,7 @@ private fun CoverGlow(playing: Boolean, scale: Float, modifier: Modifier, positi
     }
 }
 
-/**
- * A slim seek bar that thickens while dragged. Position is read in the draw
- * phase, so the bar moves every frame without recomposing anything.
- */
+/** A slim seek bar that thickens while dragged. */
 @Composable
 fun SeekBar(
     position: () -> Long,
@@ -1165,18 +1079,9 @@ fun SeekBar(
 
     // The wave's path, made again in place each frame rather than a new one every frame.
     val wavePath = remember { Path() }
-    // The flowing waves over the played part, ported from LastWave's wavy
-    // progress track (WavySeekBar.kt): three rolling gradient waves. Their
-    // clock runs only while they are visible and moving; paused or dragging
-    // draws the static pose, and scrubbing flattens them so the thumb reads.
+    // The flowing waves over the played part, ported from LastWave's wavy progress track (WavySeekBar.kt): three rolling gradient waves. Their clock runs...
     val waveClock = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    // How hard the music is hitting right now, smoothed from the same levels
-    // the cover glow breathes with: it drives the waves' flow and height, so
-    // they move with the beat instead of rolling on their own.
-    // Each layer's own dance, smoothed in the loop below: the back wave
-    // rides the lows, the middle the mids, the front the highs  -  so a clap
-    // moves the middle layer while the bass is quiet, and a soft hat
-    // shimmers the front one.
+    // How hard the music is hitting right now, smoothed from the same levels the cover glow breathes with: it drives the waves' flow and height, so they...
     val waveLow = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val waveMid = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val waveHigh = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
@@ -1188,21 +1093,7 @@ fun SeekBar(
     LaunchedEffect(wavesActive) {
         if (!wavesActive) return@LaunchedEffect
         var paceS = 0f
-        // Each layer's dance, with its spring velocity, stepped HERE  -
-        // once per drawn frame, with the frame's own dt. The levels
-        // supply only the target each dance is chasing (their gliding
-        // onset target, read through atSmooth): the ballistics that
-        // shape it live at frame rate, the way dedicated visualizers
-        // run theirs, because a spring stepped at the levels' 23 ms
-        // slice rate reaches the screen as a staircase whatever its
-        // tuning  -  on dense beats most of a rise lands inside a
-        // single frame and the wave cuts instead of animating. (A
-        // 10 ms one-pole sat here before: a one-pole spends most of a
-        // step in its first frame, so it passed the staircase
-        // through almost untouched.) The spring's S-curve is the
-        // point: velocity starts and ends at rest, so no frame ever
-        // jumps. Seeded from the first reading, so resuming playback
-        // never swells the waves up from nothing.
+        // Each layer's dance, with its spring velocity, stepped HERE - once per drawn frame, with the frame's own dt.
         val lowXV = floatArrayOf(0f, 0f)
         val midXV = floatArrayOf(0f, 0f)
         val highXV = floatArrayOf(0f, 0f)
@@ -1212,18 +1103,10 @@ fun SeekBar(
             // An endless animation, so tests waiting for the screen to settle don't wait forever.
             androidx.compose.animation.core.withInfiniteAnimationFrameNanos { now ->
                 val lvl = com.sonora.playback.AudioLevels.atSmooth(position())
-                // The flow's speed follows the song's pace (how busy
-                // its hits are, averaged over seconds in the levels):
-                // a calm song drifts, a fast one rolls, and the speed
-                // itself never lurches.
+                // The flow's speed follows the song's pace (how busy its hits are, averaged over seconds in the levels): a calm song drifts, a fast one rolls, and th...
                 val dtF = if (last != 0L) ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f) else 0f
                 paceS += ((lvl?.pace ?: 0f) - paceS) * (1f - kotlin.math.exp(-dtF / 0.4f))
-                // One critically damped spring step, closed form like
-                // the levels' own. The stiffness grades with the gap:
-                // ω = 22 only when the goal is decisively above the
-                // dance (a real hit), easing to ω = 10 as it settles  -
-                // quick, but spread over enough frames to be seen
-                // moving, never a teleport.
+                // One critically damped spring step, closed form like the levels' own.
                 fun step(xv: FloatArray, goal: Float) {
                     val omega = 10f + 12f * ((goal - xv[0]) / 0.12f).coerceIn(0f, 1f)
                     val a = xv[0] - goal
@@ -1351,23 +1234,13 @@ fun SeekBar(
                 val r = CornerRadius(h / 2)
                 val f = fraction()
                 if (focused) drawRoundRect(focusRing, Offset(-3.dp.toPx(), y - 3.dp.toPx()), Size(size.width + 6.dp.toPx(), h + 6.dp.toPx()), CornerRadius(h / 2 + 3.dp.toPx()), style = Stroke(2.dp.toPx()))
-                // The three rolling waves, drawn FIRST so the bar drawn over them
-                // covers their feet, and spanning the bar's WHOLE width: bright
-                // over the played part, the same waves dimmed over the rest, the
-                // thumb covering their junction. Each leaves the bar's left tip,
-                // swells above the track, and lands at the far tip  -  the line's
-                // baseline is the bar's own outline, so the ends are one piece
-                // with the bar. Plain bar only.
+                // The three rolling waves, drawn FIRST so the bar drawn over them covers their feet, and spanning the bar's WHOLE width: bright over the played part...
                 if (visualizer && amplitude == 0f) {
                     val span = size.width
                     val thumbX = (f * span).coerceIn(0f, span)
                     val mid = size.height / 2
                     val topY = mid - h / 2
-                    // One envelope only, and a short one, so the waves rise early
-                    // (no dead stretch at the left) and land close to the far tip.
-                    // The two companion lines use a sharper edge (edge > 1), so
-                    // they fade out sooner and only the main line makes the entry
-                    // and the landing: one clean thread.
+                    // One envelope only, and a short one, so the waves rise early (no dead stretch at the left) and land close to the far tip.
                     val transition = minOf(44.dp.toPx(), span * 0.5f)
                     val invTransition = if (transition > 0f) 1f / transition else 0f
                     val step = 1.5.dp.toPx()
@@ -1378,12 +1251,7 @@ fun SeekBar(
                     fun wave(path: Path, wavelengthDp: Float, amplitudeDp: Float, phase: Float, edge: Float, level: Float) {
                         val amp = amplitudeDp.dp.toPx() * (0.32f + level * 0.95f)
                         val k = (2 * PI / wavelengthDp.dp.toPx()).toFloat()
-                        // The line's baseline IS the bar's own outline: it starts
-                        // at the bar's tip centre, hugs the rounded corner up to
-                        // the top edge, runs along it, and dives down the far
-                        // corner back to the tip centre  -  so at both ends the
-                        // line and the bar are one silhouette, nothing pokes out
-                        // and nothing floats. (r = the bar's corner radius.)
+                        // The line's baseline IS the bar's own outline: it starts at the bar's tip centre, hugs the rounded corner up to the top edge, runs along it, and div...
                         val r = h / 2
                         fun baseY(x: Float): Float {
                             val d = minOf(x, span - x)
@@ -1402,11 +1270,7 @@ fun SeekBar(
                             x += step
                         }
                         path.lineTo(span, mid)
-                        // Close the shape along the bar's own outline, walking
-                        // back underneath the curve, so the layer is a solid
-                        // wave standing on the bar  -  filled, not a hollow line.
-                        // The two edges meet at the tips (both are mid there),
-                        // so the fill pinches shut at the ends and never spills.
+                        // Close the shape along the bar's own outline, walking back underneath the curve, so the layer is a solid wave standing on the bar - filled, not a ho...
                         var bx = span - step
                         while (bx > 0f) {
                             path.lineTo(bx, baseY(bx))
@@ -1419,11 +1283,7 @@ fun SeekBar(
                     wave(flowPathA, 160f, waveAmp1, wavePhase(t, 2.4f) + 2.2f, 1.8f, waveLow.floatValue)
                     wave(flowPathB, 125f, waveAmp2, wavePhase(t, 1.8f) + 1.2f, 1.8f, waveMid.floatValue)
                     wave(flowPathC, 95f, waveAmp3, wavePhase(t, 1.3f), 1f, waveHigh.floatValue)
-                    // A layer's brush over one stretch of the bar, dissolving at
-                    // the bar's tips (fadeIn/fadeOut) so no hard edge ever shows.
-                    // The dissolve is a fixed width in dp at whichever tip the
-                    // stretch touches: as a fraction of the stretch it grew and
-                    // shrank with the played part, and the lines showed their entry.
+                    // A layer's brush over one stretch of the bar, dissolving at the bar's tips (fadeIn/fadeOut) so no hard edge ever shows.
                     fun layerBrush(colors: List<Color>, from: Float, to: Float, fadeIn: Boolean, fadeOut: Boolean, fadeOutWidth: Float = 40.dp.toPx()): Brush {
                         val width = (to - from).coerceAtLeast(1f)
                         val fade = 40.dp.toPx()
@@ -1437,22 +1297,11 @@ fun SeekBar(
                             startX = from, endX = to,
                         )
                     }
-                    // One brush for the layer's whole width: its colours run
-                    // uninterrupted from tip to tip, and only the ALPHA melts  -
-                    // bright on the played side, easing down across a window
-                    // centred on the thumb, the thumb at its exact middle:
-                    // half the melt on the played side, half on the unplayed
-                    // side, dimmed from there to the far tip. A single fill,
-                    // so nothing lies over anything else and no seam can show.
+                    // One brush for the layer's whole width: its colours run uninterrupted from tip to tip, and only the ALPHA melts - bright on the played side, easing...
                     fun junctionBrush(colors: List<Color>, dimmed: List<Color>): Brush {
                         val melt = 56.dp.toPx()
                         val tip = 40.dp.toPx()
-                        // The tip fades give way when the thumb comes near them:
-                        // the fade-in must finish before the melt starts, and
-                        // the fade-out must not begin before the melt ends.
-                        // Otherwise the melt's two stops collapse onto the tip
-                        // stop and the junction turns back into a hard line  -
-                        // the first seconds of a song showed exactly that.
+                        // The tip fades give way when the thumb comes near them: the fade-in must finish before the melt starts, and the fade-out must not begin before the m...
                         val m0 = maxOf(0f, thumbX - melt / 2)
                         val m1 = minOf(span, thumbX + melt / 2)
                         val fadeInEnd = minOf(tip, m0)
@@ -1501,13 +1350,7 @@ fun SeekBar(
                 val bufferedTo = size.width * maxOf(b, f)
                 if (bufferedTo > trackFrom) drawRoundRect(bufferedColor, Offset(trackFrom, y), Size(bufferedTo - trackFrom, h), r)
                 if (amplitude > 0f) {
-                    // Played part as a sine wave, a stroke as thick as the track. The path
-                    // starts and ends on the curve itself: it used to start from the centre
-                    // line, and that first vertical step read as a glitch at the left end.
-                    // A point per pixel keeps the curve smooth instead of faceted, and the
-                    // joins are rounded so the stroke can't kink at the bends. The wave's
-                    // length is a fixed gentle one rather than a multiple of the track's
-                    // thickness, which packed a dozen busy waves across the bar.
+                    // Played part as a sine wave, a stroke as thick as the track.
                     val amp = h * 0.9f * amplitude
                     val length = 45.dp.toPx()
                     val phase = phaseState?.value ?: 0f
@@ -1607,12 +1450,7 @@ private fun rememberWavePhase(): androidx.compose.runtime.State<Float> =
     rememberInfiniteTransition(label = "wave")
         .animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(1_600, easing = LinearEasing)), label = "phase")
 
-/**
- * Now playing, above the dock: a card tinted with the cover's colour, with
- * the song's progress as a ring around the play button. Swipe it sideways to
- * skip. [inline] is the round bubble the card becomes while a page scrolls:
- * the cover in a circle, ringed by progress; tap it to open the player.
- */
+/** Now playing, above the dock: a card tinted with the cover's colour, with the song's progress as a ring around the play button. */
 /** Commands for the mini player's one swipe-down writer (see MiniPlayer). */
 private sealed interface MiniDragCommand {
     data class Move(val y: Float) : MiniDragCommand
@@ -1636,21 +1474,12 @@ fun MiniPlayer(
     hasPrevious: Boolean = false,
     modifier: Modifier = Modifier,
     inline: Boolean = false,
-    /**
-     * A still copy drawn inside the shrinking player card (see PlayerSheet):
-     * the same look, with no gestures, a solid face instead of glass, and
-     * not registered as where the mini player is.
-     */
+    /** A still copy drawn inside the shrinking player card (see PlayerSheet): the same look, with no gestures, a solid face instead of glass, and not regi... */
     replica: Boolean = false,
 ) {
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
-    // Swipe-down positions and releases arrive here as commands, and this
-    // one writer executes them in order. Moves are chased with a stiff,
-    // critically damped spring  -  drawn per frame, so the card glides
-    // between the coarse steps of the incoming events instead of jumping
-    // event to event (the trembling). One writer also means a release can
-    // never fight an in-flight move: the command simply replaces it.
+    // Swipe-down positions and releases arrive here as commands, and this one writer executes them in order.
     val dragPositions = remember { kotlinx.coroutines.channels.Channel<MiniDragCommand>(kotlinx.coroutines.channels.Channel.CONFLATED) }
     LaunchedEffect(Unit) {
         // collectLatest by hand: each new command cancels the in-flight
@@ -1684,22 +1513,22 @@ fun MiniPlayer(
     val threshold = with(LocalDensity.current) { 72.dp.toPx() }
     val dismissThreshold = with(LocalDensity.current) { 56.dp.toPx() }
     val matte = com.sonora.ui.theme.matteMetallicLook()
-    val accent = if (matte) Color(0xFF17191B) else MaterialTheme.colorScheme.primary
-    val track = if (matte) Color(0xFF17191B).copy(alpha = 0.16f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+    val accent = if (matte) com.sonora.ui.theme.SonoraColors.InkDark else MaterialTheme.colorScheme.primary
+    val track = if (matte) com.sonora.ui.theme.SonoraColors.InkDark.copy(alpha = 0.16f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
     // The cover's own colour, faded into the glass, so each song tints the card.
     val seed = rememberArtworkSeed(song.thumbnailUrl, keepLast = true)
     val colourFromCover = com.sonora.data.settings.AppSettings.ui.collectAsState().value.miniPlayerTint
     // The Material look's card is one solid tonal surface, like the bar it sits on.
     val expressive = com.sonora.ui.theme.expressiveLook()
     val tint by animateColorAsState(
-        if (matte) Color(0xDBE5E5E2)
+        if (matte) com.sonora.ui.theme.SonoraColors.GlassMatte
         else if (expressive) MaterialTheme.colorScheme.surfaceContainerHigh
         else ((if (colourFromCover) seed else null) ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(alpha = 0.38f),
         tween(600), label = "miniTint",
     )
 
     val solid = MaterialTheme.colorScheme.surfaceContainerHigh
-    val replicaFace = if (matte) Color(0xFFE5E5E2) else androidx.compose.ui.graphics.lerp(solid, tint.copy(alpha = 1f), tint.alpha)
+    val replicaFace = if (matte) com.sonora.ui.theme.SonoraColors.AluminumBase else androidx.compose.ui.graphics.lerp(solid, tint.copy(alpha = 1f), tint.alpha)
     val landing: Modifier = if (replica) Modifier else with(com.sonora.ui.components.PlayerMorph) { Modifier.miniLanding().hiddenWhilePulled() }
     if (inline) {
         Box(
@@ -1740,7 +1569,7 @@ fun MiniPlayer(
         onClick = onClick,
         shape = shape,
         color = Color.Transparent,
-        contentColor = if (matte) Color(0xFF17191B) else androidx.compose.material3.LocalContentColor.current,
+        contentColor = if (matte) com.sonora.ui.theme.SonoraColors.InkDark else androidx.compose.material3.LocalContentColor.current,
         modifier = modifier
             .then(with(com.sonora.ui.components.PlayerMorph) { Modifier.miniBarLanding(round = false).miniUnderCard() })
             .graphicsLayer {
@@ -1768,12 +1597,7 @@ fun MiniPlayer(
                 }
             }
             .pointerInput(Unit) {
-                // Swipe down to dismiss. Upward pulls belong to pullToOpen
-                // (downward is a dead direction there: pulled clamps at 0)
-                // and sideways swipes to the detector above, so this watcher
-                // takes over only a clearly downward drag: the card follows
-                // the finger down and fades, letting go past the line
-                // dismisses playback, short of it the card springs back.
+                // Swipe down to dismiss.
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var decided = false
@@ -1795,16 +1619,7 @@ fun MiniPlayer(
                             }
                             break
                         }
-                        // Accumulate the framework's own per-event deltas,
-                        // exactly like the sideways detector. Subtracting
-                        // consecutive positions by hand is NOT the same: the
-                        // card moves with this very drag, so each event's
-                        // position arrives expressed against a different
-                        // card position and the difference measures the
-                        // card's own motion too  -  the two fight (the
-                        // trembling). positionChange() is kept consistent
-                        // by the framework, so it only ever measures the
-                        // finger.
+                        // Accumulate the framework's own per-event deltas, exactly like the sideways detector.
                         val ddx = change.positionChange().x
                         val ddy = change.positionChange().y
                         accX += ddx
@@ -1843,15 +1658,12 @@ private fun MiniRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Artwork(s.thumbnailUrl.artworkAt(ROW_ART_PX), Modifier.size(44.dp).then(landing), AppShapes.small)
                 Column(Modifier.padding(start = 12.dp)) {
-                    Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = if (matte) Color(0xFF17191B) else androidx.compose.material3.LocalContentColor.current)
-                    com.sonora.ui.components.SubtitleLine(s.artist, explicit = s.isExplicit == true, style = MaterialTheme.typography.bodySmall, color = if (matte) Color(0xFF36393D) else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = if (matte) com.sonora.ui.theme.SonoraColors.InkDark else androidx.compose.material3.LocalContentColor.current)
+                    com.sonora.ui.components.SubtitleLine(s.artist, explicit = s.isExplicit == true, style = MaterialTheme.typography.bodySmall, color = if (matte) com.sonora.ui.theme.SonoraColors.InkMuted else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
         // Play inside the progress ring.
-        // In the Material look play is a filled circle in the primary container, inside the ring with
-        // a clear gap. A round ring takes a round button: the full player's wide button is where the
-        // shape morphs. A press gives a small springy squash.
         val expressive = com.sonora.ui.theme.expressiveLook()
         val playPress = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
         Box(Modifier.size(if (expressive) 48.dp else 46.dp).clip(CircleShape).then(if (onTogglePlay != null) Modifier.clickable(interactionSource = playPress, indication = androidx.compose.material3.ripple(), onClick = onTogglePlay) else Modifier), contentAlignment = Alignment.Center) {
@@ -1873,11 +1685,11 @@ private fun MiniRow(
                 if (isPlaying) ImageVector.vectorResource(AppIcons.Pause) else ImageVector.vectorResource(AppIcons.PlayArrow),
                 if (isPlaying) "Pause" else "Play",
                 Modifier.size(if (expressive) 20.dp else 24.dp),
-                tint = if (matte) Color(0xFF17191B) else if (expressive) MaterialTheme.colorScheme.onPrimaryContainer else androidx.compose.material3.LocalContentColor.current,
+                tint = if (matte) com.sonora.ui.theme.SonoraColors.InkDark else if (expressive) MaterialTheme.colorScheme.onPrimaryContainer else androidx.compose.material3.LocalContentColor.current,
             )
         }
         MiniNext(onNext, hasNext) {
-            Icon(ImageVector.vectorResource(AppIcons.SkipNext), "Next", Modifier.size(26.dp), tint = if (matte) Color(0xFF17191B).copy(alpha = if (hasNext) 1f else 0.38f) else androidx.compose.material3.LocalContentColor.current)
+            Icon(ImageVector.vectorResource(AppIcons.SkipNext), "Next", Modifier.size(26.dp), tint = if (matte) com.sonora.ui.theme.SonoraColors.InkDark.copy(alpha = if (hasNext) 1f else 0.38f) else androidx.compose.material3.LocalContentColor.current)
         }
     }
 }
@@ -1894,12 +1706,7 @@ private fun MiniNext(onNext: (() -> Unit)?, hasNext: Boolean, icon: @Composable 
     }
 }
 
-/**
- * Swiping the mini player up opens the player, the cover growing out of it
- * with the finger as it goes (see [com.sonora.ui.components.PlayerMorph.pullOpen]).
- * Far enough and it opens, the flight finishing from there; short of that it
- * settles back. With motion reduced it just opens past the line.
- */
+/** Swiping the mini player up opens the player, the cover growing out of it with the finger as it goes (see [com.sonora.ui.components.PlayerMorph.pull... */
 @Composable
 private fun Modifier.pullToOpen(round: Boolean, onOpen: () -> Unit): Modifier {
     val reduce = com.sonora.data.settings.AppSettings.ui.collectAsState().value.reduceAnimation
@@ -1954,11 +1761,7 @@ private fun Modifier.pullToOpen(round: Boolean, onOpen: () -> Unit): Modifier {
                         }
                         break
                     }
-                    // The framework's own delta, never positions subtracted
-                    // by hand: the bar itself moves with other drags (the
-                    // dismiss below, the chrome scroll), and a hand-made
-                    // difference would measure that motion too and read a
-                    // downward drag as an upward pull.
+                    // The framework's own delta, never positions subtracted by hand: the bar itself moves with other drags (the dismiss below, the chrome scroll), and a...
                     val dy = change.positionChange().y
                     if (!decided) {
                         upTravel -= dy
@@ -2172,11 +1975,7 @@ internal fun OutputVolumeBar(receiver: com.sonora.cast.Receiver?, modifier: Modi
     }
 }
 
-/**
- * An empty area that still skips tracks on a sideways swipe, for full-screen cover mode.
- * [enabled] false takes no touches at all, so whatever lies under it gets them (the video pane
- * kept ready, unseen, over the cover).
- */
+/** An empty area that still skips tracks on a sideways swipe, for full-screen cover mode. */
 @Composable
 fun ArtworkSwipeArea(
     onSwipeNext: () -> Unit,
@@ -2206,10 +2005,7 @@ fun ArtworkSwipeArea(
     )
 }
 
-/**
- * The cover as a record: round, with grooves and a spindle hole, turning
- * gently once every 20 seconds while playing, resting where it stopped on pause.
- */
+/** The cover as a record: round, with grooves and a spindle hole, turning gently once every 20 seconds while playing, resting where it stopped on pause. */
 @Composable
 fun VinylPane(
     song: Song,
@@ -2257,7 +2053,7 @@ fun VinylPane(
                     shape = CircleShape
                     clip = true
                 }
-                .background(Color(0xFF111111)),
+                .background(com.sonora.ui.theme.SonoraColors.VinylBlack),
             contentAlignment = Alignment.Center,
         ) {
             Artwork(
@@ -2273,7 +2069,7 @@ fun VinylPane(
                     drawCircle(groove, radius = ring, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.2f))
                     ring += r * 0.035f
                 }
-                drawCircle(Color(0xFF111111), radius = r * 0.045f)
+                drawCircle(com.sonora.ui.theme.SonoraColors.VinylBlack, radius = r * 0.045f)
                 drawCircle(Color.White.copy(alpha = 0.25f), radius = r * 0.045f, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f))
             }
         }
@@ -2282,11 +2078,7 @@ fun VinylPane(
 
 private const val VINYL_DEGREES_PER_SECOND = 360f / 20f
 
-/**
- * While the seek bar is dragged, the line sung at that point in a bubble
- * above the finger. It follows the finger, stays inside the bar's width
- * and changes as the finger crosses into another line.
- */
+/** While the seek bar is dragged, the line sung at that point in a bubble above the finger. */
 @Composable
 private fun BoxScope.ScrubLyric(dragFraction: Float?, durationMs: Long, lyricAt: (Long) -> String?) {
     var last by remember { mutableStateOf<String?>(null) }
@@ -2364,11 +2156,7 @@ private fun Color.shiftTonal(lightnessDelta: Float, saturationScale: Float): Col
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
-/**
- * Ensures a color has sufficient perceived luminance and saturation to stand out
- * vibrantly on dark scrims and backgrounds without washing out or disappearing.
- * Uses WCAG 2.1 relative luminance and HSL space to preserve the original hue.
- */
+/** Ensures a color has sufficient perceived luminance and saturation to stand out vibrantly on dark scrims and backgrounds without washing out or disa... */
 private fun Color.ensureLuminousForDarkBackground(minLuminance: Float = 0.38f): Color {
     val argb = this.toArgb()
     val currentLuminance = ColorUtils.calculateLuminance(argb).toFloat()

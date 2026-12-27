@@ -37,7 +37,7 @@ import com.sonora.ui.theme.AppIcons
 /** YouTube does not always return an image for its special LM playlist. */
 @Composable
 fun LikedPlaylistCover(modifier: Modifier = Modifier, shape: Shape = AppShapes.medium) {
-    Box(modifier.clip(shape).background(Brush.verticalGradient(listOf(Color(0xFF8C6AF0), Color(0xFFF95AAE)))),
+    Box(modifier.clip(shape).background(Brush.verticalGradient(listOf(com.sonora.ui.theme.SonoraColors.LikedSeed, com.sonora.ui.theme.SonoraColors.LikedPinkEnd))),
         contentAlignment = Alignment.Center) {
         androidx.compose.material3.Icon(ImageVector.vectorResource(AppIcons.ThumbUp), "Liked Music artwork",
             Modifier.fillMaxSize(0.35f), tint = Color.White)

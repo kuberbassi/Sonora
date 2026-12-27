@@ -51,12 +51,16 @@ object JapaneseReadings {
         var complete = true
         val wanted = texts.indices.filter { texts[it].any(::needsReading) }
         for (batch in batches(wanted.map { it to joined(texts[it]) })) {
-            val read = runCatching { fetch(batch.map { it.second }) }.getOrNull()
+            val read = runCatching { fetch(batch.map { it.second }) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrNull()
             if (read == null) { complete = false; continue }
             // Lines merged or split on the way back: each one asked for on its own, rather
             // than the whole batch left in kanji.
             val readings = if (read.size == batch.size) read else batch.map { (_, line) ->
-                runCatching { fetch(listOf(line)) }.getOrNull()?.singleOrNull().also { if (it == null) complete = false }
+                runCatching { fetch(listOf(line)) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrNull()?.singleOrNull().also { if (it == null) complete = false }
             }
             fetchedAny = true
             batch.forEachIndexed { i, (index, original) -> out[index] = readings[i]?.takeIf { it.isNotBlank() && it != original } }

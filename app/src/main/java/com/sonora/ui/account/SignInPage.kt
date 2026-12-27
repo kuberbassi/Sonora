@@ -219,5 +219,5 @@ private fun parseCssColor(raw: String?): Color? {
     return Color(parts[0].toInt().coerceIn(0, 255), parts[1].toInt().coerceIn(0, 255), parts[2].toInt().coerceIn(0, 255))
 }
 
-internal val YouTubeMusicRed = Color(0xFFFF0033)
-internal val SpotifyGreen = Color(0xFF1DB954)
+internal val YouTubeMusicRed = com.sonora.ui.theme.SonoraColors.BrandYouTubeMusic
+internal val SpotifyGreen = com.sonora.ui.theme.SonoraColors.BrandSpotify

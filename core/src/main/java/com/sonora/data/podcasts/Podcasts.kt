@@ -259,8 +259,17 @@ object Podcasts {
      */
     suspend fun searchShows(query: String): List<PodcastShow> = withContext(Dispatchers.IO) {
         coroutineScope {
-            val youtube = async { runCatching { PodcastParser.parseShowSearch(Innertube.search(query, SEARCH_SHOWS)) } }
-            val directory = async { runCatching { PodcastFeeds.search(query) }.onFailure { Log.w(TAG, "directory search failed", it) } }
+            val youtube = async {
+                runCatching { PodcastParser.parseShowSearch(Innertube.search(query, SEARCH_SHOWS)) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            }
+            val directory = async {
+                runCatching { PodcastFeeds.search(query) }
+                    .onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) throw it
+                        Log.w(TAG, "directory search failed", it)
+                    }
+            }
             mergeShows(youtube.await(), directory.await())
         }
     }

@@ -79,7 +79,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Telegram's own blue, for its mark. */
-internal val TelegramBlue = Color(0xFF2AABEE)
+internal val TelegramBlue = com.sonora.ui.theme.SonoraColors.BrandTelegram
 
 /** Where the API ID and hash are made. */
 const val TELEGRAM_APPS_URL = "https://my.telegram.org/apps"
@@ -314,7 +314,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.connectedItems(s: Tel
             TelegramMark(48.dp)
             Column(Modifier.padding(start = 16.dp).weight(1f)) {
                 Text(s.name.ifBlank { Tr.t("Signed in") }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Connected to Telegram, read-only", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF2FA35B))
+                Text("Connected to Telegram, read-only", style = MaterialTheme.typography.bodyMedium, color = com.sonora.ui.theme.SonoraColors.StatusConnected)
             }
         }
     }

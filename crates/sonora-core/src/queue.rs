@@ -440,13 +440,14 @@ impl PlaybackQueueEngine {
             return 0;
         }
 
-        if self.shuffle_mode == ShuffleMode::Off || self.current_index.is_none() {
-            self.items.extend(fresh);
-            self.bump_revision();
-            return added;
-        }
-
-        let cur = self.current_index.unwrap();
+        let cur = match (self.shuffle_mode, self.current_index) {
+            (ShuffleMode::Off, _) | (_, None) => {
+                self.items.extend(fresh);
+                self.bump_revision();
+                return added;
+            }
+            (_, Some(cur)) => cur,
+        };
         let upcoming_head = &self.items[..=cur];
         let mut upcoming_tail: Vec<QueuedTrack> = self.items[cur + 1..].to_vec();
 

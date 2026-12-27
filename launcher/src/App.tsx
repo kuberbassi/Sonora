@@ -89,7 +89,7 @@ import { CoverArt, upgradeThumbUrl } from "./components/CoverArt";
 import { ConnectDevicesCard } from "./components/ConnectDevicesCard";
 import { CollectionContextMenu, ContextMenu, type CollectionContextState, type TrackContextState } from "./components/ContextMenu";
 import { EqualizerPanel } from "./components/EqualizerPanel";
-import { FullscreenPlayer } from "./components/FullscreenPlayer";
+const FullscreenPlayer = React.lazy(() => import("./components/FullscreenPlayer").then((m) => ({ default: m.FullscreenPlayer })));
 import { GlideSelect } from "./components/GlideSelect";
 import { HoldButton } from "./components/HoldButton";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
@@ -104,17 +104,20 @@ import { PhoneQrCard } from "./components/PhoneQrCard";
 import { PlaylistFoldersPanel } from "./components/PlaylistFoldersPanel";
 import { PulseHeart } from "./components/PulseHeart";
 import { RubberSegment } from "./components/RubberSegment";
-import { SettingsView } from "./components/SettingsView";
+const SettingsView = React.lazy(() => import("./components/SettingsView").then((m) => ({ default: m.SettingsView })));
 import { EditorialMixArtwork, ShelfCard } from "./components/ShelfCard";
 import { ShelfSection } from "./components/ShelfSection";
 import { EmptyState, PageHeader } from "./components/PageChrome";
 import { SmartPlaylistsPanel, loadSmartMix } from "./components/SmartPlaylistsPanel";
 import { SignalPathModal } from "./components/SignalPathModal";
-import { TogetherView, toRoomTrack, fromRoomTrack } from "./components/TogetherView";
+const TogetherView = React.lazy(() => import("./components/TogetherView").then((m) => ({ default: m.TogetherView })));
 import { RoomCode, roomIdentity } from "./together/crypto";
 import { RoomSession, type RoomPlayer, type RoomView } from "./together/session";
 import { UsersRound } from "lucide-react";
-import { DownloadsView, RadioView, ReplayView, SearchView } from "./components/SubViews";
+import { DownloadsView } from "./components/views/downloads";
+import { RadioView } from "./components/views/radio";
+import { SearchView } from "./components/views/search";
+const ReplayView = React.lazy(() => import("./components/views/replay").then((m) => ({ default: m.ReplayView })));
 import { SwipeToast, type SwipeToastVariant } from "./components/SwipeToast";
 import {
   TrackRow,
@@ -132,66 +135,22 @@ import {
 import { ElasticSlider } from "./components/ElasticSlider";
 import { WarmTooltip } from "./components/WarmTooltip";
 
-function isRegularSpotifyPlaylist(s: SpotifySyncLink): boolean {
-  const folder = s.folder_name?.split(/\s*[/\\>]\s*/).map(name => name.trim().toLowerCase()) ?? [];
-  const generatedFolder = folder.some(name => /^(blends?|mix(?:es)?)$/.test(name));
-  const generatedBySpotify = s.owner_name?.trim().toLowerCase() === "spotify" && /^(daily mix|discover weekly|release radar|daylist|blend\b|.*\b mix\b)/i.test(s.title);
-  return !generatedFolder && !generatedBySpotify;
-}
-
-function mixSortRank(title: string): number {
-  const lower = title.toLowerCase();
-  if (lower.includes("supermix")) return 0;
-  const num = title.match(/\b(\d+)\b/);
-  if (num) return Number(num[1]);
-  if (lower.includes("discover")) return 900;
-  if (lower.includes("release radar")) return 901;
-  if (lower.includes("replay") || lower.includes("archive")) return 902;
-  return 999;
-}
-
-function sortMixItemsByNumber<T extends { title: string }>(items: T[]): T[] {
-  return [...items]
-    .map((item, idx) => ({ item, idx, rank: mixSortRank(item.title) }))
-    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
-    .map((entry) => entry.item);
-}
-
-function formatRuntimeSummary(tracks: Track[]): string {
-  const totalMs = tracks.reduce((sum, t) => sum + Math.max(0, t.duration_ms ?? 0), 0);
-  if (totalMs <= 0) return "";
-  const totalMins = Math.round(totalMs / 60000);
-  const hrs = Math.floor(totalMins / 60);
-  const mins = totalMins % 60;
-  if (hrs > 0) return mins > 0 ? `${hrs} hr ${mins} min` : `${hrs} hr`;
-  return `${Math.max(1, totalMins)} min`;
-}
-
-function cleanShelfArtist(raw?: string | null): string {
-  if (!raw) return "";
-  const parts = raw
-    .split(/\s*[•·]\s*/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const filtered = parts.filter((seg) => {
-    const lower = seg.toLowerCase();
-    if (
-      ["song", "video", "single", "ep", "album", "playlist", "podcast", "episode", "artist"].includes(
-        lower
-      )
-    ) {
-      return false;
-    }
-    if (/^\d[\d.,]*\s*[kmb]?\+?\s*(views?|plays?|listeners?|subscribers?|songs?|tracks?)$/i.test(seg)) {
-      return false;
-    }
-    if (/^(19|20)\d{2}$/.test(seg) || /^\d{1,2}:\d{2}(:\d{2})?$/.test(seg)) {
-      return false;
-    }
-    return true;
-  });
-  return (filtered.length > 0 ? filtered.join(" · ") : raw).trim();
-}
+import {
+  RECENT_CONTEXTS_STORAGE_KEY,
+  cleanShelfArtist,
+  connectTrack,
+  formatRuntimeSummary,
+  fromRoomTrack,
+  inferToastVariant,
+  isArtistCard,
+  isRegularSpotifyPlaylist,
+  loadStoredContexts,
+  localTrack,
+  parseDurationTextSec,
+  sortMixItemsByNumber,
+  toRoomTrack,
+  type PlaybackContextRef,
+} from "./utils/appHelpers";
 import type {
   AccountProfile,
   AppConfig,
@@ -253,69 +212,6 @@ type ToastItem = {
   undoLabel?: string;
   onUndo?: () => void;
 };
-
-function isArtistCard(item: ShelfItem): boolean {
-  if (typeof item.is_artist === "boolean") return item.is_artist;
-  return Boolean(item.browse_id?.startsWith("UC") && !item.video_id && !item.playlist_id);
-}
-
-function inferToastVariant(msg: string): SwipeToastVariant {
-  const lower = msg.toLowerCase();
-  if (
-    /failed|error|timed out|timeout|unavailable|invalid|504|502|503|404|403|401|could not|cannot|unable/i.test(
-      lower
-    )
-  ) {
-    return "error";
-  }
-  if (/syncing|fetching|loading|pairing|refreshing|starting/i.test(lower)) {
-    return "info";
-  }
-  return "success";
-}
-
-function parseDurationTextSec(text?: string | null): number | null {
-  if (!text) return null;
-  const parts = text.trim().split(":").map(Number);
-  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  return null;
-}
-
-type PlaybackContextRef = {
-  id: string;
-  kind: "playlist" | "album" | "artist" | "radio" | "mix";
-  title: string;
-  subtitle: string;
-  cover: string | null;
-  playlistId?: string | null;
-  browseId?: string | null;
-  artistName?: string | null;
-  stationUrl?: string | null;
-  trackIds: string[];
-};
-
-function connectTrack(track: Track): ConnectCTrack {
-  return {id:track.id, title:track.title, artist:track.artist, thumb:track.thumbnail_url, length:track.duration_text, album:track.album_name};
-}
-
-function localTrack(track: ConnectCTrack): Track {
-  return {id:track.id, title:track.title, artist:track.artist ?? "", thumbnail_url:track.thumb, duration_text:track.length, album_name:track.album, is_explicit:false};
-}
-
-const RECENT_CONTEXTS_STORAGE_KEY = "sonora_recent_contexts_v1";
-
-function loadStoredContexts(): PlaybackContextRef[] {
-  try {
-    const raw = window.localStorage.getItem(RECENT_CONTEXTS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as PlaybackContextRef[]).slice(0, 8) : [];
-  } catch {
-    return [];
-  }
-}
 
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -6074,6 +5970,7 @@ export const App: React.FC = () => {
 
             {(tab === "replay" || tab === "wrapped" || tab === "listening") && (
               <div className="view-enter">
+                <React.Suspense fallback={null}>
                 <ReplayView
                   mode={tab === "listening" ? "profile" : tab}
                   navigation={listeningNavigation}
@@ -6095,10 +5992,11 @@ export const App: React.FC = () => {
                   onPlayCollection={(item) => { void playShelfItem(item); }}
                   onContextMenu={openTrackMenu}
                 />
+                </React.Suspense>
               </div>
             )}
 
-            {tab === "together" && <TogetherView profileName={profile?.name} room={roomView} starting={roomStarting} session={roomRef.current} picksPlayNow={roomPicksPlayNow} onPicksPlayNow={(value)=>{setRoomPicksPlayNow(value);localStorage.setItem("sonora:room-picks-play-now",value?"on":"off");}} onStart={startRoom} onLeave={leaveRoom} />}
+            {tab === "together" && <React.Suspense fallback={null}><TogetherView profileName={profile?.name} room={roomView} starting={roomStarting} session={roomRef.current} picksPlayNow={roomPicksPlayNow} onPicksPlayNow={(value)=>{setRoomPicksPlayNow(value);localStorage.setItem("sonora:room-picks-play-now",value?"on":"off");}} onStart={startRoom} onLeave={leaveRoom} /></React.Suspense>}
 
             {tab === "library" && (
               <div className="view-enter">
@@ -7733,6 +7631,7 @@ export const App: React.FC = () => {
             )}
 
             {tab === "settings" && config && (
+              <React.Suspense fallback={null}>
               <SettingsView
                 onOpenSubsonic={() => navigate("subsonic")}
                 config={config}
@@ -7787,6 +7686,7 @@ export const App: React.FC = () => {
                   void refreshListening();
                 }}
               />
+              </React.Suspense>
             )}
           </div>
         </main>
@@ -7795,7 +7695,7 @@ export const App: React.FC = () => {
         {inspectorOpen && (
           <motion.div className="right-panel-shell" key="right-panel" initial={{ width: 0, opacity: 0 }} animate={{ width: 392, opacity: 1 }} exit={{ width: 0, opacity: 0 }} transition={reducedMotion ? {duration:0} : {duration:.26,ease:[.22,1,.36,1]}}>
             <div className="right-panel-inner">
-            {panelKind === "together" ? <aside className="inspector-pane together-inspector"><div className="inspector-head together-inspector-head"><div><UsersRound size={19}/><h2>Listen together</h2></div><button type="button" className="icon-btn" aria-label="Close Listen Together" onClick={()=>setInspectorOpen(false)}><X size={17}/></button></div><div className="inspector-scroll"><TogetherView compact profileName={profile?.name} room={roomView} starting={roomStarting} session={roomRef.current} picksPlayNow={roomPicksPlayNow} onPicksPlayNow={(value)=>{setRoomPicksPlayNow(value);localStorage.setItem("sonora:room-picks-play-now",value?"on":"off");}} onStart={startRoom} onLeave={leaveRoom}/></div></aside> : <InspectorPane
+            {panelKind === "together" ? <aside className="inspector-pane together-inspector"><div className="inspector-head together-inspector-head"><div><UsersRound size={19}/><h2>Listen together</h2></div><button type="button" className="icon-btn" aria-label="Close Listen Together" onClick={()=>setInspectorOpen(false)}><X size={17}/></button></div><div className="inspector-scroll"><React.Suspense fallback={null}><TogetherView compact profileName={profile?.name} room={roomView} starting={roomStarting} session={roomRef.current} picksPlayNow={roomPicksPlayNow} onPicksPlayNow={(value)=>{setRoomPicksPlayNow(value);localStorage.setItem("sonora:room-picks-play-now",value?"on":"off");}} onStart={startRoom} onLeave={leaveRoom}/></React.Suspense></div></aside> : <InspectorPane
             tab={inspectorTab}
             onTabChange={setInspectorTab}
             onClose={() => setInspectorOpen(false)}
@@ -8166,7 +8066,8 @@ export const App: React.FC = () => {
       {/* Immersive Fullscreen Player */}
       <AnimatePresence initial={false}>
       {fullscreenOpen && !activeRadio && currentSong && config && (
-        <FullscreenPlayer key="fullscreen-player"
+        <React.Suspense fallback={null} key="fullscreen-player">
+        <FullscreenPlayer
           song={currentSong}
           playing={effectivePlaying}
           buffering={effectiveBuffering}
@@ -8211,6 +8112,7 @@ export const App: React.FC = () => {
           onSaveQueuePlaylist={saveQueuePlaylist}
           onOpenArtist={openArtist}
         />
+        </React.Suspense>
       )}
       </AnimatePresence>
 

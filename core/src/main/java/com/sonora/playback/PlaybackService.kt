@@ -96,17 +96,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
-/**
- * Foreground media session hosting playback, the queue, autoplay, the audio
- * chain and listening history.
- *
- * Data path: an `sonora://track/<id>` item is looked up in [AudioCache]
- * first, by video id; only on a miss is it resolved through [StreamResolver]
- * and fetched. Local files (`content://`) skip both.
- *
- * Audio path: decoder → [DspAudioProcessor] (EQ, tone, balance, widening,
- * levelling, limiter) → ExoPlayer's silence skipping and speed/pitch → output.
- */
+/** Foreground media session hosting playback, the queue, autoplay, the audio chain and listening history. */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
 
@@ -169,12 +159,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * The playing stream's quality for the Discord card, in the quality badge's own
-     * terms: "Lossless · 16-bit · 44.1 kHz" for a lossless stream, the bitrate and
-     * rate otherwise; null while the format isn't known. Bit depth is a
-     * lossless-only figure, as on the format sheet.
-     */
+    /** The playing stream's quality for the Discord card, in the quality badge's own terms: "Lossless · 16-bit · 44.1 kHz" for a lossless stream, the bitr... */
     private fun discordQuality(p: Player): String? {
         // The format getters live on ExoPlayer, not on the Player interface.
         val format = (p as? ExoPlayer)?.audioFormat ?: return null
@@ -214,10 +199,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun selectedUri(uri: Uri): Uri = startupToken(uri)?.let { startupSelections[it]?.selected } ?: uri
 
-    /**
-     * Puts the playing song [id] onto its music video, or back onto its audio, where it stands.
-     * Nothing happens unless [id] is the song playing, nor onto a video with music videos off.
-     */
+    /** Puts the playing song [id] onto its music video, or back onto its audio, where it stands. */
     private fun switchVideo(id: String, on: Boolean) {
         if (on && !AppSettings.playback.value.videoModeEnabled) return
         val player = mediaSession?.player as? ExoPlayer ?: return
@@ -248,11 +230,7 @@ class PlaybackService : MediaLibraryService() {
         if (playing) player.play()
     }
 
-    /**
-     * The one address a song's audio plays from, whichever mode shows it:
-     * the rendition it was on when video mode took over, else the best
-     * external rendition on record for it, else its plain track address.
-     */
+    /** The one address a song's audio plays from, whichever mode shows it: the rendition it was on when video mode took over, else the best external rendi... */
     private fun audioUriFor(id: String): Uri {
         val stashed = videoAudioStash?.takeIf { it.first == id }?.second
         if (stashed != null && externalStreamKeyOf(selectedUri(stashed)) != null) return stashed
@@ -260,14 +238,7 @@ class PlaybackService : MediaLibraryService() {
         return stashed ?: trackUri(id)
     }
 
-    /**
-     * Puts the current song back onto its video item when something rebuilt
-     * it plain while the user had it in video mode. The video item's audio
-     * side is built from audioUriFor, so the heal restores the upgrade as
-     * well as the picture; position and play state are carried across like
-     * the switch's own swap, and the swap is marked so the transition it
-     * causes is not mistaken for a new listen or a new start.
-     */
+    /** Puts the current song back onto its video item when something rebuilt it plain while the user had it in video mode. */
     private fun healVideoMode() {
         val id = videoModeSongId ?: return
         val player = mediaSession?.player as? ExoPlayer ?: return
@@ -285,11 +256,7 @@ class PlaybackService : MediaLibraryService() {
         if (playing) player.play()
     }
 
-    /**
-     * [item] pointed at exactly the stream the main player chose for it, so a
-     * second player plays the same file (and reads it from the cache) rather
-     * than choosing again; null while the choice is still being made.
-     */
+    /** [item] pointed at exactly the stream the main player chose for it, so a second player plays the same file (and reads it from the cache) rather than... */
     private fun sameStream(item: MediaItem): MediaItem? {
         val raw = item.localConfiguration?.uri ?: return null
         val token = startupToken(raw)
@@ -353,10 +320,7 @@ class PlaybackService : MediaLibraryService() {
                         val resolved = ExternalStreams.resolve(mediaItem.mediaId, addon.key)
                         if (externalStreamKeyOf(spec.uri) != null) spec.withUri(android.net.Uri.parse(resolved)) else spec
                     }
-                    // Kept in the song cache under the add-on stream's own address (not the
-                    // short-lived URL it resolves to), so an upgrade can be fetched ahead
-                    // by a silent player and then played from what's already here.
-                    // In pieces, each asked for only as playback nears it (see ChunkedDataSource).
+                    // Kept in the song cache under the add-on stream's own address (not the short-lived URL it resolves to), so an upgrade can be fetched ahead by a sile...
                     val pieces = androidx.media3.datasource.DataSource.Factory { ChunkedDataSource(resolving.createDataSource()) { true } }
                     val data = androidx.media3.datasource.cache.CacheDataSource.Factory()
                         .setCache(AudioCache.get(context))
@@ -367,23 +331,14 @@ class PlaybackService : MediaLibraryService() {
                 val uri = withoutStartup(input)
                 val id = videoIdOf(uri) ?: return sources.createMediaSource(mediaItem)
                 if (isVideoUri(uri)) {
-                    // Video mode: the song's own audio on the rendition it is on
-                    // (see audioUriFor — an upgraded song keeps its upgrade under
-                    // the picture), chosen by this same factory so its usual
-                    // source choice applies, with the picture-only stream laid
-                    // over it. One item to the queue and the seek bar; two
-                    // streams underneath, started together.
+                    // Video mode: the song's own audio on the rendition it is on (see audioUriFor - an upgraded song keeps its upgrade under the picture), chosen by this...
                     val audioSide = this.createMediaSource(mediaItem.buildUpon().setUri(audioUriFor(id)).build())
                     val picture = mediaItem.buildUpon().setUri(videoOnlyUri(id, videoStepOf(uri), videoHeightOf(uri))).build()
                     // An art track's picture is its linked music video, without the stretches of it
                     // that aren't the song, so the two run in step; cut where the song ends.
                     val link = StreamResolver.videoLinkOf(id)
                     val videoSide = if (link == null) sources.createMediaSource(picture) else linkedPicture(sources, picture, link)
-                    // The picture side leads: a merged source publishes its
-                    // first source's item as the playing one, and the player
-                    // reads video mode off that item's address — led by the
-                    // audio side, the item would read as a plain song and the
-                    // switch would settle straight back off.
+                    // The picture side leads: a merged source publishes its first source's item as the playing one, and the player reads video mode off that item's addre...
                     return androidx.media3.exoplayer.source.MergingMediaSource(
                         /* adjustPeriodTimeOffsets = */ false,
                         /* clipDurations = */ link != null && link.pictureMs() >= link.songMs,
@@ -456,20 +411,13 @@ class PlaybackService : MediaLibraryService() {
                     .setEnableFloatOutput(true)
                     .setAudioProcessorChain(DefaultAudioSink.DefaultAudioProcessorChain())
                     .apply {
-                        // Only the main player takes the DAC exclusively: the bridge opening its
-                        // own output would switch the DAC under the song that's playing.
-                        // Sonora's own bit-perfect outputs first (USB driver, exclusive built-in DAC),
-                        // then Android 14's USB path, then Android's usual output.
+                        // Only the main player takes the DAC exclusively: the bridge opening its own output would switch the DAC under the song that's playing.
                         if (exclusive) setAudioOutputProvider(com.sonora.playback.nativeout.NativeOutputProvider(ExclusiveUsbOutputProvider(
                             androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider.Builder(context).build())))
                     }
                     .build(),
                 effects,
-                // Float where asked for, and for an exclusive USB DAC whenever the song has more
-                // than 16 bits: float carries 24-bit samples exactly, and they go out whole.
-                // Not while the song is stretched in time: Media3 changes speed and pitch, skips
-                // silence and nudges a listening room's sync only on 16-bit output, and on float
-                // it quietly plays at normal speed. The effects still run on float before that.
+                // Float where asked for, and for an exclusive USB DAC whenever the song has more than 16 bits: float carries 24-bit samples exactly, and they go out...
                 floatWanted = { source ->
                     allowFloat && !stretching() && (
                             AppSettings.playback.value.floatOutput ||
@@ -490,10 +438,7 @@ class PlaybackService : MediaLibraryService() {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMsForStreaming(30_000, FAR_BUFFER_MS, 500, 2_000)
             .setBufferDurationsMsForLocalPlayback(5_000, FAR_BUFFER_MS, 250, 500)
-            // The byte ceiling decides, not the time one: a whole song at CD
-            // quality, a couple of minutes at 24-bit/96 kHz, so a fetched track is
-            // fetched once and seeks within it are instant. 8 MB held only about
-            // 15 s of hi-res FLAC, and any dip in the connection stalled it.
+            // The byte ceiling decides, not the time one: a whole song at CD quality, a couple of minutes at 24-bit/96 kHz, so a fetched track is fetched once an...
             .setTargetBufferBytes(FAR_BUFFER_BYTES)
             // However heavy the stream, at least the minimum time ahead is held.
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -750,11 +695,7 @@ class PlaybackService : MediaLibraryService() {
                                     .setUpstreamDataSourceFactory(null),
                             )
                         }
-                        // Then the network, into the same cache, YouTube's stream or a FLAC alike: the end
-                        // of the song playing (a FLAC is fetched only half a minute to a minute ahead, so
-                        // its end often isn't in yet when it's read) and the next song's first half minute
-                        // (under Data saver only its first 10 s are fetched ahead). The player then plays
-                        // those bytes from the cache.
+                        // Then the network, into the same cache, YouTube's stream or a FLAC alike: the end of the song playing (a FLAC is fetched only half a minute to a min...
                         if (network && !Podcasts.isEpisode(id)) add(cached)
                     }
                 },
@@ -930,12 +871,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { releaseWhenIdle(player) }
     }
 
-    /**
-     * Paused for a while, the player is stopped: it stops buffering ahead, lets go of its
-     * decoders and connections, and the checks in this service have nothing to do. The queue
-     * and the position stay, and Play prepares it again. Left prepared, a paused player kept
-     * fetching audio and the app stayed busy in the background for hours after listening.
-     */
+    /** Paused for a while, the player is stopped: it stops buffering ahead, lets go of its decoders and connections, and the checks in this service have n... */
     private suspend fun releaseWhenIdle(player: ExoPlayer) {
         playWhenReadyFlow(player).collectLatest { wanted ->
             if (wanted) return@collectLatest
@@ -949,11 +885,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * A song disliked anywhere (the app, the notification, a car) stops being
-     * heard: if it's playing it's skipped, and the copies of it still to come
-     * leave the queue. Songs already played stay, so going back still works.
-     */
+    /** A song disliked anywhere (the app, the notification, a car) stops being heard: if it's playing it's skipped, and the copies of it still to come lea... */
     private suspend fun skipDisliked(player: ExoPlayer) {
         var before: Set<String>? = null
         LibraryStore.disliked.collect { now ->
@@ -975,10 +907,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * Puts back the queue from last time, paused where it was left and not
-     * prepared: nothing is fetched until play is pressed.
-     */
+    /** Puts back the queue from last time, paused where it was left and not prepared: nothing is fetched until play is pressed. */
     private fun restoreQueue(player: ExoPlayer) {
         if (player.mediaItemCount > 0) return
         val saved = QueueStore.load() ?: return
@@ -992,10 +921,7 @@ class PlaybackService : MediaLibraryService() {
         player.repeatMode = saved.repeat
     }
 
-    /**
-     * With the whole queue on repeat, songs queued by hand play once: when a
-     * song of the list comes round, the ones already played leave.
-     */
+    /** With the whole queue on repeat, songs queued by hand play once: when a song of the list comes round, the ones already played leave. */
     private fun dropPlayedHandQueued() {
         val player = mediaSession?.player ?: return
         if (player.repeatMode != Player.REPEAT_MODE_ALL || player.shuffleModeEnabled) return
@@ -1003,10 +929,7 @@ class PlaybackService : MediaLibraryService() {
         QueueTimeline.playedUser(tiers, player.currentMediaItemIndex).asReversed().forEach(player::removeMediaItem)
     }
 
-    /**
-     * Saves the queue a few seconds after it changes, and the place of a song playing on once a
-     * minute (see [QueueStore.due]); the service saves it once more when it closes.
-     */
+    /** Saves the queue a few seconds after it changes, and the place of a song playing on once a minute (see [QueueStore.due]); the service saves it once... */
     private suspend fun keepQueueSaved(player: ExoPlayer) {
         var last: QueueStore.Saved? = null
         var touched = true
@@ -1059,10 +982,7 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
-    /**
-     * Pauses at the time the sleep timer names, or at the end of the current
-     * track (ExoPlayer's own pause-at-end, so it lands on the boundary).
-     */
+    /** Pauses at the time the sleep timer names, or at the end of the current track (ExoPlayer's own pause-at-end, so it lands on the boundary). */
     private suspend fun runSleepTimer(player: ExoPlayer) {
         SleepTimer.state.collectLatest { state ->
             player.pauseAtEndOfMediaItems = state is SleepTimer.State.EndOfTrack
@@ -1138,11 +1058,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         mediaSession
 
-    /**
-     * A second session, only while another of the person's devices plays
-     * (Connect): the notification, the lock screen and headphone buttons show
-     * and control that device through it. The app keeps talking to [mediaSession].
-     */
+    /** A second session, only while another of the person's devices plays (Connect): the notification, the lock screen and headphone buttons show and cont... */
     private var remoteSession: MediaSession? = null
     private var remotePlayer: ConnectRemotePlayer? = null
 
@@ -1154,12 +1070,7 @@ class PlaybackService : MediaLibraryService() {
         remoteLeaving = null
         if (device == null) {
             if (remoteSession == null) return
-            // Playback handed to this phone: its own song takes the notification while the
-            // other device's still holds the service in the foreground. Removed first, the
-            // service left the foreground, and from the background Android won't let it back,
-            // so the phone played with no notification until the app was opened. The hand-over
-            // and the phone's own start come in either order, so the other device's session
-            // waits a moment for the phone's player to be meant to play.
+            // Playback handed to this phone: its own song takes the notification while the other device's still holds the service in the foreground.
             remoteLeaving = scope.launch {
                 val started = kotlinx.coroutines.withTimeoutOrNull(HAND_OVER_WAIT_MS) {
                     while (mediaSession?.player?.let { it.playWhenReady && it.mediaItemCount > 0 } != true) kotlinx.coroutines.delay(100)
@@ -1266,10 +1177,7 @@ class PlaybackService : MediaLibraryService() {
         if (AppSettings.playback.value.stopOnTaskRemoved) {
             player.pause()
             player.stop()
-            // The Discord session closes here, while the process is certainly
-            // alive: a swipe from recents can kill it without onDestroy ever
-            // running, and a socket left to die on its own keeps the card up
-            // until Discord's heartbeat gives up on it, a minute or more.
+            // The Discord session closes here, while the process is certainly alive: a swipe from recents can kill it without onDestroy ever running, and a socke...
             com.sonora.data.discord.DiscordRpc.closeSession()
             stopSelf()
             return
@@ -1280,12 +1188,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * Connect with the app closed: while music plays, the service holds a
-     * player of its own for it, so the person's other devices still see and
-     * control this phone. Let go a while after it stops, so the service can
-     * go too.
-     */
+    /** Connect with the app closed: while music plays, the service holds a player of its own for it, so the person's other devices still see and control t... */
     private var connectPlayer: PlayerConnection? = null
     private var connectLetGo: kotlinx.coroutines.Job? = null
 
@@ -1294,11 +1197,7 @@ class PlaybackService : MediaLibraryService() {
     private var localPlaying = false
     private var remotePlaying = false
 
-    /**
-     * Whether music playing here keeps Connect going with the app closed: always on the watch
-     * ([PlaybackHooks.keepRemote]), on a phone only once the person turned it on
-     * ([com.sonora.data.connect.Connect.keepInBackground]).
-     */
+    /** Whether music playing here keeps Connect going with the app closed: always on the watch ([PlaybackHooks.keepRemote]), on a phone only once the pers... */
     private fun keepsLocal(): Boolean =
         localPlaying && (PlaybackHooks.keepRemote || com.sonora.data.connect.Connect.keepInBackground.value)
 
@@ -1380,21 +1279,9 @@ class PlaybackService : MediaLibraryService() {
         super.onDestroy()
     }
 
-    /**
-     * The session's callback, for the app's own controller and for media
-     * browsers like Android Auto.
-     *
-     * Items that arrive from a controller may have lost their URI on the way
-     * (Media3 only carries it across a binder in some cases), so it's rebuilt
-     * from the media id, which always survives. A browser's items carry the
-     * list they were shown in; [CarLibrary.resolve] queues that list.
-     */
+    /** The session's callback, for the app's own controller and for media browsers like Android Auto. */
     private val sessionCallback = object : MediaLibrarySession.Callback {
-        /**
-         * While another of the person's devices plays (Connect), the buttons
-         * on headphones, a car or a watch act there, whichever session the
-         * system sends them to.
-         */
+        /** While another of the person's devices plays (Connect), the buttons on headphones, a car or a watch act there, whichever session the system sends th... */
         override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
             if (com.sonora.data.connect.Connect.controlling.value == null) return false
             val key = if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -1458,10 +1345,7 @@ class PlaybackService : MediaLibraryService() {
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
-        /**
-         * "Resume" from the system's media controls or a Bluetooth play button
-         * when the app isn't running: the queue saved last time, where it was.
-         */
+        /** "Resume" from the system's media controls or a Bluetooth play button when the app isn't running: the queue saved last time, where it was. */
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -1573,12 +1457,7 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
-    /**
-     * Started by a home-screen widget's row (the hub): plays what it sent at once, with no screen
-     * of the app opened. One song plays alone and its radio follows, as autoplay carries on after
-     * any song; [PlaySongs.LIST_LIKED] plays the liked songs in a random order. It's a foreground start, as
-     * the widget's play key is, and playing at once is what puts the service in the foreground.
-     */
+    /** Started by a home-screen widget's row (the hub): plays what it sent at once, with no screen of the app opened. */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Media3 handles its own (media keys, notification buttons) and passes over the rest.
         val handled = super.onStartCommand(intent, flags, startId)
@@ -1882,13 +1761,7 @@ class PlaybackService : MediaLibraryService() {
         youtubeListen = null
     }
 
-    /**
-     * What the listener did with [song] (let it play, skipped it, stopped part way) goes to what
-     * chooses the songs to come: the taste model learns from AutoPlay's songs, the session and
-     * the playlists played from take every song in, a song heard and not read yet is read for
-     * how it sounds (from the cache, nothing fetched), and a skip turns AutoPlay's songs still
-     * to come towards what was let play.
-     */
+    /** What the listener did with [song] (let it play, skipped it, stopped part way) goes to what chooses the songs to come: the taste model learns from A... */
     private fun learnFromListen(song: Song, heard: Long, length: Long?, uri: Uri?, startedAt: Long) {
         if (Podcasts.isEpisode(song.videoId) || com.sonora.data.audiobooks.Audiobooks.isChapter(song.videoId)) return
         val outcome = com.sonora.data.reco.ListeningSession.outcome(heard, length)
@@ -1927,12 +1800,7 @@ class PlaybackService : MediaLibraryService() {
 
     private var steerJob: Job? = null
 
-    /**
-     * After a skip, AutoPlay's songs still to come put back in order with it taken in (see
-     * [QueueEngine.steer]). The next song stays: it may be loading or mixing in already. Not
-     * under the player's own shuffle or repeat one, and the queue must still be as it was when
-     * the order was worked out.
-     */
+    /** After a skip, AutoPlay's songs still to come put back in order with it taken in (see [QueueEngine.steer]). The next song stays: it may be loading o... */
     private fun steerAfterSkip() {
         val player = mediaSession?.player ?: return
         if (player.shuffleModeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE) return
@@ -2013,21 +1881,8 @@ class PlaybackService : MediaLibraryService() {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var loudnessSession = C.AUDIO_SESSION_ID_UNSET
 
-    /**
-     * Loudness normalization the way YouTube does it: one fixed gain per
-     * track, from YouTube's own measurement of that track ([StreamResolver.loudnessDbFor]),
-     * applied with the platform's LoudnessEnhancer. Loud masters come down to
-     * the reference without boosting quiet tracks when their peak is unknown.
-     * Without a figure, or
-     * with the setting off, the gain is zero and the effect is off.
-     */
-    /**
-     * Tells the system a music session is open, so the phone's own sound
-     * effects (Dolby Atmos, Samsung's SoundAlive and Adapt Sound, the system
-     * equalizer and similar) attach to this app the way they do to the stock
-     * players. Without this many phones leave Sonora unprocessed and it
-     * sounds flatter and quieter next to other apps.
-     */
+    /** Loudness normalization the way YouTube does it: one fixed gain per track, from YouTube's own measurement of that track ([StreamResolver.loudnessDbF... */
+    /** Tells the system a music session is open, so the phone's own sound effects (Dolby Atmos, Samsung's SoundAlive and Adapt Sound, the system equalizer... */
     private var effectSession = C.AUDIO_SESSION_ID_UNSET
 
     private fun openEffectSession(session: Int) {
@@ -2058,11 +1913,7 @@ class PlaybackService : MediaLibraryService() {
     /** The loudness gain on the playing song, for a crossfade tail playing it out. */
     private var appliedLoudnessMb: Int? = null
 
-    /**
-     * The loudness gain, in millibels, normalization gives [item] when it plays, or null
-     * when it gets none (normalization off, bit-perfect, a lossless file, or YouTube's
-     * figure for it not known yet). The same reckoning as [applyLoudness].
-     */
+    /** The loudness gain, in millibels, normalization gives [item] when it plays, or null when it gets none (normalization off, bit-perfect, a lossless fi... */
     private fun loudnessMbFor(item: MediaItem): Int? {
         val pb = AppSettings.playback.value
         if (!pb.loudnessNormalization || BitPerfectUsb.active) return null
@@ -2091,7 +1942,9 @@ class PlaybackService : MediaLibraryService() {
         if (!lossless && !pendingSelection && db == null && id != null && isYouTubeId(id) && AppSettings.playback.value.loudnessNormalization) {
             loudnessRetry = scope.launch {
                 delay(LOUDNESS_RETRY_MS)
-                withContext(Dispatchers.IO) { runCatching { StreamResolver.resolve(id) } }
+                withContext(Dispatchers.IO) {
+                    runCatching { StreamResolver.resolve(id) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                }
                 if (player.currentMediaItem?.mediaId == id && StreamResolver.loudnessDbFor(id) != null) applyLoudness()
             }
         }
@@ -2159,22 +2012,10 @@ class PlaybackService : MediaLibraryService() {
     // ---- Quality upgrade -----------------------------------------------------------
 
     private var upgradeJob: Job? = null
-    /**
-     * The address a song's audio was playing from when video mode took it
-     * over, kept so the video's audio side and the way back both use that
-     * very rendition: an upgraded song is never thrown back to its plain
-     * track to be upgraded all over again.
-     */
+    /** The address a song's audio was playing from when video mode took it over, kept so the video's audio side and the way back both use that very rendit... */
     @Volatile private var videoAudioStash: Pair<String, Uri>? = null
 
-    /**
-     * The song the user left in video mode, remembered while it stays the
-     * current song. The mode is a fact about the song's playback, not about
-     * one item instance: anything that rebuilds the item plain while it
-     * plays — a repeat at its end, an error recovery, a queue rebuild —
-     * is healed straight back (see healVideoMode). Forgotten the moment a
-     * different song becomes current.
-     */
+    /** The song the user left in video mode, remembered while it stays the current song. */
     @Volatile private var videoModeSongId: String? = null
 
     /** The song a heal swap is carrying back to its video item, if one is in flight. */
@@ -2192,13 +2033,7 @@ class PlaybackService : MediaLibraryService() {
     /** The song being swapped onto its better stream; its transition isn't a new listen. */
     private var swappingTo: String? = null
 
-    /**
-     * As each song starts, looks for a better stream (a verified FLAC from the
-     * add-ons, JioSaavn, or [StreamResolver.findUpgrade]) and swaps to it in
-     * place once the song is sounding with a little buffered, so the search
-     * runs alongside the start rather than after it. Also run from the
-     * player's menu.
-     */
+    /** As each song starts, looks for a better stream (a verified FLAC from the add-ons, JioSaavn, or [StreamResolver.findUpgrade]) and swaps to it in pla... */
     private fun scheduleUpgrade(
         force: Boolean = false,
         /** Asked for from the menu: "upgrading" shows and the outcome is told. A forced search after the add-ons change isn't. */
@@ -2244,11 +2079,7 @@ class PlaybackService : MediaLibraryService() {
             if (ok) com.sonora.i18n.Tr.f("Switched to {0}", ExternalStreams.selectionDetail(id) ?: NerdStats.externalSource.value ?: com.sonora.i18n.Tr.t("a better stream"))
             else "The better stream didn't load in time, so this one keeps playing",
         )
-        /**
-         * Before a swap: the song is playing with some of it buffered, so the
-         * second stream's fetch doesn't hold up the first one's start. Paused,
-         * or slow to start, it goes ahead after a while anyway.
-         */
+        /** Before a swap: the song is playing with some of it buffered, so the second stream's fetch doesn't hold up the first one's start. */
         suspend fun started() {
             if (asked) return
             // Paused, nothing is fetched for a swap until Play: a better copy of a song
@@ -2271,11 +2102,7 @@ class PlaybackService : MediaLibraryService() {
             // While a FLAC may replace it, the stream playing now is fetched only a minute ahead.
             if (ExternalStreams.allowed(true)) lossyHeldBack = coroutineContext[Job]
             val duration = player.duration.takeIf { it > 0 } ?: item.toSong().durationMillis()
-            // The FLAC search (every add-on at once) and JioSaavn go out together, and
-            // whichever answers first is acted on. JioSaavn usually does and is played
-            // while the FLAC is still being verified; a verified FLAC then takes over,
-            // so a lossy stream found first never keeps a lossless one from playing,
-            // and a FLAC found first doesn't wait for JioSaavn at all.
+            // The FLAC search (every add-on at once) and JioSaavn go out together, and whichever answers first is acted on.
             val flac = if (Podcasts.isEpisode(id)) null else async {
                 ExternalStreams.find(item.toSong(), duration, force = force,
                     beforePlayback = AppSettings.effectiveAudioQuality == com.sonora.data.settings.AudioQuality.MAX,
@@ -2360,13 +2187,7 @@ class PlaybackService : MediaLibraryService() {
         currentJob?.invokeOnCompletion { if (upgradeJob === currentJob) NerdStats.onUpgrade(null) }
     }
 
-    /**
-     * The menu's way back: the playing song leaves the better stream an add-on
-     * (or YouTube's own upgrade) gave it and returns to its original stream,
-     * from where it stands, on the same swap the upgrade rides. The song is
-     * held there afterwards (see [revertHold]), and the outcome is always
-     * told: it was asked for.
-     */
+    /** The menu's way back: the playing song leaves the better stream an add-on (or YouTube's own upgrade) gave it and returns to its original stream, fro... */
     private fun scheduleRevert() {
         val player = mediaSession?.player as? ExoPlayer ?: return
         val item = player.currentMediaItem ?: return
@@ -2469,17 +2290,13 @@ class PlaybackService : MediaLibraryService() {
         val item = mediaSession?.player?.currentMediaItem ?: return false
         val key = item.localConfiguration?.uri?.let(::selectedUri)?.let(::externalStreamKeyOf) ?: return false
         val rendition = ExternalStreams.get(item.mediaId, key) ?: return false
-        return rendition.lossless && ExternalStreams.allowed(true) && runCatching { ExternalStreams.resolve(item.mediaId, key) }.isSuccess
+        return rendition.lossless && ExternalStreams.allowed(true) && runCatching { ExternalStreams.resolve(item.mediaId, key) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.isSuccess
     }
 
     /** The background re-asking of add-ons that erred, for the song it's for; see [retryErredAddons]. */
     private var erredRetry: Pair<String, kotlinx.coroutines.Job>? = null
 
-    /**
-     * While [song] plays on the file found, the add-ons that erred in its search are
-     * asked again, alone, a few times a little apart, in the background: a better file
-     * from one of them is switched to through [ExternalStreams.improved].
-     */
+    /** While [song] plays on the file found, the add-ons that erred in its search are asked again, alone, a few times a little apart, in the background: a... */
     private fun retryErredAddons(song: com.sonora.data.model.Song, duration: Long) {
         if (!ExternalStreams.hasErred(song.videoId)) return
         if (erredRetry?.let { it.first == song.videoId && it.second.isActive } == true) return
@@ -2496,16 +2313,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * Readies the songs coming up while this one plays, with Preload upcoming songs on, so each
-     * starts on the best found instead of on YouTube and switching mid-song: JioSaavn for the
-     * next [PREFETCH_AHEAD], and for the nearest [PREFETCH_LOSSLESS_AHEAD] their FLAC as well,
-     * found ahead and started on when the song is reached (ExoPlayer opens the next song early,
-     * so its file may begin downloading before it plays; nothing further ahead is). With the
-     * setting off, nothing is looked up or fetched for a song before it plays: the playing song
-     * still moves onto its FLAC once it's sounding (see [scheduleUpgrade]). Local, server and
-     * downloaded songs are left alone.
-     */
+    /** Readies the songs coming up while this one plays, with Preload upcoming songs on, so each starts on the best found instead of on YouTube and switch... */
     private fun prefetchAhead() {
         val player = mediaSession?.player as? ExoPlayer ?: return
         val preload = AppSettings.playback.value.preloadUpcoming
@@ -2534,11 +2342,7 @@ class PlaybackService : MediaLibraryService() {
     /** What's readied for the songs ahead now (see [planQueue]). */
     @Volatile private var queuePlan = QueuePlan.NONE
 
-    /**
-     * Works out what's readied for the songs ahead, by how likely each is to be heard
-     * ([PlayChance]): their JioSaavn and FLAC lookups, their stream addresses, their lyrics, and
-     * how much of the next song ExoPlayer loads. Its buffer is set here when it changes.
-     */
+    /** Works out what's readied for the songs ahead, by how likely each is to be heard ([PlayChance]): their JioSaavn and FLAC lookups, their stream addre... */
     private fun planQueue(player: ExoPlayer, upcoming: List<MediaItem> = upcomingItems(player)): QueuePlan {
         val pb = AppSettings.playback.value
         val plan = if (!pb.preloadUpcoming) QueuePlan.NONE else {
@@ -2622,10 +2426,7 @@ class PlaybackService : MediaLibraryService() {
         aheadLookups.cancelAll()
     }
 
-    /**
-     * The song the player is on, kept as it changes (before its source is opened) for the source
-     * choice, which runs on ExoPlayer's loading thread and can't ask the player itself.
-     */
+    /** The song the player is on, kept as it changes (before its source is opened) for the source choice, which runs on ExoPlayer's loading thread and can... */
     @Volatile private var nowPlayingId: String? = null
 
     /** The songs ahead readied in lossless (see [prefetchAhead]), which may start on their FLAC when opened early. */
@@ -2638,12 +2439,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * Gets [song] ready to start in its best quality: each source tier that
-     * wants it is prepared independently. Their files aren't read again
-     * here: the search read each one's start to verify it, and reading it once
-     * more for every song ahead only used up the file servers' patience.
-     */
+    /** Gets [song] ready to start in its best quality: each source tier that wants it is prepared independently. */
     private suspend fun readyAhead(song: com.sonora.data.model.Song, tiers: Set<SourceTier>) {
         val blocks = ArrayList<suspend () -> Unit>()
         if (SourceTier.LOSSLESS in tiers && SourceRegistry.eligible(SourceTier.LOSSLESS).isNotEmpty()) blocks += {
@@ -2670,12 +2466,7 @@ class PlaybackService : MediaLibraryService() {
     /** Startup tokens of songs ahead already looked up again by [lookAgainPreloaded]. */
     private val lookedAgain = ConcurrentHashMap.newKeySet<String>()
 
-    /**
-     * A song ahead, readied in lossless, preloaded on YouTube with no FLAC on record: none found
-     * yet, or the one found when the song before it began has expired (they're kept five minutes,
-     * and a long song outlasts that). Its search goes out again, so a FLAC found still starts it,
-     * through [startAheadOnLossless], instead of it starting on YouTube and switching mid-song.
-     */
+    /** A song ahead, readied in lossless, preloaded on YouTube with no FLAC on record: none found yet, or the one found when the song before it began has... */
     private fun lookAgainPreloaded(token: String, item: MediaItem) {
         val player = mediaSession?.player as? ExoPlayer ?: return
         val id = item.mediaId
@@ -2688,13 +2479,7 @@ class PlaybackService : MediaLibraryService() {
         aheadLookups.again(item.toSong())
     }
 
-    /**
-     * A song ahead whose FLAC turned up after ExoPlayer had already preloaded it. Preloading
-     * opens the next song's source while this one plays (with the song cache, often within
-     * its first seconds) and [StartupSelection] fixes the source at that moment, so the song
-     * would start on YouTube and then switch to the FLAC mid-song, which is heard. Pointed at
-     * the FLAC while it still waits, it starts on it instead and nothing switches.
-     */
+    /** A song ahead whose FLAC turned up after ExoPlayer had already preloaded it. */
     private fun startAheadOnLossless(id: String) {
         val player = mediaSession?.player as? ExoPlayer ?: return
         if (!AppSettings.playback.value.preloadUpcoming || id !in losslessAhead) return
@@ -2714,14 +2499,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * Moves [id] onto the best of [candidates] (verified files of the same
-     * recording) that actually serves its audio. All of them are pinged at
-     * once; the song moves onto the best that has answered, and again onto a
-     * better one that answers after, so a source that verified but won't
-     * hand over its stream never keeps another from playing. A file whose
-     * stream doesn't load is passed over for the next. True if it moved at all.
-     */
+    /** Moves [id] onto the best of [candidates] (verified files of the same recording) that actually serves its audio. */
     private suspend fun swapToBestAnswering(
         player: ExoPlayer,
         id: String,
@@ -2837,12 +2615,7 @@ class PlaybackService : MediaLibraryService() {
     /** Builds the silent player [prebuffer] loads an upgrade with; set in [onCreate]. */
     private var auditionPlayer: (() -> ExoPlayer)? = null
 
-    /**
-     * Loads [item] on a silent player from a little ahead of where [main] is,
-     * until enough past [main]'s position is fetched to cover the swap, so the
-     * swapped-in stream plays from the cache rather than the network. False
-     * when the stream fails, ends, or doesn't fill in time: then there's no swap.
-     */
+    /** Loads [item] on a silent player from a little ahead of where [main] is, until enough past [main]'s position is fetched to cover the swap, so the sw... */
     private suspend fun prebuffer(main: ExoPlayer, item: MediaItem, superseded: () -> Boolean): Boolean {
         val make = auditionPlayer ?: return true
         val audition = make()
@@ -2883,12 +2656,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * Swaps the playing song onto its better stream without a stall: the new
-     * stream is fetched ahead by [prebuffer], the volume dips for a moment to
-     * hide the seam, and the song carries on from where it was. Returns
-     * whether it swapped.
-     */
+    /** Swaps the playing song onto its better stream without a stall: the new stream is fetched ahead by [prebuffer], the volume dips for a moment to hide... */
     private suspend fun swapToUpgrade(
         player: ExoPlayer, id: String, uri: android.net.Uri = youtubeFallbackUri(id, upgraded = true),
         superseded: () -> Boolean = { false },
@@ -2908,12 +2676,7 @@ class PlaybackService : MediaLibraryService() {
     /** Whether the running upgrade was asked for from the menu, so "upgrading" stays up through all of it. */
     private var upgradeAsked = false
 
-    /**
-     * Songs the listener put back on their original stream from the menu. The
-     * quality guard and the automatic upgrade leave them there; asking for the
-     * upgrade again from the menu is what lifts a song out. Session-only, and
-     * capped oldest-first so the set can never grow without bound.
-     */
+    /** Songs the listener put back on their original stream from the menu. */
     @Volatile private var revertHold: Set<String> = emptySet()
 
     private fun holdRevert(id: String) {
@@ -3030,17 +2793,7 @@ class PlaybackService : MediaLibraryService() {
     /** True while a swap has the volume dipped, so nothing else puts it back mid-ramp. */
     private var swapRamping = false
 
-    /**
-     * The swap with nothing to hear: a second player (the "bridge") loads the
-     * better stream ahead, starts it silently in step with the song, and takes
-     * the sound over in a short crossfade. The main player changes streams
-     * while silent, catches up with the bridge, and takes the sound back the
-     * same way. Its rebuffering after the change happens while the bridge is
-     * the one sounding, so no gap or dip reaches the ears.
-     *
-     * A loaded stream that cannot align is reused by the plain replacement.
-     * A failed load moves to the next verified candidate instead of loading the same file twice.
-     */
+    /** The swap with nothing to hear: a second player (the "bridge") loads the better stream ahead, starts it silently in step with the song, and takes th... */
     private suspend fun bridgedSwap(player: ExoPlayer, index: Int, id: String, next: MediaItem, superseded: () -> Boolean): UpgradeBridgeResult {
         val make = auditionPlayer ?: return UpgradeBridgeResult.UNAVAILABLE
         val original = player.currentMediaItem?.takeIf { it.mediaId == id } ?: return UpgradeBridgeResult.ABORTED
@@ -3178,12 +2931,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * The song's average bitrate from its size and length, for a file or stream that
-     * doesn't say (most local files, downloads and cached streams): the file's size on
-     * disk, the media index's for a song on the phone, or the song cache's record of the
-     * stream's length. Null when neither is known.
-     */
+    /** The song's average bitrate from its size and length, for a file or stream that doesn't say (most local files, downloads and cached streams): the fi... */
     private fun averageKbps(item: MediaItem, uri: Uri?): Int? = runCatching {
         val player = mediaSession?.player
         val ms = player?.duration?.takeIf { it > 0 && player.currentMediaItem?.mediaId == item.mediaId }
@@ -3240,14 +2988,7 @@ class PlaybackService : MediaLibraryService() {
     /** Video ids whose stream URL was warmed, and when; StreamResolver holds them 20 minutes. */
     private val warmedAt = ConcurrentHashMap<String, Long>()
 
-    /**
-     * Resolve stream URLs for the tracks either side of this one in play
-     * order (the next two and the previous one) before they're asked for.
-     * Finding a working stream is the slow part of starting a track, a few
-     * YouTube requests; with the URL already in [StreamResolver]'s cache a
-     * skip or a jump back only has to fetch audio. ExoPlayer's own preload
-     * then buffers the very next one.
-     */
+    /** Resolve stream URLs for the tracks either side of this one in play order (the next two and the previous one) before they're asked for. */
     private fun isWifiBoosted(): Boolean {
         val pb = AppSettings.playback.value
         return pb.preloadBoostOnWifi && unmeteredAndFree()
@@ -3265,10 +3006,7 @@ class PlaybackService : MediaLibraryService() {
     private fun warmAheadCount(): Int =
         if (isWifiBoosted()) WARM_WIFI_AHEAD else WARM_STANDARD_AHEAD
 
-    /**
-     * Songs ahead fetch their FLAC as far as a YouTube song (see [LosslessPreload]); read on
-     * the playback thread, so worked out here, when the settings or the network change.
-     */
+    /** Songs ahead fetch their FLAC as far as a YouTube song (see [LosslessPreload]); read on the playback thread, so worked out here, when the settings o... */
     @Volatile private var wholeFlacAhead = false
 
     private fun updatePreload(target: ExoPlayer? = null) {
@@ -3289,10 +3027,7 @@ class PlaybackService : MediaLibraryService() {
         PreloadPlanner.poke()
     }
 
-    /**
-     * The queue's Telegram songs: their files stay out of cache clearing, and the next one's
-     * start is fetched ahead when Preload upcoming songs is on (and Data saver allows).
-     */
+    /** The queue's Telegram songs: their files stay out of cache clearing, and the next one's start is fetched ahead when Preload upcoming songs is on (an... */
     private fun tellTelegram() {
         val player = mediaSession?.player ?: return
         val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
@@ -3356,11 +3091,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * The picture of [link]'s music video for [picture] (an art track's item): its
-     * pieces one after another, so what isn't the song (a scene with no music) is
-     * left out and the picture keeps in step with the song's own audio.
-     */
+    /** The picture of [link]'s music video for [picture] (an art track's item): its pieces one after another, so what isn't the song (a scene with no musi... */
     private fun linkedPicture(
         sources: androidx.media3.exoplayer.source.MediaSource.Factory,
         picture: MediaItem,
@@ -3383,12 +3114,7 @@ class PlaybackService : MediaLibraryService() {
 
     private var segmentsJob: Job? = null
 
-    /**
-     * Looks up [item]'s SponsorBlock segments and, while it plays, jumps
-     * over each one as playback enters it. Seeking back into a segment
-     * afterwards plays it: that was asked for. Back before its start (the
-     * song played again from the top), it's skipped again.
-     */
+    /** Looks up [item]'s SponsorBlock segments and, while it plays, jumps over each one as playback enters it. */
     private fun watchSegments(item: MediaItem?) {
         segmentsJob?.cancel()
         val id = item?.mediaId ?: return
@@ -3452,11 +3178,7 @@ class PlaybackService : MediaLibraryService() {
     }
     private var devicesListed = false
 
-    /**
-     * Headphones or a Bluetooth device came on: play the paused queue, if
-     * the setting is on and there's something to play. Audio routes to the
-     * new device the moment it appears, so this doesn't start on the speaker.
-     */
+    /** Headphones or a Bluetooth device came on: play the paused queue, if the setting is on and there's something to play. */
     private fun resumeOnConnect() {
         val player = mediaSession?.player ?: return
         if (!AppSettings.playback.value.resumeOnConnect || player.mediaItemCount == 0 || player.playWhenReady) return
@@ -3539,11 +3261,7 @@ class PlaybackService : MediaLibraryService() {
 
     private var exclusiveWas: com.sonora.data.settings.BitPerfectOutput? = null
 
-    /**
-     * Turns exclusive USB output on or off. With [reopen], a song already
-     * playing has its output opened again where it is (a seek in place does
-     * it), so the change is heard now and not from the next song.
-     */
+    /** Turns exclusive USB output on or off. */
     private fun applyBitPerfect(reopen: Boolean = false) {
         val pb = AppSettings.playback.value
         val mode = pb.bitPerfectMode
@@ -3564,11 +3282,7 @@ class PlaybackService : MediaLibraryService() {
         AppSettings.sound.value, AppSettings.playback.value.skipSilence, com.sonora.data.together.Together.room.value != null,
     )
 
-    /**
-     * The player's output set up afresh at the same place, for a change in
-     * whether the song is stretched: a seek keeps the output as it is, so the
-     * player is stopped and prepared again. Only when float could be in use.
-     */
+    /** The player's output set up afresh at the same place, for a change in whether the song is stretched: a seek keeps the output as it is, so the player... */
     private fun rebuildOutput() {
         val player = mediaSession?.player as? ExoPlayer ?: return
         val pb = AppSettings.playback.value
@@ -3590,10 +3304,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun onPhoneSpeaker(): Boolean = AppSettings.onPhoneSpeaker()
 
-    /**
-     * What plays is checked against the settings and the output again: an external stream
-     * no longer allowed goes back to YouTube's, and one newly allowed is looked for.
-     */
+    /** What plays is checked against the settings and the output again: an external stream no longer allowed goes back to YouTube's, and one newly allowed... */
     private suspend fun recheckExternal(player: ExoPlayer) {
         val item = player.currentMediaItem
         val uri = item?.localConfiguration?.uri?.let(::selectedUri)
@@ -3631,10 +3342,7 @@ class PlaybackService : MediaLibraryService() {
 
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
-    /**
-     * The connection coming back while the queue waits at its end for radio: ask again now,
-     * not when the next round's wait is up.
-     */
+    /** The connection coming back while the queue waits at its end for radio: ask again now, not when the next round's wait is up. */
     private fun networkWatch() {
         val manager = getSystemService(android.net.ConnectivityManager::class.java) ?: return
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
@@ -3656,18 +3364,8 @@ class PlaybackService : MediaLibraryService() {
         if (runCatching { manager.registerDefaultNetworkCallback(callback) }.isSuccess) networkCallback = callback
     }
 
-    /**
-     * Append radio for the last queued track once playback nears the end, so
-     * the music doesn't stop. Starting a single song goes through here too:
-     * a one-track queue is already "near the end". With repeat on the queue
-     * never ends, so there is nothing to extend.
-     */
-    /**
-     * Whether the queue should be carried on with radio. A song started on its own
-     * (from search, or Start radio) always gets its radio, as in YouTube Music: with
-     * AutoPlay off it otherwise played alone and stopped, with an empty queue. AutoPlay
-     * decides whether music carries on after an album or playlist that was chosen.
-     */
+    /** Append radio for the last queued track once playback nears the end, so the music doesn't stop. */
+    /** Whether the queue should be carried on with radio. */
     private fun radioWanted(player: Player): Boolean {
         if (AppSettings.playback.value.autoplay) return true
         val chosen = (0 until player.mediaItemCount).count { player.getMediaItemAt(it).queueTier != QueueTier.AUTOPLAY }
@@ -3692,12 +3390,7 @@ class PlaybackService : MediaLibraryService() {
         radioJob?.cancel()
         radioSeed = seed
         radioJob = scope.launch {
-            // A song started on its own asks for radio while its own stream is
-            // still loading, which is when a request is most likely to fail; a
-            // failure must not leave the song to end in silence, so ask again.
-            // The last song leads; a couple of earlier ones in the queue, by other
-            // artists, are asked for too, so what comes next follows the whole
-            // queue rather than only its last song.
+            // A song started on its own asks for radio while its own stream is still loading, which is when a request is most likely to fail; a failure must not...
             val engine = AppSettings.playback.value.recommender
             val queue = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).toSong() }
             // What the listener let play this session leads over what they skipped (see QueueEngine.seeds).
@@ -3732,15 +3425,6 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             // A fast secondary seed is useful even if the primary is retrying.
-            // Preserve seed order for ranking, but don't await every slow catalogue.
-            // Nothing at all (the network was down, every catalogue busy) is asked
-            // again a little later while the song plays, rather than waiting for the
-            // next thing the player happens to do: that left a single song with no
-            // queue after it until something, such as opening the player, stirred it.
-            // Rounds go on (a minute apart after the first few) for as long as this song is still
-            // the last: a fixed number of rounds used to end with nothing on a bad connection,
-            // and the queue then ran dry with Next greyed out until the song had finished.
-            // The connection coming back cuts the wait short (see [networkWatch]).
             var ready: List<List<Song>> = emptyList()
             var round = 0
             while (true) {
@@ -3811,25 +3495,10 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * What to do when the current track fails:
-     *  - an upgraded stream goes back to the stream the track started on, at
-     *    the same place, rather than costing the track;
-     *  - anything that may pass is retried once;
-     *  - then the track is skipped, but only up to [MAX_FAILED_IN_ROW] tracks
-     *    in a row. Past that, every stream is failing for the same reason
-     *    (network, a YouTube change), and skipping on would only run through
-     *    the queue and autoplay without a sound. Playback stops on the error
-     *    instead, so it's shown, and play tries again.
-     */
+    /** What to do when the current track fails: - an upgraded stream goes back to the stream the track started on, at the same place, rather than costing... */
     private var stallJob: Job? = null
 
-    /**
-     * A better stream that stops to buffer mid-song and doesn't come back
-     * within [STALL_FALLBACK_MS] goes back to the stream the song started on,
-     * from where it stopped, the way a failed one does: a hi-res file over a
-     * weak connection shouldn't leave the music standing still.
-     */
+    /** A better stream that stops to buffer mid-song and doesn't come back within [STALL_FALLBACK_MS] goes back to the stream the song started on, from wh... */
     private fun watchStall(state: Int) {
         stallJob?.cancel()
         if (state != Player.STATE_BUFFERING) return
@@ -3862,15 +3531,7 @@ class PlaybackService : MediaLibraryService() {
 
     private var videoStallJob: Job? = null
 
-    /**
-     * A music video that stops to buffer mid-song and doesn't come back
-     * within [VIDEO_STALL_MS] steps its picture down a rung, from where it
-     * stopped: the resolver forgets the stalled stream and picks a lighter
-     * one (see [StreamResolver.stepDownVideo]), and the item is rebuilt on
-     * it, the way a stalled better stream falls back. At most
-     * [MAX_VIDEO_STEPS] a song — a connection that can't hold the lightest
-     * useful picture won't be fixed by another swap.
-     */
+    /** A music video that stops to buffer mid-song and doesn't come back within [VIDEO_STALL_MS] steps its picture down a rung, from where it stopped: the... */
     private fun watchVideoStall(state: Int) {
         videoStallJob?.cancel()
         if (state != Player.STATE_BUFFERING) return
@@ -3905,12 +3566,7 @@ class PlaybackService : MediaLibraryService() {
     /** The stream the song last switched from, to go back to if the new one fails. */
     private var beforeSwap: Pair<String, android.net.Uri>? = null
 
-    /**
-     * Where [mediaId] goes when its better stream [failed] or stalled: back to the stream it
-     * played before the switch (a lower FLAC, or JioSaavn), else JioSaavn while it has the
-     * song, and YouTube's own only when there's neither. It went straight to YouTube when
-     * JioSaavn's link was more than a few minutes old.
-     */
+    /** Where [mediaId] goes when its better stream [failed] or stalled: back to the stream it played before the switch (a lower FLAC, or JioSaavn), else J... */
     private fun fallbackUri(mediaId: String, failed: android.net.Uri?): android.net.Uri {
         beforeSwap?.takeIf { it.first == mediaId }?.second?.takeIf { it != failed }
             ?.let(::externalStreamKeyOf)?.takeIf { ExternalStreams.get(mediaId, it) != null }
@@ -3919,11 +3575,7 @@ class PlaybackService : MediaLibraryService() {
         return youtubeFallbackUri(mediaId)
     }
 
-    /**
-     * After a fallback, the upgrade runs again once the song is sounding: the file that
-     * failed is off the list, so the next verified one is tried, rather than the song
-     * staying on the fallback to its end.
-     */
+    /** After a fallback, the upgrade runs again once the song is sounding: the file that failed is off the list, so the next verified one is tried, rather... */
     private fun upgradeAgainSoon(mediaId: String) {
         // A few tries a song: a link that keeps failing on a weak signal otherwise went round
         // fetch, fall back and fetch again for as long as the song played.
@@ -3988,11 +3640,7 @@ class PlaybackService : MediaLibraryService() {
             player.prepare()
             return
         }
-        // Loss of connectivity is not evidence that this recording or source is bad: a
-        // lossless stream that lost its connection is not marked failed or swapped for a
-        // lesser one. Keep the queue, source and position; resume only if the listener still
-        // wants play. The error can come before Android notices the network is gone, so one
-        // that reads as a dropped connection counts too, for a few tries on the same song.
+        // Loss of connectivity is not evidence that this recording or source is bad: a lossless stream that lost its connection is not marked failed or swapp...
         val dropped = NetworkFailure.of(error) && networkTries.let { (id, n) -> id != mediaId || n < MAX_NETWORK_TRIES }
         if (error.errorCode in IO_ERRORS && (!AppSettings.isOnline() || dropped)) {
             networkTries = mediaId to (if (networkTries.first == mediaId) networkTries.second + 1 else 1)
@@ -4029,11 +3677,7 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         if (raw != null && (isVideoUri(raw) || isVideoOnlyUri(raw))) {
-            // The music video wouldn't play (no stream unlocked, the link was refused, or
-            // this phone can't decode it). The song itself is fine: back to its audio at the
-            // same place, out of video mode, rather than the retry and skip below, which
-            // took the listener to the next song for tapping Video. The held picture is
-            // forgotten, so the next tap resolves afresh.
+            // The music video wouldn't play (no stream unlocked, the link was refused, or this phone can't decode it).
             Log.w(TAG, "Music video for $mediaId failed (${error.errorCodeName}); back to the song")
             StreamResolver.forgetVideo(mediaId)
             // The video's cache key doesn't say which format filled it: a half-cached
@@ -4099,12 +3743,7 @@ class PlaybackService : MediaLibraryService() {
     private var failedInRow = 0
     private var playedCheck: Job? = null
 
-    /**
-     * A track counts as working once it has really played for a while, not
-     * when it first reports ready: a stream refused a few seconds in is
-     * ready first and fails after. Until then its retry stays spent and
-     * the failures in a row stand.
-     */
+    /** A track counts as working once it has really played for a while, not when it first reports ready: a stream refused a few seconds in is ready first... */
     private fun watchPlayed(player: Player, playing: Boolean) {
         playedCheck?.cancel()
         if (!playing) return
@@ -4129,10 +3768,7 @@ class PlaybackService : MediaLibraryService() {
 
         /** Bounds on the loudness gain, in millibels: down 15 dB, up 3 dB at most. */
         const val LOUDNESS_RETRY_MS = 6_000L
-        /**
-         * The volume broadcast comes from the system, so the receiver is
-         * exported; a spoofed one only makes the gain re-read the real volume.
-         */
+        /** The volume broadcast comes from the system, so the receiver is exported; a spoofed one only makes the gain re-read the real volume. */
         val VOLUME_RECEIVER_FLAGS = if (android.os.Build.VERSION.SDK_INT >= 33) Context.RECEIVER_EXPORTED else 0
         const val QUEUE_SAVE_MS = 5_000L
         /** A swap waits for the song to have played this much, with [UPGRADE_BUFFERED_MS] ahead of it... */
@@ -4142,11 +3778,7 @@ class PlaybackService : MediaLibraryService() {
         const val UPGRADE_START_WAIT_MS = 6_000L
         /** How many songs ahead JioSaavn is looked up, with Preload upcoming songs on (see prefetchAhead). */
         const val PREFETCH_AHEAD = 5
-        /**
-         * How many of those also have their FLAC found ahead, to start on it: each search asks every
-         * add-on and reads the start of each file it verifies, and five songs' worth at once had the
-         * file servers answering HTTP 429 by the time a song came to play.
-         */
+        /** How many of those also have their FLAC found ahead, to start on it: each search asks every add-on and reads the start of each file it verifies, and... */
         const val PREFETCH_LOSSLESS_AHEAD = 2
         /** A near-ready verified FLAC gets priority before beginning an intermediate handoff. */
         const val SAAVN_HOLD_MS = 3_000L
@@ -4184,10 +3816,7 @@ class PlaybackService : MediaLibraryService() {
         const val SEGMENT_END_SLACK_MS = 500L
         /** The stream a VOLUME_CHANGED_ACTION is about (a hidden AudioManager extra). */
         const val EXTRA_VOLUME_STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE"
-        /**
-         * Outputs a person listens on privately, as opposed to the phone's
-         * speaker. The BLE types are plain ints that older Android never reports.
-         */
+        /** Outputs a person listens on privately, as opposed to the phone's speaker. */
         val LISTENING_DEVICES get() = AudioOutputs.LISTENING
         /** A USB DAC or headset, the outputs exclusive mode takes. */
         val USB_OUTPUTS = setOf(AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET)
@@ -4282,12 +3911,7 @@ class PlaybackService : MediaLibraryService() {
     }
 }
 
-/**
- * The gain, in dB, for a song YouTube measured at [loudnessDb] against its
- * reference: brought towards the selected level without boosting above the
- * original master, since a loudness value alone does not reveal peak headroom.
- * With [speakerHold], normalization is disabled for the phone speaker.
- */
+/** The gain, in dB, for a song YouTube measured at [loudnessDb] against its reference: brought towards the selected level without boosting above the o... */
 internal fun loudnessGainDb(loudnessDb: Double, level: com.sonora.data.settings.VolumeLevel, speakerHold: Boolean): Double {
     if (speakerHold || !loudnessDb.isFinite()) return 0.0
     return (-loudnessDb + level.offsetDb).coerceAtMost(0.0)

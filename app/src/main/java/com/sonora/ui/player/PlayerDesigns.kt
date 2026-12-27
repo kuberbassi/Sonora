@@ -137,11 +137,11 @@ fun CassettePane(
     }
 }
 
-private val SHELL = Color(0xFF1D1B22)
-private val LABEL = Color(0xFFF4F1EA)
-private val INK = Color(0xFF16141A)
-private val TAPE = Color(0xFF3A2A22)
-private val WINDOW = Color(0xFF0E0D12)
+private val SHELL = com.sonora.ui.theme.SonoraColors.CassetteShell
+private val LABEL = com.sonora.ui.theme.SonoraColors.CassetteLabel
+private val INK = com.sonora.ui.theme.SonoraColors.CassetteInk
+private val TAPE = com.sonora.ui.theme.SonoraColors.CassetteTape
+private val WINDOW = com.sonora.ui.theme.SonoraColors.CassetteWindow
 
 private fun DrawScope.drawCassette(progress: Float, seconds: Float, accent: Color) {
     val w = size.width
@@ -173,7 +173,7 @@ private fun DrawScope.drawCassette(progress: Float, seconds: Float, accent: Colo
 private fun DrawScope.reel(center: Offset, radius: Float, hub: Float, degrees: Float) {
     drawCircle(TAPE, radius = radius, center = center)
     drawCircle(Color.White.copy(alpha = 0.06f), radius = radius, center = center, style = Stroke(1.5f))
-    drawCircle(Color(0xFFE9E5DC), radius = hub, center = center)
+    drawCircle(com.sonora.ui.theme.SonoraColors.CassetteHub, radius = hub, center = center)
     rotate(degrees, center) {
         repeat(6) { i ->
             val a = i * PI.toFloat() / 3f
@@ -304,4 +304,4 @@ fun PolaroidPane(
     }
 }
 
-private val PAPER = Color(0xFFFAF8F3)
+private val PAPER = com.sonora.ui.theme.SonoraColors.NotePaper

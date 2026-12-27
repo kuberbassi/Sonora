@@ -1,8 +1,8 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-27 01:58 +0530
-**Current version:** v0.5.1 (latest pushed release commit `a0a76667`)
-**Latest pushed commit:** `a0a76667` (`origin/main`, prior to this push)
+**Last updated:** 2026-12-27 20:44 +0530
+**Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
+**Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
 
 > Related documents:
@@ -178,6 +178,94 @@ Sorted by priority and dependency. Status values: `confirmed`, `implemented`, `u
 ## Timestamped Progress Log (2026-12-22 to 2026-12-26)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-27 20:44 +0530 | Cache Cleanup, Vite Zero-Warning Split, `PlayerChrome.kt` Split, CSS `rgba()` Tokens & 24 More `CancellationException` Fixes
+- Deleted stale `target/debug/` cache (`53,938,574,118` B / ~`50.2 GiB` reclaimed; verified `EXISTS=False`).
+- Added 17 `rgba()` custom properties (`--offwhite-a08..a28`, `--white-a08..a72`, `--shadow-a22..a52`) to `launcher/src/styles/tokens.css` and replaced `144` repeated `rgba()` literals across `discover.css` (`62`), `polish.css` (`23`), `layout.css` (`13`), `surfaces.css` (`13`), `player.css` (`12`), `hero.css` (`10`), `dock.css` (`7`), `panels.css` (`2`), and `wrapped.css` (`2`).
+- Moved `toRoomTrack` / `fromRoomTrack` into `launcher/src/utils/appHelpers.ts` (`179` lines), lazy-loaded `FullscreenPlayer`, `SettingsView`, `TogetherView`, and `ReplayView` (`./components/views/replay`) via `React.lazy` + `React.Suspense`, and switched `launcher/vite.config.ts` to function-based `manualChunks` (`react`, `motion`, `icons`). Cleared the Vite `500 kB` chunk warning completely: `index` `417.55 kB` (`120.91 kB` gzip), `react` `223.24 kB`, `motion` `185.25 kB`, `replay` `43.65 kB`, `icons` `36.56 kB`, `SettingsView` `34.37 kB`, `FullscreenPlayer` `14.02 kB`, `TogetherView` `10.49 kB`.
+- Split `app/src/main/java/com/sonora/ui/player/PlayerScreen.kt` (`3,423` -> `2,677` lines) into `PlayerChrome.kt` (`895` lines), widening 22 shared symbols (including `holdTouches()`) to `internal`.
+- Fixed `24` additional genuine `CancellationException`-swallowing `runCatching` sites across `core/`: `MusicRepository.kt` (6), `LrcRed.kt` (3), `JapaneseReadings.kt` (2), `Podcasts.kt` (2), `Radio.kt` (2), `Recognizer.kt` (2), `UpdateLock.kt` (2), `PlaybackService.kt` (2), `AutoEq.kt` (1), `LibraryArtwork.kt` (1), `SponsorBlock.kt` (1).
+- Verified: `npm --prefix launcher run build` (**exit 0, 0 chunk warnings**) + `npm --prefix launcher test` (**`15/15` passed**); `.\gradlew.bat :core:compileDebugKotlin :app:compileDebugKotlin --offline --no-daemon --console=plain` (**BUILD SUCCESSFUL**, `core` in earlier run + `app` in `55s`); `NEW_DIFF_EM=0`; protected paths (`.env*`, `.vscode`, `kuberbassi`, `Cargo.lock`, `AudioDsp.kt`) clean.
+
+### 2026-12-27 20:31 +0530 | `sonora-db` & `runtime.rs` Splits, CSS Hex Tokens, Vite Chunks & `CancellationException` Fixes (Uncommitted Local)
+- Split `crates/sonora-db/src/lib.rs` (`2,810` -> `837` lines) into `history.rs` (`487`), `playlists.rs` (`710`), `backup.rs` (`336`), and `tests.rs` (`450`).
+- Split `crates/sonora-core/src/runtime.rs` (`3,330` -> `1,905` lines) into `runtime/{playlists,subsonic,sync_backup,tests}.rs` (`214`, `158`, `689`, `378` lines), marking `SubsonicStatus::{from_config, disconnected}` `pub(super)`.
+- Added `--paper-light` (`#f7f7f5`) and `--prism-sky` (`#38bdf8`) to `launcher/src/styles/tokens.css` and replaced `73` repeated raw hex occurrences across `discover.css` (`37`), `surfaces.css` (`18`), `polish.css` (`8`), `layout.css` (`6`), and `hero.css` (`4`) with canonical `var(--...)` tokens (`--graphite`, `--offwhite`, `--paper-light`, `--prism-sky`).
+- Added vendor `manualChunks` (`react`, `motion`, `icons`) in `launcher/vite.config.ts`, reducing main bundle `index` from `909.97 kB` (`271.86 kB` gzip) to `756.62 kB` (`222.67 kB` gzip).
+- Fixed 6 real `CancellationException`-swallowing `runCatching` sites around suspending calls in `core/src/main/java/com/sonora/data/account/AccountStore.kt` (lines 92, 94, 289) and `core/src/main/java/com/sonora/cast/Cast.kt` (lines 201, 212, 221) using the repo's `.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }` pattern.
+- Verified: `cargo test -p sonora-db --offline` (**0 warnings; `13 passed; 0 failed`**); `cargo test -p sonora-core --offline` (**0 warnings; `73 passed; 0 failed`**; `Cargo.lock` restored clean); `npm --prefix launcher run build` (**exit 0**) + `npm --prefix launcher test` (**`15/15` passed**); `.\gradlew.bat :core:compileDebugKotlin --offline --no-daemon --console=plain` (**BUILD SUCCESSFUL** in `26s`, 1 pre-existing unrelated warning in `Cast.kt:327`). `EM_DASH=0`. No commits or pushes performed.
+
+### 2026-12-27 20:23 +0530 | `integrations/` Split, Android `SonoraColors` Centralization & `App.tsx` Helpers Slice #1 (Uncommitted Local)
+- Verified `launcher/src-tauri/src/integrations.rs` (`1,868` -> `1,417` lines) split into `launcher/src-tauri/src/integrations/{browse,library,local}.rs` (`109`, `220`, `144` lines): added missing `fill_missing_track_durations` / `format_duration_sec` imports in `library.rs`, removed 6 unused imports across `integrations.rs`, `library.rs`, and `local.rs`, and trimmed the trailing blank line at EOF in `integrations.rs`.
+- Created `app/src/main/java/com/sonora/ui/theme/Colors.kt` (`80` lines, `object SonoraColors`) and centralized all hardcoded `Color(0x...)` literals across `app/src/main/java/com/sonora/ui/` outside `ui/theme/` (`REMAINING_UI_COLOR_LITERALS=0`): initial 5 files (`BottomChrome.kt`, `ConnectionBanner.kt`, `Glass.kt`, `PlayerParts.kt`, `AccountCards.kt`) plus remaining 28 files (`PlayerDesigns.kt`, `AutomixView.kt`, `SongSheets.kt`, `CommunityBanner.kt`, `Replay.kt`, `SignalPath.kt`, `AudioAddonsSheet.kt`, `SignInPage.kt`, `AudiobooksScreen.kt`, `LibraryHome.kt`, `LibraryShortcuts.kt`, `FloatingCard.kt`, `PlayerScreen.kt`, `TelegramScreen.kt`, `TogetherScreen.kt`, `DiscordLoginScreen.kt`, `BrowseScreens.kt`, `OpeningReveal.kt`, `PageButtons.kt`, `PlaylistCover.kt`, `PlaylistPicker.kt`, `Poster.kt`, `UpdateDot.kt`, `LibraryScreens.kt`, `PlaylistTools.kt`, `ReplayPage.kt`, `LyricsView.kt`, `RadioMixesScreen.kt`). Existing `internal val` aliases were preserved pointing to `SonoraColors.*` to avoid touching unrelated callers.
+- Extracted 13 pure helpers/constants from `launcher/src/App.tsx` (`8,724` -> `8,615` lines) into `launcher/src/utils/appHelpers.ts` (`148` lines): `RECENT_CONTEXTS_STORAGE_KEY`, `PlaybackContextRef`, `isRegularSpotifyPlaylist`, `mixSortRank`, `sortMixItemsByNumber`, `formatRuntimeSummary`, `cleanShelfArtist`, `isArtistCard`, `inferToastVariant`, `parseDurationTextSec`, `connectTrack`, `localTrack`, `loadStoredContexts`.
+- Verified: `cargo test --manifest-path launcher/src-tauri/Cargo.toml --offline --lib` (**0 errors, 0 warnings; `19 passed; 0 failed; 1 ignored`**; `Cargo.lock` restored clean); `.\gradlew.bat :app:compileDebugKotlin --offline --no-daemon --console=plain` (**BUILD SUCCESSFUL** in 1m 52s; 5 pre-existing unrelated warnings); `npm --prefix launcher run build` (**exit 0**, `index-BOUWkTzA.js` `909.97 kB` / `271.86 kB` gzip, `index-C3N1aShy.css` `259.74 kB` / `50.12 kB` gzip); `npm --prefix launcher test` (**`15/15` passed**); `REMAINING_UI_COLOR_LITERALS=0`; `EM_DASH_HITS=0`. No commits or pushes performed.
+
+### 2026-12-27 20:15 +0530 | Simple CSS Names, `SubViews.tsx` & `social.rs` Splits (Uncommitted Local)
+- Renamed all 10 `launcher/src/styles/*.css` modules to short lowercase names (`tokens.css`, `layout.css`, `panels.css`, `dock.css`, `player.css`, `wrapped.css`, `hero.css`, `discover.css`, `surfaces.css`, `polish.css`) and updated `launcher/src/styles.css` manifest + `launcher/AGENTS.md`.
+- Split `launcher/src/components/SubViews.tsx` (`1,807` lines) into `launcher/src/components/views/{radio,replay,downloads,search}.tsx` (`106`, `839`, `218`, `653` lines) plus a 4-line barrel re-export.
+- Split `crates/sonora-ytm/src/social.rs` (`2,926` -> `2,499` lines) into `social/{lastfm,listenbrainz,radio,tests}.rs` (`140`, `68`, `104`, `139` lines), removing 3 now-unused imports from `social.rs`.
+- Verified: `npm --prefix launcher run build` (`BUILD_EC=0`), `npm --prefix launcher test` (`15/15`), `cargo test -p sonora-ytm --offline` (`69 passed, 0 failed, 1 ignored`). No commits or pushes performed.
+
+### 2026-12-27 20:11 +0530 | Split `styles.css`, Sync Lockfiles in `set-version.mjs` & Comment Cleanup Slice #4 (Uncommitted Local)
+- Split `launcher/src/styles.css` (`11,056` lines) into 10 brace-safe, byte-exact ordered CSS modules under `launcher/src/styles/01-tokens-and-base.css`..`10-ambient-analytics-and-polish.css` (`BYTE_EQ=True`); `styles.css` is now an 11-line `@import` manifest. Updated `launcher/AGENTS.md`.
+- Updated `scripts/release/set-version.mjs` to also stamp `launcher/package-lock.json` (`version` + `packages[""].version`) and the 11 `sonora-*` workspace crate entries in `Cargo.lock` so future releases do not drift lockfiles.
+- Completed Comment Cleanup Slice #4 (zero non-comment lines touched, total `-776` lines; Slices #1-#4 grand total `-2,831` lines):
+  - `core/src/main/java/com/sonora/playback/PlaybackService.kt`: `4,296` -> `3,918` (`-378`).
+  - `app/src/main/java/com/sonora/ui/player/PlayerScreen.kt`: `3,609` -> `3,423` (`-186`).
+  - `app/src/main/java/com/sonora/ui/player/PlayerParts.kt`: `2,409` -> `2,197` (`-212`).
+- Verified: `npm --prefix launcher run build` (**passed**, `index-C3N1aShy.css` `259.74 kB` / `50.12 kB` gzip); `npm --prefix launcher test` (**15/15 passed**); `set-version.mjs` temp fixture (`LOCK_VER=0.5.2`, `ROOT_PKG_VER=0.5.2`, `cargoLockMatches=11`, dry-run `exit 0`); `.\gradlew.bat :core:compileDebugKotlin :app:compileDebugKotlin --offline --no-daemon --console=plain` (**BUILD SUCCESSFUL**, also covering `PlayerConnection.kt:127`). No commits or pushes performed.
+
+### 2026-12-27 20:03 +0530 | Zero Rust Prod `.unwrap()`, Portable NDK Script & Comment Cleanup Slice #3 (Uncommitted Local)
+- Eliminated the last 3 non-test `.unwrap()` calls across all 10 Rust crates (`REMAINING_RS_PROD_UNWRAP=0`): `crates/sonora-core/src/queue.rs` (1) and `crates/sonora-wasapi/src/engine.rs` (2).
+- Replaced hardcoded default NDK path in `scripts/build-android-core.ps1` with `$env:ANDROID_NDK_HOME` / `$env:ANDROID_NDK_ROOT` / `$env:ANDROID_HOME` / `$env:LOCALAPPDATA` fallback.
+- Completed Comment Cleanup Slice #3 (zero logic changes; verified with token-equality checks and comment-only diff inspection, total `-748` lines):
+  - `core/src/main/java/com/sonora/data/settings/AppSettings.kt`: `1,581` -> `1,408` (`-173`).
+  - `core/src/main/java/com/sonora/playback/mix/MixAnalysis.kt`: `1,414` -> `1,215` (`-199`).
+  - `core/src/main/java/com/sonora/playback/PlayerConnection.kt`: `1,166` -> `1,020` (`-146`).
+  - `core/src/main/java/com/sonora/playback/Crossfade.kt`: `1,162` -> `1,036` (`-126`).
+  - `app/src/main/java/com/sonora/ui/player/PlayerVideo.kt`: `797` -> `693` (`-104`).
+- Verified: `cargo test -p sonora-wasapi -p sonora-core --offline` (`sonora-core` 73/73, `sonora-wasapi` 7/7, 0 failed); `.\gradlew.bat :core:testDebugUnitTest --tests '*Settings*' --tests '*MixAnalysis*' --tests '*Crossfade*' --tests '*PlayerConnection*' :app:compileDebugKotlin --offline --no-daemon --console=plain` (**BUILD SUCCESSFUL**, `MixAnalysisTest` 22/22 passed, 0 failed, 0 skipped; note `*Settings*`/`*Crossfade*`/`*PlayerConnection*` matched no test classes in `:core`, covered by compilation). No commits or pushes performed.
+
+### 2026-12-27 19:58 +0530 | Docs Consolidation to `docs/` & Comment Cleanup Slice #2 (Uncommitted Local)
+- Reorganized all project markdown docs under `docs/` with minimal lowercase names (leaving only `README.md` + tool-discovered `AGENTS.md` at repo root):
+  - Merged `docs/RELEASING.md` + `RELEASE_STANDARD.md` + `RELEASE_INTEGRATION_GUIDE.md` into `docs/releases.md`.
+  - Merged `docs/RUSTCORE_MIGRATION_MATRIX.md` + `docs/SONORA_MIGRATION_TRACKER.md` into `docs/migration.md`.
+  - Moved/renamed `SONORA_IMPLEMENTATION_TRACKER.md` -> `docs/tracker.md`, `SONORA_COMPLETION_ROADMAP.md` -> `docs/roadmap.md`, `docs/ENGINEERING_QUALITY_AND_CLEANUP_AUDIT.md` -> `docs/quality.md`.
+  - Updated references in `AGENTS.md`, `README.md`, `docs/quality.md`, `.github/workflows/release.yml`, and `launcher/src-tauri/src/updater.rs`.
+- Completed Comment Cleanup Slice #2 (zero logic changes; GPL-3.0 upstream credit and non-obvious invariants preserved):
+  - `core/src/main/java/com/sonora/data/lossless/TrackMatcher.kt`: `945` -> `477` lines.
+  - `core/src/main/java/com/sonora/data/library/LibraryStore.kt`: `806` -> `507` lines.
+  - `core/src/main/java/com/sonora/playback/AudioLevels.kt`: `611` -> `406` lines.
+- Verified: `.\gradlew.bat :core:testDebugUnitTest --tests '*TrackMatcher*' --tests '*AudioLevels*' --tests '*LibrarySnapshot*' --tests '*LikedMerge*' --tests '*PlaylistSync*' --offline --no-daemon --console=plain` -> **BUILD SUCCESSFUL** (5 suites, **51 passed, 0 failed, 0 errors, 0 skipped**: `TrackMatcherTest` 10, `AudioLevelsTest` 12, `LibrarySnapshotTest` 1, `LikedMergeTest` 7, `PlaylistSyncTest` 21). No commits or pushes performed; uncommitted Last.fm changes remain intact.
+
+### 2026-12-27 19:49 +0530 | Outdated Docs Cleanup, README/Site/License Audit & First Comment-Cleanup Slice (Uncommitted Local)
+- Added two follow-up workstreams to `docs/ENGINEERING_QUALITY_AND_CLEANUP_AUDIT.md` (Section 8): (A) phased comment cleanup & crisp style rewrite (measured `31,429` comment lines across `296,090` prod lines = `10.6%`; mandatory safety/license headers preserved, `AudioDsp.kt` protected) and (B) docs/README/license attribution/landing page maintenance.
+- Removed outdated `.md` files: `docs/archive/{SETTINGS_AUDIO_AUDIT,SETTINGS_INVENTORY,SYNC_HANDOFF}.md` and 5 unreferenced `web/docs/` scratch notes (`app-parity.md`, `lyrics.md`, `queue-and-player.md`, `spotify-and-discord.md`, `youtube-signin.md`). Retained the 3 `web/docs/` notes still cited in code comments (`apple-music-dom.md`, `kira-notes.md`, `youtube-playback.md`).
+- Updated `README.md` (fixed release CI description for `release.yml` on push to `main`, added `web/` & `services/lossless-addon/`, documented 4 free-tier Last.fm endpoints + Ed25519 updates, linked active docs, added GPL-3.0 upstream `OpenTune`/`InnerTune` attribution). Kept `LICENSE` verbatim per GPL-3.0 FSF terms.
+- Updated `site/index.html` (corrected JSON-LD platform list to remove unshipped macOS/Linux desktop claim; removed internal `Matt Brushed Metal` jargon) and `site/assets/site.css` header comment.
+- Completed Comment Cleanup Slice #1 on `shared/src/jvmMain/kotlin/com/sonora/data/model/Models.kt` (`580` -> `245` lines; removed essay KDocs, em dashes, and stale `BitChord` mention while keeping non-obvious invariants).
+- Checks executed: `python scripts/check-social-preview.py` -> `Social preview valid: 1200x630, 124,990 bytes` (`SOCIAL_EC=0`); `.\gradlew.bat :shared:jvmTest --offline --no-daemon --console=plain` -> **BUILD SUCCESSFUL** (`12` passed, `0` failed, `0` errors, `0` skipped). No commits or pushes performed; uncommitted Last.fm changes remain intact.
+
+### 2026-12-27 19:24 +0530 | `kuberbassi/` Cleanup, Skill Standardization & Engineering Quality Audit (Uncommitted Local)
+- Verified zero keys, keystores, `.env` files, or source references inside the untracked `kuberbassi/` folder (~128 MB), archived 3 clean Sonora audit docs to `docs/archive/` (`SETTINGS_AUDIO_AUDIT.md`, `SETTINGS_INVENTORY.md`, sanitized `SYNC_HANDOFF.md`), promoted 15 curated Sonora skills (including `rust-audio-core`) into `.agents/skills/` with `.agents/skills/README.md`, and deleted `kuberbassi/` (`Test-Path kuberbassi` -> `False`).
+- Added comprehensive evidence-backed audit at `docs/ENGINEERING_QUALITY_AND_CLEANUP_AUDIT.md` covering folder/`fastlane/`/`scripts/` inventory (confirming `fastlane/` is actively referenced by `app/build.gradle.kts:27` and `.github/workflows/pages.yml:65`), `target/debug/` disk usage (`45.0 GB`), remaining Kotlin-to-Rust packages, top 25 monolith files + split plans, centralized styles/colors/fonts/components metrics (`1,678` hardcoded TS/CSS colors, `503` `!important` in `styles.css`, `94` Kotlin `Color(0x...)` outside `ui/theme/`, `38` font declarations), and an honest code quality evaluation (`RS_PROD_UNWRAP=3`, `ts_any=5`, `628` test files, `86` heuristic `suspend` `runCatching` sites).
+- Kept existing uncommitted Last.fm browser-auth changes untouched (`RustCore.kt`, `LastFm.kt`, `LastFmDialog.kt`, `LastFmTest.kt`). No commits, pushes, builds, or deletes outside `kuberbassi/` occurred.
+
+### 2026-12-27 17:18 +0530 | Switch Android Last.fm Sign-In to Free-Tier Browser Token Flow (Uncommitted Local)
+- Removed `auth.getMobileSession` (in-app username/password sign-in) and disabled live `track.getInfo` requests on Android so both Windows and Android strictly call only Last.fm's 4 free-tier-exempt endpoints (`auth.getToken`, `auth.getSession`, `track.updateNowPlaying`, `track.scrobble`).
+- Updated files (uncommitted locally pending user's new Last.fm API key configuration):
+  - `core/src/main/java/com/sonora/core/RustCore.kt`: added `lastFmStartAuthResult` and `lastFmFinishAuthResult` wrappers over `dispatchContract` so error messages (including `"Waiting for Last.fm approval..."`) propagate cleanly.
+  - `core/src/main/java/com/sonora/data/lastfm/LastFm.kt`: replaced `signIn(username, password)` with `startAuth(): Result<AuthChallenge>` and `finishAuth(token): Result<String>` backed by `RustCore` (with signed HTTPS GET fallback when `!RustCore.available`), strict `https://www.last.fm/api/auth/` URL validation, automatic scrobble queue flush on completion, preserved existing `K_KEY`/`K_SECRET`/`K_SESSION`/`K_USER` sessions, and disabled `trackWiki` (`return null`; Wikipedia continues supplying song write-ups in `SongInfo.kt`).
+  - `app/src/main/java/com/sonora/ui/settings/LastFmDialog.kt`: replaced username/password fields with desktop-matching browser approval UX ("Continue with Last.fm", 2.5s auto-polling up to 48 attempts, "Open browser again", manual "I allowed access", error/status feedback, and Cancel cleanup).
+  - `core/src/test/java/com/sonora/data/lastfm/LastFmTest.kt`: added `browserAuthHelpersValidateUrlAndPendingApproval` and `trackWikiStaysDisabledWithoutCallingProEndpoints`.
+- Verification executed:
+  - `.\gradlew.bat :core:testDebugUnitTest --tests '*LastFmTest' --tests '*SongWikiTest' :app:compileDebugKotlin --offline --no-daemon --console=plain`: **BUILD SUCCESSFUL** (`LastFmTest` 5/5 passed, `SongWikiTest` 4/4 passed, 0 failures, 0 skipped).
+  - `git grep` across `crates/`, `launcher/`, `app/`, `core/`, and `web/desktop/`: confirmed 0 live calls to `auth.getMobileSession` or `track.getInfo` remain.
+- CI status check on earlier runs:
+  - `Release` run `52004268639` (`df411cc9`): `prepare=success`, `tdlib / build=success`, `windows=success`, `android=failure` (`1577` tests, 1 timing failure at `ConnectSessionTest.kt:643` `aPausedDeviceStartingConnectAgainDoesntTakeTheMusicBack`).
+  - Earlier manual `Test APK (no release)` run `52002977008` (`230e0d27`): **succeeded** (`Sonora-v0.5.0-preview-android` uploaded).
+  - Earlier manual `CI` run `52002980321` (`230e0d27`): `android-ui=success`, `tdlib / build=success`, `rust-core=success` (`sonora-tauri-windows` uploaded), `build=failure`.
 
 ### 2026-12-27 01:58 +0530 | Commit & Push Consolidation Fixes for Fresh v0.5.2 Desktop + APK Builds
 - Confirmed `Release` run `52001048950` (`5a80ba0f`) completed with `success` and published `Sonora v0.5.1` (`https://github.com/kuberbassi/Sonora/releases/tag/v0.5.1`) with all 6 standardized assets (`Sonora-0.5.1-android-universal.apk` `128,265,397` B, `Sonora-0.5.1-windows-x64-setup.exe` `8,126,350` B, `Sonora-0.5.1-windows-x64.msi` `11,710,464` B, `Sonora-0.5.1-windows-x64-portable.exe` `32,586,240` B, `checksums-sha256.txt` `401` B, `checksums-sha256.txt.sig` `88` B), stamping `a0a76667` (`chore(release): v0.5.1 [skip ci]`), followed by `Website` run `52003881953` (`success`).

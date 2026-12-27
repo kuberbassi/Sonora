@@ -42,7 +42,9 @@ object AutoEq {
         entries?.let { return@withContext it }
         val file = dir?.let { File(it, "INDEX.md") }
         val fresh = file?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < INDEX_MAX_AGE_MS }
-        val text = fresh?.readText() ?: runCatching { fetch("$BASE/INDEX.md") }.getOrElse { e ->
+        val text = fresh?.readText() ?: runCatching { fetch("$BASE/INDEX.md") }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrElse { e ->
             // Offline: an old copy beats none.
             file?.takeIf { it.exists() }?.readText() ?: throw e
         }.also { t -> if (fresh == null) file?.writeText(t) }

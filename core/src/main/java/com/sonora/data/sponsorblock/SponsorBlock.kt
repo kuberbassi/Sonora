@@ -64,7 +64,10 @@ object SponsorBlock {
         val lookup = synchronized(inFlight) {
             inFlight[key] ?: lookups.async {
                 runCatching { fetch(videoId, categories) }
-                    .onFailure { Log.w(TAG, "lookup failed", it) }
+                    .onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) throw it
+                        Log.w(TAG, "lookup failed", it)
+                    }
                     .getOrNull()
                     ?.also { cache[key] = it } // a failure is not cached: try again next time
             }.also { started ->

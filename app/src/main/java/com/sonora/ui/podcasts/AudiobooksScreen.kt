@@ -74,8 +74,8 @@ internal fun AudiobooksEntry(started: List<Audiobooks.Progress>, wide: Boolean, 
 }
 
 /** Audiobooks' own colours, as Liked Music has its own: a lamp-lit amber that warms to ember. */
-private val BOOK_AMBER = Color(0xFFE39A2D)
-private val BOOK_EMBER = Color(0xFFD9583B)
+private val BOOK_AMBER = com.sonora.ui.theme.SonoraColors.AudiobookAmber
+private val BOOK_EMBER = com.sonora.ui.theme.SonoraColors.AudiobookEmber
 
 /**
  * Audiobooks: the most listened-to LibriVox books, a search, and the books

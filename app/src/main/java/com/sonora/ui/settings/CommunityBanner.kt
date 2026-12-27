@@ -40,7 +40,7 @@ import com.sonora.ui.theme.AppIcons
 internal fun CommunityBanner(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val matte = com.sonora.ui.theme.matteMetallicLook()
-    val ink = if (matte) Color(0xFF17191B) else Color.White
+    val ink = if (matte) com.sonora.ui.theme.SonoraColors.InkDark else Color.White
     Row(
         modifier
             .fillMaxWidth()
@@ -50,7 +50,7 @@ internal fun CommunityBanner(modifier: Modifier = Modifier) {
                     .clip(AppShapes.large)
                 else Modifier,
             )
-            .background(if (matte) Color(0xFFE5E5E2) else DISCORD_BLURPLE)
+            .background(if (matte) com.sonora.ui.theme.SonoraColors.AluminumBase else DISCORD_BLURPLE)
             .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, com.sonora.ui.components.Support.DISCORD.toUri())) } }
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -70,7 +70,7 @@ internal fun CommunityBanner(modifier: Modifier = Modifier) {
     }
 }
 
-internal val DISCORD_BLURPLE = Color(0xFF5865F2)
+internal val DISCORD_BLURPLE = com.sonora.ui.theme.SonoraColors.BrandDiscord
 
 internal val discordLogo: ImageVector by lazy {
     ImageVector.Builder(name = "Discord", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

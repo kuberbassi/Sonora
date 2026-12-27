@@ -5,7 +5,7 @@
 <h1 align="center">Sonora</h1>
 
 <p align="center">
-  Fast, low-overhead music player built on a Rust core, TypeScript desktop launcher, and Kotlin Android app.
+  Fast, ad-free music player built on a shared Rust core, Windows Tauri desktop client, and Kotlin Android app.
 </p>
 
 <p align="center">
@@ -19,84 +19,68 @@
 
 ## Platforms
 
-- **Windows Desktop**: Native Rust workspace (`sonora-model`, `sonora-config`, `sonora-db`, `sonora-ytm`) paired with a lightweight TypeScript + Tauri v2 desktop launcher featuring a phone-inspired Liquid Glass floating dock, Win32 taskbar preview controls, custom system tray integration, high-resolution artwork, clickable multi-artist credits, YouTube Music history integration, and public Spotify playlist imports.
-- **Android**: Kotlin and Jetpack Compose universal APK (`:app`, `:core`, `:shared`). The shared Rust backend migration is in progress; Android remains the feature benchmark.
-
----
+- **Windows Desktop**: Native Rust workspace paired with a React + TypeScript Tauri v2 launcher (WASAPI playback, synced lyrics, Win32 taskbar controls, system tray, Connect, Backup v2, and Ed25519-verified auto-updates).
+- **Android & Android TV**: Kotlin + Jetpack Compose universal APK (`:app`, `:core`, `:shared`) with `libsonora_core.so` JNI bridge, certificate-pinned release builds, offline downloads, live radio, podcasts, and Listen Together.
+- **Web Player & Extension**: Standalone browser companion under `web/` deployed to GitHub Pages.
 
 ## Architecture
 
-| Module | Stack | Role |
+| Path | Stack | Role |
 |---|---|---|
-| `crates/sonora-core` | Rust | Shared application runtime, C ABI, account history, library and Connect integration |
-| `crates/sonora-audio-core`, `sonora-dsp`, `sonora-mix`, `sonora-spatial` | Rust | Audio processing, mixing and spatial audio components |
-| `crates/sonora-model` | Rust | Domain models (`Track`, `LyricLine`, artist parsing) |
-| `crates/sonora-config` | Rust | Explicit local & self-hosted service configuration |
-| `crates/sonora-db` | Rust + SQLite | Persistent library, plays, playlists, and Spotify sync links (`~/.sonora/library.db`) |
-| `crates/sonora-ytm` | Rust | Direct Innertube (`WEB_REMIX`), 544px artwork upscaler, and public Spotify embed sync |
-| `launcher/` | Tauri v2 + TypeScript + React | Desktop UI shell, Win32 taskbar toolbar (`ITaskbarList3`), and system tray |
-| `app/`, `core/`, `shared/` | Kotlin + Jetpack Compose | Android UI, platform integration and remaining Kotlin backend |
-
----
+| `crates/sonora-core` | Rust | Shared runtime, queue/playback state, backup v2, sync, Connect/Together crypto, C ABI + JNI |
+| `crates/sonora-audio-core`, `sonora-dsp`, `sonora-mix`, `sonora-spatial`, `sonora-wasapi` | Rust | Decode, resample, EQ/DSP, mixing, binaural spatial, and Windows WASAPI output |
+| `crates/sonora-model`, `sonora-config`, `sonora-db`, `sonora-ytm` | Rust + SQLite | Domain models, settings, library DB, InnerTube, lyrics, Spotify matcher, podcasts, audiobooks |
+| `launcher/` | Tauri v2 + React/TS | Windows desktop UI and Win32 platform adapters |
+| `app/`, `core/`, `shared/` | Kotlin + Compose | Android UI, native media/platform adapters, and remaining Kotlin migration surface |
+| `web/` | TypeScript + React + WXT | Browser player, extension, and Electron companion |
+| `services/lossless-addon/` | JS Worker / Node | Optional self-hosted lossless add-on backend |
 
 ## Building
 
-### Desktop (Windows)
+### Windows Desktop
 
-Requirements: Rust (`cargo`), Node.js 22+, and WebView2 Runtime (built into Windows 11).
+Requirements: Rust (`cargo`), Node.js 22+, WebView2 Runtime.
 
 ```powershell
 cd launcher
 npm install
 npm run build
 cd ..
-cargo build -p sonora-launcher --release --offline --locked
-# Output: target/release/sonora-launcher.exe
-```
-
-For hot-reload development:
-
-```powershell
-cd launcher
-npm run tauri:dev
-```
-
-Run Rust workspace tests:
-
-```powershell
+cargo build --release --manifest-path launcher/src-tauri/Cargo.toml --offline
 cargo test --workspace --offline --locked
 ```
 
 ### Android
 
-Requirements: JDK 21, Android SDK 37 and NDK 27.2.12479018. Install the Rust Android targets and prepare the pinned native dependencies described in [TDLib](third_party/tdlib/README.md).
+Requirements: JDK 21, Android SDK 37, NDK 27.2.12479018, and Rust Android targets (plus TDLib artifacts; see [third_party/tdlib/README.md](third_party/tdlib/README.md)).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-android-core.ps1
-.\gradlew.bat :app:assembleDebug
-.\gradlew.bat :shared:jvmTest :core:testDebugUnitTest
+.\gradlew.bat :shared:jvmTest :core:testDebugUnitTest --offline
+.\gradlew.bat :app:assembleDebug --offline
 ```
 
-For local performance testing or daily development use, `.\gradlew.bat :app:assembleLocalPerformance --offline` builds a non-debuggable, R8-optimized APK signed with the development key. It uses the existing production optimization rules and can update a debug installation signed with the same certificate. Official release builds still use the release signing and native dependency checks.
+## Releases & CI
 
----
+Pushes to `main` (outside docs-only paths) run `.github/workflows/release.yml`, which builds, tests, signs, and publishes both the universal Android APK and Windows x64 installers (`.exe`, `.msi`, portable) with `checksums-sha256.txt` and its Ed25519 signature (`keys/desktop-update-ed25519.pem`). Manual workflows provide validation (`ci.yml`), signed test APKs (`preview.yml`), desktop-only rebuilds (`desktop-release.yml`), and web builds (`pages.yml`, `web-preview.yml`). See [docs/releases.md](docs/releases.md).
 
-## Development and release automation
+## Documentation
 
-Routine branch pushes do not start builds or publish releases. In GitHub Actions, run **CI** for validation, **Test APK (no release)** for a signed test artifact, and **Web preview** for the browser build. Run **Release** explicitly or push an intentional version tag to publish Android release APKs. The existing desktop and website release workflows handle subsequent publishing, with manual entry points for rebuilding an existing release or updating the website.
+- [AGENTS.md](AGENTS.md) - repository rules and safety constraints
+- [docs/tracker.md](docs/tracker.md) - live status, P0-P4 backlog, and changelog
+- [docs/roadmap.md](docs/roadmap.md) - long-term engineering roadmap
+- [docs/quality.md](docs/quality.md) - folder/script inventory, monolith split plan, style audit, and comment cleanup plan
+- [docs/migration.md](docs/migration.md) - package-by-package Kotlin-to-Rust migration matrix and wave history
+- [docs/releases.md](docs/releases.md) - release pipeline, signing, updater standard, and integration checklist
 
-The shared backend and cross-device library/settings synchronization are still under development. Local Android data must be preserved during migration and testing. Use unit tests or a disposable test device for instrumentation.
+## Privacy
 
----
+- Zero telemetry or hidden remote config polling (`telemetry_enabled = false`).
+- Updates point strictly to `kuberbassi/Sonora` and verify SHA-256 + Ed25519 signatures.
+- Optional integrations (Last.fm using only the 4 free-tier endpoints `auth.getToken`, `auth.getSession`, `track.updateNowPlaying`, and `track.scrobble`; ListenBrainz; Discord IPC; self-hosted add-ons) are user-controlled.
 
-## Privacy & Independence
+## License & Attribution
 
-- Zero third-party telemetry or hidden remote config polling (`telemetry_enabled = false`, `remote_config_url = None` in `sonora-config`).
-- Updates point strictly to `kuberbassi/Sonora`.
-- Optional integrations (lyrics providers, self-hosted audio addons, Last.fm, Discord RPC) stay explicitly user-controlled.
+Licensed under the **GNU General Public License v3.0 (GPLv3)**. See [LICENSE](LICENSE) (kept verbatim per FSF terms).
 
----
-
-## License
-
-Licensed under the **GNU General Public License v3.0 (GPLv3)**. See [LICENSE](LICENSE).
+Sonora is maintained by Kuber Bassi and incorporates open-source GPL-3.0 code derived from the OpenTune / InnerTune ecosystem; original upstream copyright and license terms remain preserved. Sonora is not affiliated with YouTube, Google, or Spotify.

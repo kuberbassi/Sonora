@@ -69,8 +69,11 @@ object UpdateLock {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         if (!force && now - prefs.getLong(K_CHECKED, 0) < EVERY_MS) return@withContext
-        val list = runCatching { fetch(SITE_LIST) }.getOrNull()
-            ?: runCatching { fetch(API_LIST) }.onFailure { Log.w(TAG, "Couldn't read the releases: ${it.message}") }.getOrNull()
+        val list = runCatching { fetch(SITE_LIST) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+            ?: runCatching { fetch(API_LIST) }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                Log.w(TAG, "Couldn't read the releases: ${it.message}")
+            }.getOrNull()
             ?: return@withContext
         val releases = list.mapNotNull { it as? JsonObject }
             .filter { r -> r.bool("draft") != true && r.bool("prerelease") != true }

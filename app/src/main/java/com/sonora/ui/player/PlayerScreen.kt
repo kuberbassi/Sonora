@@ -147,12 +147,7 @@ import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
 import com.sonora.ui.components.posterGlass
 
-/**
- * The playback position, refreshed every frame while playing and the caller
- * is on screen (MediaController extrapolates between updates, so this is
- * smooth), and a few times a second while paused, to catch seeks. With the
- * app off screen neither runs: no frames come, and the paused check waits.
- */
+/** The playback position, refreshed every frame while playing and the caller is on screen (MediaController extrapolates between updates, so this is sm... */
 @Composable
 fun rememberPlaybackPosition(vm: PlayerViewModel): () -> Long {
     val position = remember { mutableLongStateOf(vm.positionMs()) }
@@ -311,10 +306,7 @@ fun PlayerScreen(
         onDispose { PictureInPicture.showing(pipOwner, false) }
     }
     val videoSize by vm.player.videoSize.collectAsState()
-    // The cover stays in the video's box until a frame of the picture is drawn: waited for
-    // afresh each time the video is turned on or another song's comes (and left waiting
-    // while it's off, so turning it on never shows an old frame). The view's own frames and
-    // the player's word that it rendered its first both count.
+    // The cover stays in the video's box until a frame of the picture is drawn: waited for afresh each time the video is turned on or another song's come...
     LaunchedEffect(videoOutput, videoMode, shown.videoId) { videoOutput.arm() }
     LaunchedEffect(videoOutput, vm.player) {
         vm.player.firstFrames.drop(1).collect { videoOutput.frameShown() }
@@ -407,11 +399,7 @@ fun PlayerLayout(
     seeks: () -> Long = { 0L },
     initialLyrics: Boolean = false,
     onCovering: (Boolean) -> Unit = {},
-    /**
-     * Docked in a pane beside the page, on a large screen: the upright
-     * layout whatever the screen's orientation, nothing to drag down, and
-     * [PlayerActions.collapse] folds the pane away instead of closing a sheet.
-     */
+    /** Docked in a pane beside the page, on a large screen: the upright layout whatever the screen's orientation, nothing to drag down, and [PlayerActions... */
     docked: Boolean = false,
     /** The playback player's video picture, for the cover to show in video mode. */
     videoSurface: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {},
@@ -505,10 +493,7 @@ fun PlayerLayout(
     val artworkMotion = com.sonora.ui.components.rememberArtworkMotion(state.isPlaying && state.ui.movingCover && !state.ui.reduceAnimation)
     val lyricsFocusable = state.ui.lyricsFocus && pane == Pane.LYRICS && state.isPlaying &&
             ((state.lyrics as? LyricsState.Found)?.lyrics is com.sonora.data.lyrics.Lyrics.Synced)
-    // A Canvas playing on the cover takes the screen the same way: the controls slide down
-    // and leave the title over the video. A tap or a short swipe up brings them back.
-    // The takeovers wait until the picture is really on screen, as the video's grow does:
-    // the Canvas counts only once a frame of it has been drawn, and the video likewise.
+    // A Canvas playing on the cover takes the screen the same way: the controls slide down and leave the title over the video.
     var canvasDrawn by remember(state.canvasVideo) { mutableStateOf(false) }
     val canvasFocusable = state.ui.canvasFocus && pane == Pane.COVER && state.canvasVideo != null && canvasDrawn && state.isSounding && !state.videoMode &&
             !docked && !state.ui.reduceAnimation && state.ui.playerStyle != PlayerStyle.LYRICS_FIRST
@@ -540,11 +525,7 @@ fun PlayerLayout(
             controlsAway = true
         }
     }
-    // Swiping up through the lyrics slides the controls down out of the way;
-    // scrolling back down through them brings them up again, and so does a tap
-    // anywhere on the player (a swipe down on lyrics that follow the song closes
-    // the player instead). Only the finger's own scrolling counts, past a short
-    // distance, so the list's glide to the next line doesn't.
+    // Swiping up through the lyrics slides the controls down out of the way; scrolling back down through them brings them up again, and so does a tap any...
     var scrolledAway by remember { mutableStateOf(false) }
     LaunchedEffect(pane) { if (pane != Pane.LYRICS) scrolledAway = false }
     val swipePx = with(LocalDensity.current) { 24.dp.toPx() }
@@ -576,9 +557,6 @@ fun PlayerLayout(
     val sleepLabel = sleepTimerLabel()
 
     // Drag down anywhere outside the lyrics and queue lists to close.
-    // Plain state, written straight from the drag: the release spring then
-    // can't be cancelled by a drag step still on its way, which used to leave
-    // the player parked part-way down after a short pull.
     var dragOffset by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     var settling by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val swipe = remember { PlayerSwipe() }
@@ -594,12 +572,7 @@ fun PlayerLayout(
     LaunchedEffect(Unit) {
         snapshotFlow { dragOffset == 0f }.distinctUntilChanged().collect { covering(it) }
     }
-    // With their settings on, the system's bars are put away on the lyrics: the navigation
-    // bar along the bottom and the status bar along the top. Each bar is hidden by its own
-    // hider, so one starting or stopping never touches the other. A swipe from the edge
-    // brings a bar back for a moment; it comes back for good when its condition stops
-    // holding. The page pads itself with the bars' space whether they are showing or not,
-    // so nothing crowds the edges while they are away.
+    // With their settings on, the system's bars are put away on the lyrics: the navigation bar along the bottom and the status bar along the top.
     val atRest = !docked && dragOffset == 0f
     SystemBarHider(
         atRest && pane == Pane.LYRICS && state.ui.hideNavigationBarOnLyrics,
@@ -670,11 +643,7 @@ fun PlayerLayout(
     // card's corners filling the region edge to edge, or as wide as the square cover (see
     // VideoCoverPane). Sideways keeps the designs' own frames: the takeover is a portrait layout.
     val videoTakeover = state.videoMode && !landscape
-    // The one clock of the change between the song and its video: 0 shows the layout's own
-    // cover, 1 the video's box. The box morphs out of the cover exactly where and as it is
-    // drawn (the backdrop's edge-to-edge cover, or the square) and back into it; see
-    // VideoCoverPane. Read while drawing, except for the two moments it starts and settles.
-    // Instant with Reduce animation, and on turning the phone (sideways has its own layout).
+    // The one clock of the change between the song and its video: 0 shows the layout's own cover, 1 the video's box.
     val videoMorph = remember { androidx.compose.animation.core.Animatable(if (videoTakeover) 1f else 0f) }
     LaunchedEffect(state.videoMode, landscape, state.ui.reduceAnimation) {
         val target = if (state.videoMode) 1f else 0f
@@ -772,11 +741,7 @@ fun PlayerLayout(
 
     val bleedOverlap = with(LocalDensity.current) { 44.dp.toPx() }
 
-    /**
-     * The full cover, in the root. An edge-to-edge one is the player's backdrop art: a
-     * square as tall as the art, across the top and cut at the sides by the screen, which
-     * is how the backdrop crops it, so the flight starts and ends exactly over it.
-     */
+    /** The full cover, in the root. */
     fun bigCover(): androidx.compose.ui.geometry.Rect? {
         // The music video's box, in every style, while it shows.
         if (videoBox) videoBoxAt[0]?.let { return it }
@@ -995,15 +960,9 @@ fun PlayerLayout(
                 }
             }
 
-            // Settings › Keep the screen on for lyrics: only while the lyrics are the page in view
-            // and a song plays; paused, the screen may sleep as usual.
-            // The lyrics view is kept built behind the cover, so it can't hold the flag itself:
-            // it kept the screen on as long as the player was open, on any page.
+            // Settings › Keep the screen on for lyrics: only while the lyrics are the page in view and a song plays; paused, the screen may sleep as usual.
             val lyricsInView = pane == Pane.LYRICS || (pane == Pane.COVER && style == PlayerStyle.LYRICS_FIRST && !landscape)
-            // The lyrics hold goes through ScreenHolds under its own name, like the
-            // video's do: the keepScreenOn modifier wrote the window's flag itself
-            // and the pane's holds write it as their sum, so each kept dropping the
-            // other's hold and the screen slept over the lyrics.
+            // The lyrics hold goes through ScreenHolds under its own name, like the video's do: the keepScreenOn modifier wrote the window's flag itself and the...
             val lyricsView = androidx.compose.ui.platform.LocalView.current
             androidx.compose.runtime.SideEffect {
                 ScreenHolds.set(lyricsView, "lyrics", state.ui.keepScreenOnLyrics && lyricsInView && (state.isPlaying || state.isBuffering))
@@ -1038,10 +997,7 @@ fun PlayerLayout(
                 // The card shrinks toward the mini player under the finger.
                 if (com.sonora.ui.components.PlayerMorph.sheetMorph) com.sonora.ui.components.PlayerMorph.sheetDrag =
                     dragOffset
-                // The swipe has turned into a close: end the follow now,
-                // not at release, so the close runs on the plain state
-                // and the flight stops holding the cover and the lists
-                // where the swipe left them.
+                // The swipe has turned into a close: end the follow now, not at release, so the close runs on the plain state and the flight stops holding the cover...
                 if (dragOffset > 0f && flight.following) flight.end()
                 followUp()
                 // When the cover itself can't fly with the finger, the whole cover page
@@ -1138,10 +1094,7 @@ fun PlayerLayout(
                     upPull = 0f
                 } else if (rule != CloseRule.NONE) {
                     logSwipe("closed")
-                    // Closing from a list: the player goes back to its cover
-                    // first, so the shrink starts from the cover page and the
-                    // player reopens whole  -  not with the list's header, its
-                    // cover and info, left stuck at the top.
+                    // Closing from a list: the player goes back to its cover first, so the shrink starts from the cover page and the player reopens whole - not with the...
                     if (pane != Pane.COVER) {
                         liftSettle?.cancel()
                         coverSettle?.cancel()
@@ -1191,11 +1144,7 @@ fun PlayerLayout(
                     pane == Pane.COVER && style == PlayerStyle.LYRICS_FIRST && !landscape -> pageLyrics
                     else -> null
                 }
-                // Taken first wherever no list is under the finger: anywhere on the cover page (but
-                // the lyrics-first layout's, which is a list), and around the lists elsewhere. On the
-                // lyrics, too, while they follow the song or are at their top: a swipe down there
-                // closes the player as it does on the cover, and only one that comes after dragging
-                // them up to look through them takes them back. The queue keeps its drags.
+                // Taken first wherever no list is under the finger: anywhere on the cover page (but the lyrics-first layout's, which is a list), and around the lists...
                 swipe.earlyAt = { at ->
                     val listsUp = pane != Pane.COVER || style == PlayerStyle.LYRICS_FIRST
                     val root = playerCoords?.takeIf { it.isAttached }?.localToRoot(at)
@@ -1222,10 +1171,7 @@ fun PlayerLayout(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        // Dragging down turns the player into a card over the app,
-                        // the way iOS sheets do: it shrinks from the top edge and
-                        // its corners round, so the screen behind shows around it.
-                        // With the sheet morph, the card is moved by the sheet itself, toward the mini player.
+                        // Dragging down turns the player into a card over the app, the way iOS sheets do: it shrinks from the top edge and its corners round, so the screen b...
                         if (com.sonora.ui.components.PlayerMorph.sheetMorph) return@graphicsLayer
                         val p = (dragOffset / (dismissPx * 2)).coerceIn(0f, 1f)
                         translationY = dragOffset * 0.9f
@@ -1403,11 +1349,7 @@ fun PlayerLayout(
                                 }
                             },
                     ) {
-                        // As the player opens, its top comes in after the cover rather than being there from the
-                        // first frame: the grab handle slides down a little into place, and "Playing from"
-                        // follows from just under it. Both on the sheet's own clock, so they settle with it.
-                        // Hidden from its first frame when the player is built as it opens, so it never flashes in first.
-                        // Grab handle. Docked, there's nothing to pull down: a button at the end folds the pane away.
+                        // As the player opens, its top comes in after the cover rather than being there from the first frame: the grab handle slides down a little into place...
                         Column(
                             Modifier.fillMaxWidth().padding(top = if (docked) 0.dp else 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
@@ -1436,28 +1378,11 @@ fun PlayerLayout(
                         }
 
                         // Cover mode: the art fills the space and the title sits below it.
-                        // Lyrics and queue: a compact header, then the list.
-                        // Lyrics and queue share one layout (the header stays put and only the
-                        // list below it changes), so the outer change is cover against list.
-                        // While a swipe up carries the cover, the change to the lists is scrubbed by
-                        // the finger, so the lists come in as the cover shrinks rather than after
-                        // letting go; let go, it plays on from there, or back if it's short.
                         val outerPane = if (pane == Pane.COVER) Pane.COVER else Pane.LYRICS
-                        // Like BitChord: the cover page and the lists are both kept built and only
-                        // their layers move, on one value from 0 (the cover) to 1 (the lists) that the
-                        // finger or a 420ms ease drives. Nothing is composed while it moves: the lists,
-                        // the heaviest thing here, are built out of sight a moment after the player
-                        // settles, and fade up behind the cover as it reaches the header.
+                        // Like BitChord: the cover page and the lists are both kept built and only their layers move, on one value from 0 (the cover) to 1 (the lists) that t...
                         var listsBuilt by remember { mutableStateOf(outerPane != Pane.COVER) }
                         LaunchedEffect(Unit) { delay(LISTS_PREWARM_MS); listsBuilt = true }
-                        // Parked off-screen, the lists are composed but never laid out at their
-                        // real place or drawn, so a first opening pays for both inside its own
-                        // flight and the flight is gone before the cover moves. They therefore
-                        // spend their first moments after being built where they belong  -
-                        // invisible under the cover, which sits above them and takes the
-                        // touches  -  long enough for both panes' own pre-build to finish and a
-                        // few frames to draw, and only then park. No opening is ever delayed:
-                        // an opening inside the warm-up finds them already in place.
+                        // Parked off-screen, the lists are composed but never laid out at their real place or drawn, so a first opening pays for both inside its own flight a...
                         var listsWarmed by remember { mutableStateOf(false) }
                         LaunchedEffect(listsBuilt) {
                             if (listsBuilt && !listsWarmed) {
@@ -1706,11 +1631,7 @@ fun PlayerLayout(
                                                 Modifier.matchParentSize()
                                             ) { design() } else design()
                                         }
-                                        // The video's pane: built as soon as the song has a video and
-                                        // kept warm and measured under the cover. While the morph
-                                        // runs it IS the cover  -  the one cover, travelling to the
-                                        // box and back  -  and the layout's own cover underneath
-                                        // fades on the same clock (see its alpha above).
+                                        // The video's pane: built as soon as the song has a video and kept warm and measured under the cover.
                                         if (!landscape && (state.videoAvailable || videoBox)) {
                                             val videoPane: @Composable () -> Unit = {
                                                 VideoCoverPane(
@@ -1784,10 +1705,7 @@ fun PlayerLayout(
                                         Modifier
                                             .swipeRegion(swipeRegions, "title", on = pane == Pane.COVER)
                                             .onGloballyPositioned {
-                                                // During a return flight the title keeps reporting where it
-                                                // lives now: the layout can have changed while a list was up
-                                                // (the Canvas-away strip coming back, say), and a target
-                                                // captured before the visit would fly it to the old place.
+                                                // During a return flight the title keeps reporting where it lives now: the layout can have changed while a list was up (the Canvas-away strip coming...
                                                 if (!hidden && (!flight.active || (!flight.toSmall && !flight.following)) && coverLift == 0f && dragOffset == 0f) bigTitle =
                                                     it.boundsInRoot()
                                             }
@@ -1847,11 +1765,7 @@ fun PlayerLayout(
                                             )
                                         }
                                     }
-                                    // Between lyrics and queue the new list slides up from below on a soft
-                                    // spring while the old one lifts a little and fades, under a still header.
-                                    // Both stay composed once shown, and only their layers move: switching
-                                    // never builds a list (or scrolls the lyrics to their line) mid-slide.
-                                    // On the cover, mid-swipe: the list the swipe goes to. Leaving: the one that was up.
+                                    // Between lyrics and queue the new list slides up from below on a soft spring while the old one lifts a little and fades, under a still header.
                                     val list = pane.takeIf { it != Pane.COVER }
                                         ?: if (flight.following) returnPane?.let {
                                             runCatching {
@@ -1878,10 +1792,7 @@ fun PlayerLayout(
                                     var lyricsBuilt by remember { mutableStateOf(list == Pane.LYRICS) }
                                     var queueBuilt by remember { mutableStateOf(list == Pane.QUEUE) }
                                     if (list == Pane.LYRICS) lyricsBuilt = true else queueBuilt = true
-                                    // The other one is built a moment after this view opens, out of sight,
-                                    // so the first switch to it is as smooth as the rest.
-                                    // A moment, not long: opened in that gap, the other list was built on the
-                                    // first frame of its own opening.
+                                    // The other one is built a moment after this view opens, out of sight, so the first switch to it is as smooth as the rest.
                                     LaunchedEffect(Unit) {
                                         delay(200); lyricsBuilt = true; queueBuilt = true
                                     }
@@ -1901,19 +1812,13 @@ fun PlayerLayout(
                                                         // which would cut the blurred lines off at the page margin.
                                                         compositingStrategy =
                                                             androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
-                                                        // The queue sits below the lyrics: going to it, the lyrics lift a
-                                                        // little as the queue rises in; coming back, the reverse. Placed by
-                                                        // the one value both share, so a switch mid-slide turns back
-                                                        // smoothly from wherever they are.
+                                                        // The queue sits below the lyrics: going to it, the lyrics lift a little as the queue rises in; coming back, the reverse.
                                                         translationY =
                                                             if (queueSide) size.height * 0.18f * (1f - q) else -size.height * 0.06f * q
                                                     },
                                             ) {
                                                 if (shown == Pane.LYRICS) {
-                                                    // Parked behind the cover, the lyrics follow once a second rather than
-                                                    // drawing every frame; they stay on their line, so coming in needs no scroll.
-                                                    // One clock that asks whether they're parked: handing over a different one
-                                                    // as they came out rebuilt the whole lyrics on the opening's first frame.
+                                                    // Parked behind the cover, the lyrics follow once a second rather than drawing every frame; they stay on their line, so coming in needs no scroll.
                                                     val parkedNow by androidx.compose.runtime.rememberUpdatedState(
                                                         hidden
                                                     )
@@ -1993,11 +1898,7 @@ fun PlayerLayout(
                                 Box(
                                     Modifier.fillMaxSize()
                                         .zIndex(if (outerPane == Pane.COVER) 1f else 0f)
-                                        // On top, the cover page is where every touch on it lands, also where it
-                                        // has nothing of its own: the lists are laid out under it for a few
-                                        // frames after they're built, and took the swipes there (a flick down
-                                        // a second after opening scrolled the invisible lyrics instead of
-                                        // closing). Nothing is taken from the cover page's parts or the drag.
+                                        // On top, the cover page is where every touch on it lands, also where it has nothing of its own: the lists are laid out under it for a few frames aft...
                                         .then(if (outerPane == Pane.COVER) Modifier.pointerInput(Unit) { holdTouches() } else Modifier)
                                         // Kept built under the lists but out of reach: no touches, nothing read out.
                                         .then(if (coverHidden) Modifier.clearAndSetSemantics { } else Modifier)
@@ -2022,10 +1923,7 @@ fun PlayerLayout(
                                 Box(
                                     Modifier.fillMaxSize()
                                         .zIndex(if (outerPane == Pane.COVER) 0f else 1f)
-                                        // Up, the lists are where every touch on them lands, also between their
-                                        // parts (the gap under the header, around the Queue heading): the cover
-                                        // page kept built underneath took those, and a tap there double-tap
-                                        // seeked or buzzed, and a tap near the header's buttons could go astray.
+                                        // Up, the lists are where every touch on them lands, also between their parts (the gap under the header, around the Queue heading): the cover page ke...
                                         .then(if (outerPane != Pane.COVER) Modifier.pointerInput(Unit) { holdTouches() } else Modifier)
                                         .offset {
                                             if (parked) androidx.compose.ui.unit.IntOffset(
@@ -2036,13 +1934,7 @@ fun PlayerLayout(
                                         .graphicsLayer {
                                             val v = paneProgress()
                                             alpha = ((v - 0.4f) / 0.6f).coerceIn(0f, 1f)
-                                            // Unseen under the cover page (laid out there for a few frames
-                                            // after they're built), nothing of them reaches out of the
-                                            // cover page's box, which takes the touches over them: shifted
-                                            // down for their way in, and the lyrics drawn wider than their
-                                            // box, they stuck out past it and took swipes meant for the
-                                            // player. Invisible until well into their way in, so it shows
-                                            // no difference.
+                                            // Unseen under the cover page (laid out there for a few frames after they're built), nothing of them reaches out of the cover page's box, which takes...
                                             val hidden = outerPane == Pane.COVER && v <= 0f
                                             translationY = if (hidden) 0f else (1f - v) * switchDp
                                             clip = hidden
@@ -2074,10 +1966,7 @@ fun PlayerLayout(
                                 }
                             }
                         }
-                        // The song's lyric line. It is not one of the controls, so it does not
-                        // live inside their block: while a Canvas has taken the screen it can
-                        // stay behind under the title (canvasLyricsLine) as they slide away.
-                        // The queue and the lyrics page still take it away, as before.
+                        // The song's lyric line.
                         AnimatedVisibility(
                             pane != Pane.LYRICS && pane != Pane.QUEUE && state.ui.lyricsPreview && !(pane == Pane.COVER && style == PlayerStyle.LYRICS_FIRST) && (!controlsHidden || (controlsAway && ((state.canvasVideo != null && !state.videoMode && state.ui.canvasLyricsLine) || (state.videoMode && state.ui.videoLyricsLine)))),
                             enter = expandVertically(
@@ -2428,12 +2317,7 @@ fun PlayerLayout(
                         // down brings them back), so the lyrics run to the bottom of the screen.
                     }
                 }
-                // The cover on its way between the header and the full cover, over the rest. Kept built
-                // between flights, out of sight and out of reach, wherever both its ends are known:
-                // built only as a fold began, its first frame (the cover, both its images, the title and
-                // its buttons all made at once) took several frames' time and the cover stalled.
-                // In a scope of its own: whether the cover is flying is read here while composing, and
-                // only this layer is built again when a flight starts and lands, not the whole player.
+                // The cover on its way between the header and the full cover, over the rest.
                 FlightScope {
                     val flying = flight.active
                     val from = if (flying) flight.from else bigCover()
@@ -2441,11 +2325,7 @@ fun PlayerLayout(
                     val to = if (flying) flight.target(smallCover, bigCover()) else (smallCover
                         ?: flight.lastSmall)
                     if (from != null && to != null && (flying || flies)) {
-                        // The video's box is wide and the header's cover square: flown between those
-                        // two shapes, the still cover is scaled a different amount each way and
-                        // stretches. In video mode it flies from the square at the box's heart
-                        // instead  -  hidden at the wide end anyway, it appears only as it shrinks,
-                        // already the cover's own shape. (A square passes through unchanged.)
+                        // The video's box is wide and the header's cover square: flown between those two shapes, the still cover is scaled a different amount each way and st...
                         fun coverEnd(r: androidx.compose.ui.geometry.Rect) =
                             if (videoBox) {
                                 val side = minOf(r.width, r.height)
@@ -2486,10 +2366,7 @@ fun PlayerLayout(
                                 fullBleed = fullStyle && !videoBox,
                                 contentModifier = if (flying) Modifier.testTag("pane-cover-flight") else Modifier,
                                 artworkMotion = artworkMotion.takeIf { flying && state.ui.movingCover && !state.ui.reduceAnimation },
-                                // The animated cover flies too, on the same player as the cover it leaves or
-                                // lands on, so the still cover never shows for a moment on the way.
-                                // With a Spotify Canvas behind, the big cover is the video: the still cover
-                                // flies in only as it shrinks, so it never covers the Canvas on the way.
+                                // The animated cover flies too, on the same player as the cover it leaves or lands on, so the still cover never shows for a moment on the way.
                                 bigAlpha = if (canvasBehind || state.videoMode || videoBox) 0f else 1f,
                                 overlay = state.coverVideo?.takeIf { flying && !canvasBehind && !state.videoMode && !fullStyle }
                                     ?.let { video ->
@@ -2506,10 +2383,7 @@ fun PlayerLayout(
                                         }
                                     },
                             )
-                            // Drawn outside the player's own colours, so given them here: the title and
-                            // its buttons changed colour as they flew.
-                            // The same glass as the buttons at rest, bending the player's own backdrop: given
-                            // the page's instead, the star and more buttons showed the app's accent as they flew.
+                            // Drawn outside the player's own colours, so given them here: the title and its buttons changed colour as they flew.
                             bigTitle?.let { title -> CompositionLocalProvider(
                                 LocalContentColor provides MaterialTheme.colorScheme.onSurface,
                                 LocalBackdrop provides backdrop,
@@ -2525,11 +2399,7 @@ fun PlayerLayout(
                                     onMore = { showMenu = true },
                                 )
                             } }
-                            // The Song | Video switch belongs to the cover page and fades out
-                            // with it, but the flying cover's dissolve must not cross it on the
-                            // way: like the title, it is drawn again here, over the flight, at
-                            // the place it holds at rest, on the cover page's own fade. (The
-                            // grab pill below is drawn over everything still.)
+                            // The Song | Video switch belongs to the cover page and fades out with it, but the flying cover's dissolve must not cross it on the way: like the tit...
                             if (flying && !landscape && state.videoAvailable) toggleHome?.let { home ->
                                 Box(
                                     Modifier
@@ -2552,11 +2422,7 @@ fun PlayerLayout(
                         }
                     }
                 }
-                // The grab pill and the "Playing from" line under it, drawn over everything, the flying
-                // cover included, so neither goes under the cover and pops back out when it lands. As the
-                // cover folds away the line is drawn up into the pill and goes in under it; as the cover
-                // grows back it drifts out from under the pill. The pill itself only drifts a little.
-                // All of it on the cover's own clock.
+                // The grab pill and the "Playing from" line under it, drawn over everything, the flying cover included, so neither goes under the cover and pops back...
                 if (!docked && !landscape) {
                     val pillColour = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                     Column(
@@ -2808,802 +2674,4 @@ fun PlayerLayout(
     }
 }
 
-/**
- * Shifts this song's lyrics earlier or later when they run out of step with
- * the audio. Kept per song. Starts from [autoMs], the shift found by
- * comparing lyrics sources, until one is set here; Reset goes back to it.
- */
-@Composable
-private fun LyricsOffsetDialog(videoId: String, autoMs: Long, onDismiss: () -> Unit) {
-    val lyrics by AppSettings.lyrics.collectAsState()
-    val manual = lyrics.offsets[videoId]
-    val ms = manual ?: autoMs
-
-    // A chosen 0 is kept when there's an automatic shift it overrides.
-    fun set(v: Long) =
-        AppSettings.setLyricsOffset(videoId, v.coerceIn(-10_000, 10_000), keepZero = autoMs != 0L)
-    FloatingDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(com.sonora.ui.theme.tr("Lyrics offset")) },
-        text = {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    when {
-                        ms == 0L -> "In step"
-                        ms > 0 -> "%.1f s earlier".format(ms / 1000f)
-                        else -> "%.1f s later".format(-ms / 1000f)
-                    },
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                if (manual == null && autoMs != 0L) {
-                    Text(
-                        "Set to match the other lyrics sources",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-                Text(
-                    "Earlier if the words come after the singing, later if they come before.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        -500L to "−0.5",
-                        -100L to "−0.1",
-                        100L to "+0.1",
-                        500L to "+0.5"
-                    ).forEach { (step, label) ->
-                        OutlinedButton(
-                            onClick = { set(ms + step) },
-                            contentPadding = PaddingValues(horizontal = 12.dp)
-                        ) { Text(label) }
-                    }
-                }
-            }
-        },
-        confirmButton = { SheetButton("Done", onClick = onDismiss, closes = true) },
-        dismissButton = {
-            SheetButton(
-                "Reset",
-                onClick = { AppSettings.setLyricsOffset(videoId, 0) })
-        },
-    )
-}
-
-/** Title and artist with the heart and "…" glass buttons on the right. */
-@Composable
-private fun RowScope.TitleRow(
-    song: Song,
-    liked: Boolean,
-    onLike: () -> Unit,
-    onMore: () -> Unit,
-    compact: Boolean = false,
-    /**
-     * The title on up to two lines, cut with an ellipsis, rather than one scrolling line:
-     * for a slot too narrow for a scrolling title to be read, where it spent nearly all
-     * its time part-way along and showed only the middle of the name (the docked
-     * player's header over the lyrics and queue, about 140dp across).
-     */
-    wrapTitle: Boolean = false,
-    /**
-     * A tap anywhere on the title and artist does this instead of opening the song sheet or
-     * an artist: the header over the lyrics and queue, where it brings the cover back, as a
-     * tap on the small cover beside it does.
-     */
-    onTap: (() -> Unit)? = null,
-) {
-    val apple = AppSettings.ui.collectAsState().value.playerStyle == PlayerStyle.APPLE_MUSIC
-    // The Poster layout keeps a heavier title and a clear-glass menu.
-    val poster = com.sonora.ui.components.posterLayout()
-    Column(Modifier.weight(1f).then(if (onTap != null) Modifier.quietTap("Expand the cover", onTap) else Modifier)) {
-        // In the player, a tap on the title or an artist opens the song sheet, which leads on to
-        // the album and each artist. Elsewhere the title opens its album, and the artist their page.
-        val menu = LocalSongMenu.current.takeIf { onTap == null }
-        val songSheet = LocalSongSheet.current.takeIf { onTap == null }
-        // Its album id when the song carries one, else the album is looked up on the tap.
-        val openAlbum: (() -> Unit)? = when {
-            songSheet != null -> songSheet
-            menu == null || song.videoId.startsWith("local:") -> null
-            song.albumId != null -> ({ menu.openAlbum(song.albumId!!) })
-            menu.viewAlbum != null -> ({ menu.viewAlbum.invoke(song) })
-            else -> null
-        }
-        val titleTap = Modifier.fillMaxWidth().then(
-            if (openAlbum != null) Modifier.quietTap(if (songSheet != null) "Song info" else "Open album", openAlbum) else Modifier
-        )
-        if (wrapTitle) Text(
-            song.title,
-            titleTap,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        ) else MarqueeText(
-            song.title,
-            titleTap,
-            style = when {
-                poster && !compact -> MaterialTheme.typography.headlineMedium.copy(
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = (-0.3).sp
-                )
-
-                apple -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                compact -> MaterialTheme.typography.titleLarge
-                else -> MaterialTheme.typography.headlineSmall
-            },
-        )
-        // Each artist's name opens their own page; in the player, the whole line opens the song sheet.
-        val named = menu?.viewArtistNamed?.takeIf { !song.videoId.startsWith("local:") && songSheet == null }
-        val sheetTap = if (songSheet != null) Modifier.quietTap("Song info", songSheet) else Modifier
-        com.sonora.ui.components.ArtistLinks(
-            song.artist,
-            onArtist = named?.let { open -> { name: String -> open(song, name) } },
-            explicit = song.isExplicit == true,
-            style = if (apple) MaterialTheme.typography.titleLarge.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else MaterialTheme.typography.titleMedium,
-            modifier = sheetTap,
-        )
-    }
-    Spacer(Modifier.width(10.dp))
-    if (apple) StarButton(liked, song.thumbnailUrl, onLike) else HeartButton(
-        liked,
-        song.thumbnailUrl,
-        onLike
-    )
-    Spacer(Modifier.width(10.dp))
-    Box(
-        Modifier.size(46.dp)
-            .then(
-                if (poster) Modifier.posterGlass(CircleShape)
-                else Modifier.clip(CircleShape).background(
-                    if (apple) Color.White.copy(alpha = 0.14f) else LocalContentColor.current.copy(
-                        alpha = PLAYER_BUTTON_TINT
-                    )
-                ),
-            )
-            .clickable(onClick = onMore),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            ImageVector.vectorResource(AppIcons.MoreHoriz),
-            "More",
-            Modifier.size(if (apple) 24.dp else 26.dp)
-        )
-    }
-}
-
-@Composable
-private fun TitleRow(
-    song: Song,
-    liked: Boolean,
-    onLike: () -> Unit,
-    onMore: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TitleRow(song, liked, onLike, onMore, compact = false)
-    }
-}
-
-/**
- * The title row travelling with the cover between [big] and [small] (root bounds), [q]
- * being how far toward the small one. It hangs under the cover as it shrinks, then
- * comes round to its right as the cover reaches the header, shrinking to the header's size.
- */
-@Composable
-internal fun TitleFlight(
-    song: Song, liked: Boolean, bigTitle: androidx.compose.ui.geometry.Rect,
-    big: androidx.compose.ui.geometry.Rect, small: androidx.compose.ui.geometry.Rect,
-    q: () -> Float, origin: androidx.compose.ui.geometry.Offset,
-    onLike: () -> Unit, onMore: () -> Unit,
-) {
-    val sideGap = with(LocalDensity.current) { 14.dp.toPx() }
-    val under = bigTitle.top - big.bottom
-
-    // How far round to the cover's side: none for the first half, eased in over the rest.
-    fun side(q: Float) = ((q - 0.5f) / 0.5f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-    fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
-    Box(
-        Modifier.layout { measurable, _ ->
-            val k = q()
-            val s = side(k)
-            val left = lerp(big.left, small.left, k)
-            val top = lerp(big.top, small.top, k)
-            val right = lerp(big.right, small.right, k)
-            val bottom = lerp(big.bottom, small.bottom, k)
-            val width =
-                lerp(bigTitle.width, bigTitle.right - small.right - sideGap, s).coerceAtLeast(0f)
-            val placeable =
-                measurable.measure(androidx.compose.ui.unit.Constraints.fixedWidth(width.toInt()))
-            val x = lerp(lerp(bigTitle.left, small.left, k), right + sideGap, s)
-            // An edge-to-edge cover runs on behind the title; shrinking, the title soon
-            // clears it rather than staying tucked under its foot.
-            val gap = lerp(under, maxOf(under, sideGap), (k * 3f).coerceAtMost(1f))
-            val y = lerp(bottom + gap, (top + bottom) / 2f - placeable.height / 2f, s)
-            layout(placeable.width, placeable.height) {
-                placeable.place((x - origin.x).toInt(), (y - origin.y).toInt())
-            }
-        },
-    ) {
-        Row(
-            Modifier.fillMaxWidth().align(Alignment.CenterStart)
-                .graphicsLayer { alpha = 1f - side(q()) },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TitleRow(song, liked, onLike = onLike, onMore = onMore, compact = false)
-        }
-        Row(
-            Modifier.fillMaxWidth().align(Alignment.CenterStart)
-                .graphicsLayer { alpha = side(q()) }, verticalAlignment = Alignment.CenterVertically
-        ) {
-            TitleRow(song, liked, onLike = onLike, onMore = onMore, compact = true)
-        }
-    }
-}
-
-/** Apple Music's favourite: a star in a soft round button that fills in red. */
-@Composable
-private fun StarButton(liked: Boolean, artworkUrl: String?, onClick: () -> Unit) {
-    // Filled, it takes the cover's colour; Apple's red until the cover has one.
-    val likeColor = rememberCoverLikeColor(artworkUrl, fallback = Color(0xFFFA2D48))
-    val haptics = com.sonora.ui.components.rememberHaptics()
-    val still = AppSettings.ui.collectAsState().value.reduceAnimation
-    val pop = remember { androidx.compose.animation.core.Animatable(1f) }
-    var pops by remember { mutableStateOf(0) }
-    LaunchedEffect(pops) {
-        if (pops == 0 || still) return@LaunchedEffect
-        pop.snapTo(0.7f)
-        pop.animateTo(
-            1f,
-            androidx.compose.animation.core.spring(dampingRatio = 0.4f, stiffness = 500f)
-        )
-    }
-    Box(
-        Modifier.size(46.dp)
-            // The Poster layout's clear glass, like the menu beside it.
-            .then(
-                if (com.sonora.ui.components.posterLayout()) Modifier.posterGlass(CircleShape) else Modifier.clip(
-                    CircleShape
-                ).background(Color.White.copy(alpha = 0.14f))
-            )
-            .clickable(
-                indication = com.sonora.ui.components.FocusRing(CircleShape),
-                interactionSource = null
-            ) {
-                haptics.pattern(if (liked) com.sonora.ui.components.Haptics.Pattern.OFF else com.sonora.ui.components.Haptics.Pattern.LIKE)
-                if (!liked) pops++
-                onClick()
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            if (liked) ImageVector.vectorResource(AppIcons.Star) else ImageVector.vectorResource(
-                AppIcons.StarBorder
-            ),
-            if (liked) "Remove from Liked" else "Favourite",
-            Modifier.size(24.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
-            tint = if (liked) likeColor else LocalContentColor.current
-        )
-    }
-}
-
-/** The filled heart's colour until (or unless) the cover gives one. */
-internal val LIKE_FALLBACK = Color(0xFFFF4D6D)
-
-/** How strongly the like and more buttons beside the title tint what's behind them. */
-private const val PLAYER_BUTTON_TINT = 0.14f
-
-/** The heart pops when tapped on. */
-@Composable
-private fun HeartButton(liked: Boolean, artworkUrl: String?, onClick: () -> Unit) {
-    // Filled, it takes the cover's colour; the usual pink until the cover has one.
-    val likeColor = rememberCoverLikeColor(artworkUrl, fallback = LIKE_FALLBACK)
-    val haptics = com.sonora.ui.components.rememberHaptics()
-    val still = AppSettings.ui.collectAsState().value.reduceAnimation
-    val interactions =
-        remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    val scale by androidx.compose.animation.core.animateFloatAsState(
-        if (pressed && !still) 0.94f else 1f,
-        tween(if (still) 0 else 140), label = "heartPress",
-    )
-    // A small burst of hearts and sparks each time the button likes a song.
-    val burst = remember { androidx.compose.animation.core.Animatable(1f) }
-    var bursts by remember { mutableStateOf(0) }
-    val pop = remember { androidx.compose.animation.core.Animatable(1f) }
-    LaunchedEffect(bursts) {
-        if (bursts == 0) return@LaunchedEffect
-        launch {
-            pop.snapTo(0.7f); pop.animateTo(
-            1f,
-            androidx.compose.animation.core.spring(dampingRatio = 0.4f, stiffness = 500f)
-        )
-        }
-        burst.snapTo(0f)
-        burst.animateTo(1f, tween(720, easing = androidx.compose.animation.core.LinearEasing))
-    }
-    // The burst in the heart's own colour and paler shades of it.
-    val burstColors = listOf(
-        likeColor,
-        androidx.compose.ui.graphics.lerp(likeColor, Color.White, 0.35f),
-        androidx.compose.ui.graphics.lerp(likeColor, Color.White, 0.65f),
-        MaterialTheme.colorScheme.primary
-    )
-    Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier.size(46.dp).graphicsLayer { scaleX = scale; scaleY = scale }
-                // A wash of the player's own ink, so the song's colour shows through rather than a grey disc.
-                // The Poster layout's clear glass, like the menu beside it.
-                .then(
-                    if (com.sonora.ui.components.posterLayout()) Modifier.posterGlass(CircleShape)
-                    else Modifier.clip(CircleShape)
-                        .background(LocalContentColor.current.copy(alpha = PLAYER_BUTTON_TINT))
-                )
-                .clickable(
-                    interactionSource = interactions,
-                    indication = com.sonora.ui.components.FocusRing(CircleShape)
-                ) {
-                    haptics.pattern(if (liked) com.sonora.ui.components.Haptics.Pattern.OFF else com.sonora.ui.components.Haptics.Pattern.LIKE)
-                    if (!liked && !still) bursts++
-                    onClick()
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                if (liked) ImageVector.vectorResource(AppIcons.Favorite) else ImageVector.vectorResource(
-                    AppIcons.FavoriteBorder
-                ),
-                if (liked) "Remove from Liked" else "Like",
-                Modifier.size(24.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
-                tint = if (liked) likeColor else LocalContentColor.current
-            )
-        }
-        // Drawn past the button's edges, over whatever is around it.
-        if (burst.value < 1f) LikeBurst(
-            burst.value,
-            bursts,
-            burstColors,
-            Modifier.requiredSize(150.dp)
-        )
-    }
-}
-
-/**
- * The burst at [t] (0 to 1): small hearts and sparks flying out from the
- * button's middle on slightly different paths, growing then shrinking as
- * they fade. [seed] makes each burst a little different.
- */
-@Composable
-internal fun LikeBurst(t: Float, seed: Int, colors: List<Color>, modifier: Modifier) {
-    val heart = remember {
-        androidx.compose.ui.graphics.Path().apply {
-            moveTo(0f, 0.9f)
-            cubicTo(-1.45f, -0.05f, -0.8f, -1.15f, 0f, -0.42f)
-            cubicTo(0.8f, -1.15f, 1.45f, -0.05f, 0f, 0.9f)
-            close()
-        }
-    }
-    val pieces = remember(seed) {
-        val r = kotlin.random.Random(seed * 7919 + 13)
-        List(14) { i ->
-            floatArrayOf(
-                (i / 14f) * 2f * Math.PI.toFloat() + r.nextFloat() * 0.35f, // angle
-                0.7f + r.nextFloat() * 0.6f, // how far
-                0.6f + r.nextFloat() * 0.7f, // size
-                if (i % 3 == 0) 0f else 1f, // spark or heart
-                r.nextFloat() * 0.12f, // late start
-            )
-        }
-    }
-    androidx.compose.foundation.Canvas(modifier) {
-        val c = center
-        pieces.forEachIndexed { i, p ->
-            val local = ((t - p[4]) / (1f - p[4])).coerceIn(0f, 1f)
-            if (local <= 0f) return@forEachIndexed
-            val out = 1f - (1f - local) * (1f - local) * (1f - local)
-            val dist = 58.dp.toPx() * p[1] * out
-            // A little drift upward, like they float.
-            val x = c.x + kotlin.math.cos(p[0]) * dist
-            val y = c.y + kotlin.math.sin(p[0]) * dist - 10.dp.toPx() * out
-            val grow = if (local < 0.3f) local / 0.3f else 1f - (local - 0.3f) / 0.7f
-            val alpha = (1f - local * local).coerceIn(0f, 1f)
-            val color = colors[i % colors.size].copy(alpha = alpha)
-            if (p[3] == 0f) {
-                drawCircle(
-                    color,
-                    2.5.dp.toPx() * p[2] * (0.4f + grow),
-                    androidx.compose.ui.geometry.Offset(x, y)
-                )
-            } else {
-                val size = 6.dp.toPx() * p[2] * (0.3f + 0.9f * grow)
-                withTransform({
-                    translate(x, y)
-                    rotate(
-                        (p[0] * 57.3f + 90f) * 0.15f,
-                        pivot = androidx.compose.ui.geometry.Offset.Zero
-                    )
-                    scale(size, size, pivot = androidx.compose.ui.geometry.Offset.Zero)
-                }) { drawPath(heart, color) }
-            }
-        }
-    }
-}
-
-/**
- * Narrows what it's on to its height, centred, when that's the smaller
- * side, so a cover sized by its width still fits a short space whole.
- */
-private fun Modifier.fitSquare(): Modifier = layout { measurable, constraints ->
-    val side = minOf(constraints.maxWidth, constraints.maxHeight)
-    val placeable = measurable.measure(
-        constraints.copy(
-            minWidth = minOf(constraints.minWidth, side),
-            maxWidth = side
-        )
-    )
-    val width = constraints.maxWidth
-    val height = placeable.height.coerceIn(constraints.minHeight, constraints.maxHeight)
-    layout(width, height) {
-        placeable.place(
-            (width - placeable.width) / 2,
-            (height - placeable.height) / 2
-        )
-    }
-}
-
-/** The widest the upright player's column gets on a large screen. */
-private val UPRIGHT_MAX_WIDTH = 600.dp
-
-/** Below this window height the docked player drops the lyric line, volume and output name. */
-private val DOCKED_ROOMY_HEIGHT = 720.dp
-
-/** Room kept at the top of the cover page for the "Playing from" line over it. */
-private val STATUS_ROOM = 40.dp
-
-/**
- * Shows [content] while [open] holds, reading it here only: a sheet's flag read in the
- * player's own body made the whole player (a few thousand lines of it) compose again in
- * the frame the sheet opened and again as it closed, which is where the "…" menu stuttered.
- */
-@Composable
-internal fun SheetSlot(open: androidx.compose.runtime.State<Boolean>, content: @Composable () -> Unit) {
-    if (open.value) content()
-}
-
-/** How far the grab pill drifts down as the lyrics or queue come in. */
-private val PILL_DRIFT = 3.dp
-
-/** How long the lyrics view goes untouched before the controls slide away. */
-private const val LYRICS_FOCUS_MS = 5_000L
-private val CANVAS_TITLE_FOOT = 28.dp
-
-/** Mini player wired to the view model; the bottom bar places and sizes it. */
-@Composable
-fun MiniPlayerBar(
-    vm: PlayerViewModel,
-    onExpand: () -> Unit,
-    modifier: Modifier = Modifier,
-    inline: Boolean = false,
-    replica: Boolean = false
-) {
-    val song by vm.currentSong.collectAsState()
-    val isPlaying by vm.isPlaying.collectAsState()
-    val isBuffering by vm.isBuffering.collectAsState()
-    val hasNext by vm.hasNext.collectAsState()
-    val hasPrevious by vm.hasPrevious.collectAsState()
-    val duration by vm.durationMs.collectAsState()
-    val haptics = com.sonora.ui.components.rememberHaptics()
-    val remote by com.sonora.data.connect.Connect.controlling.collectAsState()
-    remote?.let { device -> RemoteMiniPlayer(device, onExpand, modifier, inline, replica); return }
-    val s = song ?: return
-    val position = rememberPlaybackPosition(vm)
-    MiniPlayer(
-        song = s,
-        isPlaying = isPlaying,
-        isBuffering = isBuffering,
-        hasNext = hasNext,
-        hasPrevious = hasPrevious,
-        progress = { if (duration > 0) position().toFloat() / duration else 0f },
-        onTogglePlay = {
-            haptics.pattern(if (isPlaying) com.sonora.ui.components.Haptics.Pattern.PAUSE else com.sonora.ui.components.Haptics.Pattern.PLAY)
-            vm.togglePlayPause()
-        },
-        onNext = { haptics.pattern(com.sonora.ui.components.Haptics.Pattern.NEXT); vm.skipNext() },
-        onPrevious = { haptics.pattern(com.sonora.ui.components.Haptics.Pattern.PREVIOUS); vm.skipPrevious() },
-        onClick = onExpand,
-        onDismiss = { vm.dismiss() },
-        modifier = modifier,
-        inline = inline,
-        replica = replica,
-    )
-}
-
-/**
- * The mini player while another of the person's devices plays: its song,
- * "Playing on" it in place of the artist, and its buttons acting there.
- * A tap opens the player, which shows and controls it too.
- */
-@Composable
-private fun RemoteMiniPlayer(
-    device: com.sonora.data.connect.Device,
-    onExpand: () -> Unit,
-    modifier: Modifier,
-    inline: Boolean,
-    replica: Boolean
-) {
-    val state = device.state ?: return
-    val track = state.track
-    val name = device.name.ifBlank { com.sonora.i18n.Tr.t("another device") }
-    val song = (track?.toSong() ?: com.sonora.data.model.Song(
-        "",
-        com.sonora.i18n.Tr.t("Something of its own"),
-        "",
-        null
-    ))
-        .copy(artist = com.sonora.i18n.Tr.f("Playing on {0}", name))
-    val length = track?.lengthMs ?: 0L
-    val haptics = com.sonora.ui.components.rememberHaptics()
-    MiniPlayer(
-        song = song,
-        // Meant to play there, a stall shown as one rather than as paused.
-        isPlaying = state.meant,
-        isBuffering = state.meant && !state.playing,
-        hasNext = true,
-        progress = {
-            if (length > 0) (device.positionAt(System.currentTimeMillis())
-                .toFloat() / length).coerceIn(0f, 1f) else 0f
-        },
-        onTogglePlay = { haptics.tick(); com.sonora.data.connect.Connect.togglePlayPause() },
-        onNext = { haptics.tick(); com.sonora.data.connect.Connect.skipNext() },
-        onPrevious = { haptics.tick(); com.sonora.data.connect.Connect.skipPrevious() },
-        onClick = onExpand,
-        onDismiss = { if (state.meant) com.sonora.data.connect.Connect.togglePlayPause() },
-        modifier = modifier,
-        inline = inline,
-        replica = replica,
-    )
-}
-
-/** Shown where "Playing from" goes while in a room: whose room, and how many are in. */
-@Composable
-private fun TogetherPill(room: Together.Room, onClick: () -> Unit) {
-    AssistChip(
-        onClick = onClick,
-        label = {
-            Text(
-                when {
-                    room.hosting -> com.sonora.i18n.Tr.f(
-                        "Your room · {0} listening",
-                        room.members.size
-                    )
-
-                    room.holding -> com.sonora.i18n.Tr.f(
-                        "Paused for you · {0}",
-                        room.hostName ?: com.sonora.i18n.Tr.t("room")
-                    )
-
-                    room.phase == Together.Phase.Live -> com.sonora.i18n.Tr.f(
-                        "With {0} · {1} listening",
-                        room.hostName ?: com.sonora.i18n.Tr.t("the host"),
-                        room.members.size
-                    )
-
-                    else -> "Listening together"
-                },
-            )
-        },
-        leadingIcon = {
-            Icon(
-                ImageVector.vectorResource(AppIcons.Groups),
-                null,
-                Modifier.size(18.dp)
-            )
-        },
-        colors = AssistChipDefaults.assistChipColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            leadingIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        ),
-    )
-}
-
-/**
- * Brings what it's on into focus as it appears: from a soft blur and a
- * touch smaller to sharp, over half a second. Blur needs Android 12; before
- * that it only grows into place.
- */
-@Composable
-private fun Modifier.focusIn(animate: Boolean): Modifier {
-    val v = remember { androidx.compose.animation.core.Animatable(if (animate) 0f else 1f) }
-    LaunchedEffect(Unit) { if (animate) v.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) }
-    // Everything is read while drawing, so the page itself isn't recomposed on each frame.
-    return this.graphicsLayer {
-        val t = v.value
-        val s = 0.96f + 0.04f * t
-        scaleX = s; scaleY = s
-        val radius = (1f - t) * 2.dp.toPx()
-        renderEffect =
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && radius > 0.5f)
-                androidx.compose.ui.graphics.BlurEffect(
-                    radius,
-                    radius,
-                    androidx.compose.ui.graphics.TileMode.Decal
-                ) else null
-        clip = false
-    }
-}
-
-
-/**
- * The cover flying between the small one in the lyrics or queue header and the
- * full cover. [from] is where it left; it lands on the small cover when
- * [toSmall], on the full one otherwise, wherever that has been laid out.
- */
-/** How far a swipe goes to carry the cover page all the way. */
-private val COVER_LIFT_TRAVEL = 300.dp
-/** How much the cover page rises, shrinks and fades at the end of that swipe. */
-/** How long the cover page and the lists take to trade places, BitChord's 420ms. */
-private const val PANE_SWITCH_MS = 420
-
-/** How long after the player settles the lists are built out of sight, ready for the first swipe. */
-private const val LISTS_PREWARM_MS = 900L
-
-/** How often the lyrics, kept built behind the cover, catch up with the song. */
-private const val HIDDEN_LYRICS_STEP_MS = 1_000L
-private const val COVER_LIFT_RISE = 0.18f
-private const val COVER_LIFT_SHRINK = 0.1f
-private const val COVER_LIFT_FADE = 0.55f
-
-/** Long enough for the cover page's exit to finish before its lift is put back. */
-private const val COVER_LIFT_RESET_MS = 600L
-
-/** Is hit by every touch on it, and passes each on untouched. */
-private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.holdTouches() {
-    awaitPointerEventScope {
-        while (true) awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-    }
-}
-
-internal class PaneFlight {
-    var from by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
-        private set
-    var toSmall by mutableStateOf(false)
-        private set
-    var active by mutableStateOf(false)
-        private set
-
-    /** Bumped for each flight, so the runner starts again. */
-    var runs by mutableStateOf(0)
-        private set
-    val t = androidx.compose.animation.core.Animatable(0f)
-
-    /** Where the runner picks up: 0 for a tap, wherever the finger let go for a swipe. */
-    var startAt by androidx.compose.runtime.mutableFloatStateOf(0f)
-        private set
-
-    /** Whether the runner has taken over this flight, [t] set to [startAt]. */
-    var primed by mutableStateOf(false)
-
-    /**
-     * How far the cover has flown: the finger's pull, the runner's once it has picked up,
-     * and until then where it starts. [t] still held the last flight's end, so a tap back
-     * to the cover drew it full size for the frames before the runner reset it.
-     */
-    val progress: Float
-        get() = when {
-            following -> pull
-            primed -> t.value
-            else -> startAt
-        }
-
-    /** Where the header's small cover sat when last shown, for a swipe up before it's back. */
-    var lastSmall: androidx.compose.ui.geometry.Rect? = null
-
-    /** True while a finger moves the cover itself, [pull] (0..1) being how far toward the header. */
-    var following by mutableStateOf(false)
-    var pull by androidx.compose.runtime.mutableFloatStateOf(0f)
-
-    /** Pixels of swipe from the full cover to the header. */
-    var travel = 1f
-        private set
-
-    fun start(
-        from: androidx.compose.ui.geometry.Rect,
-        toSmall: Boolean,
-        destination: androidx.compose.ui.geometry.Rect? = null
-    ) {
-        this.from = from
-        this.toSmall = toSmall
-        this.home = destination
-        startAt = 0f
-        primed = false
-        following = false
-        active = true
-        com.sonora.ui.components.PlayerMorph.flying = true
-        runs++
-    }
-
-    /** Where a swipe is carrying the cover: the header's cover, measured or worked out. */
-    var home: androidx.compose.ui.geometry.Rect? = null
-        private set
-
-    /** The full cover swiped up to [p] of the way, from its place at [from] toward [home]. */
-    fun follow(
-        from: androidx.compose.ui.geometry.Rect,
-        home: androidx.compose.ui.geometry.Rect,
-        p: Float,
-        travel: Float
-    ) {
-        if (!following) {
-            this.from = from
-            this.home = home
-            this.toSmall = true
-            this.travel = travel
-            following = true
-            active = true
-            com.sonora.ui.components.PlayerMorph.flying = true
-        }
-        pull = p
-    }
-
-    /** The swipe let go far enough: the flight finishes from where the finger left it. */
-    fun finish() {
-        startAt = pull
-        primed = false
-        runs++
-    }
-
-    /**
-     * Where the cover lands. Going into the header: where it's laid out now, else where
-     * a swipe was taking it, else where it last sat. Waiting for a fresh layout alone
-     * held the cover still for half a second and then dropped it in place: a header
-     * that doesn't move reports no new position.
-     */
-    fun target(
-        small: androidx.compose.ui.geometry.Rect?,
-        big: androidx.compose.ui.geometry.Rect?
-    ): androidx.compose.ui.geometry.Rect? =
-        if (toSmall) home ?: small ?: lastSmall else big
-
-    /** Cancellation of an old runner must not hide a newer transition. */
-    fun endRun(run: Int) {
-        if (run == runs) end()
-    }
-
-    fun end() {
-        // Held where it got to: dropping primed alone put the cover back at its start for
-        // the one frame before it was taken away, a flash of the big cover after folding.
-        startAt = progress
-        active = false
-        primed = false
-        following = false
-        pull = 0f
-        from = null
-        home = null
-        com.sonora.ui.components.PlayerMorph.flying = false
-    }
-}
-
-/** A recomposition scope of its own for [content], so what it reads rebuilds it alone. */
-@Composable
-private fun FlightScope(content: @Composable () -> Unit) = content()
-
-/**
- * A tap on a line of text (the player's title and artists): it dims a little while pressed
- * instead of drawing the grey ripple box, which sat over the words like a highlight.
- */
-@Composable
-private fun Modifier.quietTap(label: String, onClick: () -> Unit): Modifier {
-    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val dim by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.55f else 1f, tween(if (pressed) 60 else 220), label = "tapDim")
-    return this
-        .graphicsLayer { alpha = dim }
-        .clickable(interactionSource = source, indication = null, onClickLabel = label, onClick = onClick)
-}
+/** Shifts this song's lyrics earlier or later when they run out of step with the audio. */

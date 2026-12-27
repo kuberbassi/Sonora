@@ -195,7 +195,7 @@ internal fun RadioMixesPage(
 const val RADIO_ROUTE = "mixes"
 
 /** Liked Music's tile: no cover of its own, so a violet that warms to pink. */
-private val LIKED_COLORS = listOf(Color(0xFF8A5CD6), Color(0xFFD45AA8))
+private val LIKED_COLORS = listOf(com.sonora.ui.theme.SonoraColors.RadioLikedStart, com.sonora.ui.theme.SonoraColors.RadioLikedEnd)
 
 @Composable
 private fun RowTitle(title: String) {

@@ -108,4 +108,4 @@ internal fun PosterRound(icon: ImageVector, label: String, enabled: Boolean = tr
 internal val POSTER_ROUND = 52.dp
 
 /** A dark smoke, under the web player's barely blurred dock glass so white names read on it. */
-internal val POSTER_SMOKE = Color(0xFF2A2D32)
+internal val POSTER_SMOKE = com.sonora.ui.theme.SonoraColors.PosterSmoke

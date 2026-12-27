@@ -660,7 +660,7 @@ impl WasapiEngine {
         if let Ok(mut tl) = self.timeline.lock() {
             while let Some(front) = tl.front() {
                 if rt_frames >= front.start_output_frame {
-                    let meta = tl.pop_front().unwrap();
+                    let Some(meta) = tl.pop_front() else { break; };
                     self.track_base_frame.store(meta.start_output_frame, Ordering::Relaxed);
                     self.atomics.duration_ms.store(meta.duration_ms, Ordering::Relaxed);
                     self.gapless_transitions.fetch_add(1, Ordering::Relaxed);
@@ -1415,8 +1415,8 @@ fn run_decode_feed_loop<P: Producer<Item = f32> + Observer>(
                             && (!exclusive || next.source_fmt.sample_rate_hz == out_entry.sample_rate_hz)
                     });
 
-                    if can_gapless {
-                        let next = *queued_next.take().unwrap();
+                    if let Some(next_box) = can_gapless.then(|| queued_next.take()).flatten() {
+                        let next = *next_box;
                         decoder = next.decoder;
                         pending_first = next.first_block;
                         source_fmt = next.source_fmt;

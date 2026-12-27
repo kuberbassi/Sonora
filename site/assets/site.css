@@ -1,7 +1,5 @@
-/* Sonora website. One stylesheet for the home, add-ons and privacy pages.
-   Matt Brushed Metal & Prism Silver aesthetic: graphite/gunmetal surfaces,
-   off-white aluminium controls, and artwork-tinted ambient light in the hero.
-   Type is Outfit, the app's typeface. */
+/* Sonora website stylesheet: dark graphite surfaces, neutral aluminium controls,
+   artwork-tinted hero light, and Outfit typography. */
 
 @font-face {
   font-family: "Outfit";

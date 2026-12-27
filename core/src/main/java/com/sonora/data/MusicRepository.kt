@@ -444,7 +444,7 @@ object MusicRepository {
                         val response = Innertube.search("${pick.title} ${pick.artist}", SearchFilter.SONGS.params)
                         InnertubeParser.parseSearchPage(response, includeVideos = false).rows
                             .firstNotNullOfOrNull { (it as? SearchResult.Track)?.song }
-                    }.getOrNull()
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                 } finally {
                     gate.release()
                 }
@@ -1042,12 +1042,13 @@ object MusicRepository {
      */
     suspend fun artistIdFor(song: Song): String? = song.artistId ?: io {
         runCatching { InnertubeParser.parseWatchQueue(Innertube.next(song.videoId), allVersions = true).firstOrNull { it.videoId == song.videoId }?.artistId }
+            .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
             ?: runCatching {
                 val name = song.artist.split(", ", " & ").first().trim()
                 InnertubeParser.parseSearchPage(Innertube.search(name, SearchFilter.ARTISTS.params)).rows
                     .firstNotNullOfOrNull { (it as? SearchResult.Browse)?.item?.takeIf { b -> b.type == BrowseType.ARTIST }?.browseId }
-            }.getOrNull()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
 
     /**
@@ -1081,7 +1082,7 @@ object MusicRepository {
                     val found = InnertubeParser.parseSearchPage(Innertube.search(name, SearchFilter.ARTISTS.params)).rows
                         .mapNotNull { (it as? SearchResult.Browse)?.item?.takeIf { b -> b.type == BrowseType.ARTIST } }
                     (found.firstOrNull { it.title.equals(name, ignoreCase = true) } ?: found.firstOrNull())?.browseId
-                }.getOrNull()?.let { return@io it }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()?.let { return@io it }
             }
             null
         } ?: if (name.equals(first, ignoreCase = true)) artistIdFor(song) else null
@@ -1100,6 +1101,7 @@ object MusicRepository {
         synchronized(albumIds) { albumIds[song.videoId] }?.let { return it }
         val found = io {
             runCatching { InnertubeParser.parseWatchQueue(Innertube.next(song.videoId), allVersions = true).firstOrNull { it.videoId == song.videoId }?.albumId }
+                .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
                 ?: runCatching {
                     val first = song.artist.split(", ", " & ").first().trim()
@@ -1117,7 +1119,7 @@ object MusicRepository {
                                 com.sonora.core.RustCore.albumSameTitle(it.title, song.title) == true &&
                                 com.sonora.core.RustCore.albumSharesArtist(it.artist, song.artist) == true
                         })?.albumId
-                }.getOrNull()
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                 ?: runCatching {
                     // `Song (From "Film")`: the film's soundtrack, by a name in common.
                     check(com.sonora.core.RustCore.available) { "RustCore unavailable for AlbumMatch" }

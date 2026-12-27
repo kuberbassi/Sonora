@@ -184,8 +184,8 @@ fun Modifier.glass(
         }
     }
     if (ui.glassStyle == GlassStyle.MATTE) {
-        val fill = if (matteChrome) Color(0xDBE5E5E2) else Color(0xF02B2E35)
-        val rim = Color(0xFFF4F4F1).copy(alpha = 0.18f)
+        val fill = if (matteChrome) com.sonora.ui.theme.SonoraColors.GlassMatte else com.sonora.ui.theme.SonoraColors.GlassDark
+        val rim = com.sonora.ui.theme.SonoraColors.AluminumLight.copy(alpha = 0.18f)
         return body
             .clip(shape)
             .background(fill, shape)

@@ -1,9 +1,18 @@
 param(
-    [string]$NdkRoot = "C:\Users\me\AppData\Local\Android\Sdk\ndk\27.2.12479018",
+    [string]$NdkRoot = $(
+        if ($env:ANDROID_NDK_HOME) { $env:ANDROID_NDK_HOME }
+        elseif ($env:ANDROID_NDK_ROOT) { $env:ANDROID_NDK_ROOT }
+        elseif ($env:ANDROID_HOME) { Join-Path $env:ANDROID_HOME "ndk\27.2.12479018" }
+        elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Android\Sdk\ndk\27.2.12479018" }
+        else { "" }
+    ),
     [string[]]$Abis = @("arm64-v8a", "armeabi-v7a", "x86_64")
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($NdkRoot)) {
+    throw "Android NDK not found. Set ANDROID_NDK_HOME or pass -NdkRoot."
+}
 $ndkBin = Join-Path $NdkRoot "toolchains\llvm\prebuilt\windows-x86_64\bin"
 if (-not (Test-Path $ndkBin)) {
     throw "Android NDK toolchain bin not found at $ndkBin"

@@ -135,7 +135,7 @@ internal fun OpeningReveal(onDive: (Float) -> Unit, onDone: () -> Unit, icon: co
                     drawPath(
                         mark,
                         Brush.linearGradient(
-                            listOf(Color(0x00DADADA), Color(0xE6DADADA), Color(0x00DADADA)),
+                            listOf(com.sonora.ui.theme.SonoraColors.ShimmerClear, com.sonora.ui.theme.SonoraColors.ShimmerPeak, com.sonora.ui.theme.SonoraColors.ShimmerClear),
                             start = Offset(x - 18f, 30f),
                             end = Offset(x + 18f, 78f),
                         ),

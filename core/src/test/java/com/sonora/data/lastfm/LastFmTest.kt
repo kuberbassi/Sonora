@@ -3,7 +3,9 @@ package com.sonora.data.lastfm
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.sonora.data.model.Song
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -64,5 +66,20 @@ class LastFmTest {
         LastFm.signOut()
         assertNull(LastFm.account.value)
         assertEquals(0, LastFm.queued.value)
+    }
+
+    @Test
+    fun browserAuthHelpersValidateUrlAndPendingApproval() {
+        assertTrue(LastFm.isValidAuthUrl("https://www.last.fm/api/auth/?api_key=abc&token=123"))
+        assertFalse(LastFm.isValidAuthUrl("https://evil.example/api/auth/?api_key=abc&token=123"))
+        assertFalse(LastFm.isValidAuthUrl("http://www.last.fm/api/auth/?api_key=abc&token=123"))
+        assertTrue(LastFm.isWaitingForApproval(LastFm.WAITING_APPROVAL_MSG))
+        assertTrue(LastFm.isWaitingForApproval("Token has not been authorized yet"))
+        assertFalse(LastFm.isWaitingForApproval("Invalid API key"))
+    }
+
+    @Test
+    fun trackWikiStaysDisabledWithoutCallingProEndpoints() = runBlocking {
+        assertNull(LastFm.trackWiki("The Weeknd", "Blinding Lights"))
     }
 }

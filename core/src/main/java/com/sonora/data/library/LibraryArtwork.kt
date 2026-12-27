@@ -37,7 +37,11 @@ object LibraryArtwork {
         scope.launch {
             for ((url, opened) in queue) {
                 // Saving data since it was asked for: left for later, and asked for again next time.
-                try { if (opened || !DataPolicy.saving()) runCatching { fetch(url) } } finally { pending.remove(url) }
+                try {
+                    if (opened || !DataPolicy.saving()) {
+                        runCatching { fetch(url) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    }
+                } finally { pending.remove(url) }
             }
         }
     }

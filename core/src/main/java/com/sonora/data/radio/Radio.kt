@@ -188,8 +188,8 @@ object Radio {
             },
         )
         val found = buildList {
-            if (!city.isNullOrBlank()) addAll(runCatching { q("name", city) }.getOrDefault(emptyList()))
-            if (!state.isNullOrBlank()) addAll(runCatching { q("state", state) }.getOrDefault(emptyList()))
+            if (!city.isNullOrBlank()) addAll(runCatching { q("name", city) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList()))
+            if (!state.isNullOrBlank()) addAll(runCatching { q("state", state) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList()))
         }
         return found.distinctBy { it.uuid }
     }

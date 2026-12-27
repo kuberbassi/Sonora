@@ -34,7 +34,7 @@ fun UpdateDot(modifier: Modifier = Modifier, size: Dp = 9.dp) {
         modifier
             .size(size)
             .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape)
-            .background(Color(0xFFFF453A), CircleShape),
+            .background(com.sonora.ui.theme.SonoraColors.UpdateAlertRed, CircleShape),
     )
 }
 

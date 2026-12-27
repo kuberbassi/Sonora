@@ -363,7 +363,7 @@ private fun ListHeart(saved: Boolean, onClick: () -> Unit) {
             if (saved) ImageVector.vectorResource(AppIcons.Favorite) else ImageVector.vectorResource(AppIcons.FavoriteBorder),
             if (saved) "Remove from library" else "Save to library",
             Modifier.size(22.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
-            tint = if (saved) androidx.compose.ui.graphics.Color(0xFFFF4D6D) else MaterialTheme.colorScheme.onSurface,
+            tint = if (saved) com.sonora.ui.theme.SonoraColors.LikeHeartFallback else MaterialTheme.colorScheme.onSurface,
         )
     }
 }

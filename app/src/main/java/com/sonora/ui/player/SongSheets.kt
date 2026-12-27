@@ -736,14 +736,14 @@ private fun ServiceTile(service: MusicService, onClick: () -> Unit) {
             val (logo, tint) = when (service) {
                 MusicService.SPOTIFY -> R.drawable.ic_spotify to null
                 MusicService.YOUTUBE_MUSIC -> R.drawable.ic_youtube_music to null
-                MusicService.APPLE_MUSIC -> R.drawable.ic_apple_music to Color(0xFFFA243C)
+                MusicService.APPLE_MUSIC -> R.drawable.ic_apple_music to com.sonora.ui.theme.SonoraColors.BrandAppleMusic
                 MusicService.TIDAL -> R.drawable.ic_tidal to colors.onSurface
-                MusicService.AMAZON_MUSIC -> R.drawable.ic_amazon_music to Color(0xFF25A3B1)
-                MusicService.SOUNDCLOUD -> R.drawable.ic_soundcloud to Color(0xFFFF5500)
+                MusicService.AMAZON_MUSIC -> R.drawable.ic_amazon_music to com.sonora.ui.theme.SonoraColors.BrandAmazonMusic
+                MusicService.SOUNDCLOUD -> R.drawable.ic_soundcloud to com.sonora.ui.theme.SonoraColors.BrandSoundCloud
                 MusicService.DEEZER -> null to colors.onSurface
             }
             if (logo != null) Image(painterResource(logo), null, Modifier.size(42.dp), colorFilter = tint?.let { ColorFilter.tint(it) })
-            else Icon(ImageVector.vectorResource(AppIcons.MusicNote), null, Modifier.size(38.dp), tint = Color(0xFFA238FF))
+            else Icon(ImageVector.vectorResource(AppIcons.MusicNote), null, Modifier.size(38.dp), tint = com.sonora.ui.theme.SonoraColors.BrandDeezer)
         }
         Text(
             service.label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 2,

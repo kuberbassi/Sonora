@@ -244,8 +244,8 @@ internal fun AudioAddonsPage(onDismiss: () -> Unit, onAdd: () -> Unit, notice: S
                                     }
                                     Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.Top) {
                                         Box(Modifier.padding(top = 6.dp).size(8.dp).clip(CircleShape).background(when (tone) {
-                                            Tone.Good -> Color(0xFF2FA35B)
-                                            Tone.Waiting -> Color(0xFFE0A030)
+                                            Tone.Good -> com.sonora.ui.theme.SonoraColors.StatusConnected
+                                            Tone.Waiting -> com.sonora.ui.theme.SonoraColors.StatusWaiting
                                             Tone.Off -> c.outline
                                             Tone.Bad -> c.error
                                         }))

@@ -13,16 +13,7 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
-/*
- * What a transition needs to know about two songs, worked out from their
- * sound: where the outgoing one really ends (not where its file does, which
- * is often seconds of silence later), whether it fades out, where the
- * incoming one really starts, and the beat of each, so a blend can start on
- * a beat and last whole bars.
- *
- * Everything here works on [Features], a loudness and an onset value for each
- * ~10 ms of sound, so it runs on plain arrays and is tested without a decoder.
- */
+/* What a transition needs to know about two songs, worked out from their sound: where the outgoing one really ends (not where its file does, which is... */
 
 /** A stretch of a song as one loudness and one onset strength per hop. */
 class Features(
@@ -45,12 +36,7 @@ class Features(
     fun indexOf(ms: Long): Int = ((ms - startMs) / hopMs).roundToInt().coerceIn(0, max(0, size - 1))
 
     companion object {
-        /**
-         * From the mean square of each hop, over the whole band and below about
-         * 150 Hz. The onset curve is the rise in each, log-compressed so a quiet
-         * hit counts as well as a loud one, with the bass rise (kick drums)
-         * weighted up and the local average taken off.
-         */
+        /** From the mean square of each hop, over the whole band and below about 150 Hz. */
         fun of(startMs: Long, hopMs: Double, energy: FloatArray, low: FloatArray, mid: FloatArray? = null): Features {
             val n = energy.size
             val powerDb = FloatArray(n) { db(energy[it]) }
@@ -81,12 +67,7 @@ class Features(
     }
 }
 
-/**
- * Turns a song's decoded sound, one mono sample at a time, into [Features]: the power of each
- * ~10 ms, below about 150 Hz, and in the voice band, plus a low-rate copy for the notes it
- * holds (see [chroma]). The analyzer feeds it from the decoder; tests feed it made-up songs,
- * so both read sound the same way.
- */
+/** Turns a song's decoded sound, one mono sample at a time, into [Features]: the power of each ~10 ms, below about 150 Hz, and in the voice band, plus... */
 class FeatureMeter(private val rate: Int, private val startMs: Long) {
     private val hop = max(1, (rate * HOP_MS / 1000.0).roundToInt())
     private val alpha = (1 - exp(-2 * PI * LOW_HZ / rate)).toFloat()
@@ -150,13 +131,7 @@ class FeatureMeter(private val rate: Int, private val startMs: Long) {
     }
 }
 
-/**
- * Whether a reading asked for [fromMs]..[toMs] that got as far as [gotToMs] can be used. One that
- * ran to the end of the file (or of the stretch) can. One that [brokeOff] (a read failed: the part
- * not in the cache yet, a dropped connection, too slow) can be used for an opening when it holds
- * enough of the start to find where the sound starts and its beat; for an [ending] only when it
- * reached the end, or its last sound would be taken for where the song ends.
- */
+/** Whether a reading asked for [fromMs]..[toMs] that got as far as [gotToMs] can be used. One that ran to the end of the file (or of the stretch) can.... */
 fun readingCovers(ending: Boolean, fromMs: Long, toMs: Long, gotToMs: Long, brokeOff: Boolean): Boolean = when {
     !brokeOff -> true
     ending -> gotToMs >= toMs - ENDING_READ_SLACK_MS
@@ -189,11 +164,7 @@ internal fun percentile(values: FloatArray, from: Int, to: Int, q: Float): Float
     return s[((s.size - 1) * q).roundToInt().coerceIn(0, s.size - 1)]
 }
 
-/**
- * A steady beat: one every [periodMs], one of them at [anchorMs]. When the beats
- * clearly come in groups (bars of four, or at least the kick-snare pairs of two),
- * [downbeatMs] is a beat that starts a group and [groupBeats] the beats in one.
- */
+/** A steady beat: one every [periodMs], one of them at [anchorMs]. */
 data class Beat(
     val periodMs: Double,
     val anchorMs: Double,
@@ -238,16 +209,7 @@ data class Beat(
     }
 }
 
-/**
- * The beat in [f] between [fromMs] and [toMs], or null when nothing in it
- * repeats steadily enough to call a beat (speech, ambient pads, rubato).
- *
- * The period is the autocorrelation peak of the onset curve between 70 and
- * 180 BPM, leaning towards 120 so a song isn't heard at half or double its
- * speed, then refined with a comb over the whole stretch: the period and
- * phase whose ticks land on the strongest onsets. The confidence is how much
- * stronger the onsets on the ticks are than the onsets overall.
- */
+/** The beat in [f] between [fromMs] and [toMs], or null when nothing in it repeats steadily enough to call a beat (speech, ambient pads, rubato). */
 fun beatGrid(f: Features, fromMs: Long = f.startMs, toMs: Long = f.endMs): Beat? {
     val a = f.indexOf(fromMs)
     val b = min(f.size, f.indexOf(toMs) + 1)
@@ -326,12 +288,7 @@ fun beatGrid(f: Features, fromMs: Long = f.startMs, toMs: Long = f.endMs): Beat?
     return Beat(fine * f.hopMs, f.startMs + (a + finePhase) * f.hopMs, confidence)
 }
 
-/**
- * The period and phase (in hops) of the beat that fits the onsets in [o] between [a] and [b]
- * best, starting from the comb's [period] and [phase]: a straight line, by least squares,
- * through where each clear hit really is (the centre of its onset over a few hops), weighted
- * by how clear it is. The comb's own when too few hits are clear or the line strays from it.
- */
+/** The period and phase (in hops) of the beat that fits the onsets in [o] between [a] and [b] best, starting from the comb's [period] and [phase]: a s... */
 private fun refine(o: FloatArray, a: Int, b: Int, period: Double, phase: Double): Pair<Double, Double> {
     var mean = 0.0
     for (i in a until b) mean += o[i]
@@ -363,13 +320,7 @@ private fun refine(o: FloatArray, a: Int, b: Int, period: Double, phase: Double)
     return slope to p
 }
 
-/**
- * [beat] with where its groups start, found between [fromMs] and [toMs]: the
- * kick lands hardest on the one of each bar, so of each four beats the one
- * whose bass hits are clearly strongest starts the bar. Where beats one and
- * three hit alike (kick on both, snare between), the beats still pair up, and
- * pairs are kept in line instead. Unchanged when no beat stands out.
- */
+/** [beat] with where its groups start, found between [fromMs] and [toMs]: the kick lands hardest on the one of each bar, so of each four beats the one... */
 fun withDownbeat(f: Features, beat: Beat, fromMs: Long, toMs: Long): Beat {
     val sums = DoubleArray(4)
     val counts = IntArray(4)
@@ -404,10 +355,7 @@ fun withDownbeat(f: Features, beat: Beat, fromMs: Long, toMs: Long): Beat {
 /** How loud the body of [f] is between hops [from] and [to]: the level it holds most of the time, in dB. */
 internal fun bodyLevel(f: Features, from: Int = 0, to: Int = f.size): Float = percentile(smoothedDb(f, 400.0), from, to, 0.8f)
 
-/**
- * Splits a signal into the band voices sit in (about 300 Hz to 3.4 kHz): the difference of
- * two smooth low-passes, cheap enough to run on every sample of a song's ending.
- */
+/** Splits a signal into the band voices sit in (about 300 Hz to 3.4 kHz): the difference of two smooth low-passes, cheap enough to run on every sample... */
 class VoiceBand(rate: Int) {
     private val aLow = (1 - kotlin.math.exp(-2 * PI * 300.0 / rate)).toFloat()
     private val aHigh = (1 - kotlin.math.exp(-2 * PI * 3_400.0 / rate)).toFloat()
@@ -422,15 +370,7 @@ class VoiceBand(rate: Int) {
     }
 }
 
-/**
- * Where the singing ends in [f], or null when it can't be told. The voice band stands out
- * from the rest of the mix while someone sings (a voice puts most of its power there, and
- * moves syllable by syllable), and sinks back once only the band plays on. So the voice
- * band's share of the sound, over a second at a time, is high through the vocals and low
- * after: the last stretch where it stays above the middle of the two, for at least
- * [VOCAL_HOLD_MS], is where the vocals end. A song whose share never clearly rises and
- * falls (an instrumental, or vocals to the very end at one level) gives null.
- */
+/** Where the singing ends in [f], or null when it can't be told. */
 fun vocalsEnd(f: Features, fromMs: Long = f.startMs, toMs: Long = f.endMs): Long? {
     val mid = f.midDb ?: return null
     val n = f.size
@@ -491,20 +431,13 @@ data class Ending(
     val vocalsEndMs: Long? = null,
     /** Its own level through the stretch read, against its body: the shape of its fade or its stop. */
     val levels: LevelCurve? = null,
-    /**
-     * The music stopped dead at [endMs] and a quiet tail ran on to here (applause, the room, tape
-     * hiss, a long reverb), far under the song: the blend is made to the music's end, not the tail's.
-     */
+    /** The music stopped dead at [endMs] and a quiet tail ran on to here (applause, the room, tape hiss, a long reverb), far under the song: the blend is... */
     val tailToMs: Long? = null,
 ) {
     val outroLengthMs: Long get() = endMs - outroMs
 }
 
-/**
- * A song's own level through a stretch of it, against its body: [amp] every [stepMs] from
- * [startMs], 1 for the body's level (or louder), 0 for silence. What a blend fills in where
- * one song is quiet on its own: a fade-out, a stop, a silent start, a quiet intro.
- */
+/** A song's own level through a stretch of it, against its body: [amp] every [stepMs] from [startMs], 1 for the body's level (or louder), 0 for silence. */
 class LevelCurve(val startMs: Long, val stepMs: Long, val amp: FloatArray) {
     /** The level at [ms], between the points either side; the first or last point outside them. */
     fun at(ms: Long): Float {
@@ -529,14 +462,7 @@ class LevelCurve(val startMs: Long, val stepMs: Long, val amp: FloatArray) {
     override fun toString(): String = "LevelCurve(from $startMs ms, ${amp.size} × $stepMs ms)"
 
     companion object {
-        /**
-         * [f]'s level over most of a second at a time, every [stepMs], against its body: the level
-         * it holds half the time between hops [from] and [to]. Within [FULL_WITHIN_DB] of that
-         * counts as full, so a song's ordinary ups and downs, beat to beat and bar to bar, aren't
-         * taken for it going quiet. Each point is the quietest around it: averaged over most of a
-         * second, a song seems to arrive before it does and to go after it's gone, and a blend
-         * that trusted that let one song go before the other was there.
-         */
+        /** [f]'s level over most of a second at a time, every [stepMs], against its body: the level it holds half the time between hops [from] and [to]. */
         fun of(f: Features, from: Int = 0, to: Int = f.size, stepMs: Long = 50): LevelCurve {
             val s = smoothedDb(f, 800.0)
             val body = percentile(s, from, max(from + 1, to), 0.5f)
@@ -610,10 +536,7 @@ fun analyzeEnding(f: Features, durationMs: Long, chroma: FloatArray? = null): En
     var last = f.size - 1
     while (last > 0 && s[last] < floor) last--
     if (last <= 0) return null
-    // A quiet tail after the music stops dead: applause, the room, a long reverb. It's above the
-    // silence line, so the blend used to wait for it to end, and what was heard was the music
-    // stopping, seconds of murmur, then the next song. The music's end is where it fell at once
-    // from near its body to far under it; a fade-out falls slowly and is left alone.
+    // A quiet tail after the music stops dead: applause, the room, a long reverb.
     var music = last
     while (music > 0 && s[music] < body - TAIL_BELOW_DB) music--
     var tailTo: Long? = null
@@ -690,14 +613,7 @@ fun analyzeOpening(f: Features, chroma: FloatArray? = null): Opening? {
     return Opening(start, quiet, beat, Wave.of(f), estimateKey(chroma), level, bodyAt, LevelCurve.of(f, bodyFrom), beatOfIntro)
 }
 
-/**
- * When and how one song hands over to the next.
- *
- * At [mixAtMs] in the outgoing song the incoming one starts from [inFromMs];
- * the two then blend for [blendMs], and the outgoing song stops by [outEndMs].
- * With a [beatMs], the incoming song is kept in step: its beats at
- * [inBeatMs] + k·beat fall on the outgoing song's at [outBeatMs] + k·beat.
- */
+/** When and how one song hands over to the next. */
 data class MixPlan(
     val mixAtMs: Long,
     val outEndMs: Long,
@@ -710,26 +626,15 @@ data class MixPlan(
     val bassSwap: Boolean = false,
     /** The incoming song's own beat, when it differs from [beatMs] (the outgoing one's). */
     val inBeatPeriodMs: Double? = beatMs,
-    /**
-     * How much faster the outgoing song's beat is than the incoming one's: the incoming song
-     * plays at 1/[outSpeed] of its speed through the blend (pitch kept), so its tempo meets the
-     * outgoing one's, and eases back after; 1 for no change.
-     */
+    /** How much faster the outgoing song's beat is than the incoming one's: the incoming song plays at 1/[outSpeed] of its speed through the blend (pitch... */
     val outSpeed: Float = 1f,
-    /**
-     * How many beats are kept in line: 4 puts the incoming song's bars on the outgoing
-     * one's, 2 its kick-snare pairs, 1 just its beats.
-     */
+    /** How many beats are kept in line: 4 puts the incoming song's bars on the outgoing one's, 2 its kick-snare pairs, 1 just its beats. */
     val alignBeats: Int = 1,
     /** The outgoing song fades out on its own; the blend leaves the fade to it until late. */
     val outFades: Boolean = false,
     /** The incoming song eases in on its own (a quiet intro); the blend brings it up sooner. */
     val inEases: Boolean = false,
-    /**
-     * Where through the blend the bass changes hands, and over how much of it: with a beat, the
-     * half beat between two kicks just before a bar line near the middle, so no kick is heard
-     * from both songs or from neither.
-     */
+    /** Where through the blend the bass changes hands, and over how much of it: with a beat, the half beat between two kicks just before a bar line near t... */
     val swapAt: Float = 0.5f,
     val swapWidth: Float = 0.25f,
     /** How much louder the incoming song is than the outgoing one, in dB, for levelling the two through the blend. */
@@ -740,11 +645,7 @@ data class MixPlan(
     val inLevels: LevelCurve? = null,
     /** What made the plan other than usual: what couldn't be read, what was held back, and why. */
     val notes: List<String> = emptyList(),
-    /**
-     * The outgoing song may be held up over the incoming one's quiet intro, which reaches its full
-     * sound by the blend's end. False for an intro longer than that: the outgoing song fades out
-     * over it, rather than playing on at full and dropping away to the intro alone.
-     */
+    /** The outgoing song may be held up over the incoming one's quiet intro, which reaches its full sound by the blend's end. */
     val holdOut: Boolean = true,
 )
 
@@ -769,11 +670,7 @@ data class AutomixOptions(
     val alwaysMix: Boolean = false,
 )
 
-/**
- * [beat] as a pulse of about [periodMs]: a song read at half or double another's tempo (a
- * half-time feel, a beat heard in its hi-hats) is in step with it every other beat, so its
- * beat is halved or doubled to the nearer of the two. Its bars stay where they were.
- */
+/** [beat] as a pulse of about [periodMs]: a song read at half or double another's tempo (a half-time feel, a beat heard in its hi-hats) is in step wit... */
 fun samePulse(beat: Beat, periodMs: Double): Beat {
     val k = listOf(0.5, 1.0, 2.0).minBy { abs(ln(beat.periodMs * it / periodMs)) }
     if (k == 1.0) return beat
@@ -782,19 +679,7 @@ fun samePulse(beat: Beat, periodMs: Double): Beat {
     return beat.copy(periodMs = beat.periodMs * k, groupBeats = if (beat.downbeatMs != null) groups.coerceIn(2, 4) else 1)
 }
 
-/**
- * Automix: a blend shaped by the two songs.
- *
- * A song that fades out is blended across its fade; one that stops dead gets
- * a short blend just before the stop, longer when the next song eases in.
- * When the outgoing beat is clear the blend starts on a beat and lasts whole
- * bars, and when both songs have a clear beat at nearly the same tempo (or at
- * half or double it) the incoming song is kept in step with the outgoing one,
- * cued on a beat of its own. Two clear beats that can't be kept in step get a
- * short blend rather than a long one out of time. The bass is traded over
- * between two kicks rather than doubled. [options] can fix the length, narrow
- * the tempo match, or have it blend in full where the reading is unsure.
- */
+/** Automix: a blend shaped by the two songs. */
 fun automixPlan(durationMs: Long, ending: Ending?, opening: Opening?, options: AutomixOptions = AutomixOptions()): MixPlan {
     val notes = ArrayList(unread(ending, opening))
     val end = ending?.endMs?.coerceAtMost(durationMs) ?: durationMs
@@ -942,10 +827,7 @@ fun automixPlan(durationMs: Long, ending: Ending?, opening: Opening?, options: A
         notes = notes,
         holdOut = !introOutlasts,
     )
-    // The bass changes hands where the incoming song becomes the louder of the two (the middle
-    // of an even blend; early over a fade-out, late under a quiet intro), in the half beat
-    // between two kicks just before the bar line nearest it, so the kick on that bar line is the
-    // incoming song's alone.
+    // The bass changes hands where the incoming song becomes the louder of the two (the middle of an even blend; early over a fade-out, late under a quie...
     val crossing = crossingPoint(planned, 1.0 / planned.outSpeed)
     val beatLength = outBeat?.periodMs
     val (swapAt, swapWidth) = if (beatLength == null) crossing to 0.25f else {
@@ -956,21 +838,14 @@ fun automixPlan(durationMs: Long, ending: Ending?, opening: Opening?, options: A
         val target = (mixAt + (blend * crossing).roundToLong()).coerceIn(first, last)
         val line = outBeat.groupNearest(target, group).takeIf { it in first..last }
             ?: outBeat.nearest(target).takeIf { it in first..last } ?: target
-        // The outgoing song's last kick with its bass is the beat before that line. Kept in step,
-        // the incoming song's next kick is on the line itself, and the swap fits in the half beat
-        // between. Out of step, its kicks fall anywhere: the swap goes between the outgoing kick and
-        // the first incoming one far enough after it, so the bass passes from one kick to the next
-        // without a beat that has none or a kick heard from both.
+        // The outgoing song's last kick with its bass is the beat before that line.
         var lastOut = line - beatLength
         val inSpeed = 1.0 / planned.outSpeed
         var nextIn = if (beatMs == null && inBeat != null) {
             val from = inFrom + (lastOut + MIN_KICK_GAP_MS - mixAt) * inSpeed
             mixAt + (inBeat.atOrAfter(from.roundToLong()) - inFrom) / inSpeed
         } else line.toDouble()
-        // Under a quiet intro the incoming song has no bass to take over until its body comes in:
-        // never before then (read to within a hop or two, and its player may start a little late),
-        // or a stretch has the bass of neither. Out of step, from the outgoing kick on or just after
-        // its arrival.
+        // Under a quiet intro the incoming song has no bass to take over until its body comes in: never before then (read to within a hop or two, and its pla...
         val bodyArrives = opening?.bodyAtMs?.takeIf { opening.quietIntro }?.let { mixAt + (it - inFrom) / inSpeed }
         var outOfStep = beatMs == null && inBeat != null
         if (bodyArrives != null && bodyArrives < mixAt + blend && (beatMs == null || nextIn < bodyArrives - SWAP_CLEAR_MS)) {
@@ -991,11 +866,7 @@ fun automixPlan(durationMs: Long, ending: Ending?, opening: Opening?, options: A
     return planned.copy(swapAt = swapAt, swapWidth = swapWidth)
 }
 
-/**
- * How far through [plan]'s blend the incoming song becomes the louder of the two, as heard: each
- * song's gain (see [mixGains]) times its own level, the incoming one at [inSpeed]. The middle when
- * neither song's level is known, or they never cross.
- */
+/** How far through [plan]'s blend the incoming song becomes the louder of the two, as heard: each song's gain (see [mixGains]) times its own level, th... */
 internal fun crossingPoint(plan: MixPlan, inSpeed: Double): Float {
     if (plan.outLevels == null && plan.inLevels == null) return 0.5f
     for (i in 1..100) {
@@ -1010,12 +881,7 @@ internal fun crossingPoint(plan: MixPlan, inSpeed: Double): Float {
     return 0.5f
 }
 
-/**
- * What to set on each side at one moment of a blend: each song's bass (below the crossover) and
- * the rest of its sound, 0..1. The player's volume is the larger of the two, and the effects
- * (see [com.sonora.playback.dsp.BassSwap]) take each band down from there, so neither is ever
- * turned up: the bass passes from one song to the other whole, while the rest crosses evenly.
- */
+/** What to set on each side at one moment of a blend: each song's bass (below the crossover) and the rest of its sound, 0..1. The player's volume is t... */
 data class BlendTargets(val outBass: Float, val outRest: Float, val inBass: Float, val inRest: Float) {
     val outVolume: Float get() = max(outBass, outRest)
     val inVolume: Float get() = max(inBass, inRest)
@@ -1029,12 +895,7 @@ data class BlendTargets(val outBass: Float, val outRest: Float, val inBass: Floa
     }
 }
 
-/**
- * The levels at [q] through [plan]'s blend, the outgoing song at [outMs] in itself and the incoming
- * one at [inMs]: the rest of each by [mixGains], kept safe by [guardGains] against the two players'
- * silence as it's decoded ([outSilentMs], [inSilentMs]); the bass of each by [bassGains], at the
- * songs' levelled level. Where the guard brings a song straight up, its bass comes with it.
- */
+/** The levels at [q] through [plan]'s blend, the outgoing song at [outMs] in itself and the incoming one at [inMs]: the rest of each by [mixGains], ke... */
 fun blendTargets(plan: MixPlan, q: Float, outMs: Long, inMs: Long, level: Boolean = true, urgent: Boolean = false,
                  outSilentMs: Long = 0L, inSilentMs: Long = 0L, outEnded: Boolean = false): BlendTargets {
     val (go, gi) = mixGains(plan, q, outMs, inMs, level, urgent)
@@ -1052,11 +913,7 @@ fun blendTargets(plan: MixPlan, q: Float, outMs: Long, inMs: Long, level: Boolea
     return BlendTargets(bo, ro, bi, ri)
 }
 
-/**
- * How far to move the incoming song to put it in step with the outgoing one,
- * in ms between −beat/2 and +beat/2 (a bar, or a pair of beats, when the plan
- * keeps those in line). Zero for a plan without a beat.
- */
+/** How far to move the incoming song to put it in step with the outgoing one, in ms between −beat/2 and +beat/2 (a bar, or a pair of beats, when the p... */
 fun stepCorrection(plan: MixPlan, outPositionMs: Long, inPositionMs: Long): Long {
     val group = plan.alignBeats.coerceAtLeast(1)
     val outBeat = (plan.beatMs ?: return 0L) * group
@@ -1070,13 +927,7 @@ fun stepCorrection(plan: MixPlan, outPositionMs: Long, inPositionMs: Long): Long
     return (-e * inBeat).roundToLong()
 }
 
-/**
- * Gains for the outgoing and incoming songs at [p] of the way through a blend:
- * equal power, so the level holds. A song that [outFades] on its own is left at
- * full level for the first third and faded over the rest, so its fade isn't
- * doubled and it doesn't drop away before the next song is there. One that
- * [inEases] in (a quiet intro) is at its own level by 60 % of the way.
- */
+/** Gains for the outgoing and incoming songs at [p] of the way through a blend: equal power, so the level holds. */
 fun blendGains(p: Float, outFades: Boolean = false, inEases: Boolean = false): Pair<Float, Float> {
     val q = p.coerceIn(0f, 1f)
     val qo = if (outFades) smoothstep(0.35f, 1f, q) else q
@@ -1085,15 +936,7 @@ fun blendGains(p: Float, outFades: Boolean = false, inEases: Boolean = false): P
     return kotlin.math.cos(qo * Math.PI / 2).toFloat() to kotlin.math.sin(qi * Math.PI / 2).toFloat()
 }
 
-/**
- * The gains of the outgoing and incoming songs at [q] through [plan]'s blend, with the outgoing
- * song at [outMs] in itself and the incoming one at [inMs]: [blendGains]'s equal-power curves,
- * levelled by [levelTrims] when [level], then filled in. Where a song is quiet on its own (the
- * outgoing one's fade-out or stop, the incoming one's silent start or quiet intro), the other is
- * brought up, or kept up, by as much as keeps the two together at a song's full level. So the
- * sound never dips between the songs, as an equal-power blend over a fade-out did by 10 dB and
- * more. Never above a song's own (levelled) level, and the outgoing song is gone by the end.
- */
+/** The gains of the outgoing and incoming songs at [q] through [plan]'s blend, with the outgoing song at [outMs] in itself and the incoming one at [in... */
 fun mixGains(plan: MixPlan, q: Float, outMs: Long, inMs: Long, level: Boolean = true, urgent: Boolean = false): Pair<Float, Float> {
     val p = q.coerceIn(0f, 1f)
     val (bo, bi) = blendGains(p, plan.outFades && !urgent, plan.inEases && !urgent)
@@ -1115,13 +958,7 @@ fun mixGains(plan: MixPlan, q: Float, outMs: Long, inMs: Long, level: Boolean = 
     return go.coerceIn(0f, 1f) to gi.coerceIn(0f, 1f)
 }
 
-/**
- * The outgoing song's own level at [outMs] as the blend fills it in: the loudest it is from there
- * to [FILL_LOOK_AHEAD_MS] on, so a dip it comes back from isn't filled, against its level as the
- * blend starts, so an ending that is only a little quieter than the rest of the song (a softer
- * last chorus, a sparse outro) isn't taken for one going away: the next song came up to nearly
- * full at once over those. What's left is its fade or its stop.
- */
+/** The outgoing song's own level at [outMs] as the blend fills it in: the loudest it is from there to [FILL_LOOK_AHEAD_MS] on, so a dip it comes back... */
 private fun outgoingLevel(plan: MixPlan, c: LevelCurve, outMs: Long): Float {
     val start = c.peak(plan.mixAtMs - FILL_LOOK_AHEAD_MS / 2, plan.mixAtMs + FILL_LOOK_AHEAD_MS / 2)
     val level = if (start <= 0.02f) c.peak(outMs, outMs + FILL_LOOK_AHEAD_MS) else c.peak(outMs, outMs + FILL_LOOK_AHEAD_MS) / start
@@ -1131,17 +968,7 @@ private fun outgoingLevel(plan: MixPlan, c: LevelCurve, outMs: Long): Float {
     return (level / FILL_FROM).coerceAtMost(1f)
 }
 
-/**
- * The planned gains [out] and [into] made safe against what the two players are giving right
- * now, their silence as it's heard ([outSilentMs], [inSilentMs]): once the outgoing song has
- * been silent for [GUARD_SILENT_MS] the incoming one is brought up, all the way by
- * [GUARD_FULL_MS] (at once once the outgoing song has ended); while the incoming one is silent
- * the outgoing one is kept up the same way, until the last stretch of the blend. So whatever the
- * reading missed (a silence it didn't know of, a song that couldn't be read at all) the two are
- * never quiet together, while a break in the music (a stop on the beat, a breath, a bar of
- * nothing) leaves the blend as planned. [nearEnd]: the outgoing song is at the end its reading
- * found, where a moment's silence is the end. [q] is how far through the blend.
- */
+/** The planned gains [out] and [into] made safe against what the two players are giving right now, their silence as it's heard ([outSilentMs], [inSile... */
 fun guardGains(out: Float, into: Float, q: Float, outSilentMs: Long, inSilentMs: Long, outEnded: Boolean, nearEnd: Boolean = false): Pair<Float, Float> {
     var o = out
     var i = into
@@ -1159,11 +986,7 @@ private fun guardShare(silentMs: Long, nearEnd: Boolean): Float =
     if (nearEnd) smoothstep(GUARD_END_SILENT_MS.toFloat(), GUARD_END_FULL_MS.toFloat(), silentMs.toFloat())
     else smoothstep(GUARD_SILENT_MS.toFloat(), GUARD_FULL_MS.toFloat(), silentMs.toFloat())
 
-/**
- * The low band's gain (see [com.sonora.playback.dsp.BassSwap]) for the outgoing and incoming
- * songs at [q] through [plan]'s blend: the incoming song's bass held back until the swap, then
- * the two traded, equal power, over the swap's short window; untouched without a bass swap.
- */
+/** The low band's gain (see [com.sonora.playback.dsp.BassSwap]) for the outgoing and incoming songs at [q] through [plan]'s blend: the incoming song's... */
 fun bassGains(plan: MixPlan, q: Float): Pair<Float, Float> {
     if (!plan.bassSwap) return 1f to 1f
     val from = plan.swapAt - plan.swapWidth / 2
@@ -1171,12 +994,7 @@ fun bassGains(plan: MixPlan, q: Float): Pair<Float, Float> {
     return kotlin.math.cos(w * Math.PI / 2).toFloat() to kotlin.math.sin(w * Math.PI / 2).toFloat()
 }
 
-/**
- * Gain trims that level two songs [levelDb] apart through a blend, as factors for
- * the outgoing and incoming songs at [p]. Only ever down: a louder incoming song
- * comes in at the outgoing one's level and rises to its own by the end; a louder
- * outgoing one is brought down to the incoming one's as it goes.
- */
+/** Gain trims that level two songs [levelDb] apart through a blend, as factors for the outgoing and incoming songs at [p]. */
 fun levelTrims(levelDb: Float, p: Float): Pair<Float, Float> {
     val q = p.coerceIn(0f, 1f)
     fun gain(db: Float) = 10.0.pow(db / 20.0).toFloat()
@@ -1191,13 +1009,7 @@ private fun smoothstep(a: Float, b: Float, x: Float): Float {
 /** Root mean square of [x] around zero; for tests. */
 internal fun rms(x: FloatArray): Float = sqrt(x.fold(0.0) { s, v -> s + v * v } / max(1, x.size)).toFloat()
 
-/**
- * Silence this long on one side of a blend, as it's heard, and the other side starts to take
- * over, all of it by [GUARD_FULL_MS] (see [guardGains]). Longer than a break in the music: a stop
- * on the beat, a breath before the last chorus. It was 150 ms as decoded (and counted again each
- * time a buffer was handed back), so the next song came straight up over a song's every pause.
- * A beat's stop at 90 BPM is about 670 ms; the next song is all the way up by a second and a half.
- */
+/** Silence this long on one side of a blend, as it's heard, and the other side starts to take over, all of it by [GUARD_FULL_MS] (see [guardGains]). */
 const val GUARD_SILENT_MS = 600L
 const val GUARD_FULL_MS = 1_500L
 /** Silent this long as heard, the outgoing song is over: the next one stays up for the rest of the blend. */
@@ -1207,10 +1019,7 @@ private const val GUARD_END_SILENT_MS = 150L
 private const val GUARD_END_FULL_MS = 400L
 /** That end, give or take this. */
 private const val GUARD_NEAR_END_MS = 700L
-/**
- * The outgoing song's level is judged over this far ahead of each moment: a dip it comes back
- * from (a break, a stop on the beat) isn't its fade or its end, and isn't filled by the next song.
- */
+/** The outgoing song's level is judged over this far ahead of each moment: a dip it comes back from (a break, a stop on the beat) isn't its fade or it... */
 private const val FILL_LOOK_AHEAD_MS = 2_500L
 /** Under this (about -30 dB against its body), the incoming song is silent rather than quiet. */
 private const val IN_SILENT_LEVEL = 0.03f
@@ -1306,10 +1115,7 @@ data class Key(val tonic: Int, val minor: Boolean, val confidence: Float) {
     }
     val name: String get() = NOTES[tonic] + if (minor) " minor" else " major"
 
-    /**
-     * Steps between two keys round the Camelot wheel: 0 the same key or its relative,
-     * 1 a neighbour; those blend without clashing. More is a clash.
-     */
+    /** Steps between two keys round the Camelot wheel: 0 the same key or its relative, 1 a neighbour; those blend without clashing. */
     fun distance(other: Key): Int {
         val d = kotlin.math.abs(camelotNumber - other.camelotNumber).let { minOf(it, 12 - it) }
         return if (minor == other.minor) d else if (d == 0) 0 else d + 1
@@ -1346,12 +1152,7 @@ private fun correlation(a: DoubleArray, b: DoubleArray): Double {
     return if (da <= 0 || db <= 0) 0.0 else num / sqrt(da * db)
 }
 
-/**
- * How much of each of the 12 pitch classes [samples] (mono, at [rate] Hz) holds:
- * short-time spectra (4096-point FFT, half overlapping), each bin from about 55 Hz
- * to 1.8 kHz given to the note it's nearest, its weight compressed so loud
- * moments don't swamp the rest. C first.
- */
+/** How much of each of the 12 pitch classes [samples] (mono, at [rate] Hz) holds: short-time spectra (4096-point FFT, half overlapping), each bin from... */
 fun chroma(samples: FloatArray, count: Int, rate: Int): FloatArray? {
     val n = 4096
     if (count < n * 4 || rate <= 0) return null

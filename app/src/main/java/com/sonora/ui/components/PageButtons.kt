@@ -145,5 +145,5 @@ internal fun pageButtonInk(): Color = LocalPageAccent.current?.ink ?: MaterialTh
 internal fun inkOn(fill: Color): Color {
     val l = fill.luminance()
     // Contrast against white is 1.05 / (l + 0.05), against black (l + 0.05) / 0.05.
-    return if ((l + 0.05f) * (l + 0.05f) > 1.05f * 0.05f) Color(0xFF111114) else Color.White
+    return if ((l + 0.05f) * (l + 0.05f) > 1.05f * 0.05f) com.sonora.ui.theme.SonoraColors.ButtonDarkInk else Color.White
 }

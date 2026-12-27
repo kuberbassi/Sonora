@@ -859,8 +859,8 @@ private fun storyPages(s: ReplaySummary, range: ReplayRange): List<StoryPage> = 
                         val startDeg = hour * 15f - 90f + 1.5f
                         val isPeak = hour == peak && value > 0L
                         val color = when {
-                            isPeak -> Color(0xFF38BDF8)
-                            value > 0L -> Color(0xFF38BDF8).copy(alpha = 0.22f + 0.56f * ratio)
+                            isPeak -> com.sonora.ui.theme.SonoraColors.ReplayHourAccent
+                            value > 0L -> com.sonora.ui.theme.SonoraColors.ReplayHourAccent.copy(alpha = 0.22f + 0.56f * ratio)
                             else -> Color.White.copy(alpha = 0.08f)
                         }
                         drawArc(
@@ -877,7 +877,7 @@ private fun storyPages(s: ReplaySummary, range: ReplayRange): List<StoryPage> = 
                 Column {
                     Text(Tr.t("Busiest hour"), style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
                     Text(hourName(peak), style = androidx.compose.material3.MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    Text("${grouped(minutes(s.byHour.getOrNull(peak) ?: 0L))} min", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = Color(0xFF38BDF8))
+                    Text("${grouped(minutes(s.byHour.getOrNull(peak) ?: 0L))} min", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, color = com.sonora.ui.theme.SonoraColors.ReplayHourAccent)
                 }
             }
             s.biggestDay?.let { (day, ms) ->

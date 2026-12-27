@@ -27,14 +27,19 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.Request
 
-/** Last.fm mobile authentication exchanges the password once for a private session key.
+/** Last.fm browser authentication trades a short-lived token for a private session key
+ * using only the free auth.getToken, auth.getSession, track.updateNowPlaying, and
+ * track.scrobble endpoints (no password entry or auth.getMobileSession).
  * The build supplies Sonora's application credentials. Existing sessions keep their own
  * signing key pair so an app update never breaks their queued scrobbles.
  */
 object LastFm {
     private const val API = "https://ws.audioscrobbler.com/2.0/"
+    private const val AUTH_PAGE = "https://www.last.fm/api/auth/"
     private const val TAG = "LastFm"
     private const val MAX_QUEUED = 500
+    const val WAITING_APPROVAL_MSG =
+        "Waiting for Last.fm approval in your browser. Click Allow access on Last.fm first."
 
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -42,6 +47,7 @@ object LastFm {
     private var prefs: SharedPreferences? = null
 
     data class Account(val user: String)
+    data class AuthChallenge(val token: String, val authUrl: String)
 
     private val _account = MutableStateFlow<Account?>(null)
     val account: StateFlow<Account?> = _account.asStateFlow()
@@ -67,32 +73,95 @@ object LastFm {
     private val loginSecret: String get() = if (bundledLogin) com.sonora.core.BuildConfig.LASTFM_API_SECRET else secret
     val canSignIn: Boolean get() = loginKey.isNotBlank() && loginSecret.isNotBlank()
 
-    suspend fun signIn(username: String, password: String): Result<Unit> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    /** Starts browser-based Last.fm sign-in using `auth.getToken` (no password required). */
+    suspend fun startAuth(): Result<AuthChallenge> = kotlinx.coroutines.withContext(Dispatchers.IO) {
         try {
             check(canSignIn) { "Last.fm sign-in isn't available in this build yet." }
             val apiKey = loginKey
             val secret = loginSecret
-            val response = call(
-                mapOf("method" to "auth.getMobileSession", "username" to username, "password" to password),
-                apiKey, secret, session = null,
-            )
-            val session = response["session"]?.jsonObject ?: error(errorOf(response) ?: "Last.fm didn't return a session")
-            val key = session["key"]?.jsonPrimitive?.content ?: error("Last.fm didn't return a session")
-            val name = session["name"]?.jsonPrimitive?.content ?: username
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            prefs?.edit {
-                putString(K_KEY, apiKey)
-                putString(K_SECRET, secret)
-                putString(K_SESSION, key)
-                putString(K_USER, name)
+            val challenge = if (com.sonora.core.RustCore.available) {
+                when (val res = com.sonora.core.RustCore.lastFmStartAuthResult(apiKey, secret)) {
+                    is com.sonora.core.RustCore.ContractResult.Ok -> {
+                        val obj = res.data as? JsonObject ?: error("Last.fm did not return an auth token")
+                        val token = obj["token"]?.jsonPrimitive?.content?.trim().orEmpty()
+                        val authUrl = obj["auth_url"]?.jsonPrimitive?.content?.trim().orEmpty()
+                        check(token.isNotEmpty() && isValidAuthUrl(authUrl)) { "Last.fm returned an invalid approval link" }
+                        AuthChallenge(token, authUrl)
+                    }
+                    is com.sonora.core.RustCore.ContractResult.Err -> error(res.error.message)
+                }
+            } else {
+                val response = call(mapOf("method" to "auth.getToken"), apiKey, secret, session = null, post = false)
+                val token = response["token"]?.jsonPrimitive?.content?.trim().orEmpty()
+                check(token.isNotEmpty()) { "Last.fm did not return an auth token" }
+                val authUrl = okhttp3.HttpUrl.Builder()
+                    .scheme("https").host("www.last.fm").addPathSegments("api/auth/")
+                    .addQueryParameter("api_key", apiKey.trim())
+                    .addQueryParameter("token", token)
+                    .build().toString()
+                check(isValidAuthUrl(authUrl)) { "Last.fm returned an invalid approval link" }
+                AuthChallenge(token, authUrl)
             }
-            _account.value = Account(name)
-            Result.success(Unit)
+            Result.success(challenge)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    /** Completes browser-based Last.fm sign-in using `auth.getSession`. */
+    suspend fun finishAuth(token: String): Result<String> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        try {
+            check(canSignIn) { "Last.fm sign-in isn't available in this build yet." }
+            val cleanToken = token.trim()
+            check(cleanToken.isNotEmpty()) { "Missing Last.fm sign-in token." }
+            val apiKey = loginKey
+            val secret = loginSecret
+            val (sessionKey, username) = if (com.sonora.core.RustCore.available) {
+                when (val res = com.sonora.core.RustCore.lastFmFinishAuthResult(apiKey, secret, cleanToken)) {
+                    is com.sonora.core.RustCore.ContractResult.Ok -> {
+                        val obj = res.data as? JsonObject ?: error(WAITING_APPROVAL_MSG)
+                        val sk = obj["session_key"]?.jsonPrimitive?.content?.trim().orEmpty()
+                        check(sk.isNotEmpty()) { WAITING_APPROVAL_MSG }
+                        val user = obj["username"]?.jsonPrimitive?.content?.trim().orEmpty().ifEmpty { "Last.fm user" }
+                        sk to user
+                    }
+                    is com.sonora.core.RustCore.ContractResult.Err -> error(res.error.message)
+                }
+            } else {
+                val response = call(
+                    mapOf("method" to "auth.getSession", "token" to cleanToken),
+                    apiKey, secret, session = null, post = false,
+                )
+                val session = response["session"]?.jsonObject ?: error(WAITING_APPROVAL_MSG)
+                val sk = session["key"]?.jsonPrimitive?.content?.trim().orEmpty()
+                check(sk.isNotEmpty()) { WAITING_APPROVAL_MSG }
+                val user = session["name"]?.jsonPrimitive?.content?.trim().orEmpty().ifEmpty { "Last.fm user" }
+                sk to user
+            }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            prefs?.edit {
+                putString(K_KEY, apiKey)
+                putString(K_SECRET, secret)
+                putString(K_SESSION, sessionKey)
+                putString(K_USER, username)
+            }
+            _account.value = Account(username)
+            flush()
+            Result.success(username)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    internal fun isValidAuthUrl(url: String): Boolean = url.startsWith(AUTH_PAGE)
+
+    fun isWaitingForApproval(message: String?): Boolean {
+        val msg = message.orEmpty().lowercase()
+        return "waiting for last.fm" in msg || "not been authorized" in msg
     }
 
     /**
@@ -215,23 +284,13 @@ object LastFm {
     data class Wiki(val text: String, val url: String)
 
     /**
-     * The Last.fm wiki summary for [title] by [artist] (track.getInfo, which needs only the
-     * application key the app already has; no sign-in). Null when there's no key, no
-     * write-up, or Last.fm can't be reached.
+     * Disabled so free Last.fm API keys strictly stay on the 4 exempt endpoints
+     * (`auth.getToken`, `auth.getSession`, `track.updateNowPlaying`, `track.scrobble`).
+     * Last.fm's Dec 1, 2026 policy gates `track.getInfo` behind Pro keys; Wikipedia
+     * continues to supply song write-ups in [com.sonora.ui.player.SongInfo].
      */
-    suspend fun trackWiki(artist: String, title: String): Wiki? = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        val key = apiKey.ifBlank { com.sonora.core.BuildConfig.LASTFM_API_KEY }
-        if (key.isBlank() || artist.isBlank() || title.isBlank()) return@withContext null
-        val url = okhttp3.HttpUrl.Builder().scheme("https").host("ws.audioscrobbler.com").addPathSegment("2.0").addPathSegment("")
-            .addQueryParameter("method", "track.getInfo").addQueryParameter("api_key", key)
-            .addQueryParameter("artist", primaryArtist(artist)).addQueryParameter("track", title)
-            .addQueryParameter("format", "json").build()
-        runCatching {
-            Http.client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                if (r.isSuccessful) parseWiki(r.body?.string().orEmpty()) else null
-            }
-        }.onFailure { Log.w(TAG, "track info failed", it) }.getOrNull()
-    }
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun trackWiki(artist: String, title: String): Wiki? = null
 
     /** The wiki summary in a track.getInfo answer, as plain text without Last.fm's own "Read more" link. */
     internal fun parseWiki(body: String): Wiki? {
@@ -261,24 +320,46 @@ object LastFm {
         _queued.value = list.size
     }
 
-    /** A signed POST, as every write method needs: md5 of the sorted parameters and the secret. */
-    private fun call(params: Map<String, String>, apiKey: String, secret: String, session: String?): JsonObject {
+    /** A signed Last.fm request: md5 of the sorted parameters and the secret. */
+    private fun call(
+        params: Map<String, String>,
+        apiKey: String,
+        secret: String,
+        session: String?,
+        post: Boolean = true,
+    ): JsonObject {
         val all = buildMap {
             putAll(params)
-            put("api_key", apiKey)
+            put("api_key", apiKey.trim())
             session?.let { put("sk", it) }
         }
-        val signature = md5(all.toSortedMap().entries.joinToString("") { it.key + it.value } + secret)
-        val body = FormBody.Builder().apply {
-            all.forEach { (k, v) -> add(k, v) }
-            add("api_sig", signature)
-            add("format", "json")
-        }.build()
-        Http.client.newCall(Request.Builder().url(API).post(body).build()).execute().use { r ->
+        val signature = md5(all.toSortedMap().entries.joinToString("") { it.key + it.value } + secret.trim())
+        val request = if (post) {
+            val body = FormBody.Builder().apply {
+                all.forEach { (k, v) -> add(k, v) }
+                add("api_sig", signature)
+                add("format", "json")
+            }.build()
+            Request.Builder().url(API).post(body).build()
+        } else {
+            val url = okhttp3.HttpUrl.Builder().scheme("https").host("ws.audioscrobbler.com")
+                .addPathSegment("2.0").addPathSegment("").apply {
+                    all.forEach { (k, v) -> addQueryParameter(k, v) }
+                    addQueryParameter("api_sig", signature)
+                    addQueryParameter("format", "json")
+                }.build()
+            Request.Builder().url(url).get().build()
+        }
+        Http.client.newCall(request).execute().use { r ->
             val text = r.body?.string().orEmpty()
             val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
                 ?: throw IOException("Last.fm answered ${r.code}")
-            if (obj["error"] != null) throw IOException(errorOf(obj))
+            if (obj["error"] != null) {
+                val code = obj["error"]?.jsonPrimitive?.content
+                val msg = errorOf(obj)
+                if (code == "14" || isWaitingForApproval(msg)) throw IOException(WAITING_APPROVAL_MSG)
+                throw IOException(msg ?: "Last.fm refused the request")
+            }
             return obj
         }
     }

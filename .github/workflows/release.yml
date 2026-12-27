@@ -1,6 +1,6 @@
 # Unified Release Pipeline (Android + Windows)
 #
-# Follows RELEASE_STANDARD.md:
+# Follows docs/releases.md:
 # - Single release workflow building Android and Windows in parallel.
 # - Strict 3-part semver via scripts/release/next-version.mjs and set-version.mjs.
 # - Standard artifact names:
