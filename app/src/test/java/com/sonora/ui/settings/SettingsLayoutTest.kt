@@ -31,7 +31,8 @@ class SettingsLayoutTest {
 
     /** Every setting on the Settings screen has a page and a group; none falls into a "More" pile. */
     @Test fun everySettingHasItsPlace() {
-        val source = listOf("src/main/java", "app/src/main/java").map { File(it, "com/sonora/ui/settings/SettingsScreen.kt") }.first { it.exists() }.readText()
+        val dir = listOf("src/main/java", "app/src/main/java").map { File(it, "com/sonora/ui/settings") }.first { it.isDirectory }
+        val source = dir.listFiles { f -> f.isFile && f.extension == "kt" }!!.joinToString("\n") { it.readText() }
         val rows = Regex("""\bEntry\(\s*"([^"]+)"""").findAll(source).map { it.groupValues[1] }.toSet()
         val named = SETTINGS_CATEGORIES.flatMap { c -> c.groups.flatMap { it.second } }
         assertEquals("named twice", named.groupBy { it }.filter { it.value.size > 1 }.keys, emptySet<String>())

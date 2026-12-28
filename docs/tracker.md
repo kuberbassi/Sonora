@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 18:20 +0530
+**Last updated:** 2026-12-28 18:38 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -2280,3 +2280,12 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
   - `web/app/src/connect/session.ts:720`: mirrored `ConnectSession.kt:668-678` paused-take `since` clamp (`Math.min(rawSince, base.since)` when `!meant(st) && !meant(prev) && prev.track?.id === st.track?.id && typeof st.since === 'number' && prev.since === st.since`).
   - `web/app/src/connect/connect.test.ts:613-622`: replaced tight `wait(30)` / `wait(50)` with `eventually(...)` sync barriers + `wait(250)`.
 - **Verification:** `corepack pnpm --filter @sonora/app typecheck` (`APP_TC=0`) and `corepack pnpm --filter @sonora/app test` (`APP_TEST=0`, `55/55` test files, `365/365` tests passed). Pushing strictly to `origin/main` (leaving `origin/release` untouched while Release run `52295767462` finishes).
+
+## Batch 23: Fix Remaining 3 :app:testDebugUnitTest Failures in Release Run 52295767462, 2026-12-28 18:38 +0530
+
+- **Failure inspected:** Release run `52295767462` (`57e4af2b`): `prepare` (`7s`), `tdlib / build` (`15s`), `windows` (`9m46s`), Rust ABIs, host JNI, keystore decode, and **all `1,579` `:core:testDebugUnitTest` tests passed**; `:app:testDebugUnitTest` completed `1,137` tests with `3` failures (`14` skipped).
+- **Root causes & fixes:**
+  - `app/src/main/java/com/sonora/ui/settings/AppIconDialog.kt:58,72` + `app/src/test/java/com/sonora/ui/settings/AppIconTest.kt:37`: `applicationIdSuffix = ".debug"` caused `${context.packageName}.icon.$name` to resolve to `com.sonora.debug.icon.*` instead of the merged manifest alias `com.sonora.icon.*` (real debug-build bug). Changed to `ComponentName(context.packageName, "com.sonora.icon.$name")`.
+  - `app/src/test/java/com/sonora/ui/player/SignalPathScreenshotTest.kt:41,43`: updated stale stage labels `"Track info"` -> `"01 · Source"` and `"Decoder"` -> `"02 · Decoder"` to match Batch 13's 4-stage Signal Path.
+  - `app/src/test/java/com/sonora/ui/settings/SettingsLayoutTest.kt:33-35`: scanned all `.kt` files in `com/sonora/ui/settings/` instead of only `SettingsScreen.kt` after the settings monolith split.
+- **Verification:** `.\gradlew.bat :app:testDebugUnitTest --tests "com.sonora.ui.player.SignalPathScreenshotTest" --tests "com.sonora.ui.settings.AppIconTest" --tests "com.sonora.ui.settings.SettingsLayoutTest" --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 1m 25s`. Pushing to `origin/main` and fast-forwarding `origin/release` (including Batches 21-22) to trigger a fresh Release build.
