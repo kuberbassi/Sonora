@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 22:32 +0530
+**Last updated:** 2026-12-28 22:37 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -177,6 +177,13 @@ Sorted by priority and dependency. Status values: `confirmed`, `implemented`, `u
 ## Timestamped Progress Log (2026-12-22 to 2026-12-28)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-28 22:37 +0530 | Batch 27: CSS Token/Font Centralization & Size Ratchet (Pushed to `main` Only)
+- Committed and pushed Batches 24-26 (`63` files) to `origin/main` as `9a504f79` (`origin/release` untouched at `524ab16e`).
+- Added canonical palette, opacity, and font tokens (`--font-sans`, `--font-display`, 16 hex tokens, 20 `rgba()` tokens) to `launcher/src/styles/tokens.css`, replacing `189` literals across `launcher/src/styles/*.css` (`83` hex, `104` `rgba()`, `2` font stacks). Verified Android `FontFamily(` is already centralized in `Theme.kt` (`2` declarations total).
+- Added zero-dependency `scripts/check-size-ratchet.mjs` enforcing non-empty line ceilings on the `26` decomposed/tracked files (`PASS size ratchet: 26 tracked files within ceiling.`).
+- Note: CSS `!important` flags (`477`) were left intact to avoid unverified cascade regressions without a live visual pass.
+- Verification: `npm --prefix launcher run build` (`BUILD_EC=0`), `npm --prefix launcher test` (`15/15` passed, `186.45ms`), `node scripts/check-size-ratchet.mjs` (exit `0`), `git diff --check` (exit `0`), `EM_DASH_HITS=0` (`13` files).
 
 ### 2026-12-28 22:32 +0530 | Monolith Split Batch 26 (11 More Files Decomposed, Phase Complete, Local Uncommitted)
 - Decomposed 11 more monoliths verbatim across Kotlin, Rust, and CSS with zero behavior change (original **46 files >= 1,000 lines** reduced to **22 files >= 1,050 non-empty lines**, mostly Wave 7 retirement candidates, contract-pinned `ffi.rs`/`RustCore.kt`, `PlaybackService.kt`, `App.tsx`, `PlayerScreen.kt`, and 3 CSS modules):

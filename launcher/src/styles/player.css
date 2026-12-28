@@ -101,7 +101,7 @@
   object-fit: cover;
   background: var(--surface-raised);
   border: 1px solid var(--white-a14);
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.56);
+  box-shadow: 0 28px 72px var(--black-a56);
 }
 
 .player-sheet-head-row {
@@ -247,8 +247,8 @@
   margin: 4px 6px 6px;
   padding: 12px 14px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--white-a06);
+  border: 1px solid var(--white-a10);
 }
 
 :root[data-theme="light"] .full-queue-autoplay-card {
@@ -297,8 +297,8 @@
   overflow-x: hidden;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 13%, #000 84%, transparent 100%);
-  mask-image: linear-gradient(180deg, transparent 0%, #000 13%, #000 84%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, var(--ink-black) 13%, var(--ink-black) 84%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, var(--ink-black) 13%, var(--ink-black) 84%, transparent 100%);
 }
 
 .full-lyrics-scroll {
@@ -336,7 +336,7 @@
 
 .queue-row.full.active {
   background: var(--white-a12);
-  border-color: rgba(255, 255, 255, 0.16);
+  border-color: var(--white-a16);
   box-shadow: 0 8px 24px var(--shadow-a22);
 }
 
@@ -349,7 +349,7 @@
   width: 52px;
   height: 52px;
   border-radius: 10px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 6px 18px var(--black-a28);
 }
 
 .queue-row.full .track-title {
@@ -414,7 +414,7 @@
 .full-lyric-line.active {
   color: var(--text);
   transform: scale(1.02);
-  text-shadow: 0 0 22px rgba(255, 255, 255, 0.24);
+  text-shadow: 0 0 22px var(--white-a24);
 }
 
 /* Popovers & Toast */
@@ -422,7 +422,7 @@
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: rgba(0, 0, 0, 0.36);
+  background: var(--black-a36);
 }
 
 .floating-popover {
@@ -769,7 +769,7 @@
   background: var(--glass-bg);
   backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-rim), 0 18px 44px rgba(0, 0, 0, 0.42);
+  box-shadow: var(--glass-rim), 0 18px 44px var(--black-a42);
 }
 
 .cinema-scrub-tier {

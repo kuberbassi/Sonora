@@ -245,11 +245,11 @@ Note on `launcher/src/App.tsx`: it currently holds **118 `useState`**, **37 `use
    - **Done (2026-12-27):** Reclaimed ~50.2 GiB (`53.9 GB`) by removing stale `target/debug/` cache.
    - **Done (2026-12-27):** Replaced the hardcoded default NDK path in `scripts/build-android-core.ps1` with `$env:ANDROID_NDK_HOME` / `$env:ANDROID_NDK_ROOT` / `$env:ANDROID_HOME` / `$env:LOCALAPPDATA` fallback.
    - **Done (2026-12-27):** Eliminated the last 3 non-test `.unwrap()` calls across all 10 Rust crates (`crates/sonora-wasapi/src/engine.rs` 2, `crates/sonora-core/src/queue.rs` 1; `REMAINING_RS_PROD_UNWRAP=0`).
-   - Add a CI file-size / `!important` ratchet check (no *existing* big file grows further; new files stay focused under ~400-500 lines).
+   - **Done (2026-12-28):** Added zero-dependency `scripts/check-size-ratchet.mjs` guarding `26` decomposed/tracked file ceilings (`PASS`).
 2. **Design-system centralization:**
    - **In progress (2026-12-27):** Added `--paper-light`, `--prism-sky`, and 17 `rgba()` tokens (`--offwhite-a*`, `--white-a*`, `--shadow-a*`) to `launcher/src/styles/tokens.css`, replacing `73` raw hex + `144` repeated `rgba()` literals (`217` total) across `launcher/src/styles/*.css`. Remaining: secondary hex and less-frequent `rgba()` values.
    - **Done (2026-12-27):** Moved all hardcoded Kotlin `Color(0x...)` calls in `app/src/main/java/com/sonora/ui/` outside `ui/theme/` into `app/src/main/java/com/sonora/ui/theme/Colors.kt` (`object SonoraColors`, `REMAINING_UI_COLOR_LITERALS=0`).
-   - Centralize font family definitions (`Theme.kt` / `AppText.kt` / `tokens.css`) and remove scattered inline font literals.
+   - **Done (2026-12-28, Batch 27):** Added `--font-sans`, `--font-display`, 16 hex tokens, and 20 `rgba()` tokens in `launcher/src/styles/tokens.css`, replacing `189` literals (`83` hex, `104` `rgba()`, `2` font stacks) across `launcher/src/styles/*.css`; Android `FontFamily(` confirmed already centralized in `Theme.kt` (`2` declarations). Remaining: secondary CSS hex/`rgba()` values and `477` `!important` flags (deferred pending visual pass).
 3. **Incremental monolith splitting (behavior-preserving, one slice per commit):**
    - **Done (2026-12-27):** Split `launcher/src/styles.css` (11,056 lines) into 10 byte-exact ordered modules under `launcher/src/styles/` with short names (`tokens`, `layout`, `panels`, `dock`, `player`, `wrapped`, `hero`, `discover`, `surfaces`, `polish`). `styles.css` is now an 11-line `@import` manifest (`BYTE_EQ=True`; `npm --prefix launcher run build` and `15/15` contract tests pass).
    - **Done (2026-12-27):** Split `launcher/src/components/SubViews.tsx` (1,807 lines) into `components/views/{radio,replay,downloads,search}.tsx` plus a 4-line barrel re-export.

@@ -48,7 +48,7 @@
 .speed-dial-tile:hover {
   transform: translate3d(0, -3px, 0);
   border-color: rgba(244, 244, 241, 0.34);
-  box-shadow: 0 20px 42px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 20px 42px var(--black-a42);
 }
 
 .speed-dial-tile.is-selected {
@@ -93,7 +93,7 @@
   border-radius: 999px;
   object-fit: cover;
   border: 1.5px solid var(--offwhite-a28);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 12px 28px var(--black-a42);
 }
 
 .speed-dial-scrim {
@@ -164,7 +164,7 @@
   background: var(--offwhite);
   color: var(--graphite) !important;
   border: 1px solid rgba(255, 255, 255, 0.85);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 8px 20px var(--black-a38);
   display: grid;
   place-items: center;
   opacity: 0;
@@ -193,7 +193,7 @@
   right: 3px;
   width: 7px;
   height: 7px;
-  background: #22c55e;
+  background: var(--status-ok);
   box-shadow: 0 0 0 1.5px #dfe2e7;
 }
 
@@ -208,7 +208,7 @@
   background: linear-gradient(165deg, #353941 0%, #24272d 100%);
   border: 1px solid var(--offwhite-a22);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 1px 0 var(--white-a24),
     0 24px 60px var(--shadow-a52);
 }
 
@@ -263,7 +263,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #22c55e;
+  background: var(--status-ok);
 }
 
 .connect-refresh-btn {
@@ -322,7 +322,7 @@
   border-radius: 10px;
   object-fit: cover;
   flex-shrink: 0;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 6px 16px var(--black-a28);
 }
 
 .connect-device-icon-tile {
@@ -531,7 +531,7 @@
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.88),
     inset 0 -1px 0 rgba(23, 25, 27, 0.12),
-    0 20px 48px rgba(0, 0, 0, 0.36) !important;
+    0 20px 48px var(--black-a36) !important;
   grid-template-columns: minmax(220px, 1.05fr) minmax(360px, 500px) minmax(220px, 1.05fr) !important;
   gap: 20px !important;
   padding: 0 22px !important;
@@ -547,7 +547,7 @@
     ) !important;
   backdrop-filter: blur(20px) saturate(130%) !important;
   -webkit-backdrop-filter: blur(20px) saturate(130%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.56) !important;
+  border: 1px solid var(--white-a56) !important;
   cursor: text;
 }
 
@@ -677,8 +677,8 @@
   line-height: 1;
   flex-shrink: 0;
   cursor: pointer;
-  background: rgba(23, 25, 27, 0.08);
-  color: #26292e;
+  background: var(--graphite-a08);
+  color: var(--surface-slate);
   border: 1px solid rgba(23, 25, 27, 0.16);
   transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
 }
@@ -703,7 +703,7 @@
 }
 
 .player-sheet .audio-tier-tag:hover {
-  background: rgba(244, 244, 241, 0.2);
+  background: var(--offwhite-a20);
 }
 
 .dock-transport {
@@ -726,12 +726,12 @@
 .dock-transport-play-btn {
   width: 40px;
   height: 40px;
-  color: #141619;
+  color: var(--surface-deep);
 }
 
 .dock-transport-glyph-btn:hover,
 .dock-transport-play-btn:hover {
-  background: rgba(23, 25, 27, 0.08);
+  background: var(--graphite-a08);
   color: #0d0f12;
   transform: scale(1.06);
 }
@@ -793,7 +793,7 @@
 }
 
 .track-row.playing .track-title {
-  color: #141619 !important;
+  color: var(--surface-deep) !important;
   font-weight: 600;
 }
 
@@ -822,7 +822,7 @@
 
 .track-row.playing .pulse-heart:not(.is-liked),
 .track-row.playing .icon-btn {
-  color: #26292e !important;
+  color: var(--surface-slate) !important;
 }
 
 .track-row.playing .track-row-actions {
@@ -862,7 +862,7 @@
 .shelf-card.is-active-source .shelf-art {
   box-shadow:
     0 0 0 1.5px rgba(244, 244, 241, 0.72),
-    0 20px 42px rgba(0, 0, 0, 0.44);
+    0 20px 42px var(--black-a44);
 }
 
 .sidebar-pl-row.is-playing-source {
@@ -947,7 +947,7 @@
 .speed-dial-tile.is-artist:hover .speed-dial-artist-orb,
 .speed-dial-tile.is-artist.is-playing .speed-dial-artist-orb {
   border-color: rgba(244, 244, 241, 0.76);
-  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 22px 44px var(--black-a50);
 }
 
 .speed-dial-tile.is-artist .speed-dial-artist-img {
@@ -972,7 +972,7 @@
   color: var(--graphite);
   display: inline-flex;
   align-items: center;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 16px var(--black-a35);
 }
 
 .speed-dial-artist-name {
@@ -1017,7 +1017,7 @@
 }
 
 .connect-picker-row.is-selected .connect-device-name {
-  color: #141619;
+  color: var(--surface-deep);
 }
 
 .connect-picker-row.is-selected .connect-device-track {
@@ -1025,7 +1025,7 @@
 }
 
 .connect-picker-row.is-selected .connect-device-icon-tile {
-  background: rgba(23, 25, 27, 0.08);
+  background: var(--graphite-a08);
   border-color: rgba(23, 25, 27, 0.14);
   color: var(--graphite);
 }

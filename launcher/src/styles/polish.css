@@ -99,18 +99,18 @@
   overflow: hidden;
   mask-image: radial-gradient(
     circle at 54% 48%,
-    rgba(0, 0, 0, 0.16) 0%,
+    var(--black-a16) 0%,
     rgba(0, 0, 0, 0.58) 38%,
     rgba(0, 0, 0, 0.92) 56%,
-    rgba(0, 0, 0, 0.35) 70%,
+    var(--black-a35) 70%,
     transparent 82%
   );
   -webkit-mask-image: radial-gradient(
     circle at 54% 48%,
-    rgba(0, 0, 0, 0.16) 0%,
+    var(--black-a16) 0%,
     rgba(0, 0, 0, 0.58) 38%,
     rgba(0, 0, 0, 0.92) 56%,
-    rgba(0, 0, 0, 0.35) 70%,
+    var(--black-a35) 70%,
     transparent 82%
   );
   animation: sconceBreathe 16s ease-in-out infinite;
@@ -194,7 +194,7 @@
 
 .wall-sconce-secondary .wall-sconce-disc {
   background:
-    radial-gradient(circle at 26% 24%, rgba(255, 255, 255, 0.06) 0%, transparent 56%),
+    radial-gradient(circle at 26% 24%, var(--white-a06) 0%, transparent 56%),
     linear-gradient(155deg, rgba(32, 35, 43, 0.68) 0%, rgba(16, 18, 23, 0.86) 100%);
   box-shadow:
     inset 1px 1px 2px rgba(255, 255, 255, 0.15),
@@ -230,17 +230,17 @@
   overflow: visible !important;
   mask-image: radial-gradient(
     ellipse 50% 48% at 56% 48%,
-    rgba(0, 0, 0, 0.24) 0%,
-    rgba(0, 0, 0, 0.72) 28%,
-    rgba(0, 0, 0, 0.44) 50%,
+    var(--black-a24) 0%,
+    var(--black-a72) 28%,
+    var(--black-a44) 50%,
     rgba(0, 0, 0, 0.14) 72%,
     transparent 96%
   ) !important;
   -webkit-mask-image: radial-gradient(
     ellipse 50% 48% at 56% 48%,
-    rgba(0, 0, 0, 0.24) 0%,
-    rgba(0, 0, 0, 0.72) 28%,
-    rgba(0, 0, 0, 0.44) 50%,
+    var(--black-a24) 0%,
+    var(--black-a72) 28%,
+    var(--black-a44) 50%,
     rgba(0, 0, 0, 0.14) 72%,
     transparent 96%
   ) !important;
@@ -290,7 +290,7 @@
     inset 0 1px 0 rgba(var(--sconce-tint), 0.92),
     inset 0 -1px 0 rgba(23, 25, 27, 0.14),
     0 -8px 28px rgba(var(--sconce-tint), calc(0.05 + var(--sconce-bass) * 0.08)),
-    0 18px 44px rgba(0, 0, 0, 0.38) !important;
+    0 18px 44px var(--black-a38) !important;
 }
 
 .nav-row.active {
@@ -463,7 +463,7 @@
 }
 
 .playlist-picker-item.is-added .playlist-picker-meta {
-  color: #5eead4;
+  color: var(--prism-teal);
 }
 
 /* Restrained Last.fm-inspired accent colors for Replay / Analytics */
@@ -486,12 +486,12 @@
 }
 
 .replay-figure-card.accent-lilac::before,
-.stat-card.accent-lilac::before { background: linear-gradient(90deg, #a78bfa, #c4b5fd); }
+.stat-card.accent-lilac::before { background: linear-gradient(90deg, var(--prism-violet), var(--prism-lavender)); }
 .replay-figure-card.accent-mint::before,
-.stat-card.accent-mint::before { background: linear-gradient(90deg, #2dd4bf, #5eead4); }
+.stat-card.accent-mint::before { background: linear-gradient(90deg, var(--prism-aqua), var(--prism-teal)); }
 .replay-figure-card.accent-sky::before,
-.stat-card.accent-sky::before { background: linear-gradient(90deg, var(--prism-sky), #7dd3fc); }
-.replay-figure-card.accent-rose::before { background: linear-gradient(90deg, #f472b6, #f9a8d4); }
+.stat-card.accent-sky::before { background: linear-gradient(90deg, var(--prism-sky), var(--prism-blue)); }
+.replay-figure-card.accent-rose::before { background: linear-gradient(90deg, var(--prism-pink), var(--prism-rose)); }
 
 .stat-card.accent-lilac,
 .stat-card.accent-mint,
@@ -600,8 +600,8 @@
   -webkit-backdrop-filter: blur(32px) saturate(145%) !important;
   border: 1px solid var(--offwhite-a16) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 20px 54px rgba(0, 0, 0, 0.42) !important;
+    inset 0 1px 0 var(--white-a16),
+    0 20px 54px var(--black-a42) !important;
 }
 
 /* Frosted glass transparency on gray popups, context menus, EQ, Sleep, and modals */
@@ -621,8 +621,8 @@
   -webkit-backdrop-filter: blur(34px) saturate(150%) !important;
   border: 1px solid var(--offwhite-a18) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    0 24px 62px rgba(0, 0, 0, 0.48) !important;
+    inset 0 1px 0 var(--white-a20),
+    0 24px 62px var(--black-a48) !important;
 }
 
 /* ==========================================================================
@@ -733,7 +733,7 @@ body:has(.immersive-player) .metal-shell-arcs {
     rgba(223, 226, 230, 0.84),
     rgba(193, 197, 204, 0.80)
   ) !important;
-  border-color: rgba(255, 255, 255, 0.56) !important;
+  border-color: var(--white-a56) !important;
 }
 
 /* ==========================================================================
@@ -756,10 +756,10 @@ body:has(.immersive-player) .metal-shell-arcs {
   ) !important;
   backdrop-filter: blur(22px) saturate(140%) !important;
   -webkit-backdrop-filter: blur(22px) saturate(140%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.24) !important;
+  border: 1px solid var(--white-a24) !important;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    0 22px 58px rgba(0, 0, 0, 0.56) !important;
+    0 22px 58px var(--black-a56) !important;
 }
 
 .inspector-pane {
@@ -770,7 +770,7 @@ body:has(.immersive-player) .metal-shell-arcs {
   ) !important;
   backdrop-filter: blur(22px) saturate(140%) !important;
   -webkit-backdrop-filter: blur(22px) saturate(140%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.2) !important;
+  border: 1px solid var(--white-a20) !important;
 }
 
 /* Lightweight GPU-composited GradualBlur-inspired edge fades for lyrics */
@@ -779,15 +779,15 @@ body:has(.immersive-player) .metal-shell-arcs {
   mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    #000 13%,
-    #000 84%,
+    var(--ink-black) 13%,
+    var(--ink-black) 84%,
     transparent 100%
   );
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    #000 13%,
-    #000 84%,
+    var(--ink-black) 13%,
+    var(--ink-black) 84%,
     transparent 100%
   );
 }
