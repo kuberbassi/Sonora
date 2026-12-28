@@ -10,35 +10,35 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@noble/curves": "2.3.0",
-    "@noble/hashes": "2.4.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
     "@sonora/shared": "workspace:*",
-    "@tanstack/react-query": "^5.104.3",
-    "@tanstack/react-virtual": "^3.14.19",
+    "@tanstack/react-query": "^5.108.9",
+    "@tanstack/react-virtual": "^3.15.4",
     "@uimaxbai/am-lyrics": "^1.8.2",
     "bgutils-js": "^4.0.3",
-    "googlevideo": "^4.1.1",
-    "hls.js": "~1.6.19",
-    "lucide-react": "^1.57.0",
+    "googlevideo": "^5.2.0",
+    "hls.js": "~1.7.5",
+    "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-icons": "^5.7.0",
     "react-router": "^8.5.1",
-    "shaka-player": "^4.16.52",
-    "uqr": "0.1.2",
-    "youtubei.js": "^18.1.0",
-    "zustand": "^5.0.15"
+    "shaka-player": "^5.4.0",
+    "uqr": "0.1.3",
+    "youtubei.js": "^18.3.0",
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.3.3",
-    "@types/node": "^22.0.0",
-    "@types/react": "^19.3.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.1.2",
+    "@vitejs/plugin-react": "^6.4.0",
     "happy-dom": "^21.0.4",
-    "tailwindcss": "^4.3.3",
-    "typescript": "^7.0.2",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
     "vite": "^8.3.7",
-    "vitest": "^5.0.4"
+    "vitest": "^5.1.2"
   }
 }
