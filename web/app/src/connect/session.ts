@@ -717,7 +717,17 @@ export class ConnectSession {
     // When it took the music, as long before it said so as its own clock says: the two clocks'
     // difference (seconds, at times) doesn't decide which device took it last.
     const took = base.state?.track?.id !== st.track?.id || (meant(st) && !meant(base.state));
-    const since = typeof st.since === 'number' ? said - Math.max(0, st.at - st.since) : took ? now : base.since;
+    const rawSince = typeof st.since === 'number' ? said - Math.max(0, st.at - st.since) : took ? now : base.since;
+    const prev = base.state;
+    const samePausedTake =
+      !!prev &&
+      !meant(st) &&
+      !meant(prev) &&
+      prev.track?.id === st.track?.id &&
+      typeof st.since === 'number' &&
+      prev.since === st.since;
+    // A redundant report for the same paused take must not drift forward on delivery jitter.
+    const since = samePausedTake ? Math.min(rawSince, base.since) : rawSince;
     const d: Device = { ...base, lastSeen: now, state: st, receivedAt: said, since };
     this.setDevice(d);
     if (!known) this.sayPresence();

@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 18:12 +0530
+**Last updated:** 2026-12-28 18:20 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -2270,3 +2270,13 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
   - Updated `.github/workflows/ci.yml` (`build` job Rust toolchain + `swatinem/rust-cache@v2` + `scripts/build-android-core.sh` + host `sonora-core`, `actions/setup-java@v5`).
   - Updated `.github/workflows/release.yml` (`swatinem/rust-cache@v2` on `android` and `windows`, `actions/setup-java@v5`, `git pull --rebase origin release` before version-stamp push). **Not pushed to `origin/release` yet** while Release run `52295767462` is mid-flight.
 - **Note:** PyYAML unavailable locally for YAML parse check; `git diff --check` + em-dash scan run before reporting.
+
+## Batch 22: Fix Remaining 3 web/app Test Failures & Confirm 0 Dependabot Alerts, 2026-12-28 18:20 +0530
+
+- **Dependabot rescan verified:** `gh api repos/kuberbassi/Sonora/dependabot/alerts?state=open` returned **`0`** open alerts (down from `30` after `f74d52da`).
+- **Fixed all 3 remaining `web/app` failures:**
+  - `web/app/src/together/crypto.ts:99`: aligned invite URL regex with `launcher/src/together/crypto.ts:99` and `crates/sonora-core/src/together.rs:112` to accept `https://sonora.kuberbassi.com/together/#code=`.
+  - `web/app/src/together/together.test.ts:11,15`: updated stale AerTune reference vector (`tag` and `sealedByReference`) to match the canonical `sonora/together/tag/` and `sonora/together/key` salts (generated with Node `crypto` PBKDF2-HMAC-SHA256 40,000 rounds + AES-256-GCM).
+  - `web/app/src/connect/session.ts:720`: mirrored `ConnectSession.kt:668-678` paused-take `since` clamp (`Math.min(rawSince, base.since)` when `!meant(st) && !meant(prev) && prev.track?.id === st.track?.id && typeof st.since === 'number' && prev.since === st.since`).
+  - `web/app/src/connect/connect.test.ts:613-622`: replaced tight `wait(30)` / `wait(50)` with `eventually(...)` sync barriers + `wait(250)`.
+- **Verification:** `corepack pnpm --filter @sonora/app typecheck` (`APP_TC=0`) and `corepack pnpm --filter @sonora/app test` (`APP_TEST=0`, `55/55` test files, `365/365` tests passed). Pushing strictly to `origin/main` (leaving `origin/release` untouched while Release run `52295767462` finishes).

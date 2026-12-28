@@ -612,12 +612,13 @@ describe('handovers over real-world relays', () => {
     const { devs: [a, b], restart, stop } = await chaotic({ id: 'a', name: 'Phone' }, { id: 'b', name: 'Chrome' });
     a!.s.track = x;
     a!.session.localChanged();
-    await wait(30);
+    await eventually('b sees a', () => b!.view?.activeId === 'a');
+    await wait(250);
     play(b!, y);
     await eventually('a shows b', () => a!.view?.activeId === 'b');
     b!.s.playing = false;
     b!.session.localChanged();
-    await wait(50);
+    await eventually('a sees b paused', () => a!.view?.activeId === 'b' && !meant(a!.view?.devices[0]?.state));
     const again = restart(a!);
     await wait(300);
     await eventually('they meet again', () => again.view?.devices.length === 1 && b!.view?.devices.length === 1);

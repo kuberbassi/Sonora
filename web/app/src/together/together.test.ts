@@ -8,11 +8,11 @@ describe('room code, as the Android app makes it', () => {
   // Made in Python with hashlib and cryptography, the same calls as RoomCode.kt's javax.crypto:
   // sha256 for the tag, PBKDF2-HMAC-SHA256 (40,000 rounds) for the key, AES-GCM with the tag as AAD.
   const raw = 'K7QXM2PA9DTE';
-  const sealedByReference = 'AAECAwQFBgcICQoLr+cnvq3jy9G0za8UGeVbKJ2Ex6m4J8Mazcub6DOU10qMSbr54eiwc/L4UGU=';
+  const sealedByReference = 'AAECAwQFBgcICQoLN9k1/XS4xDGEQCJ0RWlRUxkYF3sWOLDRkjaVm10oLG1LeQJy/JrNoDUKh8U=';
 
   it('derives the same tag and opens a message sealed the app’s way', async () => {
     const code = await RoomCode.of(raw);
-    expect(code.tag).toBe('4d4a7a8a49af34837ab15ef879389ba5');
+    expect(code.tag).toBe('6516eae19a7293fedddd534eac3e732d');
     expect(await code.open(sealedByReference)).toBe('{"t":"hello","name":"Phone"}');
     expect(await code.open(await code.seal('back again'))).toBe('back again');
     expect(await (await RoomCode.of('23456789ABCD')).open(sealedByReference)).toBeNull();

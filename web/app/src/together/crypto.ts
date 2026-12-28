@@ -96,7 +96,7 @@ export class RoomCode {
   static parse(text: string | null | undefined): string | null {
     if (!text) return null;
     let value = text.trim();
-    const link = value.match(/^(?:https:\/\/kuberbassi\.github\.io\/Sonora\/together\/?#code=|sonora:\/\/together\/)([A-Za-z0-9-]+)/i);
+    const link = value.match(/^(?:https:\/\/(?:kuberbassi\.github\.io\/Sonora|sonora\.kuberbassi\.com)\/together\/?#code=|sonora:\/\/together\/)([A-Za-z0-9-]+)/i);
     if (link) value = link[1]!;
     else if (/^[a-z]+:\/\//i.test(value)) return null;
     if (!/^[A-Za-z0-9\s-]+$/.test(value)) return null;
