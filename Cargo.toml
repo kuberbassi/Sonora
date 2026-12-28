@@ -27,3 +27,9 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli"] }
 url = "2.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

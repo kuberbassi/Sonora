@@ -84,11 +84,11 @@ Standards applied across Kuber Bassi apps:
 - **Credits bar:** `© Kuber Bassi` (`kuberbassi.com`) + GitHub and Mail icon actions.
 
 **Remaining Sonora integration checklist:**
-- [ ] Add `.github/dependabot.yml` (weekly grouped npm/cargo, monthly actions) and `SECURITY.md` (private reporting via `me@kuberbassi.com`).
-- [ ] Add `swatinem/rust-cache@v2` to `release.yml` (`android` and `windows`) and `git pull --rebase origin main` before the bot version-stamp push.
-- [ ] Add `[profile.release]` (`lto = "thin"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`) to root `Cargo.toml` and verify Windows WASAPI + Android JNI.
-- [ ] Add optional `-PrequireReleaseSigning=true` guard in `app/build.gradle.kts` (currently line 62 falls back to debug signing when `SONORA_KEYSTORE` is absent locally).
+- [x] Added `.github/dependabot.yml` (weekly grouped npm/cargo, monthly actions) and `SECURITY.md` (private reporting via `me@kuberbassi.com`).
+- [x] Added `swatinem/rust-cache@v2` to `release.yml` (`android` and `windows`) and `git pull --rebase origin release` before the bot version-stamp push (note: `release.yml` stamps back to `release`).
+- [x] Added `[profile.release]` (`lto = "thin"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`) to root `Cargo.toml` (verified via `cargo check --release -p sonora-core --offline`; Windows WASAPI + Android JNI release runtime verification pending next release run).
+- [x] Added optional `-PrequireReleaseSigning=true` guard in `app/build.gradle.kts` (preserves debug fallback when unset locally).
+- [x] Updated `ci.yml` `build` job with Rust toolchain, `swatinem/rust-cache@v2`, `scripts/build-android-core.sh`, and host `sonora-core` build steps.
 - [ ] Decide whether to keep `.msi`, `desktop-release.yml`, and universal Android ABIs vs `arm64-v8a`.
 - [ ] Verify post-redirect CDN allowlisting, button-spam cooldowns, and `site/index.html` Android/Windows links.
-- [ ] Confirm `ci.yml` `build` job adds Rust host/ABI build steps so it stops failing separately from `android-ui` / `release.yml`.
 - [ ] Keep `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` updated per release.

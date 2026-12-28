@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 18:03 +0530
+**Last updated:** 2026-12-28 18:12 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -2254,3 +2254,19 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
   - `core/src/main/java/com/sonora/data/connect/ConnectSession.kt:668-678`: clamped `since` to `minOf(rawSince, base.since)` when a report represents the exact same paused take (`!st.meant && !prev.meant && prev.track == st.track && st.since != null && prev.since == st.since`).
   - `core/src/test/java/com/sonora/data/connect/ConnectSessionTest.kt`: replaced `Thread.sleep(50)` with `eventually("b sees a paused") { ... }` + `Thread.sleep(200)` in both paused-transfer tests and waited `eventually("b sees a")` + `Thread.sleep(250)` before `b.plays(y)` in `aPausedDeviceStartingConnectAgainDoesntTakeTheMusicBack`.
 - **Verification:** `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.data.connect.ConnectSessionTest" --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 49s` (all assertions kept intact). Pushing to `origin/main` and fast-forwarding `origin/release` to re-run Release CI.
+
+## Batch 21: Cloudflare Worker Pin Update, Web Advisories & Release/CI Hardening, 2026-12-28 18:12 +0530
+
+- **Cloudflare Worker (`sonora-lossless-addon`):** Updated secret `APP_CERT_SHA256` directly via `wrangler secret put APP_CERT_SHA256` to `16480a00c3acd82f8950fea627ab9c268d5c40673a706f8c96b3f13201f70f85` (matching `sonora-release-v2.jks`); verified `/health` (`adapter-ready`) and `/auth/policy` (`staged`, `hardware-attestation`).
+- **Web Dependabot advisories (`30` open alerts targeting `domutils`, `minimatch`, `tar`):**
+  - Updated `web/pnpm-workspace.yaml` overrides (`domutils@^3.0.0 -> ^4.1.2`, `domutils@^4.0.0 -> ^4.1.2`, `minimatch@^9.0.0 -> ^11.0.8`, `minimatch@^10.0.0 -> ^11.0.8`, `tar@^7.0.0 -> ^8.0.2`).
+  - Regenerated `web/pnpm-lock.yaml` via `corepack pnpm install --no-frozen-lockfile` (`PNPM_INSTALL_EC=0`; confirmed `domutils@4.1.2`, `minimatch@11.0.28`, `tar@8.2.2`, zero vulnerable versions remaining).
+  - Verified `corepack pnpm -r typecheck` (`TYPECHECK_EC=0` across `shared`, `extension`, `desktop`, `app`).
+  - Verified `corepack pnpm -r test`: `shared` `5/5` passed; `app` `362/365` passed (`3` pre-existing unrelated failures: `src/connect/connect.test.ts:624` paused-restart race and `src/together/together.test.ts:15,23` AerTune->Sonora room-code test fixtures).
+- **Release & CI hardening (`docs/releases.md` open checklist):**
+  - Created `.github/dependabot.yml` (weekly grouped npm/cargo, monthly actions) and `SECURITY.md` (`me@kuberbassi.com`).
+  - Added `[profile.release]` (`lto = "thin"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`) in `Cargo.toml` (`cargo check --workspace --offline` + `cargo check --release -p sonora-core --offline` passed; `Cargo.lock` restored).
+  - Added optional `-PrequireReleaseSigning=true` guard in `app/build.gradle.kts` (verified fails cleanly when `SONORA_KEYSTORE` is absent).
+  - Updated `.github/workflows/ci.yml` (`build` job Rust toolchain + `swatinem/rust-cache@v2` + `scripts/build-android-core.sh` + host `sonora-core`, `actions/setup-java@v5`).
+  - Updated `.github/workflows/release.yml` (`swatinem/rust-cache@v2` on `android` and `windows`, `actions/setup-java@v5`, `git pull --rebase origin release` before version-stamp push). **Not pushed to `origin/release` yet** while Release run `52295767462` is mid-flight.
+- **Note:** PyYAML unavailable locally for YAML parse check; `git diff --check` + em-dash scan run before reporting.

@@ -120,7 +120,7 @@ jobs:
         with:
           name: tdlib-android
           path: third_party/tdlib/out
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -138,6 +138,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: swatinem/rust-cache@v2
       - name: Build Rust sonora-core native libraries
         run: bash scripts/build-android-core.sh
       - name: Build Rust sonora-core host JNI library
@@ -269,6 +270,7 @@ jobs:
         shell: pwsh
         run: node scripts/release/set-version.mjs "$env:VERSION"
       - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
       - name: Build Rust Tauri desktop installers
         working-directory: launcher
         shell: pwsh
@@ -413,5 +415,6 @@ jobs:
           git add Cargo.toml Cargo.lock launcher/src-tauri/Cargo.toml launcher/src-tauri/tauri.conf.json launcher/package.json launcher/package-lock.json app/build.gradle.kts launcher/src/components/SettingsView.tsx
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): ${TAG} [skip ci]"
+            git pull --rebase origin release
             git push origin HEAD:release
           fi

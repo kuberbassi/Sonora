@@ -47,6 +47,10 @@ android {
     }
 
     val unsignedRelease = providers.gradleProperty("unsignedRelease").map { it.toBoolean() }.getOrElse(false)
+    val requireReleaseSigning = providers.gradleProperty("requireReleaseSigning").map { it.toBoolean() }.getOrElse(false)
+    if (requireReleaseSigning && !unsignedRelease && releaseKeystore == null) {
+        throw GradleException("requireReleaseSigning=true requires SONORA_KEYSTORE to point to an existing release keystore.")
+    }
 
     buildTypes {
         debug {
