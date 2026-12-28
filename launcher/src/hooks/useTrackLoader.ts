@@ -354,7 +354,7 @@ export function useTrackLoader(args: UseTrackLoaderArgs): void {
             .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
             .catch(() => {});
         } catch (e) {
-          const msg = String(e);
+          const msg = String(e).replace(/^invalid response payload:\s*/i, "");
           if (stale() || msg.includes("AbortError")) return;
           const decision = nextRecoveryAction(recoveryStateRef.current, currentSong.id, msg);
           recoveryStateRef.current = decision.nextState;
@@ -391,7 +391,7 @@ export function useTrackLoader(args: UseTrackLoaderArgs): void {
               .scrobbleEvent(currentSong, false, playStartWallRef.current, currentSong.duration_ms)
               .catch(() => {});
           } catch (retryErr) {
-            const retryMsg = String(retryErr);
+            const retryMsg = String(retryErr).replace(/^invalid response payload:\s*/i, "");
             if (!stale() && !retryMsg.includes("AbortError")) {
               setPlaying(false);
               playingRef.current = false;

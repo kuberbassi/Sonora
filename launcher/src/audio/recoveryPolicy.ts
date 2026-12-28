@@ -55,7 +55,8 @@ export function classifyPlaybackFailure(
     msg.includes("unsupported codec") ||
     msg.includes("no supported source") ||
     msg.includes("not supported") ||
-    msg.includes("members-only")
+    msg.includes("members-only") ||
+    msg.includes("music premium")
   ) {
     return "permanent";
   }

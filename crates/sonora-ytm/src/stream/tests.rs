@@ -289,3 +289,123 @@
         assert!(is_live_player_response(&bad_scheme));
         assert!(pick_live_hls_stream("live3", &bad_scheme, "UA", None).is_none());
     }
+
+    #[test]
+    fn music_premium_detection_and_free_alternate_selection() {
+        assert!(is_music_premium_reason(
+            "This video is only available to Music Premium members"
+        ));
+        assert!(!is_music_premium_reason("Please sign in"));
+
+        let unplayable = json!({
+            "playabilityStatus": {
+                "status": "UNPLAYABLE",
+                "reason": "This video is only available to Music Premium members"
+            },
+            "videoDetails": {
+                "title": "On The Knife",
+                "author": "Future Joust - Topic",
+                "lengthSeconds": "197"
+            }
+        });
+        let (title, author, dur) = extract_player_title_artist_duration(&unplayable);
+        assert_eq!(title.as_deref(), Some("On The Knife"));
+        assert_eq!(author.as_deref(), Some("Future Joust"));
+        assert_eq!(dur, Some(197));
+
+        let candidates = vec![
+            (
+                "SOjNNGkiQIA".to_string(),
+                "On The Knife".to_string(),
+                "Future Joust".to_string(),
+                Some(197),
+            ),
+            (
+                "uwhcRlGbGWg".to_string(),
+                "On The Knife | 8D Audio".to_string(),
+                "Future Joust".to_string(),
+                Some(197),
+            ),
+            (
+                "slow1".to_string(),
+                "On The Knife (Slowed + Reverb)".to_string(),
+                "Future Joust".to_string(),
+                Some(197),
+            ),
+            (
+                "wrongdur".to_string(),
+                "On The Knife".to_string(),
+                "Future Joust".to_string(),
+                Some(230),
+            ),
+            (
+                "21inL1eHRUw".to_string(),
+                "Top 25 themes / FUTURE JOUST On The Knife".to_string(),
+                "TuneCrush".to_string(),
+                Some(198),
+            ),
+            (
+                "ktM-lBA5e98".to_string(),
+                "On The Knife by Future Joust - [Electro Music]".to_string(),
+                "Alrota Music".to_string(),
+                Some(198),
+            ),
+            (
+                "XJ8Xbl_xiWs".to_string(),
+                "Future Joust - \"On The Knife\" (Official Audio)".to_string(),
+                "Zardify Radio".to_string(),
+                Some(197),
+            ),
+        ];
+        let picked = select_free_alternate_ids(
+            "SOjNNGkiQIA",
+            "On The Knife",
+            "Future Joust",
+            Some(197),
+            &candidates,
+        );
+        assert_eq!(picked, vec!["XJ8Xbl_xiWs", "ktM-lBA5e98", "21inL1eHRUw"]);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_music_premium_track_falls_back_to_free_alternate() {
+        let ytm = YtmClient::new(None).unwrap();
+        let resolved = ytm
+            .resolve_stream_with_quality(
+                "SOjNNGkiQIA",
+                None,
+                None,
+                false,
+                false,
+                Some(("On The Knife", "Future Joust")),
+            )
+            .await
+            .expect("expected free alternate upload for Music Premium-gated track");
+        assert_eq!(resolved.video_id, "SOjNNGkiQIA");
+        assert!(
+            resolved.source_label.starts_with("Alt · "),
+            "unexpected source_label: {}",
+            resolved.source_label
+        );
+        let resp = ytm
+            .http_client()
+            .get(&resolved.url)
+            .header("User-Agent", &resolved.user_agent)
+            .header("Range", "bytes=0-4095")
+            .send()
+            .await
+            .expect("alternate audio fetch failed");
+        let status = resp.status();
+        let bytes = resp.bytes().await.unwrap();
+        println!(
+            "Alt resolved: {} | {} kbps | {} | HTTP {} ({} bytes)",
+            resolved.source_label,
+            resolved.bitrate_kbps,
+            resolved.mime_type,
+            status,
+            bytes.len()
+        );
+        assert!(status.is_success() || status.as_u16() == 206);
+        assert!(bytes.len() >= 1024);
+    }

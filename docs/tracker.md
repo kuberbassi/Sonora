@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 02:52 +0530
+**Last updated:** 2026-12-28 17:30 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -89,21 +89,20 @@
 - Verify explicit exit codes and exact output byte counts instead of inferring success from partial output.
 - Always separate: local vs CI test results, fresh reruns vs historical baselines, emulator vs physical-device evidence, and canceled/incomplete runs (never report canceled runs as passed).
 
-## Current Verified Release-Security State (2026-12-27 01:48 +0530)
+## Current Verified Release-Security State (2026-12-28 17:30 +0530)
 
 ### Android Signing
-- `SONORA_KEYSTORE_SHA256` is configured in GitHub Actions Secrets (`2026-12-26T16:55:39Z`):
-  `5f8470fa7ee60fae0728c610daec0527b9eaf5f3ef4c87b51d14329387e41a29`
-- Extracted via `apksigner verify --print-certs` from official CI-signed artifact `Sonora-preview-signed` (`id=17771264378`, run `51593970069`, `CN=Sonora, OU=App, O=Kuber Bassi, L=IN, ST=IN, C=IN`; not debug-signed).
-- Both `.github/workflows/release.yml` and `.github/workflows/preview.yml` enforce mandatory pinning (committed and pushed in `5a82d494`: fail fast on missing/malformed pin, loop over every generated APK, reject `CN=Android Debug`, verify `package='com.sonora'` and expected version, clean up temp keystore under `if: always()`).
-- Local validation: 7/7 pin matrix cases passed; structural YAML checks passed.
-- Still open: physical phone's installed certificate (`26630a25` partial hash) has not yet been independently recomputed/rechecked while disconnected. No Android key rotation or device installation occurred.
+- **Rotated to `sonora-release-v2.jks` (`2026-12-28`)** because the original `sonora-release.jks` password was permanently lost (old `sonora-release.jks` with cert `5f8470fa...` remains archived untouched in `C:\Users\me\Documents\Dev\Android Dev\keystores\`).
+- New keystore location (outside Git, user-only ACL): `C:\Users\me\Documents\Dev\Android Dev\keystores\sonora-release-v2.jks` (`4408` B, `PKCS12`, `RSA 4096`, `SHA384withRSA`, alias `sonora-release`, DN `CN=Sonora, OU=App, O=Kuber Bassi, L=IN, ST=IN, C=IN`, valid until `2054-05-15`).
+- All 5 GitHub Actions secrets updated via LF dotenv (`gh secret set -f`, `2026-12-28T11:59Z`+): `SONORA_KEYSTORE_BASE64`, `SONORA_KEYSTORE_PASSWORD`, `SONORA_KEY_ALIAS`, `SONORA_KEY_PASSWORD`, and `SONORA_KEYSTORE_SHA256`:
+  `16480a00c3acd82f8950fea627ab9c268d5c40673a706f8c96b3f13201f70f85`
+- Both `.github/workflows/release.yml` and `.github/workflows/preview.yml` enforce mandatory pinning against `secrets.SONORA_KEYSTORE_SHA256` (no hardcoded old hash in workflows).
+- **Important transition impact:** Existing phone installs of `com.sonora` (signed with old `5f8470fa...`) cannot upgrade in-place to APKs signed with `sonora-release-v2.jks` (`16480a00...`); export Backup v2 from `com.sonora` first, verify restore on `com.sonora.debug`, then uninstall old `com.sonora` and install the new signed APK. Also update any pinned Android release cert SHA-256 on the Cloudflare Worker (`sonora-lossless-addon.kuber-bassi.workers.dev`) if it validates `5f8470fa...`.
 
 ### Windows Ed25519 Signing
-- Public key recovered from `f0af50d5` at `keys/desktop-update-ed25519.pem` (113 B LF / 116 B CRLF, `af:a3:5d:47:44:1a:db:10:e1:59:e8:95:25:16:5f:7b:33:e3:fb:bc:bf:29:e7:b2:39:04:08:e6:d9:32:26:6b`); **committed and tracked in Git** (`5a82d494`); private key remains in GitHub secret `DESKTOP_UPDATE_SIGNING_KEY`.
-- Verified cryptographically locally (2026-12-26 22:37 +0530) against the live `v0.5.0` GitHub Release detached signature (`Sonora-v0.5.0-desktop-SHA256SUMS.txt` + `.sig`, signed `2026-12-25T14:40:49Z`): `Signature Verified Successfully` (`VERIFY_EC=0`).
-- Fail-closed enforcement committed and pushed in `5a82d494` (`scripts/release/sign-update-sums.sh`, `.github/workflows/release.yml`, `.github/workflows/desktop-release.yml`, `launcher/src-tauri/build.rs`, `launcher/src-tauri/src/updater.rs`, `Updater.kt`); fresh local `target/release/sonora-launcher.exe` (`32,727,040` B, `2026-12-26T20:16:51Z`) embeds the key (`EMBEDDED_PEM_RAW=True`, `EMBEDDED_PEM_CRLF=True`, `EMBEDDED_PUBKEY_BODY=True`).
-- Release run `52001048950` (`5a80ba0f`) **succeeded** end-to-end and published `Sonora v0.5.1` (`https://github.com/kuberbassi/Sonora/releases/tag/v0.5.1`) with all 6 standardized assets (`Sonora-0.5.1-android-universal.apk`, `Sonora-0.5.1-windows-x64-setup.exe`, `Sonora-0.5.1-windows-x64.msi`, `Sonora-0.5.1-windows-x64-portable.exe`, `checksums-sha256.txt`, `checksums-sha256.txt.sig`) and stamped `a0a76667` (`chore(release): v0.5.1 [skip ci]`). `Website` run `52003881953` also succeeded. Manual audible desktop + physical Android acceptance matrices remain pending.
+- **Rotated (`2026-12-28`, Batch 17):** `keys/desktop-update-ed25519.pem` (`113` B LF, SPKI SHA-256 `3c:50:22:7a:e8:83:3b:f4:0b:1e:11:66:5e:5b:a5:0b:16:94:1d:db:97:42:84:b5:61:c9:06:d3:1b:f9:ea:32`, raw `33:2a:be:b1:32:0f:b8:7b:34:48:9c:67:86:d5:0e:8a:7b:81:99:96:cf:d9:77:8d:e7:07:6d:a9:e3:9c:cf:d9`); **uncommitted locally** above `e518f6cf` alongside updated `launcher/src-tauri/src/updater.rs`. Private key saved to Bitwarden and local copy deleted; `DESKTOP_UPDATE_SIGNING_KEY` updated (`2026-12-28T09:47:58Z`).
+- Previous `f0af50d5` public key (`af:a3:5d:47:...`) signed `v0.5.0`/`v0.5.1`; existing desktop installs require one manual download of the next release.
+- Fail-closed enforcement active in `scripts/release/sign-update-sums.sh`, `.github/workflows/release.yml`, `.github/workflows/desktop-release.yml`, `launcher/src-tauri/build.rs`, `launcher/src-tauri/src/updater.rs`, and `Updater.kt`.
 
 ---
 
@@ -2179,3 +2178,70 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
     - Zero `FATAL`, `AndroidRuntime`, `403`, `REFUSED`, `ERROR_CODE`, or `BEHIND_LIVE` events for `com.sonora.debug` (crash buffer only contained older `toybox` `12-23` and `com.semester.app` `12-26` entries).
   - Non-blocking follow-up observed in logs: `PlaybackService.kt` does not disable `C.TRACK_TYPE_VIDEO` via a `TrackSelector`, so live HLS (`4J41KdZ3JR8`) spins up `c2.qti.avc.decoder [1920*1088]` decoding `30 fps` into a `34 MB` buffer pool while discarding all frames (`renderFps=0, discardFps=30`). Left untouched for this commit to keep the verified build stable.
   - User confirmed the build and asked to check logs and finalize on `origin/main` (`origin/release` stays untouched at `9a183e06`).
+
+## Batch 16: Mini-Player Live Ring & Disable Live HLS Video Decode, 2026-12-28 02:58 +0530
+
+- **Changes implemented (above `e518f6cf`, uncommitted locally):**
+  - `app/src/main/java/com/sonora/ui/player/PlayerChrome.kt` & `PlayerWidgets.kt`:
+    - Collected `vm.isLiveStation` in `MiniPlayerBar` and passed `isLive = isLiveStation` + `progress = { if (isLiveStation) 1f else ... }` to `MiniPlayer` (keeping `isLive: Boolean = false` default so `WelcomeScreen.kt` stays unchanged).
+    - Filled live station rings at `100%` with slightly thicker strokes (`3.5.dp` vs `2.5.dp` in `MiniRow`, `4.dp` vs `3.dp` in `inline` folded circle), smoothly animating (`220ms`) between canonical `SonoraColors.StatusBroadcast` (`#FF453A`) while playing/loading (`isPlaying`, which includes `playWhenReady && STATE_BUFFERING` per `PlayerConnection.kt:371`) and dull gray while paused (`SonoraColors.InkMuted` at `45%` on matte metallic, `onSurfaceVariant` at `55%` on dark/expressive). Contrasting `SonoraColors.AluminumLight.copy(alpha = 0.75f)` buffering spinner arc shown while buffering.
+  - `core/src/main/java/com/sonora/playback/PlaybackService.kt`:
+    - Added `syncVideoTrackDisabled(player, item)` toggling `setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disableVideo)` for non-radio live HLS stations (`APPLICATION_M3U8` or `StreamResolver.isLiveStream`), re-enabling video automatically for normal songs/music videos.
+    - Called from `restoreQueue`, `onMediaItemTransition`, `onTracksChanged`, and cold `ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED` HLS switch (redundant `as? ExoPlayer` cast removed); guarded `switchVideo(id, on)` against live stations.
+    - Verified `AppSettings.kt:465` keeps `videoModeEnabled = true` default for non-live tracks.
+- **Verification:**
+  - `.\gradlew.bat :app:assembleDebug --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 1m 24s` (zero new warnings).
+  - `aapt2 dump badging`: `package: name='com.sonora.debug' versionCode='5001' versionName='0.5.1'`.
+  - `adb install -r`: `Success` (`INSTALL_EC=0`, `com.sonora.debug` updated to `2026-12-28 02:58:34`, production `com.sonora` untouched at `2026-12-27 02:08:49`).
+  - Launched `com.sonora.debug` (`PID 6370`): clean startup, zero `FATAL`/`AndroidRuntime`. Live HLS playback of `4J41KdZ3JR8` on `PID 6370` not yet triggered during capture.
+  - `git diff --check`: exit `0`; `EM_DASH_HITS=0`.
+- **Next:** User plays & pauses `4J41KdZ3JR8` on `PID 6370` to confirm red (playing) vs dull-gray (paused) collapsed ring + zero `c2.qti.avc.decoder` activity in logs; commit/push Batch 16 to `origin/main` when ready.
+
+## Batch 17: Desktop Ed25519 Update Signing Key Rotation, 2026-12-28 15:20 +0530
+
+- **Reason:** User confirmed the previous Ed25519 private key was not backed up locally and explicitly requested rotating to a fresh Ed25519 key pair, updating GitHub Actions secret `DESKTOP_UPDATE_SIGNING_KEY`, and saving both keys in Bitwarden.
+- **Changes implemented (uncommitted locally above `e518f6cf`):**
+  - Generated a fresh Ed25519 PKCS#8 private key (`119` B) strictly outside the repo at `%USERPROFILE%\.sonora-keys\desktop-update-ed25519-private.pem` with NTFS ACL restricted to `ZENBOOK-KUBERB\me:(F)` (plus public backup `%USERPROFILE%\.sonora-keys\desktop-update-ed25519-public.pem`, `113` B LF). Never printed into chat, logs, or Git.
+  - Updated `keys/desktop-update-ed25519.pem` (`113` B LF, SPKI SHA-256 `3c:50:22:7a:e8:83:3b:f4:0b:1e:11:66:5e:5b:a5:0b:16:94:1d:db:97:42:84:b5:61:c9:06:d3:1b:f9:ea:32`, raw 32-byte key `33:2a:be:b1:32:0f:b8:7b:34:48:9c:67:86:d5:0e:8a:7b:81:99:96:cf:d9:77:8d:e7:07:6d:a9:e3:9c:cf:d9`).
+  - Updated GitHub Actions secret `DESKTOP_UPDATE_SIGNING_KEY` on `kuberbassi/Sonora` directly from the local file via stdin (`gh secret list` confirms updated `2026-12-28T09:47:58Z`).
+  - Updated pinned embedded-key test assertion in `launcher/src-tauri/src/updater.rs:908-916` to match the rotated public key.
+  - Confirmed no other source, script, or workflow file hardcodes the previous public key (`af:a3:5d:47:...`).
+- **Verification:**
+  - `scripts/release/sign-update-sums.sh` on temp manifest: `Signature Verified Successfully` (`SIGN_SCRIPT_EC=0`).
+  - Negative checks: `TAMPER_REJECTED=True`, `OLD_KEY_REJECTED=True`, `MISMATCH_OLD_REPO_REJECTED=True`.
+  - `cargo test --manifest-path launcher/src-tauri/Cargo.toml --lib updater --offline`: `4 passed; 0 failed; 0 ignored` (`16` filtered out, `CARGO_LIB_TEST_EC=0`). Restored `Cargo.lock` afterward.
+  - Confirmed only `keys/desktop-update-ed25519.pem` (`113` B) exists in repo (`*.pem`/`*.key` scan).
+- **Important transition impact & next step:**
+  - `keys/desktop-update-ed25519.pem` and `launcher/src-tauri/src/updater.rs` **must** be committed and pushed to `main` (and `release` before running a release workflow), or CI fail-closed checks will rightly reject the mismatch against `DESKTOP_UPDATE_SIGNING_KEY`.
+  - Existing desktop installs (`v0.5.0`/`v0.5.1`) embed the old public key (`af:a3:5d:47:...`), so they will reject signatures from the new key and require one manual download of the next desktop release; future updates afterward verify automatically with the new key.
+  - User should copy the private key from `%USERPROFILE%\.sonora-keys\desktop-update-ed25519-private.pem` into Bitwarden using clipboard-only command (no screen echo), then delete the local private key file.
+
+## Batch 18: Music Premium Free Alternate Upload Fallback & Clean Error Handling, 2026-12-28 16:22 +0530
+
+- **Root cause:** YouTube Music gates certain distributor/album Art Tracks (reproduced live on `SOjNNGkiQIA`, *On The Knife* from *Follow The Trail* by *Future Joust*, `197s`) behind `UNPLAYABLE: "This video is only available to Music Premium members"` across all YouTube clients (`VISIONOS`, `ANDROID_VR`, `IOS`, `WEB_REMIX`, `TVHTML5`), even though Spotify plays them free and public non-Premium uploads of the exact same track exist on YouTube (`ktM-lBA5e98`, `XJ8Xbl_xiWs`, `XA4S6vBU8-s`). Previously `sonora-ytm` looped all clients and returned raw `invalid response payload: ANDROID_VR (This video is only available to Music Premium members)`, and `recoveryPolicy.ts` treated it as a transient error and retried 3 times.
+- **Changes implemented (uncommitted locally above `e518f6cf`):**
+  - `crates/sonora-ytm/src/stream/select.rs`: added `is_music_premium_reason`, `extract_player_title_artist_duration` (strips trailing `" - Topic"` even on `UNPLAYABLE` responses), and `select_free_alternate_ids` (rejects `excluded_id`, duration diff > `6s`, unwanted remix/slowed/reverb/8D/cover/live/instrumental variants, and compilations behind official/clean uploads; requires title words and primary artist words).
+  - `crates/sonora-ytm/src/stream.rs`: introduced `ClientPlayerOutcome`, stopped looping remaining clients once `is_music_premium_reason` is hit (after one cookie retry if signed in), fed recovered `videoDetails` title/artist/duration to lossless/JioSaavn fallbacks, added `find_free_youtube_alternate` (searches YTM Videos then Songs, probes top 4 candidates on `[VISIONOS, ANDROID_VR, IOS]` for verified `FullRange` playback, keeps `video_id = original_id` and labels `Alt · <source>`), and returns `"This track requires YouTube Music Premium and no free alternate upload was found."` when none exists.
+  - `crates/sonora-ytm/src/stream/tests.rs`: added `music_premium_detection_and_free_alternate_selection` unit test and `#[ignore]` live test `live_music_premium_track_falls_back_to_free_alternate`.
+  - `launcher/src/audio/recoveryPolicy.ts`: classified `"music premium"` as `"permanent"` so unrecoverable gated tracks stop retrying immediately.
+  - `launcher/src/hooks/useTrackLoader.ts`: stripped internal `invalid response payload: ` prefix from displayed playback error toasts.
+- **Verification:**
+  - `cargo test -p sonora-ytm --offline`: `73 passed; 0 failed; 1 ignored` (`0.04s`; `Cargo.lock` restored).
+  - `cargo test -p sonora-ytm --offline live_music_premium_track_falls_back_to_free_alternate -- --ignored --nocapture`: passed (`2.23s`), resolving `SOjNNGkiQIA` to `Alt · OPUS · 145 kbps | audio/webm | HTTP 206 Partial Content (4096 bytes)`.
+  - `npm --prefix launcher run build; npm --prefix launcher test`: `BUILD_EC=0 TEST_EC=0` (`tsc --noEmit` clean, `vite build` `3.21s`, `15/15` contract tests passed).
+- **Note / next steps:** Installed Windows desktop `v0.5.1` executable and Android `arm64-v8a/libsonora_core.so` do not include Batch 18 until rebuilt/released. Batches 16, 17, and 18 are ready to commit and push to `origin/main` (and `release` when ready for new builds).
+
+## Batch 19: Android Release Keystore v2 Rotation, 2026-12-28 17:30 +0530
+
+- **Reason:** Original `sonora-release.jks` (`2026-12-24`, cert `5f8470fa...`) password was permanently lost; user explicitly requested generating a new keystore, updating GitHub Actions secrets, keeping the `.jks` in `C:\Users\me\Documents\Dev\Android Dev\keystores\`, and saving credentials to Bitwarden.
+- **Changes executed (no secrets in Git or chat):**
+  - Generated `C:\Users\me\Documents\Dev\Android Dev\keystores\sonora-release-v2.jks` (`4408` B, `PKCS12`, `RSA 4096`, `SHA384withRSA`, alias `sonora-release`, DN `CN=Sonora, OU=App, O=Kuber Bassi, L=IN, ST=IN, C=IN`, valid `2026-12-28` to `2054-05-15`, user-only ACL `ZENBOOK-KUBERB\me:(F)`). Old `sonora-release.jks` left untouched as archive.
+  - Saved ACL-restricted Bitwarden handoff file (never printed) at `C:\Users\me\.sonora-keys\android-keystore-v2-bitwarden.txt` containing `JKS_PATH`, `SONORA_KEY_ALIAS`, `SONORA_KEYSTORE_PASSWORD`, `SONORA_KEY_PASSWORD`, `SONORA_KEYSTORE_SHA256`, `SHA256_COLON`, `DNAME`, and `SONORA_KEYSTORE_BASE64`.
+  - Uploaded all 5 secrets cleanly via LF dotenv (`gh secret set -f`) to `kuberbassi/Sonora`: `SONORA_KEYSTORE_BASE64`, `SONORA_KEYSTORE_PASSWORD`, `SONORA_KEY_ALIAS`, `SONORA_KEY_PASSWORD`, `SONORA_KEYSTORE_SHA256` (`16480a00c3acd82f8950fea627ab9c268d5c40673a706f8c96b3f13201f70f85`).
+  - Verified `.github/workflows/release.yml`, `.github/workflows/preview.yml`, and `app/build.gradle.kts` read `SONORA_KEYSTORE_SHA256` / keystore env dynamically with zero hardcoded old fingerprint values.
+  - Left installed `com.sonora` on `CPH2707` completely untouched.
+- **Verification:** `keytool -list -v` confirmed alias/DN/algorithm/validity/`SHA256`; base64 round-trip byte length matched (`ROUNDTRIP_MATCH=True`); temp `.env` deleted (`TMP_EXISTS=False`); `gh secret list` confirmed updated timestamps.
+- **Next:**
+  - User saves details from `android-keystore-v2-bitwarden.txt` + attaches `sonora-release-v2.jks` in Bitwarden, then deletes `android-keystore-v2-bitwarden.txt`.
+  - Update any pinned Android release cert SHA-256 (`5f8470fa...` -> `16480a00...`) on `sonora-lossless-addon.kuber-bassi.workers.dev` if enforced by `FirstPartyAddonAuth`.
+  - Before replacing `com.sonora` on phone: export Backup v2 from both phone and desktop, merge into one canonical Backup v2 JSON, test-restore into `com.sonora.debug` first, then uninstall old `com.sonora`, install new signed APK, and import Backup v2.

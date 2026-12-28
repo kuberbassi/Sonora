@@ -638,3 +638,177 @@ pub fn strict_track_match_with_album(
     let primary_exp = &exp_artists[0];
     cand_artists.iter().any(|ca| artist_matches(ca, primary_exp))
 }
+
+/// True when YouTube's playability reason indicates the item is gated behind Music Premium.
+pub(crate) fn is_music_premium_reason(reason: &str) -> bool {
+    reason.to_lowercase().contains("music premium")
+}
+
+/// Extracts `(title, author, duration_sec)` from a `/player` response even when `playabilityStatus != OK`,
+/// stripping YouTube's auto-generated `" - Topic"` suffix from channel names.
+pub(crate) fn extract_player_title_artist_duration(
+    root: &Value,
+) -> (Option<String>, Option<String>, Option<u32>) {
+    let title = root
+        .pointer("/videoDetails/title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let author = root
+        .pointer("/videoDetails/author")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(|s| {
+            s.strip_suffix(" - Topic")
+                .or_else(|| s.strip_suffix(" - topic"))
+                .unwrap_or(s)
+                .trim()
+        })
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let duration_sec = extract_player_duration_sec(root);
+    (title, author, duration_sec)
+}
+
+fn normalize_words_padded(s: &str) -> String {
+    let cleaned: String = s
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect();
+    format!(" {} ", cleaned.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Selects and ranks freely playable YouTube alternate upload IDs for a Music Premium-gated track,
+/// rejecting mismatched durations, unwanted remix/slowed/cover variants, and unrelated videos.
+pub(crate) fn select_free_alternate_ids(
+    excluded_id: &str,
+    expected_title: &str,
+    expected_artist: &str,
+    expected_duration: Option<u32>,
+    candidates: &[(String, String, String, Option<u32>)],
+) -> Vec<String> {
+    let title_core = core_track_title(expected_title);
+    let title_words: Vec<&str> = title_core.split_whitespace().collect();
+    if title_words.is_empty() {
+        return Vec::new();
+    }
+
+    let clean_artist = expected_artist
+        .trim()
+        .strip_suffix(" - Topic")
+        .or_else(|| expected_artist.trim().strip_suffix(" - topic"))
+        .unwrap_or(expected_artist)
+        .trim();
+    let exp_artists: Vec<String> = sonora_model::split_artists(clean_artist)
+        .into_iter()
+        .map(|s| normalize_artist_token(&s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let primary_artist_words: Vec<String> = exp_artists
+        .first()
+        .map(|a| {
+            a.chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+                .collect::<String>()
+                .split_whitespace()
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let exp_tags = title_variant_tags(expected_title);
+    let exp_artist_tags = title_variant_tags(clean_artist);
+    const FORBIDDEN_VARIANT_TAGS: &[&str] = &[
+        "remix",
+        "remixed",
+        "mix",
+        "bootleg",
+        "mashup",
+        "cover",
+        "tribute",
+        "karaoke",
+        "instrumental",
+        "slowed",
+        "reverb",
+        "sped",
+        "nightcore",
+        "lofi",
+        "live",
+        "unplugged",
+        "8d",
+        "dj",
+        "rework",
+        "club",
+        "edit",
+        "radio",
+        "remake",
+        "refix",
+        "majestic",
+        "flip",
+        "acoustic",
+        "extended",
+        "acapella",
+        "stripped",
+    ];
+
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ranked: Vec<(u8, u32, usize, String)> = Vec::new();
+
+    for (idx, (id, cand_title, cand_author, cand_dur)) in candidates.iter().enumerate() {
+        let cid = id.trim();
+        if cid.is_empty() || cid == excluded_id || !seen.insert(cid.to_string()) {
+            continue;
+        }
+        if let (Some(exp), Some(cd)) = (expected_duration, *cand_dur) {
+            if exp.abs_diff(cd) > 6 {
+                continue;
+            }
+        }
+        let cand_tags = title_variant_tags(cand_title);
+        if FORBIDDEN_VARIANT_TAGS.iter().any(|tag| {
+            cand_tags.contains(tag)
+                && !exp_tags.contains(tag)
+                && !exp_artist_tags.contains(tag)
+        }) {
+            continue;
+        }
+        let title_padded = normalize_words_padded(cand_title);
+        if !title_words
+            .iter()
+            .all(|w| title_padded.contains(&format!(" {w} ")))
+        {
+            continue;
+        }
+        let author_padded = normalize_words_padded(cand_author);
+        if !primary_artist_words.is_empty()
+            && !primary_artist_words.iter().all(|w| {
+                let needle = format!(" {w} ");
+                author_padded.contains(&needle) || title_padded.contains(&needle)
+            })
+        {
+            continue;
+        }
+        let tl = cand_title.to_lowercase();
+        let is_compilation = tl.contains("top 25")
+            || tl.contains("top 10")
+            || tl.contains("compilation")
+            || tl.contains("playlist");
+        let quality_tier = if is_compilation {
+            2u8
+        } else if tl.contains("official audio") || tl.contains("official") {
+            0u8
+        } else {
+            1u8
+        };
+        let dur_diff = match (expected_duration, *cand_dur) {
+            (Some(exp), Some(cd)) => exp.abs_diff(cd),
+            _ => 99u32,
+        };
+        ranked.push((quality_tier, dur_diff, idx, cid.to_string()));
+    }
+
+    ranked.sort_by_key(|(tier, diff, idx, _)| (*tier, *diff, *idx));
+    ranked.into_iter().take(5).map(|(_, _, _, id)| id).collect()
+}

@@ -176,6 +176,7 @@ fun MiniPlayer(
     inline: Boolean = false,
     /** A still copy drawn inside the shrinking player card (see PlayerSheet): the same look, with no gestures, a solid face instead of glass, and not regi... */
     replica: Boolean = false,
+    isLive: Boolean = false,
 ) {
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
@@ -215,6 +216,17 @@ fun MiniPlayer(
     val matte = com.sonora.ui.theme.matteMetallicLook()
     val accent = if (matte) com.sonora.ui.theme.SonoraColors.InkDark else MaterialTheme.colorScheme.primary
     val track = if (matte) com.sonora.ui.theme.SonoraColors.InkDark.copy(alpha = 0.16f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+    val livePausedColor = if (matte) com.sonora.ui.theme.SonoraColors.InkMuted.copy(alpha = 0.45f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    val ringColor by animateColorAsState(
+        when {
+            isLive && isPlaying -> com.sonora.ui.theme.SonoraColors.StatusBroadcast
+            isLive -> livePausedColor
+            else -> accent
+        },
+        tween(220), label = "miniRingColor",
+    )
+    val ringTrack = if (isLive) ringColor.copy(alpha = 0.24f) else track
+    val ringProgress: () -> Float = if (isLive) ({ 1f }) else progress
     // The cover's own colour, faded into the glass, so each song tints the card.
     val seed = rememberArtworkSeed(song.thumbnailUrl, keepLast = true)
     val colourFromCover = com.sonora.data.settings.AppSettings.ui.collectAsState().value.miniPlayerTint
@@ -243,9 +255,11 @@ fun MiniPlayer(
                 .padding(4.dp),
             contentAlignment = Alignment.Center,
         ) {
-            ProgressRing(progress, accent, track, stroke = 3.dp, modifier = Modifier.matchParentSize())
+            val inlineStroke = if (isLive) 4.dp else 3.dp
+            val inlineSpinner = if (isLive) com.sonora.ui.theme.SonoraColors.AluminumLight.copy(alpha = 0.75f) else ringColor
+            ProgressRing(ringProgress, ringColor, ringTrack, stroke = inlineStroke, modifier = Modifier.matchParentSize())
             Artwork(song.thumbnailUrl.artworkAt(ROW_ART_PX), Modifier.padding(4.dp).fillMaxSize().then(landing), CircleShape)
-            if (isBuffering) CircularProgressIndicator(Modifier.matchParentSize(), strokeWidth = 3.dp, color = accent)
+            if (isBuffering) CircularProgressIndicator(Modifier.matchParentSize(), strokeWidth = inlineStroke, color = inlineSpinner)
         }
         return
     }
@@ -262,7 +276,7 @@ fun MiniPlayer(
         // No buttons that take a touch: the replica lies over the open player, at its full size and
         // invisible once the card is up, and its play and next buttons, centred on the screen,
         // used to swallow taps meant for the player under them (its "…" and heart among them).
-        Box(modifier.background(replicaFace).clearAndSetSemantics { }) { MiniRow(song, isPlaying, isBuffering, hasNext, progress, accent, track, null, null, landing) }
+        Box(modifier.background(replicaFace).clearAndSetSemantics { }) { MiniRow(song, isPlaying, isBuffering, hasNext, ringProgress, ringColor, ringTrack, isLive, null, null, landing) }
         return
     }
     Surface(
@@ -342,7 +356,7 @@ fun MiniPlayer(
                 }
             },
     ) {
-        MiniRow(song, isPlaying, isBuffering, hasNext, progress, accent, track, onTogglePlay, onNext, landing)
+        MiniRow(song, isPlaying, isBuffering, hasNext, ringProgress, ringColor, ringTrack, isLive, onTogglePlay, onNext, landing)
     }
 }
 
@@ -350,7 +364,7 @@ fun MiniPlayer(
 @Composable
 private fun MiniRow(
     song: Song, isPlaying: Boolean, isBuffering: Boolean, hasNext: Boolean, progress: () -> Float,
-    accent: Color, track: Color, onTogglePlay: (() -> Unit)?, onNext: (() -> Unit)?, landing: Modifier,
+    accent: Color, track: Color, isLive: Boolean, onTogglePlay: (() -> Unit)?, onNext: (() -> Unit)?, landing: Modifier,
 ) {
     val matte = com.sonora.ui.theme.matteMetallicLook()
     Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -367,8 +381,10 @@ private fun MiniRow(
         val expressive = com.sonora.ui.theme.expressiveLook()
         val playPress = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
         Box(Modifier.size(if (expressive) 48.dp else 46.dp).clip(CircleShape).then(if (onTogglePlay != null) Modifier.clickable(interactionSource = playPress, indication = androidx.compose.material3.ripple(), onClick = onTogglePlay) else Modifier), contentAlignment = Alignment.Center) {
-            ProgressRing(progress, accent, track, stroke = 2.5.dp, modifier = Modifier.matchParentSize().padding(3.dp))
-            if (isBuffering) CircularProgressIndicator(Modifier.matchParentSize().padding(3.dp), strokeWidth = 2.5.dp, color = accent)
+            val ringStroke = if (isLive) 3.5.dp else 2.5.dp
+            val spinnerColor = if (isLive) com.sonora.ui.theme.SonoraColors.AluminumLight.copy(alpha = 0.75f) else accent
+            ProgressRing(progress, accent, track, stroke = ringStroke, modifier = Modifier.matchParentSize().padding(3.dp))
+            if (isBuffering) CircularProgressIndicator(Modifier.matchParentSize().padding(3.dp), strokeWidth = ringStroke, color = spinnerColor)
             if (expressive) {
                 // The ring sits 3 dp in and is 2.5 dp wide, so its inside is 37 dp: a 31 dp button leaves 3 dp clear.
                 val pressed by playPress.collectIsPressedAsState()

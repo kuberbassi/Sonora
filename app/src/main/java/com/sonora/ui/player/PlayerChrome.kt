@@ -608,6 +608,7 @@ fun MiniPlayerBar(
     val hasNext by vm.hasNext.collectAsState()
     val hasPrevious by vm.hasPrevious.collectAsState()
     val duration by vm.durationMs.collectAsState()
+    val isLiveStation by vm.isLiveStation.collectAsState()
     val haptics = com.sonora.ui.components.rememberHaptics()
     val remote by com.sonora.data.connect.Connect.controlling.collectAsState()
     remote?.let { device -> RemoteMiniPlayer(device, onExpand, modifier, inline, replica); return }
@@ -619,7 +620,7 @@ fun MiniPlayerBar(
         isBuffering = isBuffering,
         hasNext = hasNext,
         hasPrevious = hasPrevious,
-        progress = { if (duration > 0) position().toFloat() / duration else 0f },
+        progress = { if (isLiveStation) 1f else if (duration > 0) position().toFloat() / duration else 0f },
         onTogglePlay = {
             haptics.pattern(if (isPlaying) com.sonora.ui.components.Haptics.Pattern.PAUSE else com.sonora.ui.components.Haptics.Pattern.PLAY)
             vm.togglePlayPause()
@@ -631,6 +632,7 @@ fun MiniPlayerBar(
         modifier = modifier,
         inline = inline,
         replica = replica,
+        isLive = isLiveStation,
     )
 }
 

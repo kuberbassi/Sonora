@@ -72,6 +72,15 @@ enum ProbeReachability {
     FullRange,
 }
 
+struct ClientPlayerOutcome {
+    candidates: Vec<ResolvedStream>,
+    reason: String,
+    mux: Option<ResolvedStream>,
+    title: Option<String>,
+    author: Option<String>,
+    duration_sec: Option<u32>,
+}
+
 fn is_live_hls_stream(stream: &ResolvedStream) -> bool {
     stream.mime_type.eq_ignore_ascii_case("application/vnd.apple.mpegurl")
         || stream.source_label.starts_with("LIVE")
@@ -409,6 +418,10 @@ impl YtmClient {
         let has_cookie = cookie.is_some_and(|s| !s.trim().is_empty());
         let mut short_fallback: Option<ResolvedStream> = None;
         let mut mux_fallback: Option<ResolvedStream> = None;
+        let mut music_premium_gated = false;
+        let mut gated_title: Option<String> = None;
+        let mut gated_artist: Option<String> = None;
+        let mut gated_duration: Option<u32> = None;
 
         // Try WEB_REMIX with BotGuard PoToken + JS cipher solver first when desktop bridge is active,
         // so full-track audio streams bypass the unauthenticated 1 MB byte cap.
@@ -463,23 +476,24 @@ impl YtmClient {
                 .await;
 
             // If anonymous call failed with bot/login/age gate, mint a fresh visitor ID once OR retry with session cookie.
-            if let Ok((ref candidates, ref reason, _)) = attempt_res {
-                if candidates.is_empty() {
-                    let r_low = reason.to_lowercase();
+            if let Ok(ref outcome) = attempt_res {
+                if outcome.candidates.is_empty() {
+                    let r_low = outcome.reason.to_lowercase();
                     let looks_auth_or_bot = r_low.contains("sign in")
                         || r_low.contains("login")
                         || r_low.contains("bot")
                         || r_low.contains("age")
                         || r_low.contains("inappropriate")
-                        || r_low.contains("reloaded");
+                        || r_low.contains("reloaded")
+                        || is_music_premium_reason(&outcome.reason);
                     if looks_auth_or_bot && has_cookie {
                         try_cookie = cookie;
                         attempt_res = self
                             .request_player_client(video_id, profile, visitor.as_deref(), try_cookie)
                             .await;
                     }
-                    if let Ok((ref c2, _, _)) = attempt_res {
-                        if c2.is_empty() && !refreshed_visitor && (r_low.contains("bot") || r_low.contains("reloaded")) {
+                    if let Ok(ref o2) = attempt_res {
+                        if o2.candidates.is_empty() && !refreshed_visitor && (r_low.contains("bot") || r_low.contains("reloaded")) {
                             refreshed_visitor = true;
                             if let Some(fresh) = self.fetch_visitor_data_fresh().await {
                                 let mut g = self.visitor_cache.write().await;
@@ -495,7 +509,15 @@ impl YtmClient {
             }
 
             match attempt_res {
-                Ok((candidates, reason, client_mux)) => {
+                Ok(outcome) => {
+                    let ClientPlayerOutcome {
+                        candidates,
+                        reason,
+                        mux: client_mux,
+                        title,
+                        author,
+                        duration_sec,
+                    } = outcome;
                     if mux_fallback.is_none() {
                         mux_fallback = client_mux;
                     }
@@ -542,6 +564,19 @@ impl YtmClient {
                         if !reason.is_empty() && reason != "OK" {
                             last_err = format!("{} ({})", profile.name, reason);
                         }
+                    } else if is_music_premium_reason(&reason) {
+                        music_premium_gated = true;
+                        if gated_title.is_none() {
+                            gated_title = title;
+                        }
+                        if gated_artist.is_none() {
+                            gated_artist = author;
+                        }
+                        if gated_duration.is_none() {
+                            gated_duration = duration_sec;
+                        }
+                        last_err = reason;
+                        break;
                     } else {
                         last_err = format!("{} ({})", profile.name, reason);
                     }
@@ -553,14 +588,21 @@ impl YtmClient {
         // If adaptive YouTube streams stopped past 1 MB on this CDN POP, prefer full-length
         // lossless / JioSaavn 320 kbps sources before settling for a short-range adaptive stream.
         // Never substitute external audio for live streams or items without a verified duration.
+        let effective_hint: Option<(&str, &str)> = track_hint.or_else(|| {
+            match (gated_title.as_deref(), gated_artist.as_deref()) {
+                (Some(t), Some(a)) => Some((t, a)),
+                _ => None,
+            }
+        });
         let fallback_duration = expected_duration
+            .or(gated_duration)
             .or_else(|| short_fallback.as_ref().and_then(|s| s.duration_sec))
             .or_else(|| mux_fallback.as_ref().and_then(|s| s.duration_sec));
         let allow_external_fallback = !player_meta.is_live && fallback_duration.is_some();
         if !prefer_lossless && allow_external_fallback {
             if let (Some(base), Some((title, artist))) = (
                 lossless_addon_url.map(str::trim).filter(|u| u.starts_with("https://")),
-                track_hint,
+                effective_hint,
             ) {
                 if let Ok(Some(stream)) = self
                     .try_lossless_addon(base, video_id, title, artist, fallback_duration)
@@ -572,7 +614,7 @@ impl YtmClient {
         }
 
         if jiosaavn_enabled && allow_external_fallback {
-            if let Some((title, artist)) = track_hint {
+            if let Some((title, artist)) = effective_hint {
                 if let Ok(Some(stream)) = self
                     .try_jiosaavn(video_id, title, artist, fallback_duration)
                     .await
@@ -580,6 +622,27 @@ impl YtmClient {
                     return Ok(stream);
                 }
             }
+        }
+
+        if music_premium_gated && !player_meta.is_live {
+            if let Some((title, artist)) = effective_hint {
+                if let Some(alt_stream) = self
+                    .find_free_youtube_alternate(
+                        video_id,
+                        title,
+                        artist,
+                        fallback_duration,
+                        visitor.as_deref(),
+                    )
+                    .await
+                {
+                    return Ok(alt_stream);
+                }
+            }
+            return Err(YtmError::Parse(
+                "This track requires YouTube Music Premium and no free alternate upload was found."
+                    .to_string(),
+            ));
         }
 
         if let Some(mux) = mux_fallback {
@@ -1167,13 +1230,118 @@ impl YtmClient {
         out
     }
 
+    /// Searches public YouTube Music video/song uploads for a matching non-Premium copy when
+    /// YouTube gates the original album art-track behind Music Premium.
+    async fn find_free_youtube_alternate(
+        &self,
+        original_id: &str,
+        title: &str,
+        artist: &str,
+        expected_duration: Option<u32>,
+        visitor_data: Option<&str>,
+    ) -> Option<ResolvedStream> {
+        let clean_artist = artist
+            .trim()
+            .strip_suffix(" - Topic")
+            .or_else(|| artist.trim().strip_suffix(" - topic"))
+            .unwrap_or(artist)
+            .trim();
+        let query = if clean_artist.is_empty() {
+            title.trim().to_string()
+        } else {
+            format!("{clean_artist} {}", title.trim())
+        };
+        let to_candidates = |tracks: Vec<sonora_model::Track>| -> Vec<(String, String, String, Option<u32>)> {
+            tracks
+                .into_iter()
+                .map(|t| {
+                    let dur = t
+                        .duration_ms
+                        .map(|ms| (ms / 1000) as u32)
+                        .filter(|&d| d > 0)
+                        .or_else(|| {
+                            t.duration_text.as_deref().and_then(|s| {
+                                let parts: Vec<u32> = s
+                                    .split(':')
+                                    .filter_map(|p| p.trim().parse::<u32>().ok())
+                                    .collect();
+                                match parts.as_slice() {
+                                    [m, sec] => Some(m * 60 + sec),
+                                    [h, m, sec] => Some(h * 3600 + m * 60 + sec),
+                                    _ => None,
+                                }
+                            })
+                        });
+                    (t.id, t.title, t.artist, dur)
+                })
+                .collect()
+        };
+
+        let mut alt_ids = Vec::new();
+        if let Ok(videos) = self
+            .search_tracks_with_params(&query, "EgWKAQIQAWoMEAMQBBAJEAoQBRAV", None)
+            .await
+        {
+            let cands = to_candidates(videos);
+            alt_ids = select_free_alternate_ids(original_id, title, clean_artist, expected_duration, &cands);
+        }
+        if alt_ids.is_empty() {
+            if let Ok(songs) = self.search_songs(&query, None).await {
+                let cands = to_candidates(songs);
+                alt_ids = select_free_alternate_ids(original_id, title, clean_artist, expected_duration, &cands);
+            }
+        }
+
+        // Anonymous-friendly native clients only; skip TVHTML5/ANDROID_MUSIC to keep fallback fast.
+        let fast_clients: [&ClientProfile; 3] =
+            [&STREAM_CLIENTS[0], &STREAM_CLIENTS[3], &STREAM_CLIENTS[4]];
+        for alt_id in alt_ids.into_iter().take(4) {
+            for profile in fast_clients {
+                let Ok(outcome) = self
+                    .request_player_client(&alt_id, profile, visitor_data, None)
+                    .await
+                else {
+                    continue;
+                };
+                if is_music_premium_reason(&outcome.reason) {
+                    break;
+                }
+                if let (Some(exp), Some(cd)) = (expected_duration, outcome.duration_sec) {
+                    if exp.abs_diff(cd) > 6 {
+                        break;
+                    }
+                }
+                for mut stream in outcome.candidates {
+                    if is_live_hls_stream(&stream) {
+                        continue;
+                    }
+                    if self
+                        .probe_stream_reachability(
+                            &stream.url,
+                            &stream.user_agent,
+                            stream.origin.as_deref(),
+                            stream.duration_sec,
+                        )
+                        .await
+                        == ProbeReachability::FullRange
+                    {
+                        stream.video_id = original_id.to_string();
+                        stream.source_label = format!("Alt · {}", stream.source_label);
+                        return Some(stream);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     async fn request_player_client(
         &self,
         video_id: &str,
         profile: &ClientProfile,
         visitor_data: Option<&str>,
         cookie: Option<&str>,
-    ) -> YtmResult<(Vec<ResolvedStream>, String, Option<ResolvedStream>)> {
+    ) -> YtmResult<ClientPlayerOutcome> {
         let gl = self.get_country_code();
         let mut client_obj = json!({
             "clientName": profile.name,
@@ -1233,6 +1401,7 @@ impl YtmClient {
 
         let resp = req.send().await?.error_for_status()?;
         let root: Value = resp.json().await?;
+        let (title, author, duration_sec) = extract_player_title_artist_duration(&root);
         let status = root
             .pointer("/playabilityStatus/status")
             .and_then(Value::as_str)
@@ -1243,12 +1412,33 @@ impl YtmClient {
             .unwrap_or(status)
             .to_string();
         if !status.is_empty() && status != "OK" {
-            return Ok((Vec::new(), reason, None));
+            return Ok(ClientPlayerOutcome {
+                candidates: Vec::new(),
+                reason,
+                mux: None,
+                title,
+                author,
+                duration_sec,
+            });
         }
         if is_live_player_response(&root) {
             return match pick_live_hls_stream(video_id, &root, profile.user_agent, profile.origin) {
-                Some(hls) => Ok((vec![hls], "OK".to_string(), None)),
-                None => Ok((Vec::new(), "live stream missing HLS manifest".to_string(), None)),
+                Some(hls) => Ok(ClientPlayerOutcome {
+                    candidates: vec![hls],
+                    reason: "OK".to_string(),
+                    mux: None,
+                    title,
+                    author,
+                    duration_sec,
+                }),
+                None => Ok(ClientPlayerOutcome {
+                    candidates: Vec::new(),
+                    reason: "live stream missing HLS manifest".to_string(),
+                    mux: None,
+                    title,
+                    author,
+                    duration_sec,
+                }),
             };
         }
 
@@ -1286,7 +1476,14 @@ impl YtmClient {
         } else {
             "ciphered or missing progressive URL".to_string()
         };
-        Ok((picked, msg, mux))
+        Ok(ClientPlayerOutcome {
+            candidates: picked,
+            reason: msg,
+            mux,
+            title,
+            author,
+            duration_sec,
+        })
     }
 
     /// Verifies a live HLS manifest returns HTTP 2xx and starts with `#EXTM3U` without sending a Range header.

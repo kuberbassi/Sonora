@@ -164,6 +164,7 @@ class PlaybackService : MediaLibraryService() {
     /** Puts the playing song [id] onto its music video, or back onto its audio, where it stands. */
     private fun switchVideo(id: String, on: Boolean) {
         if (on && !AppSettings.playback.value.videoModeEnabled) return
+        if (on && StreamResolver.isLiveStream(id)) return
         val player = mediaSession?.player as? ExoPlayer ?: return
         val item = player.currentMediaItem ?: return
         if (item.mediaId != id) return
@@ -198,6 +199,20 @@ class PlaybackService : MediaLibraryService() {
         if (stashed != null && externalStreamKeyOf(selectedUri(stashed)) != null) return stashed
         ExternalStreams.cached(id)?.let { return externalStreamUri(id, it.key) }
         return stashed ?: trackUri(id)
+    }
+
+    /** Disables video decoding on live HLS stations so ExoPlayer skips allocating a hardware AVC decoder. */
+    private fun syncVideoTrackDisabled(player: ExoPlayer, item: MediaItem? = player.currentMediaItem) {
+        val id = item?.mediaId
+        val disableVideo = id != null &&
+            !Radio.isRadio(id) &&
+            (item.localConfiguration?.mimeType == androidx.media3.common.MimeTypes.APPLICATION_M3U8 ||
+                StreamResolver.isLiveStream(id))
+        val alreadyDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)
+        if (disableVideo == alreadyDisabled) return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disableVideo)
+            .build()
     }
 
     /** Puts the current song back onto its video item when something rebuilt it plain while the user had it in video mode. */
@@ -909,6 +924,7 @@ class PlaybackService : MediaLibraryService() {
             saved.positionMs.coerceAtLeast(0)
         }
         player.setMediaItems(items, startIndex, startPosition)
+        syncVideoTrackDisabled(player, savedItem)
         player.shuffleModeEnabled = saved.shuffle
         player.repeatMode = saved.repeat
     }
@@ -1570,6 +1586,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             nowPlayingId = mediaItem?.mediaId
+            (mediaSession?.player as? ExoPlayer)?.let { syncVideoTrackDisabled(it, mediaItem) }
             if (mediaItem?.mediaId != videoModeSongId) videoModeSongId = null
             // A video picked to play as a video (a Home video card): onto its picture as it starts.
             PlaybackRequests.takeStartAsVideo(mediaItem?.mediaId)?.let { id -> scope.launch { switchVideo(id, true) } }
@@ -1650,6 +1667,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onTracksChanged(tracks: Tracks) {
+            (mediaSession?.player as? ExoPlayer)?.let { syncVideoTrackDisabled(it, it.currentMediaItem) }
             val format = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
                 ?.let { g -> (0 until g.length).firstOrNull(g::isTrackSelected)?.let(g::getTrackFormat) } ?: return
             val item = mediaSession?.player?.currentMediaItem
@@ -3763,20 +3781,19 @@ class PlaybackService : MediaLibraryService() {
             scope.launch(Dispatchers.IO) { runCatching { cache.removeResource(mediaId) } }
             retriedMediaId = null
             val index = player.currentMediaItemIndex
-            player.replaceMediaItem(
-                index,
-                item.buildUpon()
-                    .setUri(streamUri(mediaId, upgraded = false))
-                    .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
-                    .setLiveConfiguration(
-                        MediaItem.LiveConfiguration.Builder()
-                            .setTargetOffsetMs(8_000L)
-                            .setMinOffsetMs(4_000L)
-                            .setMaxOffsetMs(18_000L)
-                            .build(),
-                    )
-                    .build(),
-            )
+            val liveItem = item.buildUpon()
+                .setUri(streamUri(mediaId, upgraded = false))
+                .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                .setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        .setTargetOffsetMs(8_000L)
+                        .setMinOffsetMs(4_000L)
+                        .setMaxOffsetMs(18_000L)
+                        .build(),
+                )
+                .build()
+            player.replaceMediaItem(index, liveItem)
+            syncVideoTrackDisabled(player, liveItem)
             player.seekToDefaultPosition(index)
             player.prepare()
             return
