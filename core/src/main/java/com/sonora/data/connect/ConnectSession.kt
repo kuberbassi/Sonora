@@ -667,8 +667,15 @@ internal class ConnectSession(
         val said = now - transit(msg, now)
         // When it took the music, as long before it said so as its own clock says: the two clocks'
         // difference (seconds, at times) doesn't decide which device took it last.
-        val since = st.since?.let { said - (st.at - it).coerceAtLeast(0) }
+        val rawSince = st.since?.let { said - (st.at - it).coerceAtLeast(0) }
             ?: if (base.state?.track != st.track || (st.meant && base.state?.meant != true)) now else base.since
+        val prev = base.state
+        val samePausedTake = prev != null &&
+            !st.meant && !prev.meant &&
+            prev.track == st.track &&
+            st.since != null && prev.since == st.since
+        // A redundant report for the same paused take must not drift forward on delivery jitter.
+        val since = if (samePausedTake) minOf(rawSince, base.since) else rawSince
         val d = base.copy(lastSeen = now, state = st, receivedAt = said, since = since)
         setDevice(d)
         if (known == null) sayPresence()

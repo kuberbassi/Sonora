@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-28 17:30 +0530
+**Last updated:** 2026-12-28 18:03 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -2245,3 +2245,12 @@ Keep Android's existing screen structure and layouts intact (fast, low-risk styl
   - User saves details from `android-keystore-v2-bitwarden.txt` + attaches `sonora-release-v2.jks` in Bitwarden, then deletes `android-keystore-v2-bitwarden.txt`.
   - Update any pinned Android release cert SHA-256 (`5f8470fa...` -> `16480a00...`) on `sonora-lossless-addon.kuber-bassi.workers.dev` if enforced by `FirstPartyAddonAuth`.
   - Before replacing `com.sonora` on phone: export Backup v2 from both phone and desktop, merge into one canonical Backup v2 JSON, test-restore into `com.sonora.debug` first, then uninstall old `com.sonora`, install new signed APK, and import Backup v2.
+
+## Batch 20: Fix ConnectSession Paused-Take Drift & CI Flakes in Release Run 52292535569, 2026-12-28 18:03 +0530
+
+- **Failure inspected:** Release run `52292535569` (`53d17bb8`): `prepare`, `windows` (`11m37s`), `tdlib`, Rust Android ABIs, host JNI library, keystore decode, and `:app:compileReleaseKotlin` all passed; `:core:testDebugUnitTest` failed `2/1579` (`ConnectSessionTest.aPausedDeviceStartingConnectAgainDoesntTakeTheMusicBack` at line 643 and `pausedMusicMovesAndStaysWhereItWasMoved` at line 164).
+- **Root cause:** On a jittery 2-core CI runner with uncalibrated/reset clock offsets (`transit()` returning `0`), a redundant paused `State` report could drift `since` forward by delivery latency, and `Thread.sleep(30)` / `Thread.sleep(50)` gaps in `ConnectSessionTest` were shorter than CI scheduling pauses.
+- **Changes implemented:**
+  - `core/src/main/java/com/sonora/data/connect/ConnectSession.kt:668-678`: clamped `since` to `minOf(rawSince, base.since)` when a report represents the exact same paused take (`!st.meant && !prev.meant && prev.track == st.track && st.since != null && prev.since == st.since`).
+  - `core/src/test/java/com/sonora/data/connect/ConnectSessionTest.kt`: replaced `Thread.sleep(50)` with `eventually("b sees a paused") { ... }` + `Thread.sleep(200)` in both paused-transfer tests and waited `eventually("b sees a")` + `Thread.sleep(250)` before `b.plays(y)` in `aPausedDeviceStartingConnectAgainDoesntTakeTheMusicBack`.
+- **Verification:** `.\gradlew.bat :core:testDebugUnitTest --tests "com.sonora.data.connect.ConnectSessionTest" --offline --no-daemon --console=plain`: `BUILD SUCCESSFUL in 49s` (all assertions kept intact). Pushing to `origin/main` and fast-forwarding `origin/release` to re-run Release CI.

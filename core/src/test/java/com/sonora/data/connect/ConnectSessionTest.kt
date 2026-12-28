@@ -322,7 +322,8 @@ class ConnectSessionTest {
         onLoop { a.player.track = track('x'); a.player.playing = true; a.session.localChanged() }
         eventually("b sees a") { b.view.value.activeId == "a" }
         onLoop { a.player.playing = false; a.session.localChanged() }
-        Thread.sleep(50)
+        eventually("b sees a paused") { b.view.value.activeId == "a" && b.view.value.controlling?.state?.playing == false }
+        Thread.sleep(200)
         onLoop { b.session.transferTo("b") }
         eventually("b has it") { b.player.track == track('x') && !b.player.playing }
         // a, told to pause (it already is), says so again: that doesn't take the music back.
@@ -601,7 +602,8 @@ class ConnectSessionTest {
         a.plays(x)
         eventually("b sees a") { b.view.value.activeId == "a" }
         onLoop { a.player.playing = false; a.session.localChanged() }
-        Thread.sleep(50)
+        eventually("b sees a paused") { b.view.value.activeId == "a" && b.view.value.controlling?.state?.playing == false }
+        Thread.sleep(200)
         onLoop { b.session.transferTo("b") }
         eventually("b has it") { b.player.track == x }
         eventually("both show b") { a.view.value.activeId == "b" && b.view.value.activeId == "b" }
@@ -629,7 +631,8 @@ class ConnectSessionTest {
         val b = Dev("b", "Chrome").start()
         pair(a, b)
         onLoop { a.player.track = x; a.session.localChanged() }
-        Thread.sleep(30)
+        eventually("b sees a") { b.view.value.activeId == "a" }
+        Thread.sleep(250)
         b.plays(y)
         eventually("a shows b") { a.view.value.activeId == "b" }
         onLoop { b.player.playing = false; b.session.localChanged() }
