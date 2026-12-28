@@ -1,0 +1,851 @@
+
+.immersive-transport .dock-transport button,
+.immersive-transport .dock-transport-glyph-btn,
+.immersive-transport .dock-transport-play-btn {
+  color: rgba(255, 255, 255, 0.92) !important;
+  background: transparent !important;
+}
+
+.immersive-transport .dock-transport button:hover,
+.immersive-transport .dock-transport-glyph-btn:hover,
+.immersive-transport .dock-transport-play-btn:hover {
+  color: #ffffff !important;
+  background: var(--white-a14) !important;
+}
+
+.immersive-transport .dock-transport .icon-btn.lit {
+  color: var(--offwhite) !important;
+  background: var(--white-a18) !important;
+}
+
+/* Track title above controls only while hovered in cinema/video mode */
+.immersive-transport .immersive-transport-track {
+  order: 0;
+  opacity: 0;
+  transform: translate3d(0, 8px, 0);
+  transition: opacity 180ms ease, transform 220ms ease;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+}
+
+.immersive-transport:hover .immersive-transport-track,
+.immersive-transport:focus-within .immersive-transport-track {
+  opacity: 1 !important;
+  transform: translate3d(0, 0, 0) !important;
+}
+
+/* Flush full-width minimal bottom progress strip with crisp readable timestamps */
+.immersive-transport .fullscreen-dock-progress {
+  order: 2;
+  width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 12px !important;
+}
+
+.immersive-transport .fullscreen-dock-progress .scrub-time {
+  color: rgba(248, 250, 252, 0.88) !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  min-width: 34px;
+}
+
+.immersive-transport:hover,
+.immersive-transport:focus-within {
+  max-height: none !important;
+  padding: 28px 28px 10px !important;
+  border-radius: 0 !important;
+  background: linear-gradient(
+    to top,
+    rgba(8, 10, 14, 0.86) 0%,
+    rgba(8, 10, 14, 0.44) 56%,
+    transparent 100%
+  ) !important;
+  border-color: transparent !important;
+}
+
+/* ==========================================================================
+   FULLSCREEN ALIGNMENT BALANCE (NO BOTTOM ISLAND), COMPACT QUEUE ICONS,
+   AND DEEP RAM/GPU MEMORY TUNING
+   ========================================================================== */
+
+/* Rebalance fullscreen grid spacing now that the tall bottom pill island is gone */
+.immersive-player {
+  padding: 16px clamp(20px, 3vw, 44px) 52px !important;
+  gap: 10px !important;
+}
+
+.immersive-player .player-sheet-grid {
+  align-items: center !important;
+  padding-top: clamp(8px, 1.8vh, 22px) !important;
+  padding-bottom: clamp(10px, 2vh, 24px) !important;
+}
+
+.immersive-player .player-sheet-left {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  align-self: center !important;
+  margin-top: 0 !important;
+  gap: 14px;
+}
+
+.immersive-player .player-sheet-meta {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.immersive-player .stage-track-actions {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* Compact icon-only Queue actions (AutoPlay / Save / Clear) */
+.queue-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.queue-icon-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.queue-action-icon-btn {
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 9px !important;
+  display: grid;
+  place-items: center;
+  background: rgba(244, 244, 241, 0.07) !important;
+  border: 1px solid var(--offwhite-a14) !important;
+  color: var(--text-secondary) !important;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.queue-action-icon-btn:hover {
+  background: var(--offwhite-a16) !important;
+  color: var(--offwhite) !important;
+  border-color: var(--offwhite-a28) !important;
+}
+
+.queue-action-icon-btn.is-danger:hover {
+  background: rgba(239, 68, 68, 0.2) !important;
+  color: #fecaca !important;
+  border-color: rgba(239, 68, 68, 0.42) !important;
+}
+
+/* Cut WebView2 GPU texture memory massively on long playlists & queues */
+.track-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 62px;
+}
+
+.queue-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 54px;
+}
+
+.player-sheet-backdrop .backdrop-orb {
+  will-change: auto !important;
+}
+
+/* Eliminate jittery per-frame backdrop-filter recomputation when opening/closing side panels */
+.sidebar-rail {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: linear-gradient(180deg, rgba(46, 50, 60, 0.94) 0%, rgba(22, 25, 31, 0.97) 100%) !important;
+  contain: layout style paint;
+  transition: width 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.right-panel-shell {
+  contain: layout style;
+}
+
+.right-panel-inner {
+  contain: layout style paint;
+}
+
+.inspector-pane {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: linear-gradient(168deg, rgba(46, 50, 60, 0.94) 0%, rgba(23, 26, 33, 0.97) 100%) !important;
+  contain: layout style paint;
+}
+
+/* Remove extra outer focus outline box around the active satin-white playing row */
+.track-row.playing:focus,
+.track-row.playing:focus-visible {
+  outline: none !important;
+  outline-offset: 0 !important;
+}
+
+/* ==========================================================================
+   FULLSCREEN TOP GAP, COMPACT ACTION BUTTON GROUPING,
+   AND CRISP WHITE FLOATING TRACK TITLE ABOVE CONTROLS
+   ========================================================================== */
+.immersive-player {
+  padding: 10px clamp(20px, 3vw, 44px) 44px !important;
+  gap: 4px !important;
+}
+
+.immersive-player .player-sheet-grid {
+  padding-top: 0 !important;
+  padding-bottom: 4px !important;
+  align-items: center !important;
+}
+
+.immersive-player .full-lyrics-lines {
+  padding-top: 12vh !important;
+  padding-bottom: 18vh !important;
+}
+
+/* Group Like / Add / Download neatly on the left, push LOSSLESS / HI-RES flush right */
+.immersive-player .stage-track-actions {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 8px !important;
+}
+
+.immersive-player.is-tv .stage-track-actions {
+  max-width: 420px;
+}
+
+.immersive-player .stage-track-actions .audio-tier-tag {
+  margin-left: auto !important;
+}
+
+/* Fix dark-on-dark track title floating above bare fullscreen controls */
+.immersive-transport .immersive-transport-track strong {
+  color: #f8fafc !important;
+  font-weight: 600;
+}
+
+.immersive-transport .immersive-transport-track span {
+  color: rgba(248, 250, 252, 0.72) !important;
+}
+
+/* Ensure bottom hover zone releases cleanly when pointer moves away */
+/* Hide floating controls cleanly after clicking (avoid sticky :focus-within on mouse click) */
+.immersive-transport:not(:hover):not(:has(:focus-visible)) .dock-transport,
+.immersive-transport:not(:hover):not(:has(:focus-visible)) .immersive-transport-track {
+  opacity: 0 !important;
+  transform: translate3d(0, 12px, 0) !important;
+  pointer-events: none !important;
+}
+
+.immersive-transport:hover .dock-transport,
+.immersive-transport:has(:focus-visible) .dock-transport,
+.immersive-transport:hover .immersive-transport-track,
+.immersive-transport:has(:focus-visible) .immersive-transport-track {
+  opacity: 1 !important;
+  transform: translate3d(0, 0, 0) !important;
+  pointer-events: auto !important;
+}
+
+.immersive-transport:focus-within:not(:hover):not(:has(:focus-visible)) {
+  background: linear-gradient(
+    to top,
+    rgba(8, 10, 14, 0.78) 0%,
+    rgba(8, 10, 14, 0.32) 48%,
+    transparent 100%
+  ) !important;
+}
+
+/* ==========================================================================
+   FULLSCREEN CLEARANCE ABOVE FLOATING CONTROLS,
+   BALANCED LISTENING CLOCK CARD & 4-CARD REPLAY FACTS GRID
+   ========================================================================== */
+
+/* Keep cover actions & Follow lyrics comfortably above the bottom hover controls */
+.immersive-player {
+  padding: 6px clamp(20px, 3vw, 44px) 92px !important;
+  gap: 0 !important;
+}
+
+.immersive-player .player-sheet-grid {
+  padding-top: 0 !important;
+  padding-bottom: 12px !important;
+  align-items: center !important;
+}
+
+.immersive-player .player-sheet-left {
+  align-self: start !important;
+  margin-top: clamp(6px, 1.5vh, 18px) !important;
+}
+
+.immersive-player .lyrics-follow-button {
+  bottom: 22px !important;
+  z-index: 42 !important;
+}
+
+/* Center Listening clock nicely so the bottom of the card never feels empty */
+.lastfm-clock-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.lastfm-clock-card .lastfm-clock-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+  padding: 8px 0 4px;
+}
+
+.lastfm-clock-card .lastfm-clock-svg {
+  width: 176px;
+  height: 176px;
+}
+
+.lastfm-clock-card .lastfm-clock-stats {
+  width: 100%;
+  flex-direction: row;
+  justify-content: center;
+  gap: 28px;
+}
+
+/* Balanced 2x2 / 4-across Replay Quick Facts grid with rose accent on 4th card */
+.replay-facts-4 {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 14px !important;
+}
+
+@media (max-width: 1120px) {
+  .replay-facts-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+.stat-card.accent-rose {
+  position: relative;
+  overflow: hidden;
+}
+
+.stat-card.accent-rose::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #f472b6, #f9a8d4);
+  opacity: 0.88;
+}
+
+/* Drag-and-drop queue handles & drop indicator */
+.queue-drag-handle {
+  width: 18px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  color: rgba(244, 244, 241, 0.36);
+  cursor: grab;
+  flex-shrink: 0;
+  border-radius: 5px;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.queue-row:hover .queue-drag-handle {
+  color: rgba(244, 244, 241, 0.78);
+}
+
+.queue-drag-handle:active {
+  cursor: grabbing;
+}
+
+.queue-row.is-dragging {
+  opacity: 0.42 !important;
+}
+
+.queue-row.is-drop-target {
+  box-shadow: inset 0 2px 0 0 var(--prism-sky) !important;
+  background: rgba(56, 189, 248, 0.1) !important;
+}
+
+/* ==========================================================================
+   CARD-LESS BORDERLESS REFINEMENT, PLAIN DEEP GRAPHITE BASE
+   (NO BACKGROUND CIRCLES, SUBTLE DOMINANT-COLOR DEPTH WASH),
+   SINGLE-ROW EQ PRESETS & POLISHED "YOUR LISTENING" PAGE
+   ========================================================================== */
+
+/* Clean plain deep graphite base: remove background circles, keep subtle color depth wash */
+.wall-sconce-primary,
+.wall-sconce-secondary {
+  display: none !important;
+}
+
+.wall-sconce-glow-field {
+  top: -20% !important;
+  right: -12% !important;
+  left: -12% !important;
+  width: auto !important;
+  max-width: none !important;
+  height: 76vh !important;
+  max-height: none !important;
+  mask-image: radial-gradient(
+    ellipse 72% 68% at 62% 18%,
+    rgba(0, 0, 0, 0.8) 0%,
+    var(--shadow-a34) 48%,
+    transparent 84%
+  ) !important;
+  -webkit-mask-image: radial-gradient(
+    ellipse 72% 68% at 62% 18%,
+    rgba(0, 0, 0, 0.8) 0%,
+    var(--shadow-a34) 48%,
+    transparent 84%
+  ) !important;
+}
+
+.wall-sconce-glow-img {
+  filter: blur(72px) saturate(1.42) brightness(0.92) !important;
+  opacity: 0.24 !important;
+}
+
+/* Card-less borderless surfaces across Your listening, Replay & Sound panels */
+.portrait-hero {
+  border: 0 !important;
+  background: linear-gradient(135deg, rgba(167, 139, 250, 0.14) 0%, rgba(56, 189, 248, 0.08) 54%, rgba(255, 255, 255, 0.025) 100%) !important;
+  box-shadow: none !important;
+}
+
+.portrait-stat-card,
+.portrait-plane,
+.replay-figure-card,
+.stat-card {
+  border: 0 !important;
+  background: rgba(255, 255, 255, 0.04) !important;
+  box-shadow: none !important;
+}
+
+.portrait-stat-card.accent-rose::before,
+.portrait-stat-card.accent-sky::before,
+.portrait-stat-card.accent-lilac::before,
+.portrait-stat-card.accent-mint::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  opacity: 0.82;
+}
+
+.portrait-stat-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.portrait-stat-card.accent-rose::before { background: linear-gradient(90deg, #f472b6, #f9a8d4); }
+.portrait-stat-card.accent-sky::before { background: linear-gradient(90deg, var(--prism-sky), #7dd3fc); }
+.portrait-stat-card.accent-lilac::before { background: linear-gradient(90deg, #a78bfa, #c4b5fd); }
+.portrait-stat-card.accent-mint::before { background: linear-gradient(90deg, #2dd4bf, #5eead4); }
+
+.portrait-panels.is-single {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+.podium-bar-fill.is-mint { background: linear-gradient(90deg, #2dd4bf, #5eead4) !important; }
+.podium-bar-fill.is-sky { background: linear-gradient(90deg, var(--prism-sky), #7dd3fc) !important; }
+.podium-bar-fill.is-lilac { background: linear-gradient(90deg, #a78bfa, #c4b5fd) !important; }
+.podium-bar-fill.is-rose { background: linear-gradient(90deg, #f472b6, #f9a8d4) !important; }
+
+/* Card-less borderless Sound & Equalizer panel + single-row presets */
+.metal-eq-card,
+.metal-sound-card {
+  border: 0 !important;
+  background: rgba(255, 255, 255, 0.035) !important;
+  box-shadow: none !important;
+}
+
+.metal-eq-presets,
+.eq-presets {
+  flex-wrap: nowrap !important;
+  overflow-x: auto;
+  gap: 6px !important;
+}
+
+.metal-eq-presets .pill-btn,
+.eq-presets .pill-btn {
+  padding: 0 11px !important;
+  height: 30px !important;
+  font-size: 12px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+/* ==========================================================================
+   WRAPPED POLISH: SONORA BRAND MARK, BORDERLESS ROWS, TABULAR COUNT-UP
+   & MINIMAL SINGLE-ROW SUMMARY ACTIONS
+   ========================================================================== */
+.wrapped-story-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(248, 250, 252, 0.88);
+  letter-spacing: -0.01em;
+  flex-shrink: 0;
+  margin-right: 6px;
+}
+
+.wrapped-story-minutes {
+  font-variant-numeric: tabular-nums !important;
+}
+
+.wrapped-story-line {
+  border: 0 !important;
+  background: rgba(255, 255, 255, 0.065) !important;
+  box-shadow: none !important;
+}
+
+.wrapped-summary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  margin-top: 12px;
+}
+
+.wrapped-summary-actions .pill-btn {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   SINGLE-ROW EQ PRESETS + MOBILE-PARITY REMIX SHEET
+   ========================================================================== */
+.metal-eq-presets-row {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.metal-eq-presets-row::-webkit-scrollbar {
+  display: none;
+}
+
+.metal-eq-presets-row .metal-eq-preset-pill {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px !important;
+  line-height: 1 !important;
+  vertical-align: middle;
+  padding: 0 11px !important;
+  height: 29px !important;
+  font-size: 12px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+.remix-group-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remix-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+}
+
+.remix-group-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--offwhite);
+}
+
+.remix-group-hint {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.sonora-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(10, 12, 16, 0.56);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.sonora-confirm-card {
+  width: min(420px, 100%);
+  padding: 20px 22px;
+  border-radius: 18px;
+  background: rgba(28, 31, 38, 0.92);
+  border: 1px solid var(--white-a14);
+  box-shadow: 0 24px 60px var(--shadow-a52);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sonora-confirm-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--offwhite);
+}
+
+.sonora-confirm-body {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: rgba(244, 244, 241, 0.78);
+}
+
+.sonora-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.remix-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 6px 0 4px;
+}
+
+.remix-preset-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.remix-preset-chip {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(244, 244, 241, 0.86);
+  background: rgba(255, 255, 255, 0.065);
+  border: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.remix-preset-chip:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.remix-preset-chip.is-active {
+  background: var(--offwhite);
+  color: #14161b;
+  font-weight: 600;
+}
+
+.remix-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remix-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.remix-slider-head strong {
+  color: var(--offwhite);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.remix-actions-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+/* Editorial MIX / LIVE artwork pill badges for Home shelves */
+.shelf-art-badge {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f8fafc;
+  background: rgba(15, 17, 22, 0.72);
+  border: 1px solid var(--white-a22);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.shelf-art-badge.is-live {
+  background: rgba(185, 28, 28, 0.84);
+  border-color: rgba(254, 202, 202, 0.36);
+}
+
+.shelf-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fecaca;
+}
+
+/* Radio Mood Mixes Hub chips */
+.station-mood-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.station-mood-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+/* ==========================================================================
+   FINAL PRODUCTION POLISH:
+   - Rounded Replay figure cards (zero protruding top bar)
+   - Dense readable search dropdown + crisp white hover state
+   ========================================================================== */
+.replay-figure-card {
+  position: relative !important;
+  overflow: hidden !important;
+  border-radius: 14px !important;
+  padding: 16px 18px !important;
+  background: rgba(255, 255, 255, 0.045) !important;
+  border: 0 !important;
+}
+
+.replay-figure-card::before {
+  border-top-left-radius: 14px;
+  border-top-right-radius: 14px;
+}
+
+.search-suggest-menu {
+  background: rgba(28, 31, 39, 0.98) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62) !important;
+}
+
+.search-suggest-item {
+  border-radius: 9px !important;
+  transition: background-color 110ms ease, color 110ms ease !important;
+}
+
+.search-suggest-item:hover,
+.search-suggest-item:focus-visible,
+.search-suggest-item.is-active {
+  background: rgba(244, 244, 241, 0.94) !important;
+  color: #14161b !important;
+}
+
+.search-suggest-item:hover svg,
+.search-suggest-item:focus-visible svg,
+.search-suggest-item.is-active svg {
+  color: #14161b !important;
+}
+
+/* Clean inline row actions (no overlapping tooltip border or clipping) */
+.track-row-actions {
+  gap: 6px;
+}
+
+.track-row-actions .icon-btn,
+.track-row-actions .remove-btn {
+  width: 28px;
+  height: 28px;
+  border: 0 !important;
+  flex-shrink: 0;
+}
+
+.track-row.playing .track-row-actions .icon-btn:hover,
+.track-row.playing .track-row-actions .remove-btn:hover {
+  background: rgba(17, 20, 26, 0.1) !important;
+  color: #14161b !important;
+}
+
+.track-row:not(.playing) .track-row-actions .remove-btn:hover {
+  background: var(--offwhite-a14) !important;
+  color: #f8fafc !important;
+}
+
+/* Ensure Fullscreen Cinema mode centers both container and lyric lines cleanly */
+.immersive-player.is-cinema .immersive-stage.cinema-layout {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage {
+  width: min(100%, 1100px);
+  margin-inline: auto;
+  align-items: stretch;
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .full-lyrics-lines {
+  align-items: center;
+  padding-inline: clamp(24px, 7vw, 110px);
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .full-lyric-line,
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .plain-lyric-line {
+  display: block;
+  width: 100%;
+  text-align: center;
+  transform-origin: center;
+  font-size: clamp(28px, 3.6vw, 50px);
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .lyric-translation,
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .karaoke-line {
+  text-align: center;
+}
+
+.immersive-player.is-cinema .cinema-lyric-stage .lyrics-view .interlude-row {
+  justify-content: center;
+  width: 100%;
+}

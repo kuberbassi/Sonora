@@ -14,12 +14,9 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import {
-  applySliderVolume,
-  applyToggleMute,
   effectiveVolumePct,
   fromConfigVolume,
   isEffectivelyMuted,
-  type LocalVolumeState,
 } from "./audio/volumePolicy";
 import {
   peekNextQueueIndex,
@@ -31,10 +28,7 @@ import {
   type ProjectedQueueView,
   type QueueSnapshotDto,
 } from "./state/playbackSync";
-import {
-  EQ_PRESETS,
-  SonoraAudioEngine,
-} from "./audio/AudioEngine";
+import { SonoraAudioEngine } from "./audio/AudioEngine";
 import {
   createRecoveryState,
   type PlaybackRecoveryState,
@@ -60,18 +54,22 @@ import { ArtistView } from "./components/views/artist";
 import { BrowseView } from "./components/views/browse";
 import { useAppEvents } from "./hooks/useAppEvents";
 import { useAudioBridge } from "./hooks/useAudioBridge";
+import { useConfigActions } from "./hooks/useConfigActions";
 import { useLibraryActions } from "./hooks/useLibraryActions";
+import { useMediaSyncEffects } from "./hooks/useMediaSyncEffects";
 import { useNativeAudioPoll } from "./hooks/useNativeAudioPoll";
 import { useQueueActions } from "./hooks/useQueueActions";
+import { useShelfActions } from "./hooks/useShelfActions";
 import { useTogetherRoom } from "./hooks/useTogetherRoom";
 import { useTrackLoader } from "./hooks/useTrackLoader";
+import { useVolumeControl } from "./hooks/useVolumeControl";
 import { useConnectSync, type RemoteOptimisticState } from "./hooks/useConnectSync";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { AppOverlays, type AppToastState, type ArtworkLightboxState } from "./components/AppOverlays";
 import { PlayerDock } from "./components/PlayerDock";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
-import { HomeView, type DialItem } from "./components/views/home";
+import { HomeView } from "./components/views/home";
 import { LibraryView } from "./components/views/library";
 import { PlaylistView } from "./components/views/playlist";
 import { SpotifyView } from "./components/views/spotify";
@@ -92,20 +90,23 @@ import {
   RECENT_CONTEXTS_STORAGE_KEY,
   cleanShelfArtist,
   inferToastVariant,
-  isArtistCard,
   isRegularSpotifyPlaylist,
   loadStoredContexts,
   parseDurationTextSec,
   type PlaybackContextRef,
 } from "./utils/appHelpers";
+import {
+  buildCoveredCollectionLookup,
+  buildSpeedDialItems,
+  computeListeningStreak,
+  parseRemoteDeviceState,
+} from "./utils/homeDerived";
 import type {
   AccountProfile,
   AppConfig,
   BrowsePage,
-  ConnectCTrack,
   ConnectRemoteDevice,
   ConnectSessionView,
-  DeviceEqProfile,
   DownloadedTrack,
   GeneratedMix,
   FollowedArtist,
@@ -118,7 +119,6 @@ import type {
   RadioStation,
   ReplayStats,
   SearchBundle,
-  ShelfItem,
   SkipSegment,
   SongBio,
   SpotifyMix,
@@ -564,74 +564,10 @@ export const App: React.FC = () => {
     }
   }, [remoteTargetId, connectView]);
 
-  const remoteStateParsed = useMemo(() => {
-    if (!remoteTargetDevice) return null;
-    const st = (remoteTargetDevice.state ?? {}) as {
-      track?: ConnectCTrack | null;
-      queue?: ConnectCTrack[];
-      playing?: boolean;
-      buffering?: boolean;
-      pos?: number;
-      volume?: number;
-      shuffle?: boolean;
-      repeat?: string;
-    };
-    const opt =
-      remoteOptimistic &&
-      remoteOptimistic.devId === remoteTargetDevice.id &&
-      Date.now() - remoteOptimistic.at < 4500 &&
-      !(remoteOptimistic.track && st.track?.id === remoteOptimistic.track.id && remoteTargetDevice.received_at >= remoteOptimistic.at)
-        ? remoteOptimistic
-        : null;
-    const remoteTrack = opt?.track && opt.track.id !== st.track?.id ? opt.track : st.track;
-    const track: Track | null = remoteTrack?.id
-      ? {
-          id: remoteTrack.id,
-          title: remoteTrack.title,
-          artist: remoteTrack.artist || "",
-          album_name: remoteTrack.album ?? null,
-          thumbnail_url: remoteTrack.thumb ?? null,
-          duration_text: remoteTrack.length ?? null,
-          duration_ms: remoteTrack.length ? (parseDurationTextSec(remoteTrack.length) ?? 0) * 1000 || null : null,
-          is_explicit: false,
-        }
-      : null;
-    const remPlaying = opt?.playing ?? Boolean(st.playing);
-    const basePosSec =
-      opt?.posSec !== undefined
-        ? opt.posSec
-        : typeof st.pos === "number"
-          ? Math.max(0, st.pos / 1000)
-          : 0;
-    const durSec = parseDurationTextSec(remoteTrack?.length) ?? 0;
-    const volPct =
-      opt?.volumePct !== undefined
-        ? opt.volumePct
-        : typeof st.volume === "number"
-          ? Math.round(Math.max(0, Math.min(1, st.volume)) * 100)
-          : volume;
-    const remShuffle = opt?.shuffle ?? Boolean(st.shuffle);
-    const remRepeat: "off" | "all" | "one" =
-      opt?.repeat ?? (st.repeat === "one" ? "one" : st.repeat === "all" ? "all" : "off");
-    const upcoming = (opt?.queue ?? st.queue ?? []).map((entry): Track => ({
-      id: entry.id, title: entry.title, artist: entry.artist || "", album_name: entry.album ?? null,
-      thumbnail_url: entry.thumb ?? null, duration_text: entry.length ?? null,
-      duration_ms: entry.length ? (parseDurationTextSec(entry.length) ?? 0) * 1000 || null : null, is_explicit: false,
-    }));
-    return {
-      dev: remoteTargetDevice,
-      track,
-      upcoming,
-      playing: remPlaying,
-      buffering: Boolean(st.buffering),
-      basePosSec,
-      durSec,
-      volPct,
-      shuffle: remShuffle,
-      repeat: remRepeat,
-      receivedAt: opt ? opt.at : remoteTargetDevice.received_at,
-    };
-  }, [remoteTargetDevice, remoteOptimistic, volume]);
+  const remoteStateParsed = useMemo(
+    () => parseRemoteDeviceState(remoteTargetDevice, remoteOptimistic, volume),
+    [remoteTargetDevice, remoteOptimistic, volume],
+  );
 
   const [remoteTickNow, setRemoteTickNow] = useState<number>(() => Date.now());
   useEffect(() => {
@@ -727,36 +663,10 @@ export const App: React.FC = () => {
   }, [activeContext, activeRadio, currentSong]);
 
   // Compute real daily listening streak from play history
-  const listeningStreak = useMemo(() => {
-    const daySet = new Set<string>();
-    const fmtDay = (d: Date) =>
-      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-        d.getDate()
-      ).padStart(2, "0")}`;
-    const todayStr = fmtDay(new Date());
-    let todayPlays = 0;
-    for (const timestamp of playTimestamps) {
-      if (!timestamp) continue;
-      const ds = fmtDay(new Date(timestamp));
-      daySet.add(ds);
-      if (ds === todayStr) todayPlays++;
-    }
-    if (daySet.size === 0) return { days: 0, playedToday: false, todayPlays: 0 };
-    const playedToday = daySet.has(todayStr);
-    const cursor = new Date();
-    if (!playedToday) {
-      cursor.setDate(cursor.getDate() - 1);
-      if (!daySet.has(fmtDay(cursor))) {
-        return { days: 0, playedToday: false, todayPlays: 0 };
-      }
-    }
-    let days = 0;
-    while (daySet.has(fmtDay(cursor))) {
-      days++;
-      cursor.setDate(cursor.getDate() - 1);
-    }
-    return { days, playedToday, todayPlays };
-  }, [playTimestamps]);
+  const listeningStreak = useMemo(
+    () => computeListeningStreak(playTimestamps),
+    [playTimestamps],
+  );
 
   useEffect(() => { refreshListening(); }, [recent, refreshListening]);
   useEffect(() => {
@@ -768,99 +678,23 @@ export const App: React.FC = () => {
 
   // Track IDs & albums already represented by an active or recent collection (playlist/album/mix/artist)
   // so Recent & active and Speed Dial never repeat songs whose parent album or playlist is already shown.
-  const coveredCollectionLookup = useMemo(() => {
-    const ordered = [
-      ...(activeContext && effectiveContextId === activeContext.id ? [activeContext] : []),
-      ...recentContexts,
-    ];
-    const trackIds = new Set<string>();
-    const albumIds = new Set<string>();
-    const albumTitles = new Set<string>();
-    for (const ctx of ordered) {
-      for (const tid of ctx.trackIds) {
-        if (tid) trackIds.add(tid);
-      }
-      if (ctx.kind === "album") {
-        if (ctx.browseId) albumIds.add(ctx.browseId.toLowerCase());
-        if (ctx.title) albumTitles.add(ctx.title.trim().toLowerCase());
-      }
-    }
-    const isCovered = (t: Track): boolean => {
-      if (trackIds.has(t.id)) return true;
-      if (t.album_id && albumIds.has(t.album_id.toLowerCase())) return true;
-      if (t.album_name && albumTitles.has(t.album_name.trim().toLowerCase())) return true;
-      return false;
-    };
-    return { ordered, trackIds, isCovered };
-  }, [activeContext, effectiveContextId, recentContexts]);
+  const coveredCollectionLookup = useMemo(
+    () => buildCoveredCollectionLookup(activeContext, effectiveContextId, recentContexts),
+    [activeContext, effectiveContextId, recentContexts],
+  );
 
   // Build mobile-style Speed Dial items (artists in circular frame + active/recent collections + deduplicated songs)
-  const speedDialItems = useMemo(() => {
-    const items: DialItem[] = [];
-    const seenTrackIds = new Set<string>();
-    const seenAlbumNames = new Set<string>();
-    const seenCollectionIds = new Set<string>();
-    const recentTracks = recent.map((r) => r.track);
-
-    // Lead with up to 2 subscribed/top artists (circular artist orbs)
-    const dialArtists = [...followedArtists.map((artist) => ({ browse_id: artist.browse_id, title: artist.name, thumbnail_url: artist.thumbnail_url })), ...(ytmLibrary?.artists ?? [])];
-    for (const art of dialArtists.filter((a, index, all) => all.findIndex((other) => other.browse_id === a.browse_id) === index).slice(0, 2)) {
-      if (art.browse_id) {
-        items.push({
-          kind: "artist",
-          key: `dial-art-${art.browse_id}`,
-          title: art.title,
-          subtitle: "Artist",
-          cover: art.thumbnail_url ?? null,
-          browseId: art.browse_id,
-        });
-      }
-    }
-
-    // Surface active & recent playlists/albums/mixes as single compact collection tiles instead of flooding 20 songs from them
-    for (const ctx of coveredCollectionLookup.ordered) {
-      if (seenCollectionIds.has(ctx.id) || items.length >= 30) continue;
-      if (ctx.kind === "artist") {
-        if (ctx.browseId && !items.some((item) => item.kind === "artist" && item.browseId === ctx.browseId)) items.unshift({ kind: "artist", key: `dial-art-${ctx.browseId}`, title: ctx.artistName || ctx.title, subtitle: "Artist", cover: ctx.cover, browseId: ctx.browseId });
-        continue;
-      }
-      seenCollectionIds.add(ctx.id);
-      items.push({
-        kind: "collection",
-        key: `dial-ctx-${ctx.id}`,
-        ctx,
-      });
-    }
-
-    recentTracks.forEach((t, idx) => {
-      if (seenTrackIds.has(t.id) || coveredCollectionLookup.isCovered(t) || items.length >= 30) return;
-      const albKey = t.album_name?.trim().toLowerCase();
-      if (albKey && albKey.length > 1 && seenAlbumNames.has(albKey)) return;
-      if (albKey && albKey.length > 1) seenAlbumNames.add(albKey);
-      seenTrackIds.add(t.id);
-      items.push({
-        kind: "track",
-        key: `dial-rec-${t.id}`,
-        track: t,
-        list: recentTracks,
-        index: idx,
-      });
-    });
-
-    tasteTracks.forEach((t, idx) => {
-      if (seenTrackIds.has(t.id) || coveredCollectionLookup.isCovered(t) || items.length >= 30) return;
-      seenTrackIds.add(t.id);
-      items.push({
-        kind: "track",
-        key: `dial-taste-${t.id}`,
-        track: t,
-        list: tasteTracks,
-        index: idx,
-      });
-    });
-
-    return items;
-  }, [recent, followedArtists, ytmLibrary?.artists, tasteTracks, coveredCollectionLookup]);
+  const speedDialItems = useMemo(
+    () =>
+      buildSpeedDialItems({
+        recent,
+        followedArtists,
+        ytmLibrary,
+        tasteTracks,
+        coveredCollectionLookup,
+      }),
+    [recent, followedArtists, ytmLibrary?.artists, tasteTracks, coveredCollectionLookup],
+  );
 
   const clearToast = useCallback(() => setToast(null), []);
 
@@ -998,86 +832,29 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("contextmenu", blockBrowserMenu);
   }, []);
 
-  const applyResolvedDurations = useCallback((map: Record<string, string>) => {
-    const keys = Object.keys(map);
-    if (keys.length === 0) return;
-    const patchTrack = (t: Track): Track => {
-      const txt = map[t.id];
-      if (!txt || (t.duration_text && t.duration_text.trim().length > 0)) return t;
-      const sec = parseDurationTextSec(txt);
-      return {
-        ...t,
-        duration_text: txt,
-        duration_ms: t.duration_ms ?? (sec ? sec * 1000 : null),
-      };
-    };
-    const patches: Record<string, { duration_ms?: number | null; duration_text?: string | null }> = {};
-    for (const id of keys) {
-      const txt = map[id];
-      if (!txt || !txt.trim()) continue;
-      const sec = parseDurationTextSec(txt);
-      patches[id] = { duration_ms: sec ? sec * 1000 : null, duration_text: txt };
-    }
-    if (Object.keys(patches).length > 0) {
-      api.corePatchQueueTracks(patches).then(applyCoreResult).catch(() => {});
-    }
-    setRecent((prev) => prev.map((r) => ({ ...r, track: patchTrack(r.track) })));
-    setTasteTracks((prev) => prev.map(patchTrack));
-    setLikedTracks((prev) => prev.map(patchTrack));
-  }, [applyCoreResult]);
-
-  const hydrateTrackListDurations = useCallback(
-    async (tracks: Track[]) => {
-      const missing = tracks
-        .filter((t) => (!t.duration_text || !t.duration_text.trim()) && t.id.length === 11)
-        .map((t) => t.id);
-      if (missing.length === 0) return;
-      try {
-        const res = await api.hydrateTrackDurations(missing);
-        applyResolvedDurations(res);
-      } catch {
-        // ignore duration lookup errors
-      }
-    },
-    [applyResolvedDurations]
-  );
-
-  const syncYtmSignedInData = useCallback(async () => {
-    try {
-      const [lib, likedRes] = await Promise.allSettled([
-        api.fetchYtmLibrary(),
-        api.syncYtmLiked(),
-      ]);
-      if (lib.status === "fulfilled") setYtmLibrary(lib.value);
-      if (likedRes.status === "fulfilled") {
-        setLikedIds(new Set(likedRes.value.liked_ids));
-        setLikedTracks(likedRes.value.liked_tracks);
-      }
-    } catch {
-      // ignore network errors
-    }
-  }, []);
-
-  const refreshIntegrations = useCallback(async () => {
-    try {
-      const integ = await api.getIntegrationsStatus();
-      setIntegrations(integ);
-      if (integ.ytm_signed_in) {
-        api.getAccountProfile().then(setProfile).catch(() => {});
-        syncYtmSignedInData();
-      } else {
-        setProfile(null);
-        setYtmLibrary(null);
-      }
-      if (integ.spotify_connected) {
-        api.getSpotifyMixes().then(setSpotifyMixes).catch(() => {});
-      } else {
-        setSpotifyMixes([]);
-      }
-    } catch {
-      // ignore
-    }
-  }, [syncYtmSignedInData]);
+  const {
+    applyResolvedDurations,
+    hydrateTrackListDurations,
+    syncYtmSignedInData,
+    refreshIntegrations,
+    updateCfg,
+  } = useConfigActions({
+    config,
+    applyCoreResult,
+    setConfig,
+    setRecent,
+    setTasteTracks,
+    setLikedTracks,
+    setLikedIds,
+    setYtmLibrary,
+    setIntegrations,
+    setProfile,
+    setSpotifyMixes,
+    setChartsCountry,
+    setRadioStations,
+    setHomePage,
+    setExplorePage,
+  });
 
   // Bootstrap data + initial shelves + background Spotify & account sync
   useEffect(() => {
@@ -1535,70 +1312,24 @@ export const App: React.FC = () => {
     [remoteStateParsed]
   );
 
-  // Sync Windows tray, Taskbar ThumbBar, SMTC MediaSession, and Discord IPC
-  useEffect(() => {
-    const title = activeRadio ? activeRadio.name : currentSong?.title ?? null;
-    const artist = activeRadio ? activeRadio.country || "Live radio" : currentSong?.artist ?? null;
-    const thumb = activeRadio ? activeRadio.favicon ?? null : currentSong?.thumbnail_url ?? null;
-
-    api
-      .updatePlaybackMetadata({
-        title,
-        artist,
-        artwork_url: activeRadio?.favicon ?? currentSong?.thumbnail_url ?? null,
-        playing,
-        liked: currentLiked,
-      })
-      .catch(() => {});
-
-    api
-      .updateDiscordPresence({
-        title,
-        artist,
-        artworkUrl: thumb,
-        playing,
-        elapsedMs: Math.round(effectiveCurrentSec * 1000),
-        durationMs: Math.round(durationSec * 1000),
-        videoId: activeRadio ? null : currentSong?.id ?? null,
-      })
-      .catch(() => {});
-
-    if ("mediaSession" in navigator && title) {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title,
-        artist: artist ?? "Sonora",
-        album: currentSong?.album_name ?? "Sonora",
-        artwork: thumb ? [{ src: thumb, sizes: "544x544", type: "image/jpeg" }] : [],
-      });
-      navigator.mediaSession.playbackState = playing ? "playing" : "paused";
-    }
-  }, [
-    currentSong?.id,
-    currentSong?.title,
-    activeRadio?.id,
+  useMediaSyncEffects({
+    currentSong,
+    activeRadio,
     playing,
+    effectivePlaying,
     currentLiked,
-    Math.round(durationSec),
+    effectiveCurrentSec,
+    effectiveDurationSec,
+    durationSec,
     seekEpoch,
-  ]);
-
-  const timelineSecond = Math.floor(effectiveCurrentSec);
-  useEffect(() => {
-    const duration = activeRadio ? 0 : Math.max(0, effectiveDurationSec);
-    const position = Math.min(duration, Math.max(0, effectiveCurrentSec));
-    api.updateMediaPosition(Math.round(position * 1000), Math.round(duration * 1000)).catch(() => {});
-    if ("mediaSession" in navigator) {
-      try {
-        if (duration > 0) navigator.mediaSession.setPositionState({ duration, position, playbackRate: config?.playback_speed || 1 });
-        else navigator.mediaSession.setPositionState();
-      } catch {}
-    }
-  }, [timelineSecond, effectiveDurationSec, currentSong?.id, activeRadio?.id, seekEpoch, effectivePlaying, config?.playback_speed]);
-  useEffect(() => {
-    const unlisten = listen<number>("sonora://media-seek", event => seekSecSynced(event.payload / 1000));
-    try { navigator.mediaSession?.setActionHandler("seekto", event => { if (event.seekTime !== undefined) seekSecSynced(event.seekTime); }); } catch {}
-    return () => { unlisten.then(dispose => dispose()); try { navigator.mediaSession?.setActionHandler("seekto", null); } catch {} };
-  }, [seekSecSynced]);
+    playbackSpeed: config?.playback_speed,
+    seekSecSynced,
+    currentSongRef,
+    activeRadioRef,
+    recordedPlayAtRef,
+    playHeardMsRef,
+    setRecent,
+  });
 
   const togglePlay = useCallback(() => {
     if (roomRef.current?.intercept({kind:"toggle"})) return;
@@ -1689,26 +1420,6 @@ export const App: React.FC = () => {
     [likedIds, tab, homeChip]
   );
 
-  useEffect(() => {
-    let lastRecordedAt = 0;
-    let lastHeard = 0;
-    let running = false;
-    const interval = window.setInterval(() => {
-      const track = currentSongRef.current;
-      const playedAt = recordedPlayAtRef.current;
-      const heard = Math.floor(playHeardMsRef.current);
-      if (activeRadioRef.current || !track || !playedAt || heard < 1000 || running) return;
-      if (playedAt === lastRecordedAt && heard - lastHeard < 1000) return;
-      running = true;
-      api.recordPlay(track, heard, playedAt).then(recent => {
-        lastRecordedAt = playedAt;
-        lastHeard = heard;
-        setRecent(recent);
-      }).catch(() => {}).finally(() => { running = false; });
-    }, 30_000);
-    return () => window.clearInterval(interval);
-  }, []);
-
   const reportCompletedListen = useCallback((excludeNextIdx?: number) => {
     const prevTrack = currentSongRef.current;
     if (!prevTrack || activeRadioRef.current) return;
@@ -1789,87 +1500,25 @@ export const App: React.FC = () => {
       .catch((e) => showToast(String(e)));
   }, [remoteStateParsed, applyCoreResult, showToast]);
 
-  const persistLocalVolume = useCallback((next: LocalVolumeState, immediate = false) => {
-    if (volumePersistTimerRef.current !== null) {
-      window.clearTimeout(volumePersistTimerRef.current);
-      volumePersistTimerRef.current = null;
-    }
-    const write = () => {
-      const cfg = configRef.current;
-      if (!cfg) return;
-      api.saveConfig({ ...cfg, volume_pct: next.volume, muted: next.muted }).then(setConfig).catch(() => {});
-    };
-    if (immediate) write();
-    else volumePersistTimerRef.current = window.setTimeout(write, 180);
-  }, []);
-
-  const commitLocalVolumeState = useCallback(
-    (next: LocalVolumeState, immediatePersist = false) => {
-      preMuteVolumeRef.current = next.preMuteVolume;
-      volumeRef.current = next.volume;
-      mutedRef.current = next.muted;
-      setVolume(next.volume);
-      setMuted(next.muted);
-      // Always push to both engines regardless of nativeAudioActiveRef so a mute/volume
-      // change during buffering, device switch, or track start can never be dropped.
-      api.audioControl("volume", next.volume / 100).catch(() => {});
-      api.audioControl("mute", next.muted ? 1 : 0).catch(() => {});
-      engineRef.current?.setVolume(next.volume / 100);
-      engineRef.current?.setMuted(next.muted);
-      persistLocalVolume(next, immediatePersist);
-    },
-    [persistLocalVolume],
-  );
-
-  const applyVolume01 = useCallback(
-    (v01: number) => {
-      if (remoteStateParsed) {
-        const pct = Math.round(Math.max(0, Math.min(1, v01)) * 100);
-        setRemoteOptimistic((prev) => ({
-          devId: remoteStateParsed.dev.id,
-          ...(prev && prev.devId === remoteStateParsed.dev.id ? prev : {}),
-          volumePct: pct,
-          at: Date.now(),
-        }));
-        if (remoteVolTimerRef.current !== null) window.clearTimeout(remoteVolTimerRef.current);
-        remoteVolTimerRef.current = window.setTimeout(() => {
-          api
-            .connectSendCommand({
-              to: remoteStateParsed.dev.id,
-              action: "volume",
-              value: Math.max(0, Math.min(1, v01)),
-            })
-            .catch(() => {});
-        }, 70);
-        return;
-      }
-      const next = applySliderVolume(
-        { volume: volumeRef.current, muted: mutedRef.current, preMuteVolume: preMuteVolumeRef.current },
-        v01 * 100,
-      );
-      commitLocalVolumeState(next, false);
-    },
-    [remoteStateParsed, commitLocalVolumeState],
-  );
-
-  const toggleMute = useCallback(() => {
-    if (remoteStateParsed) {
-      if (effectiveVolume > 0) {
-        preMuteVolumeRef.current = effectiveVolume;
-        applyVolume01(0);
-      } else {
-        const restore = preMuteVolumeRef.current > 0 ? preMuteVolumeRef.current : 80;
-        applyVolume01(restore / 100);
-      }
-      return;
-    }
-    const next = applyToggleMute({
-      volume: volumeRef.current,
-      muted: mutedRef.current,
-      preMuteVolume: preMuteVolumeRef.current,
-    });
-    commitLocalVolumeState(next, true);
-  }, [effectiveVolume, remoteStateParsed, applyVolume01, commitLocalVolumeState]);
+  const {
+    commitLocalVolumeState,
+    applyVolume01,
+    toggleMute,
+  } = useVolumeControl({
+    effectiveVolume,
+    remoteStateParsed,
+    configRef,
+    volumeRef,
+    mutedRef,
+    preMuteVolumeRef,
+    volumePersistTimerRef,
+    remoteVolTimerRef,
+    engineRef,
+    setConfig,
+    setVolume,
+    setMuted,
+    setRemoteOptimistic,
+  });
 
   const beginLocalTrackTransition = useCallback((song: Track) => {
     restoredAwaitingPlayRef.current = false;
@@ -2223,126 +1872,61 @@ export const App: React.FC = () => {
     showToast,
   ]);
 
-  const playRadioStation = async (station: RadioStation) => {
-    streamGuardRef.current += 1;
-    restoredAwaitingPlayRef.current = false;
-    pendingSeekRef.current = null;
-    setPlaybackError(null);
-    api.audioControl("stop").catch(() => {});
-    reportCompletedListen();
-    activeRadioRef.current = station;
-    playHeardMsRef.current = 0;
-    setCurrentSec(0);
-    setDurationSec(0);
-    setFullscreenOpen(false);
-    setLyrics(null);
-    setSkipSegments([]);
-    setRemoteTargetId(null);
-    engineRef.current?.stopImmediate();
-    if (nativeAudioActiveRef.current) {
-      nativeAudioActiveRef.current = false;
-      setNativeAudioActive(false);
-      api.audioControl("stop").catch(() => {});
-    }
-    rememberPlaybackContext({
-      id: `radio:${station.stream_url}`,
-      kind: "radio",
-      title: station.name,
-      subtitle: station.country || "Live radio",
-      cover: station.favicon ?? null,
-      stationUrl: station.stream_url,
-      trackIds: [],
-    });
-    setActiveRadio(station);
-    setPlaying(true);
-    const streamTarget =
-      proxyPort > 0
-        ? `http://127.0.0.1:${proxyPort}/radio?url=${encodeURIComponent(station.stream_url)}`
-        : station.stream_url;
-    setStreamInfo({
-      stream_url: streamTarget,
-      mime_type: "audio/mpeg",
-      bitrate_kbps: station.bitrate || 128,
-      source_label: `Live Radio · ${station.bitrate || 128} kbps`,
-      lossless: false,
-      offline: false,
-    });
-    try {
-      await engineRef.current?.loadAndPlay(streamTarget, 1.0);
-    } catch (e) {
-      if (activeRadioRef.current?.id === station.id) {
-        setPlaying(false);
-        showToast(`Station stream failed: ${String(e)}`);
-      }
-    }
-  };
-
-  const updateCfg = async (patch: Partial<AppConfig>) => {
-    if (!config) return;
-    const regionChanged = patch.country_code && patch.country_code !== config.country_code;
-    const prevDevKey = config.output_device_id || "default";
-    const autoDevEq = (patch.auto_device_eq ?? config.auto_device_eq) !== false;
-    let nextPatch: Partial<AppConfig> = patch;
-    if (autoDevEq) {
-      const profiles: Record<string, DeviceEqProfile> = {
-        ...(config.device_eq_profiles ?? {}),
-        ...(patch.device_eq_profiles ?? {}),
-      };
-      if (patch.output_device_id !== undefined && patch.output_device_id !== config.output_device_id) {
-        profiles[prevDevKey] = {
-          eq_enabled: config.eq_enabled ?? true,
-          eq_preset: config.eq_preset || "Flat",
-          eq_bands: config.eq_bands?.length === 10 ? [...config.eq_bands] : [...EQ_PRESETS.Flat],
-          bass_boost_db: config.bass_boost_db ?? 0,
-          stereo_width: config.stereo_width ?? 1.0,
-        };
-        const nextDevKey = patch.output_device_id || "default";
-        const restored = profiles[nextDevKey];
-        if (restored) {
-          nextPatch = {
-            ...patch,
-            eq_enabled: restored.eq_enabled,
-            eq_preset: restored.eq_preset,
-            eq_bands: restored.eq_bands?.length === 10 ? [...restored.eq_bands] : [...EQ_PRESETS.Flat],
-            bass_boost_db: restored.bass_boost_db,
-            stereo_width: restored.stereo_width,
-            device_eq_profiles: profiles,
-          };
-        } else {
-          nextPatch = { ...patch, device_eq_profiles: profiles };
-        }
-      } else if (
-        patch.device_eq_profiles === undefined &&
-        (patch.eq_enabled !== undefined ||
-          patch.eq_preset !== undefined ||
-          patch.eq_bands !== undefined ||
-          patch.bass_boost_db !== undefined ||
-          patch.stereo_width !== undefined)
-      ) {
-        const bandsSrc = patch.eq_bands ?? config.eq_bands;
-        profiles[prevDevKey] = {
-          eq_enabled: patch.eq_enabled ?? config.eq_enabled ?? true,
-          eq_preset: patch.eq_preset ?? config.eq_preset ?? "Flat",
-          eq_bands: bandsSrc?.length === 10 ? [...bandsSrc] : [...EQ_PRESETS.Flat],
-          bass_boost_db: patch.bass_boost_db ?? config.bass_boost_db ?? 0,
-          stereo_width: patch.stereo_width ?? config.stereo_width ?? 1.0,
-        };
-        nextPatch = { ...patch, device_eq_profiles: profiles };
-      }
-    }
-    const saved = await api.saveConfig({ ...config, ...nextPatch });
-    setConfig(saved);
-    if (regionChanged) {
-      setChartsCountry(saved.country_code || "US");
-      setRadioStations([]);
-      Promise.allSettled([api.browseYtm("FEmusic_home"), api.browseYtm("FEmusic_explore")]).then(
-        ([homeRes, expRes]) => {
-          if (homeRes.status === "fulfilled") setHomePage(homeRes.value);
-          if (expRes.status === "fulfilled") setExplorePage(expRes.value);
-        }
-      );
-    }
-  };
+  const {
+    playRadioStation,
+    onNavClick,
+    openTrackAlbum,
+    openShelfItem,
+    playShelfItem,
+    openCollectionMenu,
+    openPlaylistContextMenu,
+    addTrackWithUndoToast,
+  } = useShelfActions<TabKey>({
+    proxyPort,
+    radioStations,
+    activePlaylist,
+    streamGuardRef,
+    restoredAwaitingPlayRef,
+    pendingSeekRef,
+    activeRadioRef,
+    playHeardMsRef,
+    nativeAudioActiveRef,
+    engineRef,
+    reportCompletedListen,
+    rememberPlaybackContext,
+    navigate,
+    openArtist,
+    openBrowse,
+    openLocalPlaylistById,
+    playFromList,
+    playShuffled,
+    showToast,
+    setPlaybackError,
+    setCurrentSec,
+    setDurationSec,
+    setFullscreenOpen,
+    setLyrics,
+    setSkipSegments,
+    setRemoteTargetId,
+    setNativeAudioActive,
+    setActiveRadio,
+    setPlaying,
+    setStreamInfo,
+    setLikedTracks,
+    setDownloads,
+    setLocalLibrary,
+    setRadioLoading,
+    setRadioStations,
+    setCtxMenu,
+    setCollectionMenu,
+    setPlaylists,
+    setActivePlaylist,
+    setPlaylistRenameDraft,
+    setPlaylistDescDraft,
+    setPlaylistCoverDraft,
+    setPlaylistFolderDraft,
+    setPlaylistEditOpen,
+  });
   updateCfgRef.current = updateCfg;
 
   const appWindow = getCurrentWindow();
@@ -2380,28 +1964,6 @@ export const App: React.FC = () => {
     },
   ];
 
-  const onNavClick = async (key: TabKey) => {
-    navigate(key);
-    if (key === "liked") setLikedTracks(await api.listLiked());
-    if (key === "downloads") {
-      const [dlRes, localRes] = await Promise.allSettled([api.listDownloads(), api.listLocalLibrary()]);
-      if (dlRes.status === "fulfilled") setDownloads(dlRes.value);
-      if (localRes.status === "fulfilled") setLocalLibrary(localRes.value);
-    }
-    if (key === "radio" && radioStations.length === 0) {
-      setRadioLoading(true);
-      api.fetchRadioStations(null).then(setRadioStations).catch(error => showToast(String(error))).finally(() => setRadioLoading(false));
-    }
-  };
-
-  const openTrackAlbum = async (track: Track) => {
-    try {
-      const resolved = track.album_id && track.album_name ? track : await api.resolveTrackAlbum(track);
-      if (resolved?.album_id && resolved.album_name) await openBrowse(resolved.album_name, resolved.album_id, null, null, resolved.thumbnail_url, resolved.artist);
-      else showToast("No album is available for this track");
-    } catch (error) { showToast(String(error)); }
-  };
-
   const libraryNavigation = <RubberSegment<"overview" | "playlists" | "artists" | "smart" | "spotify"> size="sm" equalSlots={false} aria-label="Library sections" value={tab === "spotify" ? "spotify" : libraryView} onChange={(value) => {
     if (value === "spotify") navigate("spotify");
     else { setLibraryView(value); navigate("library"); }
@@ -2409,156 +1971,6 @@ export const App: React.FC = () => {
   const listeningNavigation = <RubberSegment<"history" | "replay" | "wrapped" | "listening"> size="sm" equalSlots={false} aria-label="Listening history sections" value={tab === "wrapped" || tab === "listening" || tab === "replay" ? tab : "history"} onChange={onNavClick} items={[{value:"history",label:"Recent"},{value:"replay",label:"Replay"},{value:"wrapped",label:"Wrapped"},{value:"listening",label:"Your listening"}]}/>;
   const audioNavigation = <RubberSegment<"radio" | "podcasts" | "audiobooks"> size="sm" equalSlots={false} aria-label="Broadcast and spoken audio" value={tab === "podcasts" || tab === "audiobooks" ? tab : "radio"} onChange={onNavClick} items={[{value:"radio",label:"Live radio"},{value:"podcasts",label:"Podcasts"},{value:"audiobooks",label:"Audiobooks"}]}/>;
   const exploreNavigation = <RubberSegment<"explore" | "releases"> size="sm" equalSlots={false} aria-label="Explore sections" value={tab === "releases" ? "releases" : "explore"} onChange={navigate} items={[{value:"explore",label:"Discover"},{value:"releases",label:"Releases"}]}/>;
-
-  const openShelfItem = (item: ShelfItem, fallbackArtist?: string) => {
-    const cleanedArtist = cleanShelfArtist(item.subtitle) || fallbackArtist || "";
-    if (isArtistCard(item) && item.browse_id) {
-      openArtist(item.title, item.browse_id);
-    } else if (item.playlist_id && !item.browse_id) {
-      const targetBrowse =
-        item.playlist_id.startsWith("VL") || item.playlist_id.startsWith("RD")
-          ? item.playlist_id
-          : `VL${item.playlist_id}`;
-      openBrowse(
-        item.title,
-        targetBrowse,
-        item.params,
-        item.playlist_id,
-        item.thumbnail_url,
-        cleanedArtist || null
-      );
-    } else if (item.browse_id && !item.browse_id.startsWith("UC")) {
-      openBrowse(
-        item.title,
-        item.browse_id,
-        item.params,
-        item.playlist_id,
-        item.thumbnail_url,
-        cleanedArtist || null
-      );
-    } else if (item.playlist_id) {
-      const targetBrowse =
-        item.playlist_id.startsWith("VL") || item.playlist_id.startsWith("RD")
-          ? item.playlist_id
-          : `VL${item.playlist_id}`;
-      openBrowse(
-        item.title,
-        targetBrowse,
-        null,
-        item.playlist_id,
-        item.thumbnail_url,
-        cleanedArtist || null
-      );
-    } else if (item.video_id) {
-      void openTrackAlbum({ id: item.video_id, title: item.title, artist: cleanedArtist, thumbnail_url: item.thumbnail_url, is_explicit: item.is_explicit });
-    }
-  };
-
-  const playShelfItem = async (item: ShelfItem, fallbackArtist?: string, shuffle = false) => {
-    const cleanedArtist = cleanShelfArtist(item.subtitle) || fallbackArtist || "";
-    const artist = isArtistCard(item);
-    const contextId = item.browse_id ?? item.playlist_id;
-    const play = (tracks: Track[]) => {
-      const context: PlaybackContextRef | null = contextId ? {
-        id: `${artist ? "artist" : "album"}:${contextId}`,
-        kind: artist ? "artist" : "album", title: item.title,
-        subtitle: cleanedArtist || (artist ? "Artist" : "Collection"), cover: item.thumbnail_url ?? null,
-        browseId: item.browse_id ?? (item.playlist_id ? `VL${item.playlist_id}` : null),
-        trackIds: tracks.map((t) => t.id),
-      } : null;
-      return shuffle ? playShuffled(tracks, context) : playFromList(tracks, 0, { context });
-    };
-    try {
-      if (item.playlist_id) {
-        const tracks = await api.fetchMixQueue(item.playlist_id).catch(() => []);
-        if (tracks.length) { await play(tracks); return; }
-      }
-      if (contextId) {
-        const bid = item.browse_id ?? (contextId.startsWith("VL") || contextId.startsWith("RD") ? contextId : `VL${contextId}`);
-        const page = item.params ? await api.browseYtmParams(bid, item.params) : await api.browseYtm(bid);
-        if (page.tracks.length) { await play(page.tracks); return; }
-        const pid = page.playlist_id || bid.replace(/^VL/, "");
-        if (pid.startsWith("RD") || pid.startsWith("PL")) {
-          const tracks = await api.fetchMixQueue(pid).catch(() => []);
-          if (tracks.length) { await play(tracks); return; }
-        }
-      }
-      if (item.video_id) await play([{ id: item.video_id, title: item.title, artist: cleanedArtist, thumbnail_url: item.thumbnail_url, is_explicit: item.is_explicit, is_video: Boolean(item.is_video) }]);
-    } catch (e) { showToast(String(e)); }
-  };
-
-  const openCollectionMenu = (e: React.MouseEvent, item: ShelfItem, fallbackArtist?: string) => {
-    if (!item.browse_id && !item.playlist_id) return;
-    e.preventDefault(); e.stopPropagation(); setCtxMenu(null);
-    const link = item.playlist_id
-      ? `https://music.youtube.com/playlist?list=${encodeURIComponent(item.playlist_id.replace(/^VL/, ""))}`
-      : `https://music.youtube.com/browse/${encodeURIComponent(item.browse_id!)}`;
-    setCollectionMenu({ x: e.clientX, y: e.clientY, title: item.title, subtitle: item.subtitle,
-      coverUrl: item.thumbnail_url, round: isArtistCard(item),
-      onOpen: () => openShelfItem(item, fallbackArtist),
-      onPlay: () => void playShelfItem(item, fallbackArtist),
-      onShuffle: () => void playShelfItem(item, fallbackArtist, true),
-      onCopyLink: () => navigator.clipboard.writeText(link).then(() => showToast("Copied link")).catch((e) => showToast(String(e))),
-    });
-  };
-
-  const openPlaylistContextMenu = (e: React.MouseEvent, p: PlaylistSummary) => {
-    e.preventDefault(); e.stopPropagation(); setCtxMenu(null);
-    const play = async (shuffle: boolean) => {
-      try {
-        const tracks = await api.getPlaylistTracks(p.id);
-        if (!tracks.length) return;
-        const context: PlaybackContextRef = { id: `playlist:${p.id}`, kind: "playlist", title: p.name,
-          subtitle: `${tracks.length} songs`, cover: p.cover_url ?? null, playlistId: p.id, trackIds: tracks.map((t) => t.id) };
-        if (shuffle) await playShuffled(tracks, context); else await playFromList(tracks, 0, { context });
-      } catch (error) { showToast(String(error)); }
-    };
-    const editable = p.is_editable !== false;
-    setCollectionMenu({ x: e.clientX, y: e.clientY, title: p.name, subtitle: `${p.track_count} songs`, coverUrl: p.cover_url,
-      onOpen: () => void openLocalPlaylistById(p.id, p), onPlay: () => void play(false), onShuffle: () => void play(true),
-      pinned: p.pinned,
-      onTogglePin: () => api.setPlaylistPinned(p.id, !p.pinned).then(setPlaylists).catch((error) => showToast(String(error))),
-      onEdit: editable ? async () => {
-        try {
-          await openLocalPlaylistById(p.id, p);
-          setPlaylistRenameDraft(p.name); setPlaylistDescDraft(p.description ?? "");
-          setPlaylistCoverDraft(p.cover_url ?? ""); setPlaylistFolderDraft(p.folder_id ?? ""); setPlaylistEditOpen(true);
-        } catch (error) { showToast(String(error)); }
-      } : undefined,
-      onDuplicate: () => api.duplicatePlaylist(p.id).then(setPlaylists).catch((error) => showToast(String(error))),
-      onDelete: editable ? () => api.deletePlaylist(p.id).then((updated) => {
-        setPlaylists(updated); if (activePlaylist?.summary.id === p.id) navigate("library"); showToast("Deleted playlist");
-      }).catch((error) => showToast(String(error))) : undefined,
-    });
-  };
-
-  const addTrackWithUndoToast = async (playlistId: string, playlistName: string, track: Track) => {
-    const before = await api.getPlaylistTracks(playlistId).catch(() => []);
-    if (before.some((t) => t.id === track.id)) {
-      showToast(`Already in ${playlistName}`, "info");
-      return;
-    }
-    const updated = await api.addTrackToPlaylist(playlistId, track);
-    setPlaylists(updated);
-    const removeIdx = before.length;
-    showToast(`Added to ${playlistName}`, {
-      label: "Undo",
-      onUndo: () => {
-        api
-          .removePlaylistTrack(playlistId, removeIdx)
-          .then((nextTracks) => {
-            setActivePlaylist((prev) =>
-              prev && prev.summary.id === playlistId ? { ...prev, tracks: nextTracks } : prev
-            );
-            api
-              .bootstrap()
-              .then((b) => setPlaylists(b.playlists))
-              .catch(() => {});
-          })
-          .catch(() => {});
-      },
-    });
-  };
 
   const ytmPlaylistCards = (ytmLibrary?.playlists ?? []).map((item, idx) => (
     <ShelfCard key={`ytm-playlist-${item.browse_id ?? item.playlist_id ?? idx}`} title={item.title}

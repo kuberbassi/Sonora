@@ -2369,188 +2369,46 @@ fun PlayerLayout(
                 }
             }
 
-            if (videoFull != null && videoPage != null) {
-                FullScreenVideo(
-                    state, position, buffered, actions, videoPage,
-                    liked = isLiked,
-                    onLike = { LibraryStore.setLiked(current, !isLiked) },
-                    commentsOpen = showComments,
-                    onComments = { showComments = it },
-                    entry = videoFull,
-                    onExit = { videoFullName = null; showComments = false },
-                )
-            }
-
-            // Winding down for the night: the whole player dims with the music.
-            val windDown by com.sonora.playback.SleepTimer.windDown.collectAsState()
-            // The add-on serving the playing song, if one is: the menu's quality row keys off it.
-            val externalSource by com.sonora.data.NerdStats.externalSource.collectAsState()
-            if (windDown > 0f) {
-                Box(
-                    Modifier.fillMaxSize()
-                        .graphicsLayer { alpha = (windDown * 0.55f).coerceIn(0f, 0.55f) }
-                        .background(Color.Black)
-                )
-            }
-            if (showRemix) RemixSheet(onDismiss = { showRemix = false })
-            if (showSpeed) PlaybackSpeedSheet(onDismiss = { showSpeed = false })
-            if (showOutput) com.sonora.ui.cast.AudioOutputSheet(
-                onDismiss = { showOutput = false },
-                onCast = { showOutput = false; showCast = true },
-                onPipeline = { showOutput = false; showSignal = true },
-                onDevices = { showOutput = false; actions.openDevices() },
-            )
-            if (showCast) com.sonora.ui.cast.CastSheet(onDismiss = { showCast = false })
-            if (showSleep) SleepTimerDialog(onDismiss = { showSleep = false })
-            if (showComments && videoFull == null) CommentsSheet(current, onDismiss = { showComments = false })
-            // Read in a scope of its own: the menu coming and going composes only itself.
-            SheetSlot(menuOpen) {
-                SongMenuSheet(
-                    current,
-                    onDismiss = { showMenu = false },
-                    top = { close ->
-                        // On an add-on's stream, the quality row is the way back to the original.
-                        if (externalSource != null) {
-                            MenuRow(
-                                ImageVector.vectorResource(AppIcons.Restore),
-                                "Revert to original"
-                            ) { close(); PlaybackRequests.revertQuality() }
-                        } else {
-                            MenuRow(
-                                ImageVector.vectorResource(AppIcons.HighQuality),
-                                "Upgrade quality"
-                            ) { close(); PlaybackRequests.upgradeQuality() }
-                        }
-                        // Always here: the Comments button setting only takes it out of the button pill.
-                        MenuRow(
-                            ImageVector.vectorResource(AppIcons.Chat),
-                            "Comments"
-                        ) { close(); showComments = true }
-                    },
-                    tools = { close ->
-                        // Genre, release, the song's story and where else it is: About song, over the song sheet.
-                        MenuRow(
-                            ImageVector.vectorResource(AppIcons.Info),
-                            "About song"
-                        ) { close(); songSheet = SongSheetOpen.ABOUT }
-                        if (!current.videoId.startsWith("local:")) MenuRow(
-                            ImageVector.vectorResource(
-                                AppIcons.People
-                            ), "View credits"
-                        ) { close(); showCredits = true }
-                        MenuRow(
-                            ImageVector.vectorResource(AppIcons.Route),
-                            "Signal path"
-                        ) { close(); showSignal = true }
-                        MenuRow(
-                            ImageVector.vectorResource(AppIcons.Groups),
-                            "Listen together"
-                        ) { close(); actions.openTogether() }
-                        MenuRow(
-                            ImageVector.vectorResource(AppIcons.Bedtime),
-                            sleepLabel ?: "Sleep timer"
-                        ) { close(); showSleep = true }
-                        // Repeat is otherwise only in the queue's pill: here too, so it's found
-                        // without opening the queue. Each tap moves it on: off, all, one, off.
-                        MenuRow(
-                            ImageVector.vectorResource(if (state.repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) AppIcons.RepeatOne else AppIcons.Repeat),
-                            when (state.repeatMode) {
-                                androidx.media3.common.Player.REPEAT_MODE_OFF -> "Repeat all"
-                                androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat this song"
-                                else -> "Turn repeat off"
-                            }
-                        ) { close(); actions.cycleRepeat() }
-                        MenuRow(
-                            ImageVector.vectorResource(AppIcons.Tune),
-                            "Lyrics offset"
-                        ) { close(); showOffset = true }
-                        MenuRow(
-                            ImageVector.vectorResource(AppIcons.Lyrics),
-                            "Lyrics source"
-                        ) { close(); showLyricsSource = true }
-                        MenuRow(
-                            if (state.ui.lyricsPreview) ImageVector.vectorResource(AppIcons.SubtitlesOff) else ImageVector.vectorResource(
-                                AppIcons.Subtitles
-                            ),
-                            if (state.ui.lyricsPreview) "Hide lyrics preview" else "Show lyrics preview"
-                        ) {
-                            close()
-                            AppSettings.updateUi { it.copy(lyricsPreview = !it.lyricsPreview) }
-                        }
-                        if (com.sonora.data.lyrics.Romanizer.available) {
-                            MenuRow(
-                                ImageVector.vectorResource(AppIcons.Translate),
-                                if (lyricsSettings.romanize) "Hide romanized lyrics" else "Show romanized lyrics"
-                            ) {
-                                close()
-                                AppSettings.updateLyrics { it.copy(romanize = !it.romanize) }
-                            }
-                        }
-                        MenuRow(
-                            ImageVector.vectorResource(AppIcons.Equalizer),
-                            "Equalizer"
-                        ) { close(); actions.openEqualizer() }
-                        if (isEpisode) MenuRow(
-                            ImageVector.vectorResource(AppIcons.Speed),
-                            if (sound.speed != 1f) "Playback speed (%.2f×)".format(sound.speed) else "Playback speed"
-                        ) { close(); showSpeed = true }
-                        MenuRow(
-                            ImageVector.vectorResource(AppIcons.GraphicEq),
-                            "Remix"
-                        ) { close(); showRemix = true }
-                    },
-                    end = { close ->
-                        MenuRow(ImageVector.vectorResource(AppIcons.BugReport), "Copy log") {
-                            close()
-                            scope.launch {
-                                val log = LogExport.recent()
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Sonora log", log))
-                                com.sonora.data.Pills.done("Log copied", context)
-                            }
-                        }
-                    },
-                )
-            }
-            if (showOffset) LyricsOffsetDialog(
-                current.videoId,
-                autoOffsetMs,
-                onDismiss = { showOffset = false })
-            if (showLyricsSource) LyricsSourceDialog(
-                current,
-                state.durationMs,
-                onDismiss = { showLyricsSource = false })
-            if (songSheet != SongSheetOpen.CLOSED) {
-                val menu = LocalSongMenu.current
-                val uri = androidx.compose.ui.platform.LocalUriHandler.current
-                val online = com.sonora.data.isYouTubeId(current.videoId)
-                val sheetActions = remember(current, menu, online) {
-                    SongSheetActions(
-                        openArtist = menu?.viewArtistNamed?.takeIf { online }?.let { open -> { name: String -> open(current, name) } },
-                        openAlbum = when {
-                            menu == null || !online -> null
-                            current.albumId != null -> ({ menu.openAlbum(current.albumId!!) })
-                            menu.viewAlbum != null -> ({ menu.viewAlbum.invoke(current) })
-                            else -> null
-                        },
-                        streamInfo = { showSignal = true },
-                        allCredits = if (online) ({ showCredits = true }) else null,
-                        openUrl = { url -> runCatching { uri.openUri(url) } },
-                    )
-                }
-                SongInfoSheets(
-                    current,
-                    rememberSongInfo(current, state.durationMs),
-                    sheetActions,
-                    onDismiss = { songSheet = SongSheetOpen.CLOSED },
-                    durationMs = state.durationMs,
-                    startOnAbout = songSheet == SongSheetOpen.ABOUT,
-                )
-            }
-            if (showCredits) CreditsSheet(current, onDismiss = { showCredits = false })
-            if (showSignal) SignalPathDialog(
-                state.audioFormat,
-                onDismiss = { showSignal = false },
-                song = current
+            PlayerOverlaySheets(
+                current = current,
+                state = state,
+                sound = sound,
+                isLiked = isLiked,
+                isEpisode = isEpisode,
+                position = position,
+                buffered = buffered,
+                actions = actions,
+                videoPage = videoPage,
+                videoFull = videoFull,
+                onExitVideoFull = { videoFullName = null; showComments = false },
+                sleepLabel = sleepLabel,
+                lyricsSettings = lyricsSettings,
+                autoOffsetMs = autoOffsetMs,
+                clipboard = clipboard,
+                scope = scope,
+                menuOpen = menuOpen,
+                showRemix = showRemix,
+                onShowRemix = { showRemix = it },
+                showSpeed = showSpeed,
+                onShowSpeed = { showSpeed = it },
+                showOutput = showOutput,
+                onShowOutput = { showOutput = it },
+                showCast = showCast,
+                onShowCast = { showCast = it },
+                showSleep = showSleep,
+                onShowSleep = { showSleep = it },
+                showComments = showComments,
+                onShowComments = { showComments = it },
+                showOffset = showOffset,
+                onShowOffset = { showOffset = it },
+                showLyricsSource = showLyricsSource,
+                onShowLyricsSource = { showLyricsSource = it },
+                songSheet = songSheet,
+                onSongSheet = { songSheet = it },
+                showCredits = showCredits,
+                onShowCredits = { showCredits = it },
+                showSignal = showSignal,
+                onShowSignal = { showSignal = it },
             )
         }
     }

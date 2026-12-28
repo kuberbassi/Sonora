@@ -1,12 +1,17 @@
 package com.sonora.ui.player
 
 import com.sonora.ui.theme.tabular
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,21 +22,36 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import com.sonora.ui.theme.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.sonora.data.LogExport
+import com.sonora.data.model.Song
 import com.sonora.data.settings.AppSettings
+import com.sonora.data.settings.LyricsSettings
 import com.sonora.data.settings.RemixPreset
 import com.sonora.data.settings.ReverbLevel
+import com.sonora.data.settings.SoundSettings
+import com.sonora.playback.PlaybackRequests
 import com.sonora.playback.SoundEffects
 import com.sonora.ui.components.FloatingCard
+import com.sonora.ui.components.LocalSongMenu
+import com.sonora.ui.components.MenuRow
 import com.sonora.ui.components.SheetButton
 import com.sonora.ui.components.SheetTone
+import com.sonora.ui.components.SongMenuSheet
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -224,4 +244,224 @@ fun PlaybackSpeedSheet(onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+internal fun PlayerOverlaySheets(
+    current: Song,
+    state: PlayerUiState,
+    sound: SoundSettings,
+    isLiked: Boolean,
+    isEpisode: Boolean,
+    position: () -> Long,
+    buffered: () -> Long,
+    actions: PlayerActions,
+    videoPage: VideoPage?,
+    videoFull: FullScreenEntry?,
+    onExitVideoFull: () -> Unit,
+    sleepLabel: String?,
+    lyricsSettings: LyricsSettings,
+    autoOffsetMs: Long,
+    clipboard: ClipboardManager,
+    scope: CoroutineScope,
+    menuOpen: MutableState<Boolean>,
+    showRemix: Boolean,
+    onShowRemix: (Boolean) -> Unit,
+    showSpeed: Boolean,
+    onShowSpeed: (Boolean) -> Unit,
+    showOutput: Boolean,
+    onShowOutput: (Boolean) -> Unit,
+    showCast: Boolean,
+    onShowCast: (Boolean) -> Unit,
+    showSleep: Boolean,
+    onShowSleep: (Boolean) -> Unit,
+    showComments: Boolean,
+    onShowComments: (Boolean) -> Unit,
+    showOffset: Boolean,
+    onShowOffset: (Boolean) -> Unit,
+    showLyricsSource: Boolean,
+    onShowLyricsSource: (Boolean) -> Unit,
+    songSheet: SongSheetOpen,
+    onSongSheet: (SongSheetOpen) -> Unit,
+    showCredits: Boolean,
+    onShowCredits: (Boolean) -> Unit,
+    showSignal: Boolean,
+    onShowSignal: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    if (videoFull != null && videoPage != null) {
+        FullScreenVideo(
+            state, position, buffered, actions, videoPage,
+            liked = isLiked,
+            onLike = { com.sonora.data.library.LibraryStore.setLiked(current, !isLiked) },
+            commentsOpen = showComments,
+            onComments = onShowComments,
+            entry = videoFull,
+            onExit = onExitVideoFull,
+        )
+    }
+
+    val windDown by com.sonora.playback.SleepTimer.windDown.collectAsState()
+    val externalSource by com.sonora.data.NerdStats.externalSource.collectAsState()
+    if (windDown > 0f) {
+        Box(
+            Modifier.fillMaxSize()
+                .graphicsLayer { alpha = (windDown * 0.55f).coerceIn(0f, 0.55f) }
+                .background(Color.Black),
+        )
+    }
+    if (showRemix) RemixSheet(onDismiss = { onShowRemix(false) })
+    if (showSpeed) PlaybackSpeedSheet(onDismiss = { onShowSpeed(false) })
+    if (showOutput) com.sonora.ui.cast.AudioOutputSheet(
+        onDismiss = { onShowOutput(false) },
+        onCast = { onShowOutput(false); onShowCast(true) },
+        onPipeline = { onShowOutput(false); onShowSignal(true) },
+        onDevices = { onShowOutput(false); actions.openDevices() },
+    )
+    if (showCast) com.sonora.ui.cast.CastSheet(onDismiss = { onShowCast(false) })
+    if (showSleep) SleepTimerDialog(onDismiss = { onShowSleep(false) })
+    if (showComments && videoFull == null) CommentsSheet(current, onDismiss = { onShowComments(false) })
+    // Read in a scope of its own: the menu coming and going composes only itself.
+    SheetSlot(menuOpen) {
+        SongMenuSheet(
+            current,
+            onDismiss = { menuOpen.value = false },
+            top = { close ->
+                if (externalSource != null) {
+                    MenuRow(
+                        ImageVector.vectorResource(AppIcons.Restore),
+                        "Revert to original",
+                    ) { close(); PlaybackRequests.revertQuality() }
+                } else {
+                    MenuRow(
+                        ImageVector.vectorResource(AppIcons.HighQuality),
+                        "Upgrade quality",
+                    ) { close(); PlaybackRequests.upgradeQuality() }
+                }
+                MenuRow(
+                    ImageVector.vectorResource(AppIcons.Chat),
+                    "Comments",
+                ) { close(); onShowComments(true) }
+            },
+            tools = { close ->
+                MenuRow(
+                    ImageVector.vectorResource(AppIcons.Info),
+                    "About song",
+                ) { close(); onSongSheet(SongSheetOpen.ABOUT) }
+                if (!current.videoId.startsWith("local:")) MenuRow(
+                    ImageVector.vectorResource(AppIcons.People),
+                    "View credits",
+                ) { close(); onShowCredits(true) }
+                MenuRow(
+                    ImageVector.vectorResource(AppIcons.Route),
+                    "Signal path",
+                ) { close(); onShowSignal(true) }
+                MenuRow(
+                    ImageVector.vectorResource(AppIcons.Groups),
+                    "Listen together",
+                ) { close(); actions.openTogether() }
+                MenuRow(
+                    ImageVector.vectorResource(AppIcons.Bedtime),
+                    sleepLabel ?: "Sleep timer",
+                ) { close(); onShowSleep(true) }
+                MenuRow(
+                    ImageVector.vectorResource(if (state.repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) AppIcons.RepeatOne else AppIcons.Repeat),
+                    when (state.repeatMode) {
+                        androidx.media3.common.Player.REPEAT_MODE_OFF -> "Repeat all"
+                        androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat this song"
+                        else -> "Turn repeat off"
+                    },
+                ) { close(); actions.cycleRepeat() }
+                MenuRow(
+                    ImageVector.vectorResource(AppIcons.Tune),
+                    "Lyrics offset",
+                ) { close(); onShowOffset(true) }
+                MenuRow(
+                    ImageVector.vectorResource(AppIcons.Lyrics),
+                    "Lyrics source",
+                ) { close(); onShowLyricsSource(true) }
+                MenuRow(
+                    if (state.ui.lyricsPreview) ImageVector.vectorResource(AppIcons.SubtitlesOff) else ImageVector.vectorResource(AppIcons.Subtitles),
+                    if (state.ui.lyricsPreview) "Hide lyrics preview" else "Show lyrics preview",
+                ) {
+                    close()
+                    AppSettings.updateUi { it.copy(lyricsPreview = !it.lyricsPreview) }
+                }
+                if (com.sonora.data.lyrics.Romanizer.available) {
+                    MenuRow(
+                        ImageVector.vectorResource(AppIcons.Translate),
+                        if (lyricsSettings.romanize) "Hide romanized lyrics" else "Show romanized lyrics",
+                    ) {
+                        close()
+                        AppSettings.updateLyrics { it.copy(romanize = !it.romanize) }
+                    }
+                }
+                MenuRow(
+                    ImageVector.vectorResource(AppIcons.Equalizer),
+                    "Equalizer",
+                ) { close(); actions.openEqualizer() }
+                if (isEpisode) MenuRow(
+                    ImageVector.vectorResource(AppIcons.Speed),
+                    if (sound.speed != 1f) "Playback speed (%.2f×)".format(sound.speed) else "Playback speed",
+                ) { close(); onShowSpeed(true) }
+                MenuRow(
+                    ImageVector.vectorResource(AppIcons.GraphicEq),
+                    "Remix",
+                ) { close(); onShowRemix(true) }
+            },
+            end = { close ->
+                MenuRow(ImageVector.vectorResource(AppIcons.BugReport), "Copy log") {
+                    close()
+                    scope.launch {
+                        val log = LogExport.recent()
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Sonora log", log))
+                        com.sonora.data.Pills.done("Log copied", context)
+                    }
+                }
+            },
+        )
+    }
+    if (showOffset) LyricsOffsetDialog(
+        current.videoId,
+        autoOffsetMs,
+        onDismiss = { onShowOffset(false) },
+    )
+    if (showLyricsSource) LyricsSourceDialog(
+        current,
+        state.durationMs,
+        onDismiss = { onShowLyricsSource(false) },
+    )
+    if (songSheet != SongSheetOpen.CLOSED) {
+        val menu = LocalSongMenu.current
+        val uri = androidx.compose.ui.platform.LocalUriHandler.current
+        val online = com.sonora.data.isYouTubeId(current.videoId)
+        val sheetActions = remember(current, menu, online) {
+            SongSheetActions(
+                openArtist = menu?.viewArtistNamed?.takeIf { online }?.let { open -> { name: String -> open(current, name) } },
+                openAlbum = when {
+                    menu == null || !online -> null
+                    current.albumId != null -> ({ menu.openAlbum(current.albumId!!) })
+                    menu.viewAlbum != null -> ({ menu.viewAlbum.invoke(current) })
+                    else -> null
+                },
+                streamInfo = { onShowSignal(true) },
+                allCredits = if (online) ({ onShowCredits(true) }) else null,
+                openUrl = { url -> runCatching { uri.openUri(url) } },
+            )
+        }
+        SongInfoSheets(
+            current,
+            rememberSongInfo(current, state.durationMs),
+            sheetActions,
+            onDismiss = { onSongSheet(SongSheetOpen.CLOSED) },
+            durationMs = state.durationMs,
+            startOnAbout = songSheet == SongSheetOpen.ABOUT,
+        )
+    }
+    if (showCredits) CreditsSheet(current, onDismiss = { onShowCredits(false) })
+    if (showSignal) SignalPathDialog(
+        state.audioFormat,
+        onDismiss = { onShowSignal(false) },
+        song = current,
+    )
 }

@@ -1,10 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ExternalLink,
   Keyboard,
-  QrCode,
   RefreshCw,
-  Server,
 } from "lucide-react";
 
 const GitHubMarkSvg: React.FC<{ size?: number }> = ({ size = 15 }) => (
@@ -24,8 +22,6 @@ import type {
   AppConfig,
   AudioBackend,
   AudioQuality,
-  BackupPreviewReport,
-  ChannelOption,
   ConnectCTrack,
   ConnectRemoteDevice,
   ConnectSessionView,
@@ -36,13 +32,13 @@ import type {
   UpdateCheckResult,
   WindowControlStyle,
 } from "../types";
-import { ConnectDevicesCard } from "./ConnectDevicesCard";
 import { EqualizerPanel } from "./EqualizerPanel";
 import { GlideSelect } from "./GlideSelect";
 import { deviceRegion, regionOptions } from "../regions";
-import { PhoneQrCard } from "./PhoneQrCard";
 import { RubberSegment } from "./RubberSegment";
 import { SquishSwitch } from "./SquishSwitch";
+import { AccountsSection } from "./settings/AccountsSection";
+import { SyncBackupSection, type SettingsConfirmModal } from "./settings/SyncBackupSection";
 
 const SHORTCUTS: Array<{ keys: string; desc: string }> = [
   { keys: "Space", desc: "Play or pause" },
@@ -113,29 +109,14 @@ export const SettingsView: React.FC<{
   onBackupRestored,
 }) => {
   const [activeAnchor, setActiveAnchor] = useState<string>(SETTINGS_SECTIONS[0].id);
-  const [showQr, setShowQr] = useState(false);
-  const [lbDraft, setLbDraft] = useState("");
-  const [lfmPending, setLfmPending] = useState<{ token: string; authUrl: string } | null>(null);
-  const [lfmChecking, setLfmChecking] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
-  const [channels, setChannels] = useState<ChannelOption[]>([]);
   const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
   const [wasapiDevices, setWasapiDevices] = useState<DeviceEndpointInfo[]>([]);
   const [probedCaps, setProbedCaps] = useState<DeviceCapabilities | null>(null);
   const [probingDevice, setProbingDevice] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(config.launch_at_login ?? true);
-  const [backupBusy, setBackupBusy] = useState(false);
-  const [backupStatus, setBackupStatus] = useState<string | null>(null);
-  const [backupPreview, setBackupPreview] = useState<{ raw: string; filename: string; report: BackupPreviewReport } | null>(null);
-  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [syncingFullHistory, setSyncingFullHistory] = useState(false);
-  const [confirmModal, setConfirmModal] = useState<{
-    title: string;
-    body: string;
-    confirmLabel: string;
-    onConfirm: () => Promise<void> | void;
-  } | null>(null);
+  const [confirmModal, setConfirmModal] = useState<SettingsConfirmModal | null>(null);
 
   const updateEndpoint = (patch: Partial<AppConfig["endpoints"]>) => {
     onUpdateConfig({ endpoints: { ...config.endpoints, ...patch } });
@@ -144,14 +125,6 @@ export const SettingsView: React.FC<{
   useEffect(() => {
     api.getAutostartEnabled().then(setAutostartEnabled).catch(() => {});
   }, []);
-
-  useEffect(() => {
-    if (!integrations?.ytm_signed_in) {
-      setChannels([]);
-      return;
-    }
-    api.getYtmChannels().then(setChannels).catch(() => {});
-  }, [integrations?.ytm_signed_in]);
 
   useEffect(() => {
     const loadWasapi = () => {
@@ -170,40 +143,6 @@ export const SettingsView: React.FC<{
     navigator.mediaDevices.addEventListener?.("devicechange", loadDevices);
     return () => navigator.mediaDevices.removeEventListener?.("devicechange", loadDevices);
   }, []);
-
-  // Auto-poll Last.fm authorization while waiting for browser approval
-  useEffect(() => {
-    if (!lfmPending) return;
-    let cancelled = false;
-    let attempts = 0;
-    const timer = window.setInterval(async () => {
-      if (cancelled) return;
-      attempts += 1;
-      if (attempts > 48) {
-        window.clearInterval(timer);
-        return;
-      }
-      try {
-        const user = await api.finishLastfmAuth(lfmPending.token);
-        if (cancelled) return;
-        window.clearInterval(timer);
-        setLfmPending(null);
-        await onRefreshIntegrations();
-        onNotify(`Signed in to Last.fm as ${user}`);
-      } catch (e) {
-        const msg = String(e).toLowerCase();
-        if (!msg.includes("waiting for last.fm") && !msg.includes("not been authorized")) {
-          window.clearInterval(timer);
-          setLfmPending(null);
-          onNotify(String(e));
-        }
-      }
-    }, 2500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [lfmPending, onRefreshIntegrations, onNotify]);
 
   useEffect(() => {
     const scroller = document.querySelector(".main-scroll");
@@ -243,334 +182,17 @@ export const SettingsView: React.FC<{
         </div>
 
         {/* 01. ACCOUNTS */}
-        <section id="settings-accounts" className="settings-anchor-section">
-          <div className="settings-section-kicker">
-            <span className="settings-section-num">01</span>
-            <h2 className="section-heading">Accounts &amp; integrations</h2>
-          </div>
-          <div className="settings-group">
-            <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                  {profile?.avatar_url && (
-                    <img className="account-avatar-lg" src={profile.avatar_url} alt="" />
-                  )}
-                  <div>
-                    <div className="settings-title">{profile ? profile.name : "YouTube Music"}</div>
-                    <div className="settings-desc">
-                      {integrations?.ytm_signed_in
-                        ? profile?.handle
-                          ? `Connected (${profile.handle})`
-                          : "Signed in to YouTube Music"
-                        : "Scan the pairing QR from Sonora on your phone"}
-                    </div>
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button
-                    type="button"
-                    className={`pill-btn${showQr ? " primary" : ""}`}
-                    onClick={() => setShowQr((q) => !q)}
-                  >
-                    <QrCode size={14} />
-                    <span>{showQr ? "Hide QR" : "Pair phone"}</span>
-                  </button>
-                  {integrations?.ytm_signed_in && (
-                    <button
-                      type="button"
-                      className="pill-btn"
-                      onClick={async () => {
-                        await api.signOutYtm();
-                        await onRefreshIntegrations();
-                        onNotify("Signed out of YouTube Music");
-                      }}
-                    >
-                      Sign out
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {showQr && <PhoneQrCard />}
-              {channels.length > 1 && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 12,
-                    paddingTop: 4,
-                  }}
-                >
-                  <span className="settings-desc">Active YouTube Music profile</span>
-                  <GlideSelect
-                    value={channels.find((c) => c.selected)?.page_id ?? channels[0]?.page_id ?? ""}
-                    options={channels.map((ch, idx) => ({
-                      value: ch.page_id ?? `idx:${idx}`,
-                      label: ch.handle ? `${ch.name} (${ch.handle})` : ch.name,
-                    }))}
-                    onChange={async (val) => {
-                      const chosen = channels.find(
-                        (ch, idx) => (ch.page_id ?? `idx:${idx}`) === val
-                      );
-                      if (!chosen) return;
-                      await api.selectYtmChannel(
-                        chosen.page_id,
-                        chosen.data_sync_id,
-                        chosen.auth_user
-                      );
-                      setChannels((prev) =>
-                        prev.map((c) => ({
-                          ...c,
-                          selected: (c.page_id ?? "") === (chosen.page_id ?? ""),
-                        }))
-                      );
-                      await onRefreshIntegrations();
-                      onNotify(`Switched profile to ${chosen.name}`);
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-
-            <div className="settings-row">
-              <div>
-                <div className="settings-title">Spotify</div>
-                <div className="settings-desc">
-                  {integrations?.spotify_connected
-                    ? "Connected - playlists, folders, and mixes stay mirrored"
-                    : "Mirror your Spotify playlists, folders, and personal mixes"}
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                {integrations?.spotify_connected ? (
-                  <>
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      disabled={spotifySyncTarget !== null}
-                      onClick={onSyncSpotify}
-                    >
-                      <RefreshCw size={13} className={spotifySyncTarget === "all" ? "spin" : ""} />
-                      <span>Sync</span>
-                    </button>
-                    <button type="button" className="pill-btn" disabled={spotifySyncTarget !== null} onClick={() => api.openSpotifyLogin().catch((e)=>onNotify(String(e)))}>Reconnect</button>
-                    <button
-                      type="button"
-                      className="pill-btn"
-                      onClick={async () => {
-                        await api.signOutSpotify();
-                        await onRefreshIntegrations();
-                        onNotify("Disconnected Spotify");
-                      }}
-                    >
-                      Disconnect
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="pill-btn primary"
-                    onClick={() => api.openSpotifyLogin()}
-                  >
-                    Connect Spotify
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div>
-                <div className="settings-title">Last.fm</div>
-                <div className="settings-desc">
-                  {integrations?.lastfm_user
-                    ? `Scrobbling as ${integrations.lastfm_user}`
-                    : lfmPending
-                      ? "Waiting for approval in your browser. Click Allow access on Last.fm to connect automatically."
-                      : integrations?.lastfm_has_keys
-                        ? "Connect your Last.fm account to scrobble listens automatically"
-                        : "Sign in on Sonora mobile and pair via QR to transfer Last.fm"}
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                {integrations?.lastfm_user ? (
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    onClick={async () => {
-                      await api.signOutLastfm();
-                      await onRefreshIntegrations();
-                      onNotify("Signed out of Last.fm");
-                    }}
-                  >
-                    Sign out
-                  </button>
-                ) : integrations?.lastfm_has_keys ? (
-                  !lfmPending ? (
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      onClick={async () => {
-                        try {
-                          const init = await api.startLastfmAuth();
-                          setLfmPending({ token: init.token, authUrl: init.auth_url });
-                          try {
-                            await api.openExternalUrl(init.auth_url);
-                          } catch {
-                            window.open(init.auth_url, "_blank");
-                          }
-                          onNotify("Opened Last.fm in your browser. Approve Sonora to finish connecting.");
-                        } catch (e) {
-                          onNotify(String(e));
-                        }
-                      }}
-                    >
-                      Connect Last.fm
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="pill-btn"
-                        onClick={async () => {
-                          try {
-                            await api.openExternalUrl(lfmPending.authUrl);
-                          } catch {
-                            window.open(lfmPending.authUrl, "_blank");
-                          }
-                        }}
-                      >
-                        Open browser
-                      </button>
-                      <button
-                        type="button"
-                        className="pill-btn primary"
-                        disabled={lfmChecking}
-                        onClick={async () => {
-                          setLfmChecking(true);
-                          try {
-                            const user = await api.finishLastfmAuth(lfmPending.token);
-                            setLfmPending(null);
-                            await onRefreshIntegrations();
-                            onNotify(`Signed in to Last.fm as ${user}`);
-                          } catch (e) {
-                            const msg = String(e);
-                            if (msg.toLowerCase().includes("waiting for last.fm") || msg.toLowerCase().includes("not been authorized")) {
-                              onNotify("Waiting for approval in your browser. Click Allow access on Last.fm first.");
-                            } else {
-                              onNotify(msg);
-                            }
-                          } finally {
-                            setLfmChecking(false);
-                          }
-                        }}
-                      >
-                        {lfmChecking ? "Checking..." : "Complete sign in"}
-                      </button>
-                      <button
-                        type="button"
-                        className="pill-btn"
-                        onClick={() => setLfmPending(null)}
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  )
-                ) : (
-                  <button type="button" className="pill-btn" onClick={() => setShowQr(true)}>
-                    Pair via QR
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div style={{ flex: 1, marginRight: 16 }}>
-                <div className="settings-title">ListenBrainz</div>
-                <div className="settings-desc">
-                  {integrations?.listenbrainz_user
-                    ? `Scrobbling as ${integrations.listenbrainz_user}`
-                    : "Open-source listening history via your ListenBrainz token"}
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                {integrations?.listenbrainz_user ? (
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    onClick={async () => {
-                      await api.setListenBrainzToken("");
-                      await onRefreshIntegrations();
-                      onNotify("Disconnected ListenBrainz");
-                    }}
-                  >
-                    Disconnect
-                  </button>
-                ) : (
-                  <>
-                    <input
-                      className="field-input"
-                      style={{ width: 200 }}
-                      type="password"
-                      placeholder="User token"
-                      value={lbDraft}
-                      onChange={(e) => setLbDraft(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      onClick={async () => {
-                        try {
-                          const user = await api.setListenBrainzToken(lbDraft);
-                          setLbDraft("");
-                          await onRefreshIntegrations();
-                          onNotify(
-                            user ? `Connected ListenBrainz as ${user}` : "Cleared ListenBrainz"
-                          );
-                        } catch (e) {
-                          onNotify(String(e));
-                        }
-                      }}
-                    >
-                      Connect
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div>
-                <div className="settings-title">Discord Rich Presence</div>
-                <div className="settings-desc">
-                  Show current song, album artwork, and progress on your Discord profile
-                </div>
-              </div>
-              <SquishSwitch
-                checked={config.discord_rpc_enabled}
-                onChange={(next) => onUpdateConfig({ discord_rpc_enabled: next })}
-                ariaLabel="Discord Rich Presence"
-                width={44}
-                height={24}
-              />
-            </div>
-
-            {onOpenSubsonic && (
-              <div className="settings-row">
-                <div>
-                  <div className="settings-title">Personal media server</div>
-                  <div className="settings-desc">
-                    Connect a self-hosted Navidrome, Subsonic, or Jellyfin library
-                  </div>
-                </div>
-                <button type="button" className="pill-btn" onClick={onOpenSubsonic}>
-                  <Server size={13} />
-                  <span>Open server</span>
-                </button>
-              </div>
-            )}
-          </div>
-        </section>
+        <AccountsSection
+          config={config}
+          integrations={integrations}
+          profile={profile}
+          spotifySyncTarget={spotifySyncTarget}
+          onUpdateConfig={onUpdateConfig}
+          onRefreshIntegrations={onRefreshIntegrations}
+          onSyncSpotify={onSyncSpotify}
+          onNotify={onNotify}
+          onOpenSubsonic={onOpenSubsonic}
+        />
 
         {/* 02. PLAYBACK & AUDIO */}
         <section id="settings-playback" className="settings-anchor-section">
@@ -780,301 +402,27 @@ export const SettingsView: React.FC<{
         </section>
 
         {/* 04. LIBRARY & SYNC */}
-        <section id="settings-sync" className="settings-anchor-section">
-          <div className="settings-section-kicker">
-            <span className="settings-section-num">04</span>
-            <h2 className="section-heading">Devices, library &amp; sync</h2>
-          </div>
-          <ConnectDevicesCard
-            connectView={connectView}
-            syncStatus={syncStatus}
-            activeTargetId={activeConnectTargetId}
-            currentQueue={currentQueue}
-            currentIndex={currentIndex}
-            positionMs={positionMs}
-            playing={playing}
-            onSelectLocalTarget={onSelectLocalTarget}
-            onSelectRemoteTarget={onSelectRemoteTarget}
-            onPullFromDevice={onPullFromDevice}
-            onTransferredAway={onTransferredAway}
-            onRefresh={onRefreshConnect ?? (async () => {})}
-            onNotify={onNotify}
-          />
-          <div className="settings-group" style={{ marginTop: 14 }}>
-            <div className="settings-row">
-              <div>
-                <div className="settings-title">Two-way YouTube Music history</div>
-                <div className="settings-desc">
-                  Keep your YouTube Music listening history synced across mobile and desktop
-                </div>
-              </div>
-              <SquishSwitch
-                checked={config.yt_history_two_way_sync}
-                onChange={(next) => onUpdateConfig({ yt_history_two_way_sync: next })}
-                ariaLabel="Two-way YouTube Music history"
-                width={44}
-                height={24}
-              />
-            </div>
-
-            <div className="settings-row">
-              <div>
-                <div className="settings-title">Auto-sync Spotify playlists</div>
-                <div className="settings-desc">
-                  Refresh linked Spotify playlists and folders automatically in the background
-                </div>
-              </div>
-              <SquishSwitch
-                checked={config.spotify_auto_sync}
-                onChange={(next) => onUpdateConfig({ spotify_auto_sync: next })}
-                ariaLabel="Auto-sync Spotify playlists"
-                width={44}
-                height={24}
-              />
-            </div>
-
-            <div className="settings-row">
-              <div>
-                <div className="settings-title">Sync likes with Spotify</div>
-                <div className="settings-desc">
-                  Mirror liked songs back to your Spotify Liked Songs library
-                </div>
-              </div>
-              <SquishSwitch
-                checked={config.spotify_save_likes ?? true}
-                onChange={(next) => onUpdateConfig({ spotify_save_likes: next })}
-                ariaLabel="Sync likes with Spotify"
-                width={44}
-                height={24}
-              />
-            </div>
-
-            {integrations?.connect_history_linked && (
-              <div className="settings-row">
-                <div>
-                  <div className="settings-title">Paired device group</div>
-                  <div className="settings-desc">
-                    Unlink this computer from your paired Sonora phone group
-                  </div>
-                </div>
-                <div className="settings-inline-actions">
-                <button
-                  type="button"
-                  className="pill-btn"
-                  disabled={syncingFullHistory}
-                  onClick={() => {
-                    setConfirmModal({
-                      title: "Sync full listening history?",
-                      body: "Include your older local listening history in this encrypted paired device group so all Wrapped years stay synced across devices.",
-                      confirmLabel: "Sync full history",
-                      onConfirm: async () => {
-                        setSyncingFullHistory(true);
-                        try {
-                          const received = await api.syncFullHistory();
-                          await onRefreshConnect?.();
-                          onNotify(received > 0 ? `Synced full history (${received} plays imported)` : "Full listening history synced");
-                        } catch (error) {
-                          onNotify(String(error));
-                        } finally {
-                          setSyncingFullHistory(false);
-                        }
-                      },
-                    });
-                  }}
-                >
-                  {syncingFullHistory ? "Syncing..." : "Sync full history"}
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={async () => {
-                    await api.unlinkConnectHistory();
-                    await onRefreshIntegrations();
-                    onNotify("Unlinked paired device group");
-                  }}
-                >
-                  Unlink device
-                </button>
-                </div>
-              </div>
-            )}
-            <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
-                <div>
-                  <div className="settings-title">Backup &amp; restore</div>
-                  <div className="settings-desc">
-                    Export a SHA-256 verified backup of playlists, folders, likes, Spotify links, settings, and full multi-year Wrapped history. Logins and downloaded audio files stay local.
-                  </div>
-                </div>
-                <div className="settings-inline-actions">
-                  <input
-                    ref={backupFileInputRef}
-                    type="file"
-                    accept=".json,application/json"
-                    style={{ display: "none" }}
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = "";
-                      if (!file) return;
-                      setBackupBusy(true);
-                      setBackupStatus(null);
-                      try {
-                        const raw = await file.text();
-                        const report = await api.previewBackupJson(raw);
-                        setBackupPreview({ raw, filename: file.name, report });
-                      } catch (err) {
-                        setBackupPreview(null);
-                        const msg = `Invalid backup: ${String(err)}`;
-                        setBackupStatus(msg);
-                        onNotify(msg);
-                      } finally {
-                        setBackupBusy(false);
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    disabled={backupBusy}
-                    onClick={async () => {
-                      setBackupBusy(true);
-                      setBackupStatus(null);
-                      try {
-                        const targetPath = await api.defaultBackupPath();
-                        const summary = await api.exportBackupFile(targetPath);
-                        const msg = `Exported to ${targetPath} (${summary.playlist_count} playlists, ${summary.liked_count} liked, ${summary.play_history_count} plays)`;
-                        setBackupStatus(msg);
-                        onNotify("Backup exported with SHA-256 verification");
-                      } catch (err) {
-                        const msg = `Export failed: ${String(err)}`;
-                        setBackupStatus(msg);
-                        onNotify(msg);
-                      } finally {
-                        setBackupBusy(false);
-                      }
-                    }}
-                  >
-                    Export backup
-                  </button>
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    disabled={backupBusy}
-                    onClick={() => backupFileInputRef.current?.click()}
-                  >
-                    Import backup
-                  </button>
-                </div>
-              </div>
-
-              {backupPreview && (
-                <div
-                  style={{
-                    padding: "12px 14px",
-                    borderRadius: 12,
-                    background: "rgba(255, 255, 255, 0.04)",
-                    border: "1px solid rgba(255, 255, 255, 0.09)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 10,
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                    <div className="settings-title" style={{ fontSize: 13 }}>
-                      Preview: {backupPreview.filename} (v{backupPreview.report.incoming.schema_version}
-                      {backupPreview.report.incoming.checksum_verified ? " · SHA-256 verified" : " · No checksum"})
-                    </div>
-                  </div>
-                  <div className="settings-desc" style={{ lineHeight: 1.55 }}>
-                    Playlists: {backupPreview.report.incoming.playlist_count} (current {backupPreview.report.current_playlist_count}) ·
-                    Folders: {backupPreview.report.incoming.folder_count} (current {backupPreview.report.current_folder_count}) ·
-                    Liked: {backupPreview.report.incoming.liked_count} (current {backupPreview.report.current_liked_count}) ·
-                    History plays: {backupPreview.report.incoming.play_history_count} (current {backupPreview.report.current_play_history_count}) ·
-                    Spotify links: {backupPreview.report.incoming.spotify_sync_count} ·
-                    Wrapped: {backupPreview.report.incoming_wrapped_minutes} min (current {backupPreview.report.current_wrapped_minutes} min)
-                  </div>
-                  {backupPreview.report.incoming.warnings.length > 0 && (
-                    <div className="settings-desc" style={{ opacity: 0.78 }}>
-                      {backupPreview.report.incoming.warnings.join(" ")}
-                    </div>
-                  )}
-                  <div className="settings-inline-actions" style={{ justifyContent: "flex-end" }}>
-                    <button
-                      type="button"
-                      className="pill-btn"
-                      disabled={backupBusy}
-                      onClick={() => setBackupPreview(null)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="pill-btn primary"
-                      disabled={backupBusy}
-                      onClick={async () => {
-                        setBackupBusy(true);
-                        try {
-                          const res = await api.importBackupJson(backupPreview.raw, false);
-                          setBackupPreview(null);
-                          await onBackupRestored?.();
-                          const msg = `Merged backup (+${res.playlists_applied} playlists, +${res.liked_applied} liked, +${res.play_history_applied} plays, ${res.skipped_duplicates} skipped; Wrapped ${res.wrapped_minutes_before} -> ${res.wrapped_minutes_after} min)`;
-                          setBackupStatus(msg);
-                          onNotify("Backup merged safely");
-                        } catch (err) {
-                          const msg = `Merge failed: ${String(err)}`;
-                          setBackupStatus(msg);
-                          onNotify(msg);
-                        } finally {
-                          setBackupBusy(false);
-                        }
-                      }}
-                    >
-                      Merge
-                    </button>
-                    <button
-                      type="button"
-                      className="pill-btn"
-                      disabled={backupBusy}
-                      onClick={() => {
-                        const raw = backupPreview.raw;
-                        setConfirmModal({
-                          title: "Replace local library?",
-                          body: "Replace your local playlists, folders, likes, followed artists, and listening history with this backup. A pre-restore snapshot is saved automatically, and logins plus downloaded audio files are kept.",
-                          confirmLabel: "Replace",
-                          onConfirm: async () => {
-                            setBackupBusy(true);
-                            try {
-                              const res = await api.importBackupJson(raw, true);
-                              setBackupPreview(null);
-                              await onBackupRestored?.();
-                              const msg = `Restored backup (${res.playlists_applied} playlists, ${res.liked_applied} liked, ${res.play_history_applied} plays; Wrapped ${res.wrapped_minutes_before} -> ${res.wrapped_minutes_after} min)`;
-                              setBackupStatus(msg);
-                              onNotify("Backup restored with pre-restore snapshot");
-                            } catch (err) {
-                              const msg = `Restore failed: ${String(err)}`;
-                              setBackupStatus(msg);
-                              onNotify(msg);
-                            } finally {
-                              setBackupBusy(false);
-                            }
-                          },
-                        });
-                      }}
-                    >
-                      Replace
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {backupStatus && (
-                <div className="settings-desc" style={{ opacity: 0.9 }}>
-                  {backupStatus}
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
+        <SyncBackupSection
+          config={config}
+          integrations={integrations}
+          connectView={connectView}
+          syncStatus={syncStatus}
+          activeConnectTargetId={activeConnectTargetId}
+          currentQueue={currentQueue}
+          currentIndex={currentIndex}
+          positionMs={positionMs}
+          playing={playing}
+          onUpdateConfig={onUpdateConfig}
+          onRefreshIntegrations={onRefreshIntegrations}
+          onRefreshConnect={onRefreshConnect}
+          onSelectLocalTarget={onSelectLocalTarget}
+          onSelectRemoteTarget={onSelectRemoteTarget}
+          onPullFromDevice={onPullFromDevice}
+          onTransferredAway={onTransferredAway}
+          onBackupRestored={onBackupRestored}
+          onConfirm={setConfirmModal}
+          onNotify={onNotify}
+        />
 
         {/* 05. LYRICS & METADATA */}
         <section id="settings-lyrics" className="settings-anchor-section">

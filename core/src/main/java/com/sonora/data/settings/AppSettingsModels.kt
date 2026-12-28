@@ -1,0 +1,1067 @@
+package com.sonora.data.settings
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.core.content.edit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+
+/** Stream quality ceilings [StreamResolver][com.sonora.data.innertube.StreamResolver] ranks YouTube's formats against. YouTube's audio is lossy: Opus... */
+@Serializable
+enum class AudioQuality(val label: String, val summary: String, val maxKbps: Int) {
+    AUTO("Auto", "Chooses quality for the connection when a song starts", 160),
+    LOW("Low", "About 64 kbps", 64),
+    NORMAL("Normal", "About 128 kbps", 128),
+    HIGH("High", "Opus up to 160 kbps", 160),
+    MAX("Lossless", "Best available lossless from add-ons, with a lossy fallback", Int.MAX_VALUE),
+}
+
+/** Conservative stream selection; unknown estimates retain High quality. */
+fun automaticAudioQuality(downstreamKbps: Int): AudioQuality = when {
+    downstreamKbps <= 0 -> AudioQuality.HIGH
+    downstreamKbps < 200 -> AudioQuality.LOW
+    downstreamKbps < 400 -> AudioQuality.NORMAL
+    else -> AudioQuality.HIGH
+}
+
+@Serializable
+enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
+
+/** Mirrors com.materialkolor.PaletteStyle by name, so this layer stays free of UI types. Two of its styles aren't offered: each made nearly the same s... */
+@Serializable(with = PaletteStyleOptionSerializer::class)
+enum class PaletteStyleOption(val label: String, val summary: String) {
+    TonalSpot("Tonal", "Calm: the colour softened, with quiet companions"),
+    Vibrant("Vibrant", "Bold, saturated colours"),
+    Expressive("Expressive", "Playful: hues pulled away from the colour"),
+    Fidelity("Fidelity", "True to the colour, with its opposite beside it"),
+    FruitSalad("Fruit salad", "Bright, every hue turned round the wheel"),
+    Neutral("Neutral", "Muted, almost grey"),
+    Monochrome("Monochrome", "Greys only"),
+    ;
+
+    companion object {
+        /** Styles no longer offered, and the kept one whose scheme each nearly matched. */
+        val dropped: Map<String, PaletteStyleOption> = mapOf("Content" to Fidelity, "Rainbow" to TonalSpot)
+
+        /** The style saved as [name]: itself, the one a dropped style moved to, or Tonal for anything else. */
+        fun fromSaved(name: String?): PaletteStyleOption =
+            entries.firstOrNull { it.name == name } ?: dropped[name] ?: TonalSpot
+    }
+}
+
+/** Saves a palette style by name, and reads back a dropped one as the style it moved to (not the default). */
+object PaletteStyleOptionSerializer : kotlinx.serialization.KSerializer<PaletteStyleOption> {
+    override val descriptor = kotlinx.serialization.descriptors.PrimitiveSerialDescriptor(
+        "com.sonora.data.settings.PaletteStyleOption", kotlinx.serialization.descriptors.PrimitiveKind.STRING,
+    )
+    override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: PaletteStyleOption) = encoder.encodeString(value.name)
+    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): PaletteStyleOption =
+        PaletteStyleOption.fromSaved(decoder.decodeString())
+}
+
+/** How hard Automix works reading songs ahead of a blend: how many songs it reads at once, how early it starts, and how long a reading may take. */
+@Serializable
+enum class AutomixPerformance(val label: String, val summary: String, val threads: Int) {
+    EFFICIENT("Efficient", "1 thread · lowest heat and battery use · reading a song may take longer", 1),
+    BALANCED("Balanced", "2 threads · reads both songs at once · the recommended balance", 2),
+    PERFORMANCE("Performance", "4 threads · starts sooner and reads the most · warmer and uses more battery", 4),
+}
+
+/** How far Automix may bend the next song's tempo, through the blend, to keep the two songs' beats in step; [maxStretch] is the furthest apart two tem... */
+@Serializable
+enum class TempoMatch(val label: String, val summary: String, val maxStretch: Double) {
+    OFF("Off", "Songs keep their own speed; only songs already at one tempo are kept in step", 0.004),
+    GENTLE("Gentle", "Tempos up to 3% apart are brought together, too little to hear", 0.03),
+    FULL("Full", "Tempos up to 8% apart are brought together while the songs blend", 0.08),
+}
+
+/** Fixed Automix lengths offered beside Auto (0), in seconds. */
+val AUTOMIX_LENGTHS = listOf(0, 4, 6, 8, 12)
+
+/** The pause, play and skip fade's shortest and longest length, in ms. */
+const val TRANSPORT_FADE_MIN_MS = 300
+const val TRANSPORT_FADE_MAX_MS = 3_000
+
+/** How much Sonora spends on smoothness and moving extras, against battery. */
+@Serializable
+enum class PerformanceProfile(val label: String, val summary: String) {
+    BATTERY_SAVER("Battery saver", "60 Hz screen, still player backgrounds and covers, no Canvas or animated covers, plain lyrics, and Automix reading one song at a time"),
+    BALANCED("Balanced", "The screen at the phone's own rate, moving backgrounds, animated covers on Wi-Fi only"),
+    PERFORMANCE("High performance", "The fastest refresh rate and everything moving, at the cost of battery"),
+}
+
+/** [ui] and [pb] as [profile] sets them; everything it doesn't touch is kept. */
+/** The switches Battery saver turns off, kept so leaving it gives them back as they were. */
+@Serializable
+data class SaverSwitches(
+    val animatedCovers: Boolean,
+    val spotifyCanvas: Boolean,
+    val movingCover: Boolean,
+    val homeMovingCovers: Boolean,
+    val blurLyrics: Boolean,
+)
+
+/** [ui] with Battery saver's switches given back, if it turned them off. */
+internal fun InterfaceSettings.withSaverRestored(): InterfaceSettings {
+    val s = saverSnapshot
+    if (s != null) return copy(
+        saverSnapshot = null,
+        animatedCovers = s.animatedCovers, spotifyCanvas = s.spotifyCanvas,
+        movingCover = s.movingCover, homeMovingCovers = s.homeMovingCovers, blurLyrics = s.blurLyrics,
+    )
+    // Battery saver was turned on before snapshots existed: the defaults are all there is to go back to.
+    if (performanceProfile == PerformanceProfile.BATTERY_SAVER) {
+        val d = InterfaceSettings()
+        return copy(
+            animatedCovers = d.animatedCovers, spotifyCanvas = d.spotifyCanvas,
+            movingCover = d.movingCover, homeMovingCovers = d.homeMovingCovers, blurLyrics = d.blurLyrics,
+        )
+    }
+    return this
+}
+
+fun performanceApplied(ui: InterfaceSettings, pb: PlaybackSettings, profile: PerformanceProfile): Pair<InterfaceSettings, PlaybackSettings> {
+    return when (profile) {
+        PerformanceProfile.BATTERY_SAVER -> ui.copy(
+            performanceProfile = profile, highRefreshRate = false, stillBackdrops = true,
+            saverSnapshot = ui.saverSnapshot ?: SaverSwitches(
+                animatedCovers = ui.animatedCovers, spotifyCanvas = ui.spotifyCanvas,
+                movingCover = ui.movingCover, homeMovingCovers = ui.homeMovingCovers, blurLyrics = ui.blurLyrics,
+            ),
+            animatedCovers = false, spotifyCanvas = false, movingCover = false, homeMovingCovers = false, blurLyrics = false,
+        ) to pb.copy(automixPerformance = AutomixPerformance.EFFICIENT)
+        PerformanceProfile.BALANCED -> ui.withSaverRestored().copy(
+            performanceProfile = profile, highRefreshRate = false, stillBackdrops = false,
+            animatedCoversWifiOnly = true,
+        ) to pb.copy(automixPerformance = AutomixPerformance.BALANCED)
+        PerformanceProfile.PERFORMANCE -> ui.withSaverRestored().copy(
+            performanceProfile = profile, highRefreshRate = true, stillBackdrops = false,
+        ) to pb.copy(automixPerformance = AutomixPerformance.PERFORMANCE)
+    }
+}
+
+/** How music reaches the DAC unchanged. */
+@Serializable
+enum class BitPerfectOutput(val label: String, val summary: String) {
+    OFF("Off", "Audio goes through Android's mixer and Sonora's effects"),
+    USB_ANDROID("USB DAC", "Android 14 opens the DAC at each track's own rate and bit depth, without mixing or resampling"),
+    USB_DIRECT("USB DAC (direct driver)", "Sonora drives the DAC itself, on any Android version, at each track's own rate. Asks for USB permission"),
+    BUILT_IN("Built-in DAC (exclusive)", "For phones and players with their own DAC: the headphone or line output opened exclusively at each track's rate. Not every device allows it"),
+    HEADPHONE_JACK("Headphone jack", "The phone's own 3.5 mm jack at each track's rate and bit depth: Android 14's bit-perfect path where the phone offers it for the jack, otherwise the jack opened exclusively. Not every phone allows it"),
+}
+
+/** The bit-perfect path in use: the chosen one, or the Android 14 switch from before there was a choice. */
+val PlaybackSettings.bitPerfectMode: BitPerfectOutput
+    get() = if (bitPerfectOutput != BitPerfectOutput.OFF) bitPerfectOutput else if (bitPerfectUsb) BitPerfectOutput.USB_ANDROID else BitPerfectOutput.OFF
+
+@Serializable
+enum class PlayerBackground(val label: String) {
+    /** The cover itself, blurred smooth and drifting slowly, as the album and playlist pages' headers. */
+    BLUR("Cover blur"),
+    /** Soft patches of several of the cover's colours, drifting into each other. */
+    MESH("Mesh"),
+    /** The cover's main colour at the top, deepening to dark, with a faint glow under the controls. */
+    GRADIENT("Gradient"),
+    ECHO_GLOW("Echo glow"),
+    AMOLED("AMOLED black"),
+}
+
+/** How the full-screen player is laid out. */
+@Serializable
+enum class PlayerStyle(val label: String, val summary: String) {
+    APPLE_MUSIC("Apple Music inspired", "Edge-to-edge artwork, quiet surfaces and crisp white controls"),
+    CLASSIC("Classic", "Big cover, title, lyric preview and every control"),
+    VINYL("Vinyl", "The cover turns as a record while the song plays"),
+    LYRICS_FIRST("Lyrics first", "A small cover on top and the lyrics taking the rest"),
+    MINIMAL("Minimal", "Cover, title, seek bar and controls; lyrics and queue a tap away"),
+    CASSETTE("Cassette", "A tape whose reels turn and wind on as the song plays"),
+    HALO("Halo", "A round cover inside a ring of moving bars"),
+    POLAROID("Polaroid", "The cover as an instant photo, swaying gently"),
+}
+
+@Serializable
+enum class AppFont(val label: String) {
+    SYSTEM("System sans"), OUTFIT("Outfit"), SERIF("Serif"), MONO("Monospace"), CUSTOM("Imported font"),
+}
+
+@Serializable
+enum class TextWeight(val label: String, val minimum: Int) {
+    REGULAR("Regular", 400), MEDIUM("Medium", 500), BOLD("Bold", 700),
+}
+
+@Serializable
+data class ThemeSettings(
+    val mode: ThemeMode = ThemeMode.SYSTEM,
+    /** Material You wallpaper colors, on Android 12 and later. */
+    val dynamicColor: Boolean = false,
+    /** ARGB seed for the generated scheme when [dynamicColor] is off. */
+    val seedColor: Int = SEED_COLORS.first(),
+    val paletteStyle: PaletteStyleOption = PaletteStyleOption.TonalSpot,
+    /** True black surfaces in dark mode, for OLED screens. */
+    val pureBlack: Boolean = true,
+    /** Re-seed the whole app from the playing track's artwork. */
+    val colorFromArtwork: Boolean = true,
+    val playerBackground: PlayerBackground = PlayerBackground.BLUR,
+    val font: AppFont = AppFont.SYSTEM,
+    val textWeight: TextWeight = TextWeight.MEDIUM,
+    /** Private copied file ID, never an external storage path or URI. */
+    val customFontId: String = "",
+    val customFontName: String = "",
+
+    )
+
+/** Reverb presets map onto android.media.audiofx.PresetReverb's. */
+@Serializable
+enum class ReverbLevel(val label: String, val preset: Short) {
+    OFF("Off", 0),
+    SMALL_ROOM("Small room", 1),
+    MEDIUM_ROOM("Room", 2),
+    LARGE_ROOM("Large room", 3),
+    MEDIUM_HALL("Hall", 4),
+    LARGE_HALL("Large hall", 5),
+    PLATE("Plate", 6),
+}
+
+@Serializable
+data class SoundSettings(
+    val speed: Float = 1f,
+    val pitch: Float = 1f,
+    val reverb: ReverbLevel = ReverbLevel.OFF,
+    /** 0..1000; drives the low-shelf in [com.sonora.playback.dsp.AudioDsp]. */
+    val bassBoost: Int = 0,
+    /** The sound circling around the listener's head. */
+    val eightD: EightD = EightD.OFF,
+    /** The sound travelling all round the listener, above and below too; takes over from [eightD]. */
+    val space: Space3DSpeed = Space3DSpeed.OFF,
+) {
+    val isDefault: Boolean get() = this == SoundSettings()
+}
+
+/** How fast 8D audio circles: once around in this many seconds. */
+@Serializable
+enum class EightD(val label: String, val periodSeconds: Float) {
+    OFF("Off", 0f),
+    SLOW("Slow", 16f),
+    MEDIUM("Medium", 10f),
+    FAST("Fast", 6f),
+}
+
+/** How fast 3D sound goes round: once in this many seconds, tipping over and under every few turns. */
+@Serializable
+enum class Space3DSpeed(val label: String, val periodSeconds: Float) {
+    OFF("Off", 0f),
+    SLOW("Slow", 14f),
+    MEDIUM("Medium", 9f),
+    FAST("Fast", 5f),
+}
+
+/** One-tap remixes. Speed and pitch move together, as on a turntable. */
+enum class RemixPreset(val label: String, val sound: SoundSettings) {
+    NORMAL("Normal", SoundSettings()),
+    SLOWED_REVERB("Slowed + reverb", SoundSettings(0.82f, 0.82f, ReverbLevel.LARGE_HALL)),
+    NIGHTCORE("Nightcore", SoundSettings(1.25f, 1.25f)),
+    SPED_UP("Sped up", SoundSettings(1.15f, 1.15f)),
+    DAYCORE("Daycore", SoundSettings(0.9f, 0.9f, ReverbLevel.MEDIUM_ROOM)),
+    VAPORWAVE("Vaporwave", SoundSettings(0.75f, 0.75f, ReverbLevel.PLATE)),
+    BASS_BOOSTED("Bass boosted", SoundSettings(bassBoost = 800)),
+    EIGHT_D("8D", SoundSettings(eightD = EightD.MEDIUM)),
+    SPACE_3D("3D", SoundSettings(space = Space3DSpeed.MEDIUM)),
+    ;
+
+    companion object {
+        fun matching(sound: SoundSettings): RemixPreset? = entries.firstOrNull { it.sound == sound }
+    }
+}
+
+/** Band centres for the 7-band equalizer, in Hz. */
+/** Band centres for the 15-band equalizer: the ISO 2/3-octave series, in Hz. */
+val EQ_BANDS_HZ = listOf(25f, 40f, 63f, 100f, 160f, 250f, 400f, 630f, 1_000f, 1_600f, 2_500f, 4_000f, 6_300f, 10_000f, 16_000f)
+
+/** The seven bands older versions saved, kept to carry those curves over. */
+private val SEVEN_BAND_HZ = listOf(60f, 150f, 400f, 1_000f, 2_400f, 6_000f, 15_000f)
+
+/** [gains] at [from] frequencies, redrawn at [EQ_BANDS_HZ] by interpolating on a log-frequency axis, flat beyond the ends. */
+fun resampleBands(gains: List<Float>, from: List<Float> = SEVEN_BAND_HZ): List<Float> {
+    if (gains.size == EQ_BANDS_HZ.size && from.size != gains.size) return gains
+    val points = from.zip(gains).sortedBy { it.first }
+    if (points.isEmpty()) return List(EQ_BANDS_HZ.size) { 0f }
+    return EQ_BANDS_HZ.map { f ->
+        val x = kotlin.math.ln(f)
+        when {
+            f <= points.first().first -> points.first().second
+            f >= points.last().first -> points.last().second
+            else -> {
+                val hi = points.indexOfFirst { it.first >= f }
+                val (f0, g0) = points[hi - 1]
+                val (f1, g1) = points[hi]
+                val t = (x - kotlin.math.ln(f0)) / (kotlin.math.ln(f1) - kotlin.math.ln(f0))
+                (g0 + (g1 - g0) * t).let { (it * 10).toInt() / 10f }
+            }
+        }
+    }
+}
+
+@Serializable
+data class EqualizerSettings(
+    val enabled: Boolean = false,
+    /** Gain per band in dB, -12..12, one per [EQ_BANDS_HZ]. */
+    val bands: List<Float> = List(15) { 0f },
+    val preampDb: Float = 0f,
+    /** Tone controls: shelves at 120 Hz and 8 kHz, dB. */
+    val bassDb: Float = 0f,
+    val trebleDb: Float = 0f,
+    /** -1 (left only) .. 1 (right only). */
+    val balance: Float = 0f,
+    /** A correction for the listener's headphones from AutoEq. */
+    val headphone: HeadphoneEq? = null,
+    /** Each output keeps its own settings: wired headphones, every Bluetooth device, a USB DAC and the phone's speaker. */
+    val perOutput: Boolean = false,
+    /** Those settings, by output key, while [perOutput] is on. */
+    val outputs: Map<String, EqSnapshot> = emptyMap(),
+) {
+    /** What one output keeps: everything above but the per-output switch and the others' settings. */
+    fun snapshot() = EqSnapshot(enabled, bands, preampDb, bassDb, trebleDb, balance, headphone)
+
+    fun with(s: EqSnapshot) = copy(
+        enabled = s.enabled, bands = s.bands, preampDb = s.preampDb, bassDb = s.bassDb,
+        trebleDb = s.trebleDb, balance = s.balance, headphone = s.headphone,
+    )
+
+    /** The part the sound depends on, without the outputs' saved settings. */
+    fun forSound() = if (outputs.isEmpty() && !perOutput) this else copy(perOutput = false, outputs = emptyMap())
+}
+
+/** One output's equalizer, as [EqualizerSettings.snapshot] takes it. */
+@Serializable
+data class EqSnapshot(
+    val enabled: Boolean = false,
+    val bands: List<Float> = List(15) { 0f },
+    val preampDb: Float = 0f,
+    val bassDb: Float = 0f,
+    val trebleDb: Float = 0f,
+    val balance: Float = 0f,
+    val headphone: HeadphoneEq? = null,
+)
+
+/** One AutoEq parametric profile: its preamp and filters, as published. */
+@Serializable
+data class HeadphoneEq(
+    val name: String,
+    /** Who measured it, e.g. "oratory1990". */
+    val source: String,
+    val preampDb: Float,
+    val filters: List<ParametricFilter>,
+)
+
+@Serializable
+data class ParametricFilter(val type: FilterType, val freqHz: Float, val gainDb: Float, val q: Float)
+
+@Serializable
+enum class FilterType { PEAK, LOW_SHELF, HIGH_SHELF }
+
+/** Where a preset sits on the equalizer page. */
+enum class EqGroup(val label: String) { SIGNATURE("Signature"), SITUATION("For the moment"), GENRE("Genres") }
+
+/** Curves for the 15 bands. */
+enum class EqPreset(val label: String, val bands: List<Float>, val summary: String = "", val group: EqGroup = EqGroup.GENRE) {
+    FLAT("Flat", List(15) { 0f }, "The song as mastered", EqGroup.SIGNATURE),
+    /** Deep, clean lows and open highs. */
+    STUDIO("Studio", listOf(2.6f, 2.8f, 2.2f, 0.6f, -1.8f, -2.6f, -1.2f, 0f, 1.2f, 2.4f, 3.6f, 4.0f, 4.2f, 4.5f, 4.8f), "Firm lows, clear mids, open top", EqGroup.SIGNATURE),
+    HIFI("Hi-Fi", listOf(2.5f, 2.2f, 1.6f, 0.8f, 0f, -0.6f, -0.8f, -0.4f, 0f, 0.4f, 1f, 1.6f, 2f, 2.4f, 2.6f), "A gentle smile: a touch more weight and sparkle", EqGroup.SIGNATURE),
+    WARM("Warm", resampleBands(listOf(3f, 2f, 1f, 0f, -1f, -2f, -2f)), "Rounder, softer highs", EqGroup.SIGNATURE),
+    BRIGHT("Bright", resampleBands(listOf(-1f, 0f, 0f, 1f, 2f, 4f, 5f)), "More detail and presence", EqGroup.SIGNATURE),
+    TREBLE_AIR("Air", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0.5f, 1f, 2f, 3f, 4.5f, 5.5f), "Shimmer above 10 kHz, nothing else touched", EqGroup.SIGNATURE),
+    LATE_NIGHT("Late night", listOf(5f, 4.5f, 3.5f, 2f, 0.5f, -0.5f, -1f, -1f, -0.5f, 0f, 0.5f, 1.5f, 2.5f, 3f, 3f), "Full sound at low volume, as ears hear less bass and treble when it's quiet", EqGroup.SITUATION),
+    LOUDNESS("Loudness", resampleBands(listOf(5f, 3f, 0f, -1f, 0f, 3f, 4f)), "Punchy lows and highs for noisy places", EqGroup.SITUATION),
+    PHONE_SPEAKER("Phone speaker", listOf(-6f, -6f, -3f, 1f, 2.5f, 2f, 1f, 0f, 0f, 1f, 2f, 2f, 1f, 0.5f, 0f), "Leaves out bass a small speaker can't play, so it doesn't rattle", EqGroup.SITUATION),
+    CAR("Car", listOf(3f, 3f, 2.5f, 1f, 0f, -1f, -1f, 0f, 0.5f, 1f, 1.5f, 2f, 2f, 1.5f, 1f), "Lows and clarity that carry over road noise", EqGroup.SITUATION),
+    SPEECH("Speech", listOf(-6f, -5f, -3f, -1f, 0f, 0.5f, 1f, 1.5f, 2f, 3f, 3f, 2f, 0f, -1f, -2f), "Podcasts and talk: voices forward, rumble gone", EqGroup.SITUATION),
+    VOCAL_CLARITY("Vocal clarity", listOf(-1.5f, -1.5f, -1f, -0.5f, 0f, -0.5f, 0f, 1f, 2f, 3f, 3f, 2f, 1f, 0.5f, 0f), "Singers step out of the mix", EqGroup.SITUATION),
+    BASS("Bass", resampleBands(listOf(6f, 4f, 1f, 0f, 0f, 0f, 0f)), "More low end", EqGroup.GENRE),
+    DEEP_BASS("Deep bass", listOf(6f, 5.5f, 4.5f, 3f, 1.5f, 0f, -1f, -1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), "Sub-bass you feel", EqGroup.GENRE),
+    HIPHOP("Hip-hop", listOf(5f, 5f, 4f, 2.5f, 0.5f, -1f, -1.5f, -1f, 0f, 1f, 1.5f, 1f, 1.5f, 2f, 2f), "Heavy kick, clear vocals", EqGroup.GENRE),
+    VOCAL("Vocal", resampleBands(listOf(-2f, -1f, 1f, 3f, 3f, 1f, 0f)), "Warm, forward voices", EqGroup.GENRE),
+    ROCK("Rock", listOf(4f, 4f, 3.5f, 2.5f, 1f, -0.5f, -1.5f, -1.5f, -0.5f, 1f, 2.5f, 3.5f, 4f, 4f, 4f), "Big drums, bite in the guitars", EqGroup.GENRE),
+    POP("Pop", listOf(-1f, -0.5f, 0.5f, 1.5f, 2.5f, 3f, 2.5f, 1.5f, 0.5f, 0f, -0.5f, -0.5f, 0f, 0.5f, 1f), "Present, polished mids", EqGroup.GENRE),
+    ELECTRONIC("Electronic", resampleBands(listOf(5f, 3f, 0f, -2f, 1f, 3f, 4f)), "Deep drops, crisp hats", EqGroup.GENRE),
+    ACOUSTIC("Acoustic", resampleBands(listOf(3f, 2f, 1f, 1f, 2f, 2f, 1f)), "Natural body and string detail", EqGroup.GENRE),
+    CLASSICAL("Classical", listOf(3f, 3f, 2.5f, 2f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, -1f, -1.5f, -2f, -2.5f), "A hall's warmth, gentle highs", EqGroup.GENRE),
+}
+
+@Serializable
+data class PlaybackSettings(
+    /** The sleep timer fades the music out over its last minutes instead of stopping it dead. */
+    val sleepWindDown: Boolean = true,
+    val wifiQuality: AudioQuality = AudioQuality.HIGH,
+    val mobileQuality: AudioQuality = AudioQuality.HIGH,
+    /** Carry the signal to the output as 32-bit float. */
+    val floatOutput: Boolean = true,
+    val preferUsbDac: Boolean = true,
+    /** Slowly level every track toward the same loudness. */
+    val loudnessNormalization: Boolean = true,
+    /** Level songs on the phone's own speaker too. */
+    val normalizeOnSpeaker: Boolean = false,
+    /** Where normalization sets songs: below, at or above YouTube's reference level. */
+    val volumeLevel: VolumeLevel = VolumeLevel.LOUD,
+    /** Off by default, and saved under a new name so it goes off once for everyone. */
+    @SerialName("skipSilenceOff")
+    val skipSilence: Boolean = false,
+    /** Mid/side stereo widening. */
+    val spatialAudio: Boolean = false,
+    /** The "Clarity" tone curve in the app's DSP. */
+    val clarity: Boolean = false,
+    /** When the queue runs out, recommended songs keep coming. */
+    @SerialName("autoplayOn")
+    val autoplay: Boolean = true,
+    /** Autoplay won't add anything already played or queued this session. */
+    val noRepeatInSession: Boolean = false,
+    /** Radio and mixes play the song, not its music video, when YouTube Music has both: its own Song/Video switch, set to Song. */
+    val songsOnly: Boolean = true,
+    /** Whose suggestions autoplay and Home's "Because you played" follow. */
+    val recommender: Recommender = Recommender.YOUTUBE,
+    val listeningHistoryTarget: com.sonora.data.history.ListeningHistoryTarget = com.sonora.data.history.ListeningHistoryTarget.YOUTUBE_MUSIC,
+    val pauseListeningHistory: Boolean = false,
+    /** Listens made in YouTube Music or other apps on the account come into Sonora's history. */
+    val importAccountHistory: Boolean = true,
+    /** Smart shuffle can be chosen: the player's shuffle button gets a third state, and a long press on a playlist or album's Shuffle starts it. */
+    val smartShuffle: Boolean = true,
+    val stopOnTaskRemoved: Boolean = true,
+    /** TV: pause when Sonora leaves the screen (Home pressed, another app opened), keeping the queue where it is. */
+    val pauseWhenLeaving: Boolean = false,
+    /** Swiping a song row plays it next (toward the end of the line) or adds it to the queue (toward the start). */
+    val swipeToQueue: Boolean = true,
+    /** Buffer the next track and resolve its neighbours early, for instant skips. */
+    val preloadUpcoming: Boolean = true,
+    /** Deepen preloading (20s buffer, 3 neighbours resolved) when on Wi-Fi or unmetered networks. */
+    val preloadBoostOnWifi: Boolean = false,
+    /** With [preloadUpcoming], how much of a song ahead that starts on its FLAC is fetched before it plays: its first seconds only, or as much as of a You... */
+    val losslessPreload: LosslessPreload = LosslessPreload.START,
+    /** When the player fetches less ahead to spend less data: see [com.sonora.data.DataPolicy]. */
+    val dataSaver: DataSaver = DataSaver.MOBILE,
+    /** A downloaded song streams in its best quality while there's internet; its file plays offline. */
+    val streamDownloadsOnline: Boolean = true,
+    /** With [streamDownloadsOnline], mobile data streams too; off, a downloaded song streams on Wi-Fi only. */
+    val streamDownloadsOnMobile: Boolean = true,
+    /** A downloaded song streams only when a stream could beat its file; otherwise the file plays. */
+    val streamDownloadsOnlyIfBetter: Boolean = true,
+    /** Swap to a clearly better stream mid-song when one turns up. */
+    val qualityUpgrade: Boolean = true,
+    /** Songs that have a music video get a Song / Video switch in the player, swapping the playing song onto its video and back where it stands. */
+    val videoModeEnabled: Boolean = true,
+    /** Music-video size on Wi-Fi, by its short side (720 is 720p); 0 is Auto, the size the connection can feed. */
+    val wifiVideoQuality: Int = 0,
+    /** Music-video size on mobile data; see [wifiVideoQuality]. */
+    val mobileVideoQuality: Int = 0,
+    /** Community FLAC lookup runs after playback starts. Downloads remain YouTube audio. */
+    val losslessStreaming: Boolean = false,
+    /** No longer read: its default let FLAC stream on mobile data. See [losslessWifiOnly]. */
+    val losslessUnmeteredOnly: Boolean = false,
+    /** Mobile data plays YouTube's own stream even with Lossless chosen; FLAC and JioSaavn wait for Wi-Fi. */
+    val losslessWifiOnly: Boolean = true,
+    /** The phone's own speaker plays YouTube's stream even with Lossless chosen: it can't carry the difference, so FLAC there only costs data and battery. */
+    val losslessOffSpeaker: Boolean = false,
+    val losslessHiRes: Boolean = false,
+    val jioSaavnQuality: Boolean = false,
+    /** Optional base URL implementing Meld's /api/get-music and /api/download-music protocol. */
+    val qobuzRelayUrl: String = "",
+    /** Overlap the end of a song with the start of the next; 0 is off. */
+    val crossfadeSeconds: Int = 0,
+    /** Automix: read the end of each song and the start of the next, and blend them where and for as long as suits the two, on the beat when there is one. */
+    val automix: Boolean = false,
+    /** How hard Automix works reading the songs ahead of each blend. */
+    val automixPerformance: AutomixPerformance = AutomixPerformance.BALANCED,
+    /** How long Automix blends, in seconds: 0 lets it choose from the two songs. */
+    val automixSeconds: Int = 0,
+    /** How far Automix bends the next song's tempo to keep the two in step. */
+    val tempoMatch: TempoMatch = TempoMatch.FULL,
+    /** Automix blends in full even where its reading of the songs is unsure (keys that clash, a beat that isn't clear). */
+    val automixAlwaysMix: Boolean = false,
+    /** Songs of one album played in its order run into each other as recorded (a live album, a continuous mix): no crossfade or Automix between them. */
+    val gaplessAlbums: Boolean = true,
+    /** Pause, play and a skip by hand fade the sound out and in instead of cutting it. */
+    val transportFade: Boolean = false,
+    /** How long those fades last, in ms ([TRANSPORT_FADE_MIN_MS] to [TRANSPORT_FADE_MAX_MS]). */
+    val transportFadeMs: Int = 1_000,
+    /** Bit-perfect output to a USB DAC (Android 14+): no mixing, effects or resampling. */
+    val bitPerfectUsb: Boolean = false,
+    /** Which bit-perfect path, if any (see [BitPerfectOutput]); [bitPerfectUsb] is the Android 14 one. */
+    val bitPerfectOutput: BitPerfectOutput = BitPerfectOutput.OFF,
+    /** Let the phone's own effects (Dolby, SoundAlive, system EQ) process playback. */
+    val systemEffects: Boolean = true,
+    /** Carry on playing when headphones are plugged in or a Bluetooth device connects. */
+    val resumeOnConnect: Boolean = false,
+    /** Pause when the media volume is turned all the way down, and resume when it comes back up. */
+    val pauseAtZeroVolume: Boolean = false,
+    /** Play again when another app (a Reel, a Short) that took the sound stops (see ResumeAfterOthers). */
+    val resumeAfterOtherApps: Boolean = false,
+    /** Skip the non-music parts of music videos, from SponsorBlock. */
+    @SerialName("skipNonMusicOff")
+    val sponsorBlock: Boolean = false,
+    /** SponsorBlock categories to skip, by API name. */
+    val sponsorBlockCategories: Set<String> = DEFAULT_SPONSORBLOCK_CATEGORIES,
+)
+
+val DEFAULT_SPONSORBLOCK_CATEGORIES = setOf("music_offtopic", "sponsor", "selfpromo", "interaction")
+
+@Serializable
+data class InterfaceSettings(
+    // playlistGrid, read by nothing and offered nowhere, and liquidGlass, the Liquid Glass switch
+    // (both glass styles left are Liquid Glass), were dropped: saved settings still carrying
+    // them read as before, the keys ignored.
+    /** Playlists on Library as a list down the page, grouped by where they're from, rather than a row of tiles. */
+    val playlistList: Boolean = false,
+    /** Playlists pinned to the top of Library, first pinned first: a local playlist's id, or a YouTube Music browse id. */
+    val pinnedPlaylists: List<String> = emptyList(),
+    /** The phone as a TV remote: how far the TV's cursor moves for a finger's move, 0.5 to 2.5 times. */
+    val remotePointerSpeed: Float = 1f,
+    /** Two fingers drag the page along with them, as on a phone; off, the other way. */
+    val remoteNaturalScroll: Boolean = true,
+    /** A tap on the trackpad clicks. */
+    val remoteTapToClick: Boolean = true,
+    /** The remote opens on the trackpad; off, on the buttons. The last one used is kept. */
+    val remoteStartOnTrackpad: Boolean = true,
+    /** The phone's volume buttons change the TV's volume while the remote is open. */
+    val remoteVolumeKeys: Boolean = true,
+    /** Lite mode: the same pages and layout, without the effects a TV or an older phone can't draw smoothly (glass, blur, glows, moving and animated cover... */
+    val liteMode: Boolean = false,
+    /** Lite mode has been offered on this device (turned on if it suited), after which it's the listener's. */
+    val liteChecked: Boolean = false,
+    /** The switches Lite mode turned off, as they were just before it; given back when it's turned off. */
+    val liteSnapshot: LiteSwitches? = null,
+    val reduceAnimation: Boolean = false,
+    /** "What's this song?" from Quick Settings, the widget or the icon's shortcut listens in a small card over the app on screen instead of opening Sonora... */
+    val recognizeOverApps: Boolean = true,
+    /** The song menu opens as a plain page, there at once with no animation, instead of a card rising from the bottom. */
+    val liteThreeDotMenu: Boolean = false,
+    /** The mark's dive into the app when it starts. */
+    val openingAnimation: Boolean = true,
+    /** A song tapped in a list flips its cover into a disc that drops into the mini player, and the player's cover first fills in through a drop of glass... */
+    val liquidSongStart: Boolean = false,
+    /** Solid fills instead of frosted glass. */
+    val reduceBlur: Boolean = false,
+    /** The Material look: flat Material You surfaces in the wallpaper's colours, with no glass or blur (see [materialLookApplied]). */
+    val materialLook: Boolean = false,
+    /** What the Material look changed, as it was just before; given back when it's turned off. */
+    val materialSnapshot: MaterialSwitches? = null,
+    /** How every sheet is filled: frosted blur, or the app's own theme. */
+    val sheetStyle: SheetStyle = SheetStyle.BLUR,
+    val fullScreenCover: Boolean = false,
+    /** Playlist and album pages open with their cover filling the top of the page, edge to edge. */
+    val fullScreenListCover: Boolean = false,
+    /** How album, playlist and artist pages are laid out (Settings › Page layout). */
+    val pageLayout: PageLayout = PageLayout.CLASSIC,
+    /** Liked Music's cover is the newest liked song's artwork; off, it is Liked Music's own heart cover. */
+    val likedCoverFromLatest: Boolean = false,
+    /** How round the player's cover is, in dp: 0 is a square with sharp corners. Not used with [fullScreenCover]. */
+    val coverCornerDp: Int = 28,
+    val coverColorBackground: Boolean = false,
+    val hideVolumeBar: Boolean = false,
+    /** Volume keys move the volume without Android's panel; only offered while the player's own slider is shown. */
+    val hideDeviceVolumeBar: Boolean = false,
+    val hideSongStatus: Boolean = false,
+    val hideOutputDevice: Boolean = false,
+    /** The Comments button in the player (in the pill beside the audio output) and in the song's menu. */
+    val commentsButton: Boolean = true,
+    /** Show the current lyric above the controls, independently of the player layout. */
+    val lyricsPreview: Boolean = true,
+    val syncedLyrics: Boolean = true,
+    val blurLyrics: Boolean = true,
+    /** On the lyrics view, the controls slide away after a few seconds untouched, leaving the lyrics. */
+    val lyricsFocus: Boolean = true,
+    /** The mini player's glass takes the cover's colour; off keeps it plain. */
+    val miniPlayerTint: Boolean = true,
+    /** An artist's page is washed with a deep shade of their photo's colour; off keeps the theme's own. */
+    val artistPageTint: Boolean = true,
+    /** How deep that wash is: a soft wash of the photo's colour, or the deep shade alone. */
+    val artistShade: ArtistShade = ArtistShade.LIGHT,
+    /** What is behind a playlist, album or Liked page: the cover's colour and blur, or the theme's plain background. */
+    val listBackground: ListBackground = ListBackground.AMBIENT,
+    /** What the Play, Shuffle and Save buttons in a playlist, album, Liked or artist page's header are made of. */
+    val pageButtons: PageButtons = PageButtons.GLASS,
+    val statsForNerds: Boolean = false,
+    val recentsAsGrid: Boolean = false,
+    /** Speed dial at the top of Home: the most-played songs, albums and artists. */
+    val speedDial: Boolean = true,
+    /** Listening streaks and small milestones under Home's greeting. */
+    val homeStreaks: Boolean = true,
+    /** The daylist card near the top of Home. */
+    val homeDaylist: Boolean = true,
+    /** The Podcasts tab in the dock and podcast rows on Home; off, both are left out. */
+    val podcasts: Boolean = true,
+    /** The Radio tab in the dock (the account's mixes and live stations); off, the dock is a tab shorter. */
+    val radioTab: Boolean = true,
+    /** The full-screen video fills the screen instead of fitting inside it; the fit/fill button and a two-finger pinch set it, and it is kept between sessions. */
+    val videoCrop: Boolean = false,
+    /** The fitted full-screen video's colours glow into the black around it, YouTube's ambient mode; the button beside fit/fill sets it. */
+    val videoAmbient: Boolean = false,
+    /** A playing video leaves its small box and stretches to the screen's edges after a few seconds; pausing shrinks it back into the box. */
+    val videoGrow: Boolean = false,
+    /** Draw the played part of the seek bar as a moving wave. */
+    val wavySeekbar: Boolean = false,
+    /** The song's own wave above the seek bar, read from the audio already on the phone. */
+    val seekbarWaveform: Boolean = true,
+    /** How thick the seek bar's track is. */
+    val seekbarThickness: SeekbarThickness = SeekbarThickness.REGULAR,
+    /** What marks the place on the seek bar. */
+    val seekbarThumb: SeekbarThumb = SeekbarThumb.DOT,
+    /** The played part's colour. */
+    val seekbarColor: SeekbarColor = SeekbarColor.GRADIENT,
+    /** What the time on the right of the seek bar shows. */
+    val seekbarTime: SeekbarTime = SeekbarTime.LEFT,
+    /** The audio details page: cards of format, routing and source, or the live pipeline. */
+    val signalPathStyle: SignalPathStyle = SignalPathStyle.DETAILS,
+    /** Small dots on the seek bar where the song's parts (verse, chorus) begin. */
+    val seekbarMarks: Boolean = true,
+    /** A "Skip to chorus" button beside the source pill, when the lyrics mark the chorus. */
+    val skipToChorus: Boolean = false,
+    /** The pill under the title naming where the audio comes from and its quality. */
+    val sourcePill: Boolean = true,
+    /** The filled like heart (and the Apple-style star) takes the playing cover's colour. */
+    val likeCoverColor: Boolean = false,
+    /** A soft light in the cover's colour under the player's cover. */
+    val coverGlow: Boolean = true,
+    /** Double-tapping the cover's left or right side goes back or on ten seconds. */
+    val doubleTapSeek: Boolean = true,
+    /** While the seek bar is dragged, the lyric line at that point shows above the finger. */
+    val lyricScrubPreview: Boolean = true,
+    /** Sharp album covers from Apple Music, Deezer or the Cover Art Archive in the player. */
+    val albumCovers: Boolean = true,
+    /** Apple Music's animated album covers loop, muted, in the player's cover. */
+    val animatedCovers: Boolean = true,
+    /** An artist's handwritten signature over their photo on the artist page, from [signatureApi]. */
+    val artistSignatures: Boolean = true,
+    /** The artist-signature service asked for signatures (GET /v1/signatures?artist=…). */
+    val signatureApi: String = com.sonora.data.covers.ArtistSignatures.DEFAULT_API,
+    /** How sharp Apple's animated covers play; sharper uses more data. */
+    val motionQuality: MotionQuality = MotionQuality.MEDIUM,
+    /** Animated covers and Spotify Canvas only load on Wi-Fi or another unmetered network. */
+    val animatedCoversWifiOnly: Boolean = true,
+    /** With Spotify connected, its Canvas loops behind the player. */
+    val spotifyCanvas: Boolean = true,
+    /** How a Canvas turns from the title down, so the controls over it read. */
+    val canvasLook: CanvasLook = CanvasLook.TINT,
+    /** While a Canvas plays on the cover, the controls slide down after a few seconds, leaving the title. */
+    val canvasFocus: Boolean = true,
+    /** While a Canvas takes the screen, the song's current lyric line stays under the title. */
+    val canvasLyricsLine: Boolean = true,
+    /** While a video plays on the cover, the controls slide down after a few seconds, leaving the title. The video's own switch, apart from the Canvas'. */
+    val videoFocus: Boolean = true,
+    /** While a video takes the screen, the song's current lyric line stays under the title. The video's own switch, apart from the Canvas'. */
+    val videoLyricsLine: Boolean = true,
+    /** With Spotify connected, songs liked here are saved to Spotify's Liked Songs too. */
+    val spotifySaveLikes: Boolean = true,
+    /** With Spotify connected, Home shows Spotify's mixes made for the listener. */
+    val spotifyMixes: Boolean = true,
+    val lyricsAnimation: LyricsAnimation = LyricsAnimation.FLUID,
+    /** Lyrics text size, as a fraction of the standard size. */
+    val lyricsTextScale: Float = 1f,
+    val playerStyle: PlayerStyle = PlayerStyle.CLASSIC,
+    val dockMotion: DockMotion = DockMotion.MINIMIZE,
+    val controlStyle: ControlStyle = ControlStyle.BLOOM,
+    /** The cover drifts and zooms slowly in the player while a song plays. */
+    val movingCover: Boolean = true,
+    /** One or two of Home's song and album cards drift and zoom the same way while the page sits still. */
+    val homeMovingCovers: Boolean = true,
+    /** How strong taps and buzzes are, 0 (off) to 1. */
+    val hapticStrength: Float = 0.6f,
+    /** Look for a new release once a day when the app opens. */
+    val checkForUpdates: Boolean = true,
+    /** Anonymous usage telemetry is disabled by default. */
+    val countUsage: Boolean = false,
+    /** How the glass of the dock, buttons and bars looks. */
+    val glassStyle: GlassStyle = GlassStyle.MATTE,
+    /** The version of the glass style choices [glassStyle] was saved under, [GLASS_STYLE_VERSION] for anything made now. */
+    val glassStyleVersion: Int = GLASS_STYLE_VERSION,
+    /** Whether a list of choices in Settings opens as a page of its own or a popup sheet. */
+    val choiceMenus: ChoiceMenuStyle = ChoiceMenuStyle.SCREEN,
+    /** Pages blur and fade out as they scroll under the status bar. */
+    val frostedTopEdge: Boolean = true,
+    /** The status bar and the navigation bar sit on the page's background colour instead of the page showing through them. */
+    val solidSystemBars: Boolean = false,
+    /** How the dock's highlight travels between tabs. */
+    val dockLens: DockLens = DockLens.STRETCH,
+    /** On pages that are destinations in themselves - Liked, a playlist, an artist, Settings, History - the dock and Search slide away past the screen's e... */
+    val dockSlidesAway: Boolean = false,
+    /** How one page gives way to the next. */
+    val pageTransition: PageTransition = PageTransition.SLIDE,
+    val lyricsAlign: LyricsAlign = LyricsAlign.LEFT,
+    /** A soft glow around the line being sung, whatever the lyrics animation. */
+    val lyricsGlow: Boolean = false,
+    /** While lyrics are on screen and a song plays, the screen stays on instead of dimming and locking. */
+    @SerialName("keepLyricsAwake")
+    val keepScreenOnLyrics: Boolean = true,
+    /** On the lyrics page the device's navigation bar is hidden, its space left empty. */
+    val hideNavigationBarOnLyrics: Boolean = false,
+    /** On the lyrics page the phone's status bar is hidden, its space left empty. */
+    val hideStatusBarOnLyrics: Boolean = false,
+    /** High performance mode: ask for a fast refresh rate while the app is open. */
+    val highRefreshRate: Boolean = true,
+    /** The profile last chosen (Settings › Performance profile); the switches it set may have been changed since. */
+    val performanceProfile: PerformanceProfile = PerformanceProfile.PERFORMANCE,
+    /** The switches Battery saver turned off, as they were just before it; given back when another profile is chosen. */
+    val saverSnapshot: SaverSwitches? = null,
+    /** Player backgrounds and their glow hold still instead of drifting (Battery saver). */
+    val stillBackdrops: Boolean = false,
+    /** The rate high performance mode asks for, in Hz; 0 (saved by older versions) counts as 60. */
+    val refreshRateHz: Int = 60,
+    /** How the full player rises over the page and drops away. */
+    val playerMotion: PlayerMotion = PlayerMotion.SPRING,
+    /** How the player's cover gives way to the next song's. */
+    val coverChange: CoverChange = CoverChange.FADE,
+    /** The first-run welcome: whether it's still to be shown. See [com.sonora.data.Welcome]. */
+    val welcome: WelcomeState = WelcomeState.UNDECIDED,
+    /** On wide windows (tablets, unfolded phones, phones on their side): the tabs in a rail and pages in a readable column. */
+    val wideLayout: Boolean = true,
+    /** On large screens, the player stays docked beside the page while a song is loaded. */
+    val sidePlayer: Boolean = true,
+    /** Your top songs play behind the Wrapped story; off is its mute button, kept for next time. */
+    val wrappedMusic: Boolean = true,
+)
+
+/** Where the first-run welcome stands. */
+@Serializable
+enum class WelcomeState {
+    UNDECIDED,
+    /** To be shown: a fresh install, or "Show the welcome again". */
+    DUE,
+    /** Seen, skipped, or not needed because the app was already in use. */
+    SEEN,
+}
+
+/** How the cover changes when the song does. */
+@Serializable
+enum class CoverChange(val label: String, val summary: String) {
+    FADE("Fade", "The new cover fades in as it settles to size"),
+    CAROUSEL("Carousel", "Covers slide past in the direction you skipped"),
+    FLIP("Flip", "The cover turns over like a card to show the next one"),
+    DECK("Deck", "The next cover drops onto the pile and the old one sinks under it"),
+    ZOOM("Zoom through", "The old cover rushes past you as the new one grows in from behind it"),
+    DISSOLVE("Dissolve", "The old cover blurs away while the new one comes into focus"),
+    CUBE("Cube", "The covers turn like two faces of a cube, hinged on the edge they share"),
+    REVEAL("Reveal", "The new cover opens out of the middle as a growing circle"),
+    TOSS("Toss", "The old cover is flung off to the side and the new one drops into place"),
+}
+
+/** How the full-screen player opens and closes. */
+@Serializable
+enum class PlayerMotion(val label: String, val summary: String) {
+    SPRING("Spring", "Rises quickly and settles with a hint of give"),
+    SMOOTH("Smooth", "One slow, even glide with no bounce"),
+    BOUNCY("Bouncy", "Overshoots the top a little and bounces into place"),
+    SNAPPY("Snappy", "Up and down in a blink"),
+    ECHO("Echo", "A soft spring that settles without bouncing"),
+}
+
+/** The look of album, playlist and artist pages. */
+@Serializable
+enum class PageLayout(val label: String, val summary: String) {
+    CLASSIC("Classic", "The page as it has always been, with the cover set as Full-screen playlist covers says"),
+    POSTER("Poster", "Covers and artist photos fill the top of the page, with big titles, spaced capitals and round buttons"),
+}
+
+/** What fills every sheet in the app: a frosted blur of what's behind it, the app's own theme, or a plain fill. */
+@Serializable
+enum class SheetStyle(val label: String, val summary: String) {
+    BLUR("Blur", "A frosted blur of the page behind the sheet"),
+    THEME("Dynamic theme", "The app's own theme, changing with the page the sheet opens over"),
+    SOLID("Solid", "A plain dark or light fill, with no blur and no colour from the page"),
+}
+
+/** The glass the floating parts of the app are made of, in the order Settings offers them. */
+@Serializable
+enum class GlassStyle(val label: String, val summary: String) {
+    /** The web player's Liquid Glass, the one the Poster layout was made with. */
+    WEB("Liquid Glass", "Clear glass, lightly blurred, that bends and brightens what's behind it at the edges, with a lit rim (Android 13+)"),
+    /** Called Liquid once, and the default before [WEB]. */
+    LIQUID("Frosted", "Softly frosted glass whose edges bend and split the light, with a bright rim (Android 13+)"),
+    /** Matte brushed metallic editorial theme with sharp chalk/graphite contrast and no heavy blur. */
+    MATTE("Matt Brushed Metal", "Graphite and satin aluminium surfaces with crisp monochrome contrast"),
+}
+
+/** The version of the [GlassStyle] choices; see [InterfaceSettings.glassStyleVersion]. */
+const val GLASS_STYLE_VERSION = 3
+
+/** How strongly an artist's page takes the colour of their photo. */
+@Serializable
+enum class ArtistShade(val label: String, val summary: String) {
+    LIGHT("Light", "A soft wash of the photo's colour over the whole page"),
+    DARK("Dark", "A deep shade of the photo's colour, close to black"),
+}
+
+/** What sits behind the songs on playlist, album and Liked pages. */
+@Serializable
+enum class ListBackground(val label: String, val summary: String) {
+    AMBIENT("Ambient colours", "The cover's colours wash down the page and fade out at the very bottom, like the artist page"),
+    COVER("Cover blur", "The cover's colour fades down the page, over a soft blur of the cover"),
+    PLAIN("Plain", "The app's own light or dark background"),
+}
+
+/** What the buttons in a playlist, album, Liked or artist page's header (Play, Shuffle, Save, Follow) are made of. */
+@Serializable
+enum class PageButtons(val label: String, val summary: String) {
+    GLASS("Glass", "Glass in the chosen glass style, over the cover or photo behind it, which Liquid Glass bends and frosted glass blurs"),
+    ACCENT("Accent colour", "A solid fill in the colour of the page's cover or artist photo, with no blur"),
+}
+
+/** How a choice in Settings (quality, glass style, and so on) is picked from a list. */
+@Serializable
+enum class ChoiceMenuStyle(val label: String, val summary: String) {
+    SCREEN("Full screen", "Opens a page of its own to choose from"),
+    POPUP("Popup", "A sheet that slides up over the page"),
+}
+
+/** How the dock's highlight moves to the tab you pick. */
+@Serializable
+enum class DockLens(val label: String, val summary: String) {
+    STRETCH("Hop", "Lifts off as raised glass, flies to the tab and lands as a soft pill"),
+    JELLY("Jelly", "Stretches, overshoots and wobbles into place"),
+    GLIDE("Glide", "Slides across in one piece"),
+}
+
+/** How pages come and go. */
+@Serializable
+enum class PageTransition(val label: String, val summary: String) {
+    SLIDE("Push", "Pages push in from the side, as on iPhone"),
+    FADE("Fade through", "The page fades out, then the next fades in and settles"),
+    ZOOM("Depth", "Pages come forward from behind; going back, they sink away"),
+    RISE("Rise", "Pages rise like cards over the one before, which sinks back a little"),
+    GROW("Grow from cover", "Albums and playlists open out of the cover you tapped; other pages push in"),
+}
+
+@Serializable
+enum class LyricsAlign(val label: String) {
+    LEFT("Left"),
+    CENTER("Centre"),
+}
+
+@Serializable
+data class LibrarySettings(
+    /** A MediaStore relative path ("Music/"), or null for every folder. */
+    val localFolder: String? = null,
+    /** One folder the user picked through Android's folder picker (a tree uri). */
+    val localTree: String? = null,
+    /** [localTree]'s name, as the picker showed it. */
+    val localTreeName: String? = null,
+    val filterNonMusic: Boolean = true,
+    val songCacheMb: Int = 512,
+    val downloadQuality: AudioQuality = AudioQuality.MAX,
+    val downloadWifiOnly: Boolean = true,
+    val smartDownloads: Boolean = false,
+    val smartDownloadLimit: Int = 250,
+    val smartDownloadMinBattery: Int = 25,
+    /** Smart downloads also keep the start of today's mixes (daylist, daily, genre and Discover). */
+    val smartDownloadMixes: Boolean = true,
+    /** Also copy each download into the phone's Music folder, in a format other apps play; see [com.sonora.data.download.DownloadExport]. */
+    val exportDownloads: Boolean = false,
+    /** Leave out songs and albums marked explicit; see [com.sonora.data.ContentFilter]. */
+    val hideExplicit: Boolean = false,
+    /** Notify about new albums and singles from followed artists. */
+    val releaseAlerts: Boolean = true,
+    /** Keep the playlists and albums opened on this phone, whole, so they open in full at once and are only checked for changes; see [com.sonora.data.libr... */
+    val cachePlaylists: Boolean = true,
+)
+
+/** The level loudness normalization aims for, against YouTube's reference (about -14 LUFS). */
+@Serializable
+enum class VolumeLevel(val label: String, val summary: String, val offsetDb: Float, val maxGainDb: Float) {
+    QUIET("Quiet", "About 5 dB under YouTube's level, for quiet rooms and long listens", -5f, 3f),
+    NORMAL("Normal", "YouTube's own reference level", 0f, 3f),
+    LOUD("Loud", "Less reduction for loud tracks, without boosting quiet tracks", 5f, 9f),
+}
+
+/** How far a FLAC is fetched ahead: see [PlaybackSettings.losslessPreload]. */
+@Serializable
+enum class LosslessPreload(val label: String, val summary: String) {
+    START("Off", "Songs ahead fetch only their first 10 seconds of FLAC, enough to start on it at once"),
+    UNMETERED("Unmetered only", "On Wi-Fi, songs ahead fetch their FLAC as far as a YouTube song; on mobile data, the first 10 seconds"),
+    ALWAYS("Always", "Songs ahead fetch their FLAC as far as a YouTube song, on any network"),
+}
+
+/** When Data saver is in use: see [PlaybackSettings.dataSaver] and [com.sonora.data.DataPolicy]. */
+@Serializable
+enum class DataSaver(val label: String, val summary: String) {
+    OFF("Off", "Songs load ahead as usual on every connection"),
+    MOBILE("On mobile data", "On mobile data, metered Wi-Fi or with Android's Data Saver on: a song loads at most 2 minutes ahead, stops loading soon after you pause, and less is readied ahead. Sound quality is unchanged"),
+    ALWAYS("Always", "On every connection: a song loads at most 2 minutes ahead, stops loading soon after you pause, and less is readied ahead. Sound quality is unchanged"),
+}
+
+/** Whose recommendations pick the songs autoplay adds. Every song still plays from YouTube Music. */
+@Serializable
+enum class Recommender(val label: String, val summary: String) {
+    YOUTUBE("YouTube Music", "YouTube Music's own radio for the last song"),
+    SPOTIFY("Spotify", "Spotify's song radio, personalized when connected. Keeps Spotify's picks and order; no YouTube recommendation fallback"),
+    JIOSAAVN("JioSaavn", "JioSaavn's picks after the last song, strong on Indian music, found on YouTube Music"),
+}
+
+/** How the player's back, play/pause and forward buttons look and move. */
+@Serializable
+enum class ControlStyle(val label: String, val summary: String) {
+    BLOOM("Bloom", "Large bare glyphs; a soft light blooms behind each press and play folds into pause"),
+    CAPSULE("Capsule", "Play stretches into a wide accent pill while it plays; the skips tilt as you tap"),
+    ORBIT("Orbit", "Play sits inside the song's progress ring, with a comet of light circling while it plays"),
+    MORPH("Morph", "A round button that ripples into a slowly turning wavy shape while it plays, with outlined glyphs"),
+    ECHO("Echo", "An accent-coloured wavy play button that turns gently while playing"),
+}
+
+/** How the dock tucks away while a page scrolls down, and comes back. */
+@Serializable
+enum class DockMotion(val label: String, val summary: String) {
+    MINIMIZE("Minimize", "Like iOS 26: the tabs shrink to the open one, with the song in a slim bar beside it"),
+    CAPSULE("Capsule", "The tabs and the song gather into one small capsule in the middle"),
+    SINK("Sink", "The tabs sink away into a blur and the song settles into their place"),
+}
+
+/** How a Canvas turns from the title down, so the title and controls over it read. */
+@Serializable
+enum class CanvasLook(val label: String, val summary: String) {
+    TINT("Tint", "From the title down the Canvas fades into the song's own colour"),
+    SHADE("Dark", "From the title down the Canvas fades to near black"),
+    FROST("Frosted", "From the title down the Canvas blurs into frosted glass"),
+    NONE("Plain", "Only a light darkening behind the controls"),
+}
+
+/** How sharp an animated cover plays: the largest picture and the most data a second it may use. */
+@Serializable
+enum class MotionQuality(val label: String, val maxPx: Int, val maxBitrate: Int) {
+    LOW("Low", 768, 1_500_000),
+    MEDIUM("Medium", 1080, 4_000_000),
+    // Apple's sharpest are 2160 px square (up to about 15 Mbps) and 2048 × 2732 tall.
+    HIGH("High", 2732, 16_000_000),
+}
+
+/** How synced lyrics move as the song plays. */
+@Serializable
+enum class SeekbarThickness(val label: String, val dp: Float) {
+    THIN("Thin", 3f),
+    REGULAR("Regular", 5f),
+    THICK("Thick", 9f),
+}
+
+enum class SeekbarThumb(val label: String) {
+    DOT("Dot"),
+    LINE("Line"),
+    TOUCH("While dragging"),
+    NONE("None"),
+}
+
+enum class SeekbarColor(val label: String) {
+    PLAIN("Plain"),
+    ACCENT("Accent"),
+    GRADIENT("Gradient"),
+}
+
+/** How the audio details from the quality label are laid out. */
+enum class SignalPathStyle(val label: String) {
+    DETAILS("Format details"),
+    TIMELINE("Pipeline"),
+}
+
+enum class SeekbarTime(val label: String) {
+    LEFT("Time left"),
+    TOTAL("Length"),
+    HIDDEN("Hidden"),
+}
+
+enum class LyricsAnimation(val label: String, val summary: String) {
+    FLUID("Fluid", "The current line grows and the rest soften"),
+    KARAOKE("Karaoke", "Words fill with a glow; lines stay still"),
+    ZOOM("Focus zoom", "A big current line, the rest blurred away"),
+    MINIMAL("Minimal", "Only the colour changes"),
+}
+
+/** Where lyrics can come from. */
+@Serializable
+enum class LyricsSource(val label: String, val summary: String) {
+    LRC_RED("lrc.red", "Word-by-word lyrics filed by recording, as BitChord uses them first"),
+    PAXSENIX("Paxsenix", "Apple Music's word-by-word lyrics, with duets and backing vocals"),
+    LRCLIB("LRCLIB", "Community lyrics, line by line and sometimes word by word"),
+    LYRICSPLUS("LyricsPlus", "Word-by-word lyrics from the servers behind YouLyPlus, as Echo Music uses them"),
+    BETTERLYRICS("Better Lyrics", "Word-by-word lyrics from Better Lyrics, for songs its listeners have already looked up"),
+    BETTERLYRICS_PORTATO("Better Lyrics Portato", "QQ Music's word-by-word karaoke timings, through Better Lyrics"),
+    SIMPMUSIC("SimpMusic", "Community lyrics for YouTube songs, line by line and word by word"),
+    KUGOU("KuGou", "Line-synced lyrics from KuGou's large catalogue, strong on Asian music"),
+    NETEASE("NetEase", "Line-synced lyrics from NetEase Cloud Music, a large catalogue of every kind of music"),
+    UNISON("Unison", "Better Lyrics' community lyrics, written and timed by its users, often word by word"),
+    YOUTUBE_CAPTIONS("YouTube captions", "A music video's own hand-made subtitles, timed line by line to the video"),
+    YOUTUBE_MUSIC("YouTube Music", "YouTube Music's own lyrics, as plain text"),
+}
+
+@Serializable
+data class LyricsSourceEntry(val source: LyricsSource, val enabled: Boolean = true)
+
+@Serializable
+data class LyricsSettings(
+    /** Tried in this order; the first with lyrics wins unless [preferWordSynced]. */
+    val sources: List<LyricsSourceEntry> = DEFAULT_LYRICS_SOURCES,
+    /** Keep looking past a line-synced match for word-by-word lyrics. */
+    val preferWordSynced: Boolean = true,
+    /** Per-song timing shift in ms, set from the player's "Lyrics offset". */
+    val offsets: Map<String, Long> = emptyMap(),
+    /** A line in Latin letters under each one in another script. */
+    val romanize: Boolean = true,
+    /** Lyrics are shown translated into this language, a line under each original; blank is off. */
+    val translateTo: String = "",
+    /** The language last picked for translation, offered first in the translate sheet. */
+    val translateTarget: String = "",
+    /** Per-song source picked from the player's "Lyrics source"; the others aren't asked first. */
+    val chosen: Map<String, LyricsSource> = emptyMap(),
+    /** The sung line and the next on the larger home-screen widgets. */
+    val onWidgets: Boolean = false,
+    /** A small pill over other apps with the sung line, while music plays and the app is in the background. */
+    val floating: Boolean = false,
+) {
+    /** The saved order, with any source added since appended at the end; lrc.red and Paxsenix, the most exact of them, go in first when a saved order hasn... */
+    val ordered: List<LyricsSourceEntry>
+        get() {
+            val missing = LyricsSource.entries.filter { s -> sources.none { it.source == s } }.map(::LyricsSourceEntry)
+            val (front, back) = missing.partition { it.source == LyricsSource.LRC_RED || it.source == LyricsSource.PAXSENIX }
+            return front + sources.distinctBy { it.source } + back
+        }
+}
+
+val DEFAULT_LYRICS_SOURCES = LyricsSource.entries.map(::LyricsSourceEntry)
+
+/** Everything persisted, as one document: what's stored, exported and imported. */
+@Serializable
+data class SettingsState(
+    val theme: ThemeSettings = ThemeSettings(),
+    val sound: SoundSettings = SoundSettings(),
+    val equalizer: EqualizerSettings = EqualizerSettings(),
+    val playback: PlaybackSettings = PlaybackSettings(),
+    val ui: InterfaceSettings = InterfaceSettings(),
+    val library: LibrarySettings = LibrarySettings(),
+    val lyrics: LyricsSettings = LyricsSettings(),
+    val recentSearches: List<String> = emptyList(),
+    /** Searches made in Search's Add-ons tab, kept apart from the YouTube ones. */
+    val recentAddonSearches: List<String> = emptyList(),
+)
+
+/** Accent choices offered when Material You is off. */
+val SEED_COLORS = listOf(
+    0xFFE53935.toInt(), // red
+    0xFFFF6F00.toInt(), // amber
+    0xFFFDD835.toInt(), // yellow
+    0xFF43A047.toInt(), // green
+    0xFF00897B.toInt(), // teal
+    0xFF039BE5.toInt(), // sky
+    0xFF3949AB.toInt(), // indigo
+    0xFF8E24AA.toInt(), // purple
+    0xFFD81B60.toInt(), // pink
+    0xFF6D4C41.toInt(), // brown
+)
