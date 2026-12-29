@@ -122,6 +122,11 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.brushedAluminium
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
+import com.sonora.ui.theme.satinRim
 
 /**
  * A washed face's backdrop, kept level with its face: it slides in and out with the face as
@@ -280,9 +285,12 @@ private fun SwitchPill(label: String, selected: Boolean, glyph: @Composable (Col
     val scheme = MaterialTheme.colorScheme
     // The Material look: the picked one a filled tonal pill (secondary container), as Expressive's chips are.
     val expressive = com.sonora.ui.theme.expressiveLook()
+    val matte = !expressive && matteMetallicLook()
     val content = when {
         selected && expressive -> scheme.onSecondaryContainer
+        selected && matte -> SonoraColors.InkDark
         selected -> scheme.surface
+        matte -> SonoraColors.TextSecondary
         else -> scheme.onSurfaceVariant
     }
     val fill = when {
@@ -290,8 +298,11 @@ private fun SwitchPill(label: String, selected: Boolean, glyph: @Composable (Col
         selected -> scheme.onSurface
         else -> Color.Transparent
     }
+    val pillShape = RoundedCornerShape(50)
+    val pillSurface = if (selected && matte) Modifier.brushedAluminium(pillShape, rimAlpha = 0.56f)
+    else Modifier.clip(pillShape).background(fill)
     Row(
-        modifier.clip(RoundedCornerShape(50)).background(fill)
+        modifier.then(pillSurface)
             .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick).fillMaxHeight().padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -411,12 +422,15 @@ internal fun ActionTile(
         }
         return
     }
+    val matte = matteMetallicLook()
     Column(modifier.clip(MaterialTheme.shapes.large).then(Modifier.menuClickable(onClick = onClick, onLongClick = null)).padding(6.dp)) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large)
-                .then(if (background != null) Modifier.background(background) else Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)),
-            Alignment.Center,
-        ) { art() }
+        val artMod = when {
+            background != null && matte -> Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large).background(background).satinRim(MaterialTheme.shapes.large)
+            background != null -> Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large).background(background)
+            matte -> Modifier.fillMaxWidth().aspectRatio(1f).gunmetalPanel(MaterialTheme.shapes.large, raised = true)
+            else -> Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        }
+        Box(artMod, Alignment.Center) { art() }
         TileText(title, subtitle)
     }
 }
@@ -513,6 +527,29 @@ internal fun ActionLine(icon: ImageVector?, title: String, subtitle: String, pic
 /** A source's name over its playlists in the list. */
 @Composable
 internal fun GroupLabel(name: String) {
+    if (matteMetallicLook()) {
+        Row(
+            Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .width(16.dp)
+                    .height(2.dp)
+                    .background(SonoraColors.Silver.copy(alpha = 0.72f), CircleShape),
+            )
+            Text(
+                name.uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.4.sp,
+                ),
+                color = SonoraColors.Titanium,
+            )
+        }
+        return
+    }
     Text(
         name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -542,7 +579,9 @@ internal fun PlaylistTile(row: LibraryPlaylistRow, modifier: Modifier = Modifier
     PinnableRow(row.pin, modifier) { onLongClick ->
         // The playlist's page grows out of its cover (see CoverMorph).
         val morph = com.sonora.ui.components.rememberCoverMorph(row.pin, MaterialTheme.shapes.medium)
+        val matte = matteMetallicLook()
         val cover = Modifier.fillMaxWidth().aspectRatio(1f).coverMorphCard(morph)
+            .then(if (matte) Modifier.satinRim(MaterialTheme.shapes.medium) else Modifier)
         // In the Material look each tile is a rounded card around its cover.
         val card = if (com.sonora.ui.theme.expressiveLook()) com.sonora.ui.theme.expressiveCard() else null
         Column(
@@ -580,8 +619,13 @@ internal fun ArtistTile(artist: com.sonora.data.releases.NewReleases.Followed, m
 @Composable
 internal fun RecentTile(song: Song, modifier: Modifier = Modifier, current: Boolean = false, playing: Boolean = false, onPlay: () -> Unit) {
     Column(modifier.clip(MaterialTheme.shapes.medium).then(Modifier.menuClickable(onClick = onPlay, onLongClick = {})).padding(6.dp)) {
+        val matte = matteMetallicLook()
         Box {
-            Artwork(song.thumbnailUrl.artworkAt(CARD_ART_PX), Modifier.fillMaxWidth().aspectRatio(1f), MaterialTheme.shapes.medium)
+            Artwork(
+                song.thumbnailUrl.artworkAt(CARD_ART_PX),
+                Modifier.fillMaxWidth().aspectRatio(1f).then(if (matte) Modifier.satinRim(MaterialTheme.shapes.medium) else Modifier),
+                MaterialTheme.shapes.medium,
+            )
             if (current) {
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(8.dp).size(36.dp).clip(androidx.compose.foundation.shape.CircleShape)

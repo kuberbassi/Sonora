@@ -98,6 +98,9 @@ import com.sonora.data.model.ROW_ART_PX
 import com.sonora.data.model.Song
 import com.sonora.data.download.DownloadState
 import com.sonora.data.download.Downloads
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.matteMetallicLook
+import androidx.compose.foundation.border
 import com.sonora.data.model.artworkAt
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -349,7 +352,8 @@ fun SongListItem(
     // The Poster layout's rows: roomier, the title a size up, a hairline under each from the
     // words to the edge, and the menu as three dots across, as on its album pages.
     val poster = posterLayout()
-    val hairline = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
+    val matte = matteMetallicLook()
+    val hairline = if (matte) SonoraColors.AluminumBase.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
     // Toward the end of the line plays next, toward the start adds to the queue.
     val swipes = swipeToQueue && playback.swipeToQueue && !selecting
     // The first row that swipes both ways points the gesture out, once.
@@ -390,9 +394,10 @@ fun SongListItem(
                         if (anchor.rect != null) contextOpen = true else menuOpen = true
                     }
                 })
-                .then(if (poster) Modifier.drawBehind {
+                .then(if (isCurrent && matte) Modifier.padding(horizontal = 6.dp).clip(RoundedCornerShape(12.dp)).background(SonoraColors.AluminumLight.copy(alpha = 0.10f)).border(1.dp, SonoraColors.AluminumBase.copy(alpha = 0.22f), RoundedCornerShape(12.dp)) else Modifier)
+                .then(if (poster || matte) Modifier.drawBehind {
                     val y = size.height - 0.5.dp.toPx()
-                    drawLine(hairline, androidx.compose.ui.geometry.Offset(82.dp.toPx(), y), androidx.compose.ui.geometry.Offset(size.width - 16.dp.toPx(), y), 1.dp.toPx())
+                    drawLine(hairline, androidx.compose.ui.geometry.Offset(82.dp.toPx(), y), androidx.compose.ui.geometry.Offset(size.width - 16.dp.toPx(), y), 0.75.dp.toPx())
                 } else Modifier)
                 .padding(start = 16.dp, end = 4.dp, top = if (poster) 10.dp else 6.dp, bottom = if (poster) 10.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -530,6 +535,7 @@ private fun ColumnScope.ItemCardBody(
     Artwork(
         thumbnailUrl.artworkAt(CARD_ART_PX),
         Modifier.fillMaxWidth().aspectRatio(1f).then(coverModifier)
+            .then(if (matteMetallicLook()) Modifier.border(1.dp, SonoraColors.AluminumBase.copy(alpha = 0.16f), frame) else Modifier)
             .then(if (poster) Modifier.shadow(10.dp, frame, ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f)) else Modifier),
         shape = frame,
         placeholder = when (type) {
@@ -649,8 +655,42 @@ fun SectionHeader(
         }
         return
     }
+    val matte = matteMetallicLook()
+    if (matte) {
+        Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 10.dp)) {
+            if (rule) {
+                Box(
+                    Modifier
+                        .padding(bottom = 8.dp)
+                        .size(width = 20.dp, height = 2.dp)
+                        .clip(CircleShape)
+                        .background(SonoraColors.AluminumLight.copy(alpha = 0.62f)),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            com.sonora.ui.theme.tr(subtitle).uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium),
+                            color = SonoraColors.Titanium,
+                        )
+                    }
+                    Text(
+                        com.sonora.ui.theme.tr(title),
+                        style = titleStyle ?: MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                action?.invoke()
+            }
+        }
+        return
+    }
     Row(
-        modifier = modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+        modifier = modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -661,7 +701,12 @@ fun SectionHeader(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(com.sonora.ui.theme.tr(title), style = titleStyle ?: MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                com.sonora.ui.theme.tr(title),
+                style = titleStyle ?: MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         action?.invoke()
     }

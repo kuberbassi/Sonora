@@ -110,6 +110,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.brushedAluminium
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
 
 /** A round glass button that lights up while its mode is on. */
 @Composable
@@ -118,15 +122,26 @@ fun GlassToggle(icon: ImageVector, label: String, selected: Boolean, onClick: ()
         ExpressiveToggle(icon, label, selected, onClick, size)
         return
     }
+    val matte = matteMetallicLook()
     val bg by animateColorAsState(if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent, BUTTON_SETTLE, label = "toggle")
     val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val scale = pressScale(press, selected)
+    val surface = when {
+        matte && selected -> Modifier.brushedAluminium(CircleShape, rimAlpha = 0.62f)
+        matte -> Modifier.gunmetalPanel(CircleShape, raised = true)
+        else -> Modifier.clip(CircleShape).background(bg)
+    }
+    val tint = when {
+        matte && selected -> SonoraColors.InkDark
+        matte -> SonoraColors.AluminumLight
+        else -> androidx.compose.material3.LocalContentColor.current
+    }
     Box(
         Modifier.size(size).graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-            .clip(CircleShape).background(bg).clickable(press, androidx.compose.material3.ripple(), onClick = onClick),
+            .then(surface).clickable(press, androidx.compose.material3.ripple(), onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, Modifier.size(size * 0.5f))
+        Icon(icon, label, Modifier.size(size * 0.5f), tint = tint)
     }
 }
 
@@ -165,11 +180,21 @@ fun PillButton(icon: ImageVector, label: String, selected: Boolean, onClick: () 
     // In the Material look a lit segment is filled with the secondary container, as a selected
     // segment of an Expressive button group is.
     val expressive = com.sonora.ui.theme.expressiveLook()
-    val lit = if (expressive) MaterialTheme.colorScheme.secondaryContainer else Color.White.copy(alpha = 0.20f)
+    val matte = matteMetallicLook()
+    val lit = when {
+        expressive -> MaterialTheme.colorScheme.secondaryContainer
+        matte -> SonoraColors.AluminumBase.copy(alpha = 0.90f)
+        else -> Color.White.copy(alpha = 0.20f)
+    }
     val bg by animateColorAsState(if (selected) lit else Color.Transparent, BUTTON_SETTLE, label = "pillButton")
     val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val scale = pressScale(press, selected)
-    val ink = if (expressive && selected) MaterialTheme.colorScheme.onSecondaryContainer else androidx.compose.material3.LocalContentColor.current
+    val ink = when {
+        expressive && selected -> MaterialTheme.colorScheme.onSecondaryContainer
+        matte && selected -> SonoraColors.InkDark
+        matte -> SonoraColors.AluminumLight
+        else -> androidx.compose.material3.LocalContentColor.current
+    }
     Box(
         Modifier.fillMaxHeight().width(width).segmentFill(bg)
             // No ripple: its square wash isn't shaped by the pill, and one left behind when the
@@ -240,6 +265,7 @@ fun MorphPill(
     // Set while measuring, before this frame draws; onSizeChanged used to leave a blank frame.
     val widths = remember { FloatArray(2) }
     val currentProgress = { (driver?.invoke() ?: morph.value).coerceIn(0f, 1f) }
+    val matte = matteMetallicLook()
     androidx.compose.ui.layout.Layout(
         modifier = modifier.height(52.dp)
             // Clipped by the layer's own rounded outline, which the GPU does cheaply, not by a path
@@ -253,12 +279,28 @@ fun MorphPill(
                 if (glass) return@drawBehind
                 val p = currentProgress()
                 val w = pillWidth(widths[0], widths[1], p)
-                drawRoundRect(
-                    androidx.compose.ui.graphics.lerp(firstFill, secondFill, pillEase(p)),
-                    topLeft = androidx.compose.ui.geometry.Offset((size.width - w) / 2f, 0f),
-                    size = androidx.compose.ui.geometry.Size(w, size.height),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
-                )
+                val tl = androidx.compose.ui.geometry.Offset((size.width - w) / 2f, 0f)
+                val sz = androidx.compose.ui.geometry.Size(w, size.height)
+                val cr = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
+                if (matte) {
+                    drawRoundRect(
+                        Brush.verticalGradient(listOf(SonoraColors.RailTop, SonoraColors.RailBot)),
+                        topLeft = tl, size = sz, cornerRadius = cr,
+                    )
+                    drawRoundRect(
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.24f),
+                            1f to SonoraColors.AluminumBase.copy(alpha = 0.12f),
+                        ),
+                        topLeft = tl, size = sz, cornerRadius = cr,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
+                    )
+                } else {
+                    drawRoundRect(
+                        androidx.compose.ui.graphics.lerp(firstFill, secondFill, pillEase(p)),
+                        topLeft = tl, size = sz, cornerRadius = cr,
+                    )
+                }
             },
         content = {
             // Each set's lit end segments reach out to the pill's edge as it stretches or narrows:
@@ -415,10 +457,18 @@ fun ModesPill(
     val autoplay = far?.state?.autoplay ?: AppSettings.playback.collectAsState().value.autoplay
     val haptics = com.sonora.ui.components.rememberHaptics()
     val context = LocalContext.current
+    val matte = matteMetallicLook()
+    val dividerColor = if (matte) SonoraColors.AluminumBase.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.18f)
     val shape = AppShapes.extraLarge
     Row(
         // In a morphing pill the pill's own outline does the rounding, so the lit end segments can reach it.
-        Modifier.height(52.dp).then(if (filled) Modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier),
+        Modifier.height(52.dp).then(
+            when {
+                filled && matte -> Modifier.gunmetalPanel(shape, raised = true)
+                filled -> Modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                else -> Modifier
+            },
+        ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Like repeat beside it, shuffle has a third state for a queue from a
@@ -447,7 +497,7 @@ fun ModesPill(
             }?.let { com.sonora.data.Pills.info(it, context) }
             onShuffle()
         }
-        VerticalDivider(Modifier.height(30.dp), color = Color.White.copy(alpha = 0.18f))
+        VerticalDivider(Modifier.height(30.dp), color = dividerColor)
         PillSegment(
             if (repeatMode == Player.REPEAT_MODE_ONE) ImageVector.vectorResource(AppIcons.RepeatOne) else ImageVector.vectorResource(AppIcons.Repeat),
             when (repeatMode) {
@@ -469,7 +519,7 @@ fun ModesPill(
             )
             onRepeat()
         }
-        VerticalDivider(Modifier.height(30.dp), color = Color.White.copy(alpha = 0.18f))
+        VerticalDivider(Modifier.height(30.dp), color = dividerColor)
         PillSegment(ImageVector.vectorResource(AppIcons.AllInclusive), "AutoPlay", autoplay, SegmentMotion.PULSE, enabled = enabled) {
             haptics.pattern(if (autoplay) Haptics.Pattern.OFF else Haptics.Pattern.AUTOPLAY)
             if (!com.sonora.data.connect.Connect.toggleAutoplay()) AppSettings.setAutoplay(!autoplay)
@@ -486,10 +536,20 @@ private var smartHintShown = false
 private fun PillSegment(icon: ImageVector, label: String, active: Boolean, motion: SegmentMotion, badge: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit) {
     // In the Material look an active mode is a filled tonal segment, as in an Expressive button group.
     val expressive = com.sonora.ui.theme.expressiveLook()
-    val lit = if (expressive) MaterialTheme.colorScheme.secondaryContainer else Color.White.copy(alpha = 0.20f)
-    val litInk = if (expressive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+    val matte = matteMetallicLook()
+    val lit = when {
+        expressive -> MaterialTheme.colorScheme.secondaryContainer
+        matte -> SonoraColors.AluminumBase.copy(alpha = 0.90f)
+        else -> Color.White.copy(alpha = 0.20f)
+    }
+    val litInk = when {
+        expressive -> MaterialTheme.colorScheme.onSecondaryContainer
+        matte -> SonoraColors.InkDark
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val idleInk = if (matte) SonoraColors.TextSecondary else MaterialTheme.colorScheme.onSurfaceVariant
     val bg by animateColorAsState(if (active) lit else Color.Transparent, label = "seg")
-    val fg by animateColorAsState(if (active) litInk else MaterialTheme.colorScheme.onSurfaceVariant, label = "segFg")
+    val fg by animateColorAsState(if (active) litInk else idleInk, label = "segFg")
     val reduce = AppSettings.ui.collectAsState().value.reduceAnimation
     // Each change plays the segment's motion once: 0 at rest, through to 1 and back.
     val kick = remember { androidx.compose.animation.core.Animatable(0f) }

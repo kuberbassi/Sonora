@@ -64,6 +64,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.sonora.data.settings.ControlStyle
+import com.sonora.ui.theme.MattePrismColors
+import com.sonora.ui.theme.MetalMotion
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.brushedAluminiumBrush
+import com.sonora.ui.theme.brushedRimBrush
+import com.sonora.ui.theme.matteMetallicLook
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -168,11 +174,13 @@ fun PlayerControls(
 /** How far a press has gone, 0 to 1, springing in under the finger and easing back out. */
 @Composable
 private fun pressAmount(pressed: Boolean, animate: Boolean): Float {
+    val matte = matteMetallicLook()
     val p by animateFloatAsState(
         if (pressed) 1f else 0f,
         when {
             !animate -> snap()
             pressed -> spring(dampingRatio = 0.8f, stiffness = 900f)
+            matte -> MetalMotion.SnappySpring
             else -> spring(dampingRatio = 0.55f, stiffness = 380f)
         },
         label = "press",
@@ -194,14 +202,20 @@ private fun EchoPlay(playing: Boolean, buffering: Boolean, animate: Boolean, onC
     // loading arc that only turned with them looked frozen.
     val spin = rememberEchoPhase(buffering && animate, 1_100)
     val depth by animateFloatAsState(if (playing || buffering) 0.08f else 0f, if (animate) tween(300, easing = LinearEasing) else snap(), label = "echoIndent")
+    val matte = matteMetallicLook()
     val fill = MaterialTheme.colorScheme.primary
-    val ink = MaterialTheme.colorScheme.onPrimary
+    val ink = if (matte) SonoraColors.InkDark else MaterialTheme.colorScheme.onPrimary
     val path = remember { Path() }
     Box(
         Modifier.size(82.dp).graphicsLayer { scaleX = 1f - press * 0.05f; scaleY = scaleX }
             .drawBehind {
                 wavyCircle(path, size, size.minDimension / 2f, depth, phase.value * 360f)
-                drawPath(path, fill)
+                if (matte) {
+                    drawPath(path, brushedAluminiumBrush(size))
+                    drawPath(path, brushedRimBrush(0.62f), style = Stroke(1.dp.toPx()))
+                } else {
+                    drawPath(path, fill)
+                }
                 if (buffering) drawArc(ink.copy(alpha = 0.65f), spin.value * 360f - 90f, 90f, false,
                     topLeft = Offset(10.dp.toPx(), 10.dp.toPx()),
                     size = Size(size.width - 20.dp.toPx(), size.height - 20.dp.toPx()),
@@ -219,21 +233,50 @@ private fun EchoPlay(playing: Boolean, buffering: Boolean, animate: Boolean, onC
 
 @Composable
 private fun BloomPlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boolean, onClick: () -> Unit) {
+    val matte = matteMetallicLook()
     val interaction = remember { MutableInteractionSource() }
     val press = pressAmount(interaction.collectIsPressedAsState().value, animate)
-    val ink = MaterialTheme.colorScheme.onSurface
+    val ink = if (matte) SonoraColors.InkDark else MaterialTheme.colorScheme.onSurface
     val turn = rememberEchoPhase(isBuffering && animate, 1_100)
     Box(
-        Modifier.size(82.dp).drawBloom(press, ink, 0f).drawBehind {
-            if (isBuffering) drawArc(ink.copy(alpha = 0.8f), turn.value * 360f - 90f, 100f, false,
-                topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
-                size = Size(size.width - 4.dp.toPx(), size.height - 4.dp.toPx()),
-                style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
-        }.button(interaction, true, if (isPlaying) "Pause" else "Play", onClick)
+        Modifier.size(82.dp)
+            .graphicsLayer {
+                if (matte) {
+                    val s = 1f - 0.06f * press
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+            .then(if (matte) Modifier else Modifier.drawBloom(press, ink, 0f))
+            .drawBehind {
+                if (matte) {
+                    val r = size.minDimension / 2f - 4.dp.toPx()
+                    drawCircle(brush = brushedAluminiumBrush(size), radius = r)
+                    drawCircle(
+                        brush = Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.34f),
+                            0.42f to Color.Transparent,
+                        ),
+                        radius = r,
+                    )
+                    drawCircle(brush = brushedRimBrush(0.68f), radius = r, style = Stroke(1.dp.toPx()))
+                    if (isBuffering) drawArc(ink.copy(alpha = 0.72f), turn.value * 360f - 90f, 100f, false,
+                        topLeft = Offset(9.dp.toPx(), 9.dp.toPx()),
+                        size = Size(size.width - 18.dp.toPx(), size.height - 18.dp.toPx()),
+                        style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+                } else if (isBuffering) drawArc(ink.copy(alpha = 0.8f), turn.value * 360f - 90f, 100f, false,
+                    topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
+                    size = Size(size.width - 4.dp.toPx(), size.height - 4.dp.toPx()),
+                    style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+            }.button(interaction, true, if (isPlaying) "Pause" else "Play", onClick)
             .semantics { if (isBuffering) stateDescription = "Buffering" },
         contentAlignment = Alignment.Center,
     ) {
-        PlayPauseGlyph(isPlaying, ink, animate, Modifier.size(57.dp).graphicsLayer { val s = 1f - 0.16f * press; scaleX = s; scaleY = s })
+        PlayPauseGlyph(isPlaying, ink, animate, Modifier.size(if (matte) 36.dp else 57.dp).graphicsLayer {
+            val s = if (matte) 1f - 0.08f * press else 1f - 0.16f * press
+            scaleX = s
+            scaleY = s
+        })
     }
 }
 
@@ -246,9 +289,11 @@ private fun BloomSkip(
     onClick: () -> Unit,
     jumpSeconds: Int? = null,
 ) {
+    val matte = matteMetallicLook()
     val interaction = remember { MutableInteractionSource() }
     val press = pressAmount(interaction.collectIsPressedAsState().value, animate)
-    val ink = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.35f)
+    val baseInk = if (matte) SonoraColors.AluminumLight else MaterialTheme.colorScheme.onSurface
+    val ink = baseInk.copy(alpha = if (enabled) 1f else 0.35f)
     val label = if (jumpSeconds != null) {
         if (forward) "Forward $jumpSeconds seconds" else "Rewind $jumpSeconds seconds"
     } else {
@@ -281,7 +326,9 @@ private fun Modifier.drawBloom(press: Float, ink: Color, pulse: Float) = this.th
 
 @Composable
 private fun CapsulePlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boolean, onClick: () -> Unit) {
+    val matte = matteMetallicLook()
     val scheme = MaterialTheme.colorScheme
+    val ink = if (matte) SonoraColors.InkDark else scheme.onPrimary
     val interaction = remember { MutableInteractionSource() }
     val press = pressAmount(interaction.collectIsPressedAsState().value, animate)
     // 0 is a circle (paused), 1 a wide pill (playing), on a spring that overshoots a touch.
@@ -304,13 +351,22 @@ private fun CapsulePlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boole
             }
             .drawBehindCompat { size ->
                 val radius = CornerRadius(size.height / 2f)
-                drawRoundRect(scheme.primary, cornerRadius = radius)
+                if (matte) {
+                    drawRoundRect(brush = brushedAluminiumBrush(size), cornerRadius = radius)
+                    drawRoundRect(
+                        Brush.verticalGradient(0f to Color.White.copy(alpha = 0.32f), 0.34f to Color.Transparent),
+                        cornerRadius = radius,
+                    )
+                    drawRoundRect(brush = brushedRimBrush(0.62f), cornerRadius = radius, style = Stroke(1.dp.toPx()))
+                } else {
+                    drawRoundRect(scheme.primary, cornerRadius = radius)
+                }
                 // A band of light sweeps across while the song loads.
                 if (isBuffering && animate) {
                     val x = sheen * size.width
                     drawRoundRect(
                         Brush.horizontalGradient(
-                            listOf(scheme.onPrimary.copy(alpha = 0f), scheme.onPrimary.copy(alpha = 0.28f), scheme.onPrimary.copy(alpha = 0f)),
+                            listOf(ink.copy(alpha = 0f), ink.copy(alpha = 0.28f), ink.copy(alpha = 0f)),
                             startX = x - size.width * 0.35f,
                             endX = x + size.width * 0.35f,
                         ),
@@ -321,7 +377,7 @@ private fun CapsulePlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boole
             .button(interaction, true, if (isPlaying) "Pause" else "Play", onClick),
         contentAlignment = Alignment.Center,
     ) {
-        PlayPauseGlyph(isPlaying, scheme.onPrimary, animate, Modifier.size(32.dp))
+        PlayPauseGlyph(isPlaying, ink, animate, Modifier.size(32.dp))
     }
 }
 
@@ -334,7 +390,9 @@ private fun CapsuleSkip(
     onClick: () -> Unit,
     jumpSeconds: Int? = null,
 ) {
+    val matte = matteMetallicLook()
     val scheme = MaterialTheme.colorScheme
+    val glyphColor = if (matte) SonoraColors.AluminumLight else scheme.primary
     val interaction = remember { MutableInteractionSource() }
     val press = pressAmount(interaction.collectIsPressedAsState().value, animate)
     // A lean toward where the tap is going, that wobbles back once let go.
@@ -362,14 +420,33 @@ private fun CapsuleSkip(
                 translationX = dir * (6.dp.toPx() * lean.value)
                 this.alpha = alpha
             }
-            .drawBehindCompat { size -> drawCircle(scheme.primary.copy(alpha = 0.16f + 0.1f * press), radius = size.minDimension / 2f) }
+            .drawBehindCompat { size ->
+                val r = size.minDimension / 2f
+                if (matte) {
+                    drawCircle(
+                        Brush.verticalGradient(listOf(SonoraColors.RailTop, SonoraColors.RailBot)),
+                        radius = r,
+                    )
+                    if (press > 0.01f) drawCircle(Color.White.copy(alpha = 0.10f * press), radius = r)
+                    drawCircle(
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.24f),
+                            1f to SonoraColors.AluminumBase.copy(alpha = 0.10f),
+                        ),
+                        radius = r,
+                        style = Stroke(1.dp.toPx()),
+                    )
+                } else {
+                    drawCircle(scheme.primary.copy(alpha = 0.16f + 0.1f * press), radius = r)
+                }
+            }
             .button(interaction, enabled, label, onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (jumpSeconds != null) {
-            JumpGlyph(forward, jumpSeconds, rolls, scheme.primary, animate, Modifier.size(26.dp))
+            JumpGlyph(forward, jumpSeconds, rolls, glyphColor, animate, Modifier.size(26.dp))
         } else {
-            SkipGlyph(forward, rolls, scheme.primary, animate, Modifier.size(27.dp))
+            SkipGlyph(forward, rolls, glyphColor, animate, Modifier.size(27.dp))
         }
     }
 }
@@ -378,6 +455,7 @@ private fun CapsuleSkip(
 
 @Composable
 private fun OrbitPlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boolean, progress: () -> Float, onClick: () -> Unit) {
+    val matte = matteMetallicLook()
     val scheme = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val press = pressAmount(interaction.collectIsPressedAsState().value, animate)
@@ -386,6 +464,7 @@ private fun OrbitPlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boolean
     val comet = looping(moving, 0f, 360f, if (isBuffering) 900 else 2_600, reverse = false)
     val breathe = looping(animate && !moving, 0.55f, 1f, 1_400, reverse = true)
     val cometAlpha by animateFloatAsState(if (moving) 1f else 0f, tween(400), label = "cometAlpha")
+    val ink = if (matte) SonoraColors.AluminumLight else scheme.onSurface
     Box(
         Modifier
             .size(84.dp)
@@ -397,28 +476,48 @@ private fun OrbitPlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boolean
                 val tl = Offset(inset, inset)
                 // The track breathes while paused, holds still while playing.
                 val trackAlpha = if (isPlaying || !animate) 0.14f else 0.1f + 0.08f * breathe
-                drawArc(scheme.onSurface.copy(alpha = trackAlpha), 0f, 360f, false, tl, arc, style = Stroke(stroke))
-                drawArc(scheme.primary, -90f, 360f * progress().coerceIn(0f, 1f), false, tl, arc, style = Stroke(stroke, cap = StrokeCap.Round))
+                drawArc(ink.copy(alpha = trackAlpha), 0f, 360f, false, tl, arc, style = Stroke(stroke))
+                if (matte) {
+                    drawArc(
+                        Brush.sweepGradient(
+                            0f to MattePrismColors[0],
+                            0.35f to MattePrismColors[1],
+                            0.70f to MattePrismColors[2],
+                            1f to MattePrismColors[3],
+                            center = center,
+                        ),
+                        -90f, 360f * progress().coerceIn(0f, 1f), false, tl, arc,
+                        style = Stroke(stroke, cap = StrokeCap.Round),
+                    )
+                } else {
+                    drawArc(scheme.primary, -90f, 360f * progress().coerceIn(0f, 1f), false, tl, arc, style = Stroke(stroke, cap = StrokeCap.Round))
+                }
                 if (cometAlpha > 0.01f) {
                     rotate(comet) {
                         drawArc(
                             Brush.sweepGradient(
-                                0f to scheme.onSurface.copy(alpha = 0f),
-                                0.10f to scheme.onSurface.copy(alpha = 0.85f * cometAlpha),
-                                0.11f to scheme.onSurface.copy(alpha = 0f),
+                                0f to ink.copy(alpha = 0f),
+                                0.10f to ink.copy(alpha = 0.85f * cometAlpha),
+                                0.11f to ink.copy(alpha = 0f),
                                 center = center,
                             ),
                             0f, 40f, false, tl, arc, style = Stroke(stroke, cap = StrokeCap.Round),
                         )
                     }
                 }
-                // A faint fill that brightens under the finger.
-                drawCircle(scheme.onSurface.copy(alpha = 0.04f + 0.08f * press), radius = arc.width / 2f - stroke)
+                val coreR = arc.width / 2f - stroke
+                if (matte) {
+                    drawCircle(Brush.verticalGradient(listOf(SonoraColors.RailTop, SonoraColors.RailBot)), radius = coreR)
+                    if (press > 0.01f) drawCircle(Color.White.copy(alpha = 0.10f * press), radius = coreR)
+                    drawCircle(Color.White.copy(alpha = 0.20f), radius = coreR, style = Stroke(1.dp.toPx()))
+                } else {
+                    drawCircle(scheme.onSurface.copy(alpha = 0.04f + 0.08f * press), radius = coreR)
+                }
             }
             .button(interaction, true, if (isPlaying) "Pause" else "Play", onClick),
         contentAlignment = Alignment.Center,
     ) {
-        PlayPauseGlyph(isPlaying, scheme.onSurface, animate, Modifier.size(36.dp))
+        PlayPauseGlyph(isPlaying, ink, animate, Modifier.size(36.dp))
     }
 }
 
@@ -481,6 +580,7 @@ private fun OrbitSkip(
 
 @Composable
 private fun MorphPlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boolean, onClick: () -> Unit) {
+    val matte = matteMetallicLook()
     val scheme = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val press = pressAmount(interaction.collectIsPressedAsState().value, animate)
@@ -494,6 +594,7 @@ private fun MorphPlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boolean
     // The waves turn slowly while music plays, and quicker while it loads.
     val turn = rememberEchoPhase(animate && (isPlaying || isBuffering), if (isBuffering) 900 else 14_000)
     val fill = scheme.onSurface
+    val glyphColor = if (matte) SonoraColors.InkDark else scheme.surface
     val path = remember { Path() }
     Box(
         Modifier
@@ -502,12 +603,17 @@ private fun MorphPlay(isPlaying: Boolean, isBuffering: Boolean, animate: Boolean
             .drawBehindCompat { size ->
                 val depth = MORPH_DEPTH * wave.coerceAtLeast(-0.2f)
                 wavyCircle(path, size, size.minDimension / 2f, depth, turn.value * 360f)
-                drawPath(path, fill)
+                if (matte) {
+                    drawPath(path, brushedAluminiumBrush(size))
+                    drawPath(path, brushedRimBrush(0.62f), style = Stroke(1.dp.toPx()))
+                } else {
+                    drawPath(path, fill)
+                }
             }
             .button(interaction, true, if (isPlaying) "Pause" else "Play", onClick),
         contentAlignment = Alignment.Center,
     ) {
-        OutlinedPlayPauseGlyph(isPlaying, scheme.surface, animate, Modifier.size(38.dp))
+        OutlinedPlayPauseGlyph(isPlaying, glyphColor, animate, Modifier.size(38.dp))
     }
 }
 
@@ -520,6 +626,7 @@ private fun MorphSkip(
     onClick: () -> Unit,
     jumpSeconds: Int? = null,
 ) {
+    val matte = matteMetallicLook()
     val scheme = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val press = pressAmount(interaction.collectIsPressedAsState().value, animate)
@@ -530,7 +637,7 @@ private fun MorphSkip(
         ripple.snapTo(0f)
         ripple.animateTo(1f, tween(620, easing = FastOutSlowInEasing))
     }
-    val ink = scheme.onSurface.copy(alpha = if (enabled) 1f else 0.35f)
+    val ink = (if (matte) SonoraColors.AluminumLight else scheme.onSurface).copy(alpha = if (enabled) 1f else 0.35f)
     val path = remember { Path() }
     val label = if (jumpSeconds != null) {
         if (forward) "Forward $jumpSeconds seconds" else "Rewind $jumpSeconds seconds"
@@ -545,7 +652,13 @@ private fun MorphSkip(
                 val t = ripple.value
                 val depth = MORPH_DEPTH * (sin(PI.toFloat() * t) + 0.5f * press)
                 wavyCircle(path, size, size.minDimension / 2f, depth, (if (forward) 1f else -1f) * 80f * t)
-                drawPath(path, scheme.onSurface.copy(alpha = 0.12f + 0.08f * press))
+                if (matte) {
+                    drawPath(path, Brush.verticalGradient(listOf(SonoraColors.RailTop, SonoraColors.RailBot)))
+                    if (press > 0.01f) drawPath(path, Color.White.copy(alpha = 0.09f * press))
+                    drawPath(path, Color.White.copy(alpha = 0.20f), style = Stroke(1.dp.toPx()))
+                } else {
+                    drawPath(path, scheme.onSurface.copy(alpha = 0.12f + 0.08f * press))
+                }
             }
             .button(interaction, enabled, label, onClick),
         contentAlignment = Alignment.Center,

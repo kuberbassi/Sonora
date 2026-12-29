@@ -89,6 +89,9 @@ import com.sonora.ui.components.LocalSongMenu
 import com.sonora.ui.components.SongListItem
 import com.sonora.ui.share.ReplayShareSheet
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.matteMetallicLook
+import com.sonora.ui.theme.satinRim
 import com.sonora.ui.theme.Icon
 import com.sonora.ui.theme.Text
 import com.sonora.ui.wrapped.ArtTile
@@ -371,10 +374,14 @@ private fun Headline(s: ReplaySummary, range: ReplayRange, ink: Color, still: Bo
 @Composable
 private fun PlayCard(s: ReplaySummary, range: ReplayRange, look: Palette, onClick: () -> Unit, modifier: Modifier) {
     val pages = remember(s, range) { replayPageCount(s, range) }
+    val matte = matteMetallicLook()
     Box(
         modifier.fillMaxWidth().height(176.dp).clip(AppShapes.extraLarge)
             .background(look.bottom).wash(look.glow, look.top, look.bottom)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), AppShapes.extraLarge)
+            .then(
+                if (matte) Modifier.satinRim(AppShapes.extraLarge)
+                else Modifier.border(1.dp, Color.White.copy(alpha = 0.08f), AppShapes.extraLarge),
+            )
             .clickable(role = Role.Button, onClick = onClick),
     ) {
         StoryDeck(s, Modifier.align(Alignment.CenterEnd).padding(end = 18.dp))
@@ -472,9 +479,13 @@ private fun EmptyReplay(look: Palette, canWiden: Boolean, onWiden: () -> Unit, m
 /** A section's name, large, with a quiet line at its right. */
 @Composable
 private fun Section(title: String, line: String?) {
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 30.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom) {
-        Text(title, style = type(23.sp, FontWeight.Bold, MaterialTheme.colorScheme.onSurface), modifier = Modifier.weight(1f), maxLines = 1)
-        if (line != null) Text(line, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    val matte = matteMetallicLook()
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 30.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (matte) {
+            Box(Modifier.padding(end = 10.dp).size(width = 16.dp, height = 2.dp).background(SonoraColors.Silver.copy(alpha = 0.72f), CircleShape))
+        }
+        Text(title, style = type(23.sp, FontWeight.Bold, if (matte) SonoraColors.AluminumLight else MaterialTheme.colorScheme.onSurface), modifier = Modifier.weight(1f), maxLines = 1)
+        if (line != null) Text(line, style = MaterialTheme.typography.labelLarge, color = if (matte) SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
 

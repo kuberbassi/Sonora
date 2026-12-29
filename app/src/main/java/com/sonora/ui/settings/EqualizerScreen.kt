@@ -86,6 +86,9 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
 
 private const val MAX_DB = 12f
 /** The graph's frequency span, on a log axis. */
@@ -136,10 +139,13 @@ fun EqualizerScreen(contentPadding: PaddingValues, onBack: () -> Unit) {
             }
         }
         item {
+            val matte = matteMetallicLook()
             Column(
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()
-                    .clip(AppShapes.extraLarge)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .then(
+                        if (matte) Modifier.gunmetalPanel(AppShapes.extraLarge, raised = false)
+                        else Modifier.clip(AppShapes.extraLarge).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    )
                     .padding(top = 16.dp, bottom = 8.dp),
             ) {
                 Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -183,8 +189,32 @@ fun EqualizerScreen(contentPadding: PaddingValues, onBack: () -> Unit) {
         }
         item { GroupLabel("Presets") }
         item {
+            val matte = matteMetallicLook()
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                EqGroup.entries.forEach { g -> FilterChip(selected = g == group, onClick = { group = g }, label = { Text(g.label) }) }
+                EqGroup.entries.forEach { g ->
+                    if (matte) {
+                        FilterChip(
+                            selected = g == group,
+                            onClick = { group = g },
+                            label = { Text(g.label) },
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                containerColor = SonoraColors.GunmetalSolid,
+                                labelColor = SonoraColors.TextSecondary,
+                                selectedContainerColor = SonoraColors.AluminumBase,
+                                selectedLabelColor = SonoraColors.InkDark,
+                            ),
+                            border = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = g == group,
+                                borderColor = SonoraColors.SatinOutline,
+                                selectedBorderColor = SonoraColors.AluminumLight,
+                            ),
+                        )
+                    } else {
+                        FilterChip(selected = g == group, onClick = { group = g }, label = { Text(g.label) })
+                    }
+                }
             }
         }
         item {
@@ -348,13 +378,24 @@ private fun DrawScope.band(held: Boolean, at: Offset, colour: Color, hole: Color
 @Composable
 private fun PresetCard(p: EqPreset, selected: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val matte = matteMetallicLook()
     val haptics = rememberHaptics()
     val glow by animateFloatAsState(if (selected) 1f else 0f, tween(260), label = "presetSelected")
     val stages = remember(p) { DspParams(equalizer = EqualizerSettings(enabled = true, bands = p.bands)).stages(48_000).map { it() } }
-    Column(
-        Modifier.width(150.dp).clip(AppShapes.large)
+    val cardMod = if (matte) {
+        Modifier.gunmetalPanel(AppShapes.large, raised = selected)
+            .border(
+                BorderStroke((1 + glow * 0.5f).dp, (if (selected) SonoraColors.AluminumLight else SonoraColors.SatinOutline).copy(alpha = 0.25f + 0.65f * glow)),
+                AppShapes.large,
+            )
+    } else {
+        Modifier.clip(AppShapes.large)
             .background(scheme.surfaceContainerHigh)
             .border(BorderStroke((1 + glow).dp, scheme.primary.copy(alpha = 0.15f + 0.75f * glow)), AppShapes.large)
+    }
+    Column(
+        Modifier.width(150.dp)
+            .then(cardMod)
             .clickable { haptics.tick(); onClick() }
             .padding(12.dp),
     ) {
@@ -368,11 +409,12 @@ private fun PresetCard(p: EqPreset, selected: Boolean, onClick: () -> Unit) {
                 val y = (h / 2 - (responseAt(stages, 0f, hz) / 8.0) * h / 2).toFloat().coerceIn(0f, h)
                 if (s == 0) path.moveTo(w * s / 60, y) else path.lineTo(w * s / 60, y)
             }
-            drawPath(path, scheme.primary.copy(alpha = 0.55f + 0.45f * glow), style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+            val curveColor = if (matte) SonoraColors.AluminumLight else scheme.primary
+            drawPath(path, curveColor.copy(alpha = 0.55f + 0.45f * glow), style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
         }
         Spacer(Modifier.height(8.dp))
-        Text(p.label, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface, maxLines = 1)
-        Text(p.summary, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.height(48.dp))
+        Text(p.label, style = MaterialTheme.typography.titleSmall, color = if (matte) SonoraColors.AluminumLight else scheme.onSurface, maxLines = 1)
+        Text(p.summary, style = MaterialTheme.typography.bodySmall, color = if (matte) SonoraColors.Titanium else scheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.height(48.dp))
     }
 }
 
@@ -383,9 +425,10 @@ private fun PresetCard(p: EqPreset, selected: Boolean, onClick: () -> Unit) {
  */
 @Composable
 private fun Fader(value: Float, enabled: Boolean, onChange: (Float) -> Unit, modifier: Modifier) {
-    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-    val fill = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else 0.4f)
-    val thumb = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.4f)
+    val matte = matteMetallicLook()
+    val track = (if (matte) SonoraColors.AluminumBase else MaterialTheme.colorScheme.onSurface).copy(alpha = if (matte) 0.12f else 0.08f)
+    val fill = (if (matte) SonoraColors.AluminumBase else MaterialTheme.colorScheme.primary).copy(alpha = if (enabled) 1f else 0.4f)
+    val thumb = (if (matte) SonoraColors.PrismWhite else MaterialTheme.colorScheme.onSurface).copy(alpha = if (enabled) 1f else 0.4f)
     val haptics = rememberHaptics()
     val current by rememberUpdatedState(onChange)
     val now by rememberUpdatedState(value)

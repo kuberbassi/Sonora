@@ -51,8 +51,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.brushedAluminium
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
+import com.sonora.ui.theme.satinRim
 
 /** Small label above a group. */
 @Composable
@@ -63,6 +69,29 @@ fun GroupLabel(text: String, modifier: Modifier = Modifier) {
             HorizontalDivider(Modifier.padding(bottom = 14.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
             PosterCaps(com.sonora.ui.theme.tr(text), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+        }
+        return
+    }
+    if (matteMetallicLook()) {
+        Row(
+            modifier.padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .width(16.dp)
+                    .height(2.dp)
+                    .background(SonoraColors.Silver.copy(alpha = 0.72f), androidx.compose.foundation.shape.CircleShape),
+            )
+            Text(
+                com.sonora.ui.theme.tr(text).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.4.sp,
+                ),
+                color = SonoraColors.Titanium,
+            )
         }
         return
     }
@@ -83,14 +112,22 @@ fun GroupCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
         Column(modifier.fillMaxWidth().padding(horizontal = 8.dp), content = content)
         return
     }
-    val satinBorder = if (com.sonora.ui.theme.matteMetallicLook()) Modifier.border(1.dp, MaterialTheme.colorScheme.outline, AppShapes.extraLarge) else Modifier
+    if (matteMetallicLook()) {
+        Column(
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .gunmetalPanel(AppShapes.extraLarge, raised = false),
+            content = content,
+        )
+        return
+    }
     Column(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .clip(AppShapes.extraLarge)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .then(satinBorder),
+            .background(MaterialTheme.colorScheme.surfaceContainer),
         content = content,
     )
 }
@@ -100,7 +137,11 @@ fun RowDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(start = 72.dp),
         thickness = 0.75.dp,
-        color = if (posterLayout()) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f) else MaterialTheme.colorScheme.outlineVariant,
+        color = when {
+            posterLayout() -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
+            matteMetallicLook() -> SonoraColors.SatinOutlineVariant.copy(alpha = 0.72f)
+            else -> MaterialTheme.colorScheme.outlineVariant
+        },
     )
 }
 
@@ -224,14 +265,16 @@ fun NavRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (dot) UpdateDot(Modifier.padding(end = 6.dp))
             if (badge != null) {
+                val matte = matteMetallicLook()
                 Text(
                     badge,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
+                    color = (if (matte) SonoraColors.AluminumLight else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = alpha),
                     modifier = Modifier
                         .padding(end = 6.dp)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(50))
+                        .background(if (matte) SonoraColors.GunmetalRaised else MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(50))
+                        .then(if (matte) Modifier.satinRim(RoundedCornerShape(50), topAlpha = 0.22f, midAlpha = 0.12f, bottomAlpha = 0.18f) else Modifier)
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             }
@@ -297,17 +340,18 @@ fun AppSwitch(checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = 
         )
         return
     }
+    val matte = matteMetallicLook()
     Switch(
         checked = checked,
         onCheckedChange = onChange,
         enabled = enabled,
         colors = SwitchDefaults.colors(
-            checkedTrackColor = c.onSurface,
-            checkedThumbColor = c.background,
-            checkedBorderColor = c.onSurface,
-            uncheckedTrackColor = c.surfaceContainerHighest,
-            uncheckedThumbColor = c.onSurfaceVariant.copy(alpha = 0.6f),
-            uncheckedBorderColor = c.surfaceContainerHighest,
+            checkedTrackColor = if (matte) SonoraColors.AluminumBase else c.onSurface,
+            checkedThumbColor = if (matte) SonoraColors.InkDark else c.background,
+            checkedBorderColor = if (matte) SonoraColors.AluminumLight.copy(alpha = 0.6f) else c.onSurface,
+            uncheckedTrackColor = if (matte) SonoraColors.GunmetalRaised else c.surfaceContainerHighest,
+            uncheckedThumbColor = if (matte) SonoraColors.Titanium else c.onSurfaceVariant.copy(alpha = 0.6f),
+            uncheckedBorderColor = if (matte) SonoraColors.SatinOutline else c.surfaceContainerHighest,
         ),
     )
 }
@@ -336,25 +380,38 @@ fun <T> PillSegmented(options: List<T>, selected: T, label: (T) -> String, onSel
         // The Material look: a pill track with the choice a filled tonal pill (secondary
         // container) that springs over with a little bounce, as Expressive's segmented buttons do.
         val expressive = com.sonora.ui.theme.expressiveLook()
+        val matte = !poster && !expressive && matteMetallicLook()
         val inner = if (poster || expressive) RoundedCornerShape(percent = 50) else AppShapes.small
+        val trackMod = when {
+            poster -> Modifier.posterGlass(RoundedCornerShape(percent = 50))
+            matte -> Modifier.gunmetalPanel(AppShapes.medium, raised = false)
+            else -> Modifier.clip(if (expressive) RoundedCornerShape(percent = 50) else AppShapes.medium).background(c.surfaceContainerHighest.copy(alpha = 0.7f))
+        }
         Box(Modifier.fillMaxWidth().height(height)
-            .then(if (poster) Modifier.posterGlass(RoundedCornerShape(percent = 50))
-            else Modifier.clip(if (expressive) RoundedCornerShape(percent = 50) else AppShapes.medium).background(c.surfaceContainerHighest.copy(alpha = 0.7f)))
+            .then(trackMod)
             .padding(5.dp)) {
             val index = options.indexOf(selected).coerceAtLeast(0)
             val x by animateDpAsState(segment * index, if (reduced) snap() else spring(dampingRatio = if (expressive) 0.6f else 1f, stiffness = 500f), label = "pill")
+            val activeMod = when {
+                matte -> Modifier.brushedAluminium(inner, rimAlpha = 0.54f)
+                else -> Modifier.clip(inner).background(if (expressive) c.secondaryContainer else c.onSurface)
+            }
             Box(
                 Modifier
                     .offset { IntOffset(x.roundToPx(), 0) }
                     .width(segment)
                     .fillMaxHeight()
-                    .clip(inner)
-                    .background(if (expressive) c.secondaryContainer else c.onSurface),
+                    .then(activeMod),
             )
             Row(Modifier.fillMaxWidth().fillMaxHeight().selectableGroup(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 options.forEachIndexed { i, option ->
-                    val on = if (expressive) c.onSecondaryContainer else c.background
-                    val color by animateColorAsState(if (i == index) on else c.onSurfaceVariant, if (reduced) snap() else spring(), label = "pillText")
+                    val on = when {
+                        expressive -> c.onSecondaryContainer
+                        matte -> SonoraColors.InkDark
+                        else -> c.background
+                    }
+                    val off = if (matte) SonoraColors.TextSecondary else c.onSurfaceVariant
+                    val color by animateColorAsState(if (i == index) on else off, if (reduced) snap() else spring(), label = "pillText")
                     Box(
                         Modifier.weight(1f).fillMaxHeight().clip(inner)
                             .selectable(selected = i == index, role = Role.RadioButton, onClick = { onSelect(option) })

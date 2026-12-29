@@ -92,6 +92,11 @@ import com.sonora.ui.cardMenu
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.brushedAluminium
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
+import com.sonora.ui.theme.satinRim
 
 /**
  * Home's [com.sonora.ui.ScreenCache] key: one per recommendation engine, and per country
@@ -432,6 +437,31 @@ fun HomeScreen(
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = if (firstName != null) 6.dp else 0.dp),
                                 )
+                            } else if (matteMetallicLook()) {
+                                Column {
+                                    Box(
+                                        Modifier
+                                            .size(width = 20.dp, height = 2.dp)
+                                            .background(SonoraColors.Silver.copy(alpha = 0.78f), CircleShape),
+                                    )
+                                    Text(
+                                        com.sonora.ui.theme.tr(greeting).uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                            letterSpacing = 1.4.sp,
+                                        ),
+                                        color = SonoraColors.Titanium,
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    )
+                                    Text(
+                                        firstName ?: com.sonora.ui.theme.tr(greeting),
+                                        style = MaterialTheme.typography.displaySmall.copy(letterSpacing = (-0.4).sp),
+                                        color = SonoraColors.AluminumLight,
+                                        maxLines = 2,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
                             } else if (firstName != null) {
                                 Text("${com.sonora.ui.theme.tr(greeting)} · Sonora", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                                 Text(
@@ -796,10 +826,12 @@ internal fun DaylistHero(mix: com.sonora.data.history.DailyMixes.Mix, onPlay: ()
     val covers = mix.covers
     val shape = AppShapes.extraLarge
     val blurs = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && !com.sonora.data.settings.AppSettings.ui.collectAsState().value.reduceBlur
+    val matte = matteMetallicLook()
     val white = androidx.compose.ui.graphics.Color.White
     Box(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .background(if (matte) SonoraColors.GunmetalSolid else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .then(if (matte) Modifier.satinRim(shape) else Modifier)
             .clickable(onClick = onPlay),
     ) {
         // The covers, two by two across the whole card, blurred into one wash of their colours. Where
@@ -841,18 +873,21 @@ internal fun DaylistHero(mix: com.sonora.data.history.DailyMixes.Mix, onPlay: ()
                 Text(com.sonora.i18n.Tr.f("{0} songs · changes through the day", mix.songs.size), style = MaterialTheme.typography.bodySmall,
                     color = white.copy(alpha = 0.78f), modifier = Modifier.padding(top = 4.dp))
                 Row(
-                    Modifier.padding(top = 14.dp).clip(CircleShape).background(white).clickable(onClick = onPlay)
+                    Modifier.padding(top = 14.dp)
+                        .then(if (matte) Modifier.brushedAluminium(CircleShape, rimAlpha = 0.62f) else Modifier.clip(CircleShape).background(white))
+                        .clickable(onClick = onPlay)
                         .padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(ImageVector.vectorResource(AppIcons.PlayArrow), null, tint = androidx.compose.ui.graphics.Color.Black, modifier = Modifier.size(20.dp))
+                    val btnInk = if (matte) SonoraColors.InkDark else androidx.compose.ui.graphics.Color.Black
+                    Icon(ImageVector.vectorResource(AppIcons.PlayArrow), null, tint = btnInk, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Play", style = MaterialTheme.typography.labelLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                        color = androidx.compose.ui.graphics.Color.Black)
+                        color = btnInk)
                 }
             }
             Spacer(Modifier.width(14.dp))
-            Box(Modifier.size(112.dp).clip(AppShapes.medium)) {
+            Box(Modifier.size(112.dp).clip(AppShapes.medium).then(if (matte) Modifier.satinRim(AppShapes.medium) else Modifier)) {
                 if (covers.size >= 4) {
                     Column { for (row in 0..1) Row { for (col in 0..1) Artwork(covers[row * 2 + col], Modifier.size(56.dp), androidx.compose.ui.graphics.RectangleShape) } }
                 } else {
@@ -880,13 +915,16 @@ internal fun StreakPills(badges: List<com.sonora.data.history.Streaks.Badge>) {
                     ImageVector.vectorResource(AppIcons.Headphones) to (if (b.hours == 1) com.sonora.i18n.Tr.f("Your first hour of {0}", b.artist)
                     else com.sonora.i18n.Tr.f("{0} hours of {1}", b.hours, b.artist))
             }
+            val matte = matteMetallicLook()
             Row(
-                Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(start = 10.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
+                Modifier
+                    .then(if (matte) Modifier.gunmetalPanel(CircleShape, raised = true) else Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh))
+                    .padding(start = 10.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                Icon(icon, null, Modifier.size(18.dp), tint = if (matte) SonoraColors.AluminumBase else MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(6.dp))
-                Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                Text(text, style = MaterialTheme.typography.labelLarge, color = if (matte) SonoraColors.AluminumLight else androidx.compose.ui.graphics.Color.Unspecified, maxLines = 1)
             }
         }
     }
@@ -902,17 +940,19 @@ internal fun MixesShelf(
     /** A mix started from this row, for Home's order. */
     onPlay: () -> Unit = {},
 ) {
+    val matte = matteMetallicLook()
     Column(Modifier.padding(top = 18.dp)) {
         Text(
             title,
             style = MaterialTheme.typography.titleLarge,
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            color = if (matte) SonoraColors.AluminumLight else androidx.compose.ui.graphics.Color.Unspecified,
             modifier = Modifier.padding(horizontal = 20.dp),
         )
         Text(
             line,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (matte) SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 20.dp),
         )
         androidx.compose.foundation.lazy.LazyRow(
@@ -931,6 +971,7 @@ internal fun MixesShelf(
 private fun MixCard(mix: com.sonora.data.history.DailyMixes.Mix, onClick: () -> Unit) {
     // In the Material look the mix is a rounded card with its covers set inside it.
     val card = if (com.sonora.ui.theme.expressiveLook()) com.sonora.ui.theme.expressiveCard() else null
+    val matte = card == null && matteMetallicLook()
     val shape = if (card != null) AppShapes.medium else AppShapes.large
     val art = if (card != null) 140.dp else 156.dp
     // Only the art is cut to the rounded shape: cutting the whole card took the corners
@@ -942,7 +983,7 @@ private fun MixCard(mix: com.sonora.data.history.DailyMixes.Mix, onClick: () -> 
             .clickable(onClick = onClick)
             .then(if (card != null) Modifier.padding(8.dp) else Modifier),
     ) {
-        Box(Modifier.size(art).clip(shape)) {
+        Box(Modifier.size(art).clip(shape).then(if (matte) Modifier.satinRim(shape) else Modifier)) {
             val covers = mix.covers
             if (covers.size >= 4) {
                 Column {
@@ -954,7 +995,11 @@ private fun MixCard(mix: com.sonora.data.history.DailyMixes.Mix, onClick: () -> 
                 Artwork(covers.firstOrNull(), Modifier.size(art), androidx.compose.ui.graphics.RectangleShape)
             }
             // A band of colour at the foot with the mix's name.
-            val accent = card?.first ?: MaterialTheme.colorScheme.primary
+            val accent = when {
+                card != null -> card.first
+                matte -> SonoraColors.AluminumBase
+                else -> MaterialTheme.colorScheme.primary
+            }
             Box(
                 Modifier
                     .matchParentSize()
@@ -978,7 +1023,7 @@ private fun MixCard(mix: com.sonora.data.history.DailyMixes.Mix, onClick: () -> 
         Text(
             mix.subtitle,
             style = MaterialTheme.typography.bodySmall,
-            color = card?.second ?: MaterialTheme.colorScheme.onSurfaceVariant,
+            color = card?.second ?: if (matte) SonoraColors.TextSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp, bottom = 6.dp),

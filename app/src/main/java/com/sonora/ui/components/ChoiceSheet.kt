@@ -85,6 +85,10 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
+import com.sonora.ui.theme.satinRim
 
 /**
  * Pick one of a few options: on a page of its own, or in a [FloatingCard] sheet, as chosen in
@@ -276,24 +280,32 @@ private fun <T> Options(
     }
     // The options sit together in one rimmed tray; the choice is a filled lens inside it.
     val tray = AppShapes.extraLarge
+    val matte = matteMetallicLook()
+    val traySurface = if (matte) Modifier.gunmetalPanel(tray, raised = false)
+    else Modifier
+        .clip(tray)
+        .background(scheme.onSurface.copy(alpha = 0.05f))
+        .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f))), tray)
     Box(
         Modifier
             .padding(horizontal = 14.dp)
             .padding(bottom = 4.dp)
-            .clip(tray)
-            .background(scheme.onSurface.copy(alpha = 0.05f))
-            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f))), tray)
+            .then(traySurface)
             .then(if (scrolls) Modifier.heightIn(max = 470.dp).verticalScroll(rememberScrollState()) else Modifier)
             .padding(5.dp),
     ) {
         if (placed) {
+            val lensShape = RoundedCornerShape(23.dp)
+            val lensFill = if (matte) Brush.horizontalGradient(listOf(SonoraColors.AluminumBase.copy(alpha = 0.20f), SonoraColors.AluminumBase.copy(alpha = 0.09f)))
+            else Brush.horizontalGradient(listOf(scheme.primary.copy(alpha = 0.30f), scheme.primary.copy(alpha = 0.14f)))
             Box(
                 Modifier
                     .offset { IntOffset(0, lensTop.value.roundToInt()) }
                     .fillMaxWidth()
                     .height(with(density) { lensHeight.value.toDp() })
-                    .clip(RoundedCornerShape(23.dp))
-                    .background(Brush.horizontalGradient(listOf(scheme.primary.copy(alpha = 0.30f), scheme.primary.copy(alpha = 0.14f)))),
+                    .clip(lensShape)
+                    .background(lensFill)
+                    .then(if (matte) Modifier.satinRim(lensShape, topAlpha = 0.26f, midAlpha = 0.12f, bottomAlpha = 0.16f) else Modifier),
             )
         }
         Column {
@@ -353,15 +365,16 @@ private fun OptionRow(text: String, selected: Boolean, index: Int, still: Boolea
                 Modifier.matchParentSize().clip(CircleShape)
                     .border(2.dp, scheme.onSurfaceVariant.copy(alpha = 0.4f * (1f - check)), CircleShape),
             )
+            val matte = matteMetallicLook()
             Box(
                 Modifier.matchParentSize()
                     .graphicsLayer { scaleX = check; scaleY = check; alpha = check.coerceIn(0f, 1f) }
-                    .clip(CircleShape).background(scheme.primary),
+                    .clip(CircleShape).background(if (matte) SonoraColors.AluminumBase else scheme.primary),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     ImageVector.vectorResource(AppIcons.Check), null,
-                    tint = scheme.onPrimary,
+                    tint = if (matte) SonoraColors.InkDark else scheme.onPrimary,
                     modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = (1f - check) * -40f },
                 )
             }

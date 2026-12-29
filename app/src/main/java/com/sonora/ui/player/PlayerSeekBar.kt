@@ -229,9 +229,9 @@ fun SeekBar(
     val gradient = look.seekbarColor == com.sonora.data.settings.SeekbarColor.GRADIENT
     val gradientColors = if (matte) com.sonora.ui.theme.MattePrismColors else listOf(active, gradientEnd)
     val shownMarks = if (look.seekbarMarks) marks else emptyList()
-    val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
-    val bufferedColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-    val markDot = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+    val inactive = if (matte) com.sonora.ui.theme.SonoraColors.AluminumBase.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+    val bufferedColor = if (matte) com.sonora.ui.theme.SonoraColors.AluminumBase.copy(alpha = 0.26f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+    val markDot = if (matte) com.sonora.ui.theme.SonoraColors.AluminumLight.copy(alpha = 0.68f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
 
     val seekHaptics = com.sonora.ui.components.rememberHaptics()
     fun fraction(): Float = if (liveLocked) 1f else dragFraction ?: heldFraction
@@ -568,14 +568,24 @@ fun SeekBar(
 
                 if (thumbRadius > 0.dp) {
                     val at = Offset(size.width * f, size.height / 2)
-                    val thumbColor = if (gradient) gradientEnd else active
+                    val thumbColor = when {
+                        matte && gradient -> com.sonora.ui.theme.SonoraColors.PrismWhite
+                        gradient -> gradientEnd
+                        else -> active
+                    }
                     if (lineThumb) {
                         // A short upright bar across the track, rounded at the ends.
                         val w = 3.dp.toPx()
                         val tall = thumbRadius.toPx() * 2.6f
                         drawRoundRect(thumbColor, Offset(at.x - w / 2f, at.y - tall / 2f), Size(w, tall), CornerRadius(w / 2f))
+                        if (matte && gradient) {
+                            drawRoundRect(Color.Black.copy(alpha = 0.28f), Offset(at.x - w / 2f, at.y - tall / 2f), Size(w, tall), CornerRadius(w / 2f), style = Stroke(0.75.dp.toPx()))
+                        }
                     } else {
                         drawCircle(thumbColor, thumbRadius.toPx(), at)
+                        if (matte && gradient) {
+                            drawCircle(Color.Black.copy(alpha = 0.28f), thumbRadius.toPx(), at, style = Stroke(1.dp.toPx()))
+                        }
                     }
                 }
             }
@@ -603,7 +613,7 @@ fun SeekBar(
                     Text(
                         "LIVE",
                         style = timeStyle,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (matte) com.sonora.ui.theme.SonoraColors.AluminumLight else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                     )
                 }
@@ -611,7 +621,7 @@ fun SeekBar(
                 Text(
                     "Station",
                     style = timeStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (matte) com.sonora.ui.theme.SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
@@ -625,9 +635,10 @@ fun SeekBar(
                 val sample = if (durationMs > 0) "-" + formatTime(durationMs) else "--:--"
                 with(density) { (measurer.measure(sample, timeStyle).size.width + 8.dp.roundToPx()).toDp() }
             }
+            val timeInk = if (matte) com.sonora.ui.theme.SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(if (loading) "--:--" else formatTime(elapsedSeconds * 1000), modifier = Modifier.width(timeWidth),
-                    style = timeStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    style = timeStyle, color = timeInk, maxLines = 1)
                 // Keep this button below the seek target, including its minimum touch bounds.
                 quality?.let { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { it() } }
                 Text(
@@ -639,7 +650,7 @@ fun SeekBar(
                     modifier = Modifier.width(timeWidth),
                     style = timeStyle,
                     textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = timeInk,
                     maxLines = 1,
                 )
             }

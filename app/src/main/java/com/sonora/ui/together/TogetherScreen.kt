@@ -139,6 +139,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.matteMetallicLook
 
 /**
  * Listen together: start a room or join one by code, then see who's in,
@@ -271,7 +273,14 @@ internal fun StartRoom(
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(16.dp))
-                    Button(onClick = { join() }, enabled = canJoin, modifier = Modifier.fillMaxWidth().height(56.dp), shape = CircleShape) { Text("Join") }
+                    val matteBtn = matteMetallicLook()
+                    Button(
+                        onClick = { join() },
+                        enabled = canJoin,
+                        colors = if (matteBtn) ButtonDefaults.buttonColors(containerColor = SonoraColors.AluminumBase, contentColor = SonoraColors.InkDark) else ButtonDefaults.buttonColors(),
+                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                        shape = CircleShape,
+                    ) { Text("Join") }
                 } else {
                     val still = AppSettings.ui.collectAsState().value.reduceAnimation
                     AnimatedContent(
@@ -322,7 +331,14 @@ internal fun StartRoom(
                             )
                             Spacer(Modifier.height(16.dp))
                             // Joining is this side's one action, so it's the main button here.
-                            Button(onClick = { join() }, enabled = canJoin, modifier = Modifier.fillMaxWidth().height(56.dp), shape = CircleShape) {
+                            val matteBtn = matteMetallicLook()
+                            Button(
+                                onClick = { join() },
+                                enabled = canJoin,
+                                colors = if (matteBtn) ButtonDefaults.buttonColors(containerColor = SonoraColors.AluminumBase, contentColor = SonoraColors.InkDark) else ButtonDefaults.buttonColors(),
+                                modifier = Modifier.fillMaxWidth().height(56.dp),
+                                shape = CircleShape,
+                            ) {
                                 Text("Join a room", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             }
                             Text(

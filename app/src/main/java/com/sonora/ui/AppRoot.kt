@@ -108,6 +108,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.metalCanvas
 
 /** A tab tapped again while its root page is showing, for the page to scroll back to its top and refresh. */
 object TabEvents {
@@ -754,7 +755,13 @@ fun AppRoot(vm: PlayerViewModel) {
                     .then(if (sampled) Modifier.layerBackdrop(backdrop) else Modifier)
                     // Painted inside the recorded layer: a see-through backdrop would let
                     // the sharp page show through the glass instead of the blurred copy.
-                    .background(MaterialTheme.colorScheme.background)
+                    .then(
+                        if (chromeUi.glassStyle == com.sonora.data.settings.GlassStyle.MATTE) {
+                            Modifier.metalCanvas()
+                        } else {
+                            Modifier.background(MaterialTheme.colorScheme.background)
+                        },
+                    )
                     .hazeSource(haze)
                     .nestedScroll(chromeScroll)
                     // The tip that's up goes at the first touch anywhere; the touch still does its own thing.

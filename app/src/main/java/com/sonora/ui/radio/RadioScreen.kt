@@ -67,6 +67,9 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
 
 /** What the list under the chips shows. */
 private sealed interface RadioView {
@@ -193,6 +196,7 @@ fun RadioScreen(contentPadding: PaddingValues, actions: SongActions, onBack: () 
     LazyColumn(contentPadding = contentPadding, modifier = Modifier.fillMaxSize()) {
         item { PageHeader("Radio", onBack = onBack) }
         item {
+            val matte = matteMetallicLook()
             TextField(
                 value = query,
                 onValueChange = { query = it },
@@ -204,31 +208,52 @@ fun RadioScreen(contentPadding: PaddingValues, actions: SongActions, onBack: () 
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedContainerColor = if (matte) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = if (matte) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer,
                 ),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .then(if (matte) Modifier.gunmetalPanel(AppShapes.large, raised = false) else Modifier),
             )
         }
         if (query.isBlank()) {
             item {
+                val matte = matteMetallicLook()
+                val chipColors: @Composable (Boolean) -> androidx.compose.material3.SelectableChipColors = { sel ->
+                    if (matte) androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                        containerColor = SonoraColors.GunmetalSolid,
+                        labelColor = SonoraColors.TextSecondary,
+                        selectedContainerColor = SonoraColors.AluminumBase,
+                        selectedLabelColor = SonoraColors.InkDark,
+                        selectedLeadingIconColor = SonoraColors.InkDark,
+                    ) else androidx.compose.material3.FilterChipDefaults.filterChipColors()
+                }
+                val chipBorder: @Composable (Boolean) -> androidx.compose.foundation.BorderStroke? = { sel ->
+                    if (matte) androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = sel,
+                        borderColor = SonoraColors.SatinOutline,
+                        selectedBorderColor = SonoraColors.AluminumLight,
+                    ) else androidx.compose.material3.FilterChipDefaults.filterChipBorder(enabled = true, selected = sel)
+                }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    item { FilterChip(view == RadioView.Favourites, { view = RadioView.Favourites }, { Text("Favourites") }) }
+                    item { FilterChip(view == RadioView.Favourites, { view = RadioView.Favourites }, { Text("Favourites") }, colors = chipColors(view == RadioView.Favourites), border = chipBorder(view == RadioView.Favourites)) }
                     item {
                         FilterChip(
                             view == RadioView.NearYou,
                             { view = RadioView.NearYou },
                             { Text("Near you") },
                             leadingIcon = { Icon(ImageVector.vectorResource(AppIcons.NearMe), null, Modifier.size(18.dp)) },
+                            colors = chipColors(view == RadioView.NearYou),
+                            border = chipBorder(view == RadioView.NearYou),
                         )
                     }
-                    if (countryName != null) item { FilterChip(view == RadioView.Country, { view = RadioView.Country }, { Text(countryName) }) }
-                    item { FilterChip(view == RadioView.Popular, { view = RadioView.Popular }, { Text("Popular") }) }
+                    if (countryName != null) item { FilterChip(view == RadioView.Country, { view = RadioView.Country }, { Text(countryName) }, colors = chipColors(view == RadioView.Country), border = chipBorder(view == RadioView.Country)) }
+                    item { FilterChip(view == RadioView.Popular, { view = RadioView.Popular }, { Text("Popular") }, colors = chipColors(view == RadioView.Popular), border = chipBorder(view == RadioView.Popular)) }
                     items(Radio.GENRES) { tag ->
-                        FilterChip(view == RadioView.Genre(tag), { view = RadioView.Genre(tag) }, { Text(tag.replaceFirstChar { it.titlecase() }) })
+                        FilterChip(view == RadioView.Genre(tag), { view = RadioView.Genre(tag) }, { Text(tag.replaceFirstChar { it.titlecase() }) }, colors = chipColors(view == RadioView.Genre(tag)), border = chipBorder(view == RadioView.Genre(tag)))
                     }
                 }
             }

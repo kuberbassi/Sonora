@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -110,6 +111,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.matteMetallicLook
+import androidx.compose.foundation.border
 
 internal val QUEUE_ROW = 64.dp
 
@@ -424,16 +428,68 @@ private fun QueueMenu(songs: List<Song>, canClear: Boolean, onClear: () -> Unit)
 
 @Composable
 private fun PaneLabel(text: String) {
-    Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
+    if (matteMetallicLook()) {
+        Row(
+            Modifier.padding(top = 6.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .width(16.dp)
+                    .height(2.dp)
+                    .background(SonoraColors.Silver.copy(alpha = 0.72f), CircleShape),
+            )
+            Text(
+                text.uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.4.sp,
+                ),
+                color = SonoraColors.Titanium,
+            )
+        }
+    } else {
+        Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
+    }
 }
 
 @Composable
 private fun QueueRow(song: Song, isCurrent: Boolean, isPlaying: Boolean, handle: Boolean, onClick: () -> Unit, onRemove: (() -> Unit)?) {
+    val matte = matteMetallicLook()
+    val rowShape = if (matte) AppShapes.medium else AppShapes.small
+    val matteSurface = when {
+        !matte -> Modifier
+        isCurrent -> Modifier
+            .background(SonoraColors.GunmetalRaised.copy(alpha = 0.78f), rowShape)
+            .border(
+                1.dp,
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.22f),
+                    1f to SonoraColors.AluminumBase.copy(alpha = 0.10f),
+                ),
+                rowShape,
+            )
+        else -> Modifier.drawBehind {
+            drawLine(
+                SonoraColors.SatinOutlineVariant.copy(alpha = 0.65f),
+                androidx.compose.ui.geometry.Offset(0f, size.height),
+                androidx.compose.ui.geometry.Offset(size.width, size.height),
+                strokeWidth = 0.5.dp.toPx(),
+            )
+        }
+    }
     Row(
-        Modifier.fillMaxWidth().height(QUEUE_ROW).clip(AppShapes.small).clickable(onClick = onClick),
+        Modifier
+            .fillMaxWidth()
+            .height(QUEUE_ROW)
+            .clip(rowShape)
+            .then(matteSurface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (matte && isCurrent) 8.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (handle) Icon(ImageVector.vectorResource(AppIcons.DragHandle), "Drag to reorder", Modifier.padding(end = 10.dp).size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (handle) Icon(ImageVector.vectorResource(AppIcons.DragHandle), "Drag to reorder", Modifier.padding(end = 10.dp).size(22.dp), tint = if (matte) SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant)
         Box(Modifier.size(50.dp)) {
             Artwork(song.thumbnailUrl.artworkAt(ROW_ART_PX), Modifier.fillMaxHeight().width(50.dp), AppShapes.extraSmall)
         }
@@ -447,16 +503,29 @@ private fun QueueRow(song: Song, isCurrent: Boolean, isPlaying: Boolean, handle:
                     com.sonora.data.model.QueueTier.USER ->
                         Icon(ImageVector.vectorResource(AppIcons.PlaylistAdd), "Queued by you", Modifier.padding(end = 6.dp).size(16.dp), tint = MaterialTheme.colorScheme.primary)
                     com.sonora.data.model.QueueTier.AUTOPLAY ->
-                        Icon(ImageVector.vectorResource(AppIcons.AllInclusive), "Added by autoplay", Modifier.padding(end = 6.dp).size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(ImageVector.vectorResource(AppIcons.AllInclusive), "Added by autoplay", Modifier.padding(end = 6.dp).size(16.dp), tint = if (matte) SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant)
                     com.sonora.data.model.QueueTier.CONTEXT -> Unit
                 }
-                Text(song.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    song.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (matte) SonoraColors.AluminumLight else androidx.compose.ui.graphics.Color.Unspecified,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                song.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (matte) SonoraColors.TextSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        if (isCurrent) NowPlayingBars(isPlaying, MaterialTheme.colorScheme.onSurface, Modifier.padding(horizontal = 12.dp))
+        if (isCurrent) NowPlayingBars(isPlaying, if (matte) SonoraColors.AluminumLight else MaterialTheme.colorScheme.onSurface, Modifier.padding(horizontal = 12.dp))
         if (onRemove != null) {
-            IconButton(onClick = onRemove) { Icon(ImageVector.vectorResource(AppIcons.Close), "Remove from queue", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconButton(onClick = onRemove) { Icon(ImageVector.vectorResource(AppIcons.Close), "Remove from queue", tint = if (matte) SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }

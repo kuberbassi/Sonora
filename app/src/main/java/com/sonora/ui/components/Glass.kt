@@ -72,6 +72,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
 import com.sonora.data.settings.AppSettings
 import com.sonora.data.settings.GlassStyle
+import com.sonora.ui.theme.brushedAluminium
+import com.sonora.ui.theme.gunmetalPanel
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -184,12 +186,11 @@ fun Modifier.glass(
         }
     }
     if (ui.glassStyle == GlassStyle.MATTE) {
-        val fill = if (matteChrome) com.sonora.ui.theme.SonoraColors.GlassMatte else com.sonora.ui.theme.SonoraColors.GlassDark
-        val rim = com.sonora.ui.theme.SonoraColors.AluminumLight.copy(alpha = 0.18f)
-        return body
-            .clip(shape)
-            .background(fill, shape)
-            .border(1.dp, rim, shape)
+        return if (matteChrome) {
+            body.brushedAluminium(shape)
+        } else {
+            body.gunmetalPanel(shape, raised = true)
+        }
     }
     if (backdrop != null && liquidOn && ui.glassStyle == GlassStyle.WEB) {
         // The web player's Liquid Glass, as the Poster layout's buttons have it, under the
@@ -560,12 +561,25 @@ fun PageHeader(title: String, onBack: (() -> Unit)? = null, actions: (@Composabl
             Box(Modifier.weight(1f))
             actions?.invoke()
         }
+        val matte = com.sonora.ui.theme.matteMetallicLook()
+        if (matte && !posterLayout()) {
+            Box(
+                Modifier
+                    .padding(start = 20.dp, top = 18.dp)
+                    .size(width = 20.dp, height = 2.dp)
+                    .background(com.sonora.ui.theme.SonoraColors.Silver.copy(alpha = 0.78f), CircleShape),
+            )
+        }
         Text(
             title,
             // The Poster layout's titles are heavy and set a little tight, as on its pages.
-            style = if (posterLayout()) MaterialTheme.typography.displaySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Black, letterSpacing = (-0.5).sp)
-            else MaterialTheme.typography.displaySmall,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
+            style = when {
+                posterLayout() -> MaterialTheme.typography.displaySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Black, letterSpacing = (-0.5).sp)
+                matte -> MaterialTheme.typography.displaySmall.copy(letterSpacing = (-0.4).sp)
+                else -> MaterialTheme.typography.displaySmall
+            },
+            color = if (matte && !posterLayout()) com.sonora.ui.theme.SonoraColors.AluminumLight else Color.Unspecified,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = if (matte && !posterLayout()) 8.dp else 20.dp, bottom = 8.dp),
         )
     }
 }

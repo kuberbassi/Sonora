@@ -288,14 +288,19 @@ internal fun TabOrb(
 /** A hairline of light along the top edge, fading down, so the glass reads as lit from above. */
 @Composable
 internal fun Modifier.dockHighlight(shape: androidx.compose.ui.graphics.Shape): Modifier {
-    // Solid Material surfaces aren't lit glass: no hairline of light.
     if (com.sonora.ui.theme.expressiveLook()) return this
-    val light =
-        Color.White.copy(alpha = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) 0.22f else 0.6f)
+    val matte = com.sonora.ui.theme.matteMetallicLook()
+    val light = Color.White.copy(
+        alpha = when {
+            matte -> 0.62f
+            MaterialTheme.colorScheme.surface.luminance() < 0.5f -> 0.22f
+            else -> 0.6f
+        },
+    )
     return this.border(
         1.dp,
-        Brush.verticalGradient(listOf(light, light.copy(alpha = 0f), light.copy(alpha = 0f))),
-        shape
+        Brush.verticalGradient(listOf(light, light.copy(alpha = 0f), light.copy(alpha = if (matte) 0.14f else 0f))),
+        shape,
     )
 }
 
@@ -328,11 +333,11 @@ internal fun dockInk(): DockInk {
             on = com.sonora.ui.theme.SonoraColors.InkDark,
             off = com.sonora.ui.theme.SonoraColors.InkMuted,
             search = com.sonora.ui.theme.SonoraColors.InkDark,
-            lensTop = com.sonora.ui.theme.SonoraColors.AluminumLight,
-            lensBottom = com.sonora.ui.theme.SonoraColors.AluminumBase,
-            rimTop = Color.White.copy(alpha = 0.72f),
-            rimBottom = Color.White.copy(alpha = 0.18f),
-            film = com.sonora.ui.theme.SonoraColors.GlassMatte,
+            lensTop = com.sonora.ui.theme.SonoraColors.BrushedStop3,
+            lensBottom = com.sonora.ui.theme.SonoraColors.BrushedStop4,
+            rimTop = Color.White.copy(alpha = 0.88f),
+            rimBottom = Color.Black.copy(alpha = 0.16f),
+            film = com.sonora.ui.theme.SonoraColors.AluminumBase,
             shade = null,
         )
     }

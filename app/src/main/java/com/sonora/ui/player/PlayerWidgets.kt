@@ -157,6 +157,7 @@ import coil3.request.allowHardware
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.prismProgressLine
 
 @Composable
 fun MiniPlayer(
@@ -367,8 +368,25 @@ private fun MiniRow(
     accent: Color, track: Color, isLive: Boolean, onTogglePlay: (() -> Unit)?, onNext: (() -> Unit)?, landing: Modifier,
 ) {
     val matte = com.sonora.ui.theme.matteMetallicLook()
-    Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        AnimatedContent(song, transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(200)) }, label = "mini", modifier = Modifier.weight(1f)) { s ->
+    val stripModifier = if (matte && !isLive) {
+        Modifier.prismProgressLine(progress)
+    } else {
+        Modifier
+    }
+    Row(
+        Modifier.fillMaxSize().then(stripModifier).padding(start = 10.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AnimatedContent(
+            song,
+            transitionSpec = {
+                (fadeIn(tween(com.sonora.ui.theme.MetalMotion.TRACK_SWAP_MS, easing = com.sonora.ui.theme.MetalMotion.Ease)) +
+                    slideInVertically(tween(com.sonora.ui.theme.MetalMotion.TRACK_SWAP_MS, easing = com.sonora.ui.theme.MetalMotion.Ease)) { it / 4 }) togetherWith
+                    fadeOut(tween(180, easing = com.sonora.ui.theme.MetalMotion.Ease))
+            },
+            label = "mini",
+            modifier = Modifier.weight(1f),
+        ) { s ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Artwork(s.thumbnailUrl.artworkAt(ROW_ART_PX), Modifier.size(44.dp).then(landing), AppShapes.small)
                 Column(Modifier.padding(start = 12.dp)) {

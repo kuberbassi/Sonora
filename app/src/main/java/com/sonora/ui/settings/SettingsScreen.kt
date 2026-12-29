@@ -131,6 +131,8 @@ import kotlinx.serialization.json.put
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
 
 /**
  * Settings as a short list of categories, each opening its own page of
@@ -253,6 +255,7 @@ fun SettingsScreen(
             } else {
                 item { PageHeader(com.sonora.ui.theme.tr("Settings"), onBack = onBack) }
                 item {
+                    val matteSearch = matteMetallicLook()
                     TextField(
                         value = query,
                         onValueChange = { query = it },
@@ -264,10 +267,11 @@ fun SettingsScreen(
                         colors = TextFieldDefaults.colors(
                             focusedIndicatorColor = Color.Transparent,
                             unfocusedIndicatorColor = Color.Transparent,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            focusedContainerColor = if (matteSearch) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer,
+                            unfocusedContainerColor = if (matteSearch) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer,
                         ),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                            .then(if (matteSearch) Modifier.gunmetalPanel(AppShapes.large, raised = false) else Modifier),
                     )
                 }
                 if (q.isNotEmpty()) {

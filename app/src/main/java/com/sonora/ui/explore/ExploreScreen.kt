@@ -80,6 +80,11 @@ import kotlin.math.absoluteValue
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.brushedAluminium
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
+import com.sonora.ui.theme.satinRim
 
 /**
  * Explore as a board, Pinterest-style: artist pills to jump straight to an
@@ -207,24 +212,27 @@ private fun aspectFor(key: String) = cardAspects[key.hashCode().absoluteValue % 
 /** An artist to jump to: round photo (or initial) and name, in a pill. */
 @Composable
 private fun ArtistPill(artist: ExploreFeed.Artist, onClick: () -> Unit) {
+    val matte = matteMetallicLook()
+    val shape = RoundedCornerShape(23.dp)
     Row(
         Modifier
             .height(46.dp)
-            .pressable(onClick, shape = RoundedCornerShape(23.dp))
-            .clip(RoundedCornerShape(23.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .pressable(onClick, shape = shape)
+            .then(if (matte) Modifier.gunmetalPanel(shape, raised = true) else Modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh))
             .padding(start = 5.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+            Modifier.size(36.dp).clip(CircleShape)
+                .background(if (matte) SonoraColors.GunmetalRaised else MaterialTheme.colorScheme.primaryContainer)
+                .then(if (matte) Modifier.satinRim(CircleShape, topAlpha = 0.28f, midAlpha = 0.14f, bottomAlpha = 0.22f) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 artist.name.take(1).uppercase(),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                color = if (matte) SonoraColors.AluminumLight else MaterialTheme.colorScheme.onPrimaryContainer,
             )
             if (artist.thumbnailUrl != null) {
                 Artwork(artist.thumbnailUrl.artworkAt(120), Modifier.matchParentSize(), CircleShape, placeholder = ImageVector.vectorResource(AppIcons.Person))
@@ -234,6 +242,7 @@ private fun ArtistPill(artist: ExploreFeed.Artist, onClick: () -> Unit) {
             artist.name,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
+            color = if (matte) SonoraColors.AluminumLight else Color.Unspecified,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 10.dp).widthIn(max = 160.dp),
@@ -245,12 +254,26 @@ private fun ArtistPill(artist: ExploreFeed.Artist, onClick: () -> Unit) {
 private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
     // The Material look: the picked filter a filled tonal pill (secondary container).
     val expressive = com.sonora.ui.theme.expressiveLook()
+    val matte = !expressive && matteMetallicLook()
     val on = if (expressive) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.onSurface
     val onInk = if (expressive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.surface
     val bg by animateColorAsState(if (selected) on else MaterialTheme.colorScheme.surfaceContainer, label = "pillBg")
-    val fg by animateColorAsState(if (selected) onInk else MaterialTheme.colorScheme.onSurface, label = "pillFg")
+    val fg by animateColorAsState(
+        when {
+            matte && selected -> SonoraColors.InkDark
+            matte -> SonoraColors.TextSecondary
+            selected -> onInk
+            else -> MaterialTheme.colorScheme.onSurface
+        },
+        label = "pillFg",
+    )
+    val pillMod = when {
+        matte && selected -> Modifier.brushedAluminium(CircleShape, rimAlpha = 0.56f)
+        matte -> Modifier.gunmetalPanel(CircleShape, raised = false)
+        else -> Modifier.clip(CircleShape).background(bg)
+    }
     Box(
-        Modifier.height(36.dp).clip(CircleShape).background(bg).clickable(onClick = onClick).padding(horizontal = 16.dp),
+        Modifier.height(36.dp).then(pillMod).clickable(onClick = onClick).padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = fg)
@@ -264,23 +287,26 @@ private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun BoardCard(tile: ExploreFeed.Tile.Item, onClick: () -> Unit) {
     val item = tile.item
+    val matte = matteMetallicLook()
     Column(Modifier.fillMaxWidth().pressable(onClick, shape = AppShapes.large)) {
         Box {
             Artwork(
                 item.thumbnailUrl.artworkAt(CARD_ART_PX),
-                Modifier.fillMaxWidth().aspectRatio(aspectFor(tile.key)),
+                Modifier.fillMaxWidth().aspectRatio(aspectFor(tile.key))
+                    .then(if (matte) Modifier.satinRim(AppShapes.large) else Modifier),
                 AppShapes.large,
             )
             Text(
                 tile.kind.label.removeSuffix("s"),
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White,
+                color = if (matte) SonoraColors.AluminumLight else Color.White,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(10.dp)
                     .clip(AppShapes.small)
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .background(Color.Black.copy(alpha = if (matte) 0.56f else 0.45f))
+                    .then(if (matte) Modifier.satinRim(AppShapes.small, topAlpha = 0.24f, midAlpha = 0.12f, bottomAlpha = 0.16f) else Modifier)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
@@ -288,6 +314,7 @@ private fun BoardCard(tile: ExploreFeed.Tile.Item, onClick: () -> Unit) {
             item.title,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
+            color = if (matte) SonoraColors.AluminumLight else Color.Unspecified,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
@@ -297,7 +324,7 @@ private fun BoardCard(tile: ExploreFeed.Tile.Item, onClick: () -> Unit) {
             Text(
                 sub,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (matte) SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -339,13 +366,15 @@ private fun MoodTile(mood: MoodGenre, height: androidx.compose.ui.unit.Dp = 104.
     val colour = Color.hsv(hue, 0.65f, 0.55f)
     var cover by remember(mood) { mutableStateOf(MoodCovers.cached(mood)) }
     LaunchedEffect(mood) { if (cover == null) cover = MoodCovers.load(mood) }
+    val matte = matteMetallicLook()
     Box(
         Modifier
             .fillMaxWidth()
             .height(height)
             .pressable(onClick, shape = AppShapes.large)
             .clip(AppShapes.large)
-            .background(colour),
+            .background(colour)
+            .then(if (matte) Modifier.satinRim(AppShapes.large) else Modifier),
     ) {
         AnimatedVisibility(cover != null, enter = fadeIn(tween(500)), modifier = Modifier.matchParentSize()) {
             Artwork(cover.artworkAt(CARD_ART_PX), Modifier.fillMaxSize(), RoundedCornerShape(0.dp))

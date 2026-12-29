@@ -157,6 +157,9 @@ import coil3.request.allowHardware
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.metalCanvas
+import com.sonora.ui.theme.SonoraColors
+import androidx.compose.foundation.border
 
 /** The full player's backdrop, in the style chosen in settings. */
 @Composable
@@ -210,10 +213,12 @@ fun PlayerBackdrop(
     // Read only while drawing (tones.now()), so a new song's colours easing in redraw the
     // backdrop on each frame without composing it again.
     val tones = rememberCoverTones(artworkUrl)
-    Box(modifier.drawBehind {
-        if (matte) drawRect(Brush.verticalGradient(listOf(com.sonora.ui.theme.SonoraColors.GraphiteTop, com.sonora.ui.theme.SonoraColors.GraphiteBottom)))
-        else drawRect(if (amoled) Color.Black else matched ?: tones.now().base)
-    }) {
+    Box(
+        if (matte) modifier.metalCanvas()
+        else modifier.drawBehind {
+            drawRect(if (amoled) Color.Black else matched ?: tones.now().base)
+        },
+    ) {
         if (!matte && matched == null && !amoled) {
             when (style) {
                 PlayerBackground.AMOLED -> Unit
@@ -780,9 +785,10 @@ fun ArtworkPane(
     videoSurface: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {},
 ) {
     val coverShown by animateFloatAsState(if (canvasShowing) 0f else 1f, tween(450), label = "coverOverCanvas")
+    val matte = com.sonora.ui.theme.matteMetallicLook()
     val scale by animateFloatAsState(
-        if (isPlaying) 1f else 0.86f,
-        spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessLow),
+        if (isPlaying) 1f else if (matte) 0.90f else 0.86f,
+        if (matte) com.sonora.ui.theme.MetalMotion.DetentSpring else spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessLow),
         label = "artScale",
     )
     // The opening cover morph lands on this cover; tell it where and how big.
@@ -836,14 +842,25 @@ fun ArtworkPane(
                             // A soft, light shadow: Android casts an elevation shadow from a light
                             // above the screen, and at full strength under a cover this size its lower
                             // edge showed as a dark curve below the bottom corners.
-                            shadowElevation = 16.dp.toPx() * (droplet?.shadow() ?: 1f)
-                            ambientShadowColor = Color.Black.copy(alpha = 0.22f)
-                            spotShadowColor = Color.Black.copy(alpha = 0.16f)
+                            shadowElevation = (if (matte) 22.dp else 16.dp).toPx() * (droplet?.shadow() ?: 1f)
+                            ambientShadowColor = Color.Black.copy(alpha = if (matte) 0.34f else 0.22f)
+                            spotShadowColor = Color.Black.copy(alpha = if (matte) 0.24f else 0.16f)
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(corner)
                             clip = true
                             // Hidden under the morphing cover while it grows in or shrinks away.
                             alpha = if (com.sonora.ui.components.PlayerMorph.coverAway) 0f else 1f
-                        },
+                        }
+                        .then(
+                            if (matte) Modifier.border(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = 0.24f),
+                                    0.5f to SonoraColors.AluminumBase.copy(alpha = 0.12f),
+                                    1f to Color.Black.copy(alpha = 0.32f),
+                                ),
+                                androidx.compose.foundation.shape.RoundedCornerShape(corner),
+                            ) else Modifier,
+                        ),
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(corner),
                     imageModifier = Modifier.livingArt(isPlaying, moving, artworkMotion),
                 ) {

@@ -95,6 +95,11 @@ import com.sonora.ui.components.SongRowPlaceholder
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.SonoraColors
+import com.sonora.ui.theme.brushedAluminium
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
+import com.sonora.ui.theme.satinRim
 
 /** Asks the search page to put the cursor in its bar: the search button tapped while it's open. */
 object SearchFocus {
@@ -204,6 +209,7 @@ fun SearchScreen(
 
     // The Poster layout: a heavy title over the bar, and the bar in clear glass.
     val poster = com.sonora.ui.components.posterLayout()
+    val matte = !poster && matteMetallicLook()
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
         if (poster && !searching) Text(
             "Search",
@@ -214,7 +220,13 @@ fun SearchScreen(
             value = fieldValue,
             onValueChange = { fieldValue = it; vm.onQueryChange(it.text) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
-                .then(if (poster) Modifier.posterGlass(CircleShape) else Modifier)
+                .then(
+                    when {
+                        poster -> Modifier.posterGlass(CircleShape)
+                        matte -> Modifier.gunmetalPanel(CircleShape, raised = focused)
+                        else -> Modifier
+                    },
+                )
                 .focusRequester(field)
                 .onFocusChanged { focused = it.isFocused },
             singleLine = true,
@@ -234,8 +246,8 @@ fun SearchScreen(
             colors = TextFieldDefaults.colors(
                 focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent,
-                focusedContainerColor = if (poster) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedContainerColor = if (poster) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                focusedContainerColor = if (poster || matte) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = if (poster || matte) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { submit(query) }),
@@ -283,7 +295,28 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(SearchFilter.entries) { f ->
-                        FilterChip(selected = f == filter, onClick = { vm.setFilter(f) }, label = { Text(f.label) })
+                        if (matte) {
+                            FilterChip(
+                                selected = f == filter,
+                                onClick = { vm.setFilter(f) },
+                                label = { Text(f.label) },
+                                shape = CircleShape,
+                                colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                    containerColor = SonoraColors.GunmetalSolid,
+                                    labelColor = SonoraColors.TextSecondary,
+                                    selectedContainerColor = SonoraColors.AluminumBase,
+                                    selectedLabelColor = SonoraColors.InkDark,
+                                ),
+                                border = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = f == filter,
+                                    borderColor = SonoraColors.SatinOutline,
+                                    selectedBorderColor = SonoraColors.AluminumLight,
+                                ),
+                            )
+                        } else {
+                            FilterChip(selected = f == filter, onClick = { vm.setFilter(f) }, label = { Text(f.label) })
+                        }
                     }
                 }
                 Results(results, contentPadding, currentVideoId, isPlaying, onPlay, onPlayNext, onAddToQueue, onBrowse, vm::retry,
@@ -315,19 +348,22 @@ private fun OpenLinkRow(target: com.sonora.ui.LinkTarget, text: String, onOpen: 
         target is com.sonora.ui.LinkTarget.Together -> "Join this room" to "Listen together"
         else -> "Open this link" to text
     }
+    val matte = matteMetallicLook()
     androidx.compose.material3.Surface(
         onClick = onOpen,
         shape = AppShapes.medium,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = modifier.fillMaxWidth(),
+        color = if (matte) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer,
+        modifier = modifier.fillMaxWidth().then(if (matte) Modifier.gunmetalPanel(AppShapes.medium, raised = true) else Modifier),
     ) {
+        val ink = if (matte) SonoraColors.AluminumLight else MaterialTheme.colorScheme.onSecondaryContainer
+        val subInk = if (matte) SonoraColors.TextSecondary else MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(ImageVector.vectorResource(AppIcons.Link), null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Icon(ImageVector.vectorResource(AppIcons.Link), null, tint = ink)
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f), maxLines = 1)
+                Text(title, style = MaterialTheme.typography.titleSmall, color = ink)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = subInk, maxLines = 1)
             }
-            Icon(ImageVector.vectorResource(AppIcons.ChevronRight), null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Icon(ImageVector.vectorResource(AppIcons.ChevronRight), null, tint = ink)
         }
     }
 }
@@ -544,27 +580,49 @@ private fun sectionOf(r: SearchResult): String = when (r) {
 
 @Composable
 private fun TopResult(song: Song, onPlay: () -> Unit, isCurrent: Boolean = false) {
+    val matte = matteMetallicLook()
     Surface(
         onClick = onPlay,
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).readyOnPress(song),
+        color = if (matte) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            .then(if (matte) Modifier.gunmetalPanel(MaterialTheme.shapes.large, raised = true) else Modifier)
+            .readyOnPress(song),
     ) {
+        val labelInk = if (matte) SonoraColors.Titanium else MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+        val subInk = if (matte) SonoraColors.TextSecondary else MaterialTheme.colorScheme.onSecondaryContainer
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Artwork(song.thumbnailUrl.artworkAt(CARD_ART_PX), Modifier.size(84.dp), MaterialTheme.shapes.medium)
+            Artwork(
+                song.thumbnailUrl.artworkAt(CARD_ART_PX),
+                Modifier.size(84.dp).then(if (matte) Modifier.satinRim(MaterialTheme.shapes.medium) else Modifier),
+                MaterialTheme.shapes.medium,
+            )
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Text("Top result", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f))
+                Text("Top result", style = MaterialTheme.typography.labelMedium, color = labelInk)
                 Text(
                     song.title,
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     // The song that's playing reads in the accent, as it does in the rows.
-                    color = if (isCurrent) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Unspecified,
+                    color = when {
+                        isCurrent -> MaterialTheme.colorScheme.primary
+                        matte -> SonoraColors.AluminumLight
+                        else -> androidx.compose.ui.graphics.Color.Unspecified
+                    },
                 )
-                com.sonora.ui.components.SubtitleLine(song.artist, explicit = song.isExplicit == true, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                com.sonora.ui.components.SubtitleLine(song.artist, explicit = song.isExplicit == true, color = subInk)
             }
-            FilledIconButton(onClick = onPlay, modifier = Modifier.size(48.dp)) { Icon(ImageVector.vectorResource(AppIcons.PlayArrow), "Play") }
+            if (matte) {
+                Box(
+                    Modifier.size(48.dp).brushedAluminium(CircleShape, rimAlpha = 0.58f).clickable(onClick = onPlay),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(ImageVector.vectorResource(AppIcons.PlayArrow), "Play", tint = SonoraColors.InkDark)
+                }
+            } else {
+                FilledIconButton(onClick = onPlay, modifier = Modifier.size(48.dp)) { Icon(ImageVector.vectorResource(AppIcons.PlayArrow), "Play") }
+            }
         }
     }
 }
@@ -636,17 +694,24 @@ private const val LIVE_SUGGESTIONS = 3
 @Composable
 internal fun SourceBar(selected: SearchSource, onSelect: (SearchSource) -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
+    val matte = matteMetallicLook()
+    val trackMod = if (matte) Modifier.gunmetalPanel(AppShapes.medium, raised = false)
+    else Modifier.clip(AppShapes.medium).background(colors.surfaceContainerHigh)
     androidx.compose.foundation.layout.BoxWithConstraints(
-        modifier.fillMaxWidth().height(48.dp).clip(AppShapes.medium).background(colors.surfaceContainerHigh).padding(4.dp),
+        modifier.fillMaxWidth().height(48.dp).then(trackMod).padding(4.dp),
     ) {
         val segment = maxWidth / SearchSource.entries.size
         val at by androidx.compose.animation.core.animateDpAsState(segment * selected.ordinal, spring(dampingRatio = 0.85f, stiffness = 500f), label = "sourcePill")
         // Moved in the layout step: read here, it redrew the whole bar every frame of the slide.
-        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.roundToPx(), 0) }.width(segment).fillMaxHeight().clip(AppShapes.small).background(colors.onSurface))
+        val pillMod = if (matte) Modifier.brushedAluminium(AppShapes.small, rimAlpha = 0.54f)
+        else Modifier.clip(AppShapes.small).background(colors.onSurface)
+        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.roundToPx(), 0) }.width(segment).fillMaxHeight().then(pillMod))
         Row(Modifier.fillMaxSize()) {
             SearchSource.entries.forEach { s ->
                 val on = s == selected
-                val text by androidx.compose.animation.animateColorAsState(if (on) colors.surface else colors.onSurfaceVariant, label = "sourceText")
+                val activeInk = if (matte) SonoraColors.InkDark else colors.surface
+                val idleInk = if (matte) SonoraColors.TextSecondary else colors.onSurfaceVariant
+                val text by androidx.compose.animation.animateColorAsState(if (on) activeInk else idleInk, label = "sourceText")
                 Box(
                     Modifier.weight(1f).fillMaxHeight().clip(AppShapes.small)
                         // Not focusable, so tapping a tab leaves the keyboard and the bar as they are.

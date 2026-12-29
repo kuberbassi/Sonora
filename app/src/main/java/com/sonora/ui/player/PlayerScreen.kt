@@ -2073,6 +2073,7 @@ fun PlayerLayout(
                                                         Modifier.height(52.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
+                                                        val pillDividerColor = if (matte) com.sonora.ui.theme.SonoraColors.AluminumBase.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.18f)
                                                         // Each half is the button: a press fills the half, not a circle round the icon.
                                                         // Apple Music's has where it's playing, then who's listening with you.
                                                         if (!apple) {
@@ -2087,7 +2088,7 @@ fun PlayerLayout(
                                                             )
                                                             androidx.compose.material3.VerticalDivider(
                                                                 Modifier.height(30.dp),
-                                                                color = Color.White.copy(alpha = 0.18f)
+                                                                color = pillDividerColor
                                                             )
                                                         }
                                                         PillButton(
@@ -2101,7 +2102,7 @@ fun PlayerLayout(
                                                         if (state.ui.commentsButton) {
                                                             androidx.compose.material3.VerticalDivider(
                                                                 Modifier.height(30.dp),
-                                                                color = Color.White.copy(alpha = 0.18f)
+                                                                color = pillDividerColor
                                                             )
                                                             PillButton(
                                                                 ImageVector.vectorResource(
@@ -2117,7 +2118,7 @@ fun PlayerLayout(
                                                             val room by Together.room.collectAsState()
                                                             androidx.compose.material3.VerticalDivider(
                                                                 Modifier.height(30.dp),
-                                                                color = Color.White.copy(alpha = 0.18f)
+                                                                color = pillDividerColor
                                                             )
                                                             PillButton(
                                                                 ImageVector.vectorResource(

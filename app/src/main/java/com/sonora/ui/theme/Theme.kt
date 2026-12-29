@@ -167,52 +167,52 @@ fun PlayerTheme(seed: Color?, settings: ThemeSettings, neutral: Boolean = false,
 fun matteMetallicLook(): Boolean =
     com.sonora.data.settings.AppSettings.ui.collectAsState().value.glassStyle == GlassStyle.MATTE
 
-/** Vibrant iridescent prism stops matching desktop `--prism-line` in Matt Brushed Metal mode. */
+/** Iridescent prism stops matching desktop `--prism-line` in Matt Brushed Metal mode. */
 val MattePrismColors: List<Color> = listOf(
-    Color(0xFFF472B6),
-    Color(0xFF818CF8),
-    Color(0xFF38BDF8),
-    Color(0xFFF8FAFC),
+    SonoraColors.PrismPink,
+    SonoraColors.PrismIndigo,
+    SonoraColors.PrismCyan,
+    SonoraColors.PrismWhite,
 )
 
 /**
- * Darker high-contrast brushed graphite and slate palette matching desktop `data-glass="matte"`.
- * High-contrast chalk white and graphite ink stay crisp with zero saturated artwork tint wash.
+ * Brushed graphite and slate palette matching desktop Matt Brushed Metal (`tokens.css`).
+ * High-contrast chalk ink on slate gunmetal surfaces with zero saturated artwork tint wash.
  */
 internal fun matteMetallicScheme(base: ColorScheme): ColorScheme {
-    val bg = Color(0xFF15171C)
+    val bg = SonoraColors.CanvasBg
     return base.copy(
-        primary = Color(0xFFF4F4F1),
-        onPrimary = Color(0xFF17191B),
-        primaryContainer = Color(0xFFE5E5E2),
-        onPrimaryContainer = Color(0xFF17191B),
-        inversePrimary = Color(0xFF17191B),
-        secondary = Color(0xFFC4C6C6),
-        onSecondary = Color(0xFF17191B),
-        secondaryContainer = Color(0xFFE5E5E2),
-        onSecondaryContainer = Color(0xFF17191B),
-        tertiary = Color(0xFFC4C6C6),
-        onTertiary = Color(0xFF17191B),
-        tertiaryContainer = Color(0xFF21242B),
-        onTertiaryContainer = Color(0xFFE8EAEE),
+        primary = SonoraColors.AluminumLight,
+        onPrimary = SonoraColors.InkDark,
+        primaryContainer = SonoraColors.AluminumBase,
+        onPrimaryContainer = SonoraColors.InkDark,
+        inversePrimary = SonoraColors.InkDark,
+        secondary = SonoraColors.Silver,
+        onSecondary = SonoraColors.InkDark,
+        secondaryContainer = SonoraColors.AluminumBase,
+        onSecondaryContainer = SonoraColors.InkDark,
+        tertiary = SonoraColors.Silver,
+        onTertiary = SonoraColors.InkDark,
+        tertiaryContainer = SonoraColors.GunmetalSolid,
+        onTertiaryContainer = SonoraColors.AluminumLight,
         background = bg,
-        onBackground = Color(0xFFF4F4F1),
+        onBackground = SonoraColors.AluminumLight,
         surface = bg,
-        onSurface = Color(0xFFF4F4F1),
-        surfaceVariant = Color(0xFF1E2128),
-        onSurfaceVariant = Color(0xFFC4C6C6),
-        surfaceDim = bg,
-        surfaceBright = Color(0xFF262A32),
-        surfaceContainerLowest = Color(0xFF101217),
-        surfaceContainerLow = Color(0xFF171A20),
-        surfaceContainer = Color(0xFF1E2128),
-        surfaceContainerHigh = Color(0xFF22262E),
-        surfaceContainerHighest = Color(0xFF282C35),
-        outline = Color(0xFF363A44),
-        outlineVariant = Color(0xFF323640),
-        inverseSurface = Color(0xFFF4F4F1),
-        inverseOnSurface = Color(0xFF17191B),
-        surfaceTint = Color(0xFFF4F4F1),
+        onSurface = SonoraColors.AluminumLight,
+        surfaceVariant = SonoraColors.GunmetalSolid,
+        onSurfaceVariant = SonoraColors.TextSecondary,
+        surfaceDim = SonoraColors.SlateDeep,
+        surfaceBright = SonoraColors.GunmetalRaised,
+        surfaceContainerLowest = SonoraColors.SlateDeep,
+        surfaceContainerLow = Color(0xFF202329),
+        surfaceContainer = SonoraColors.GunmetalSolid,
+        surfaceContainerHigh = SonoraColors.GunmetalRaised,
+        surfaceContainerHighest = Color(0xFF3E434D),
+        outline = SonoraColors.SatinOutline,
+        outlineVariant = SonoraColors.SatinOutlineVariant,
+        inverseSurface = SonoraColors.AluminumLight,
+        inverseOnSurface = SonoraColors.InkDark,
+        surfaceTint = SonoraColors.AluminumLight,
         scrim = Color.Black,
     )
 }

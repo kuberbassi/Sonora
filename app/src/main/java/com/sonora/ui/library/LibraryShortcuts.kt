@@ -41,7 +41,10 @@ import com.sonora.i18n.Tr
 import com.sonora.ui.components.Artwork
 import com.sonora.ui.components.pressable
 import com.sonora.ui.theme.Icon
+import com.sonora.ui.theme.SonoraColors
 import com.sonora.ui.theme.Text
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
 
 /** One of Library's shortcuts: what it shows and where a tap on it leads. */
 internal class LibraryShortcut(
@@ -154,11 +157,11 @@ internal fun LeadTile(
     val card = if (com.sonora.ui.theme.expressiveLook()) com.sonora.ui.theme.tonalContainer(tone) else null
     val surface = card?.first ?: MaterialTheme.colorScheme.surfaceContainer
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val matte = card == null && matteMetallicLook()
     val tile = modifier
         .height(if (wide) LEAD_HEIGHT_WIDE else LEAD_HEIGHT)
         .tap(item.onClick)
-        .clip(LEAD_SHAPE)
-        .background(surface)
+        .then(if (matte) Modifier.gunmetalPanel(LEAD_SHAPE, raised = true) else Modifier.clip(LEAD_SHAPE).background(surface))
         // The tile's own colour, faint, from its top corner.
         .then(if (card != null) Modifier else Modifier.background(Brush.linearGradient(listOf(wash.copy(alpha = if (dark) 0.2f else 0.14f), wash.copy(alpha = 0f)))))
         .padding(14.dp)
@@ -213,14 +216,26 @@ internal fun CoverFan(covers: List<String>, ring: Color, size: Dp = 30.dp) {
 private fun QuietTile(item: LibraryShortcut, modifier: Modifier) {
     // In the Material look a plain card with its icon on a round chip of the secondary container.
     val card = if (com.sonora.ui.theme.expressiveLook()) com.sonora.ui.theme.expressiveCard() else null
-    val chip = if (card != null) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    val accent = if (card != null) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary
+    val matte = card == null && com.sonora.ui.theme.matteMetallicLook()
+    val chip = when {
+        card != null -> MaterialTheme.colorScheme.secondaryContainer
+        matte -> com.sonora.ui.theme.SonoraColors.GunmetalRaised
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    }
+    val accent = when {
+        card != null -> MaterialTheme.colorScheme.onSecondaryContainer
+        matte -> com.sonora.ui.theme.SonoraColors.AluminumLight
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val tileSurface = when {
+        matte -> Modifier.gunmetalPanel(TILE_SHAPE, raised = false)
+        else -> Modifier.clip(TILE_SHAPE).background(card?.first ?: MaterialTheme.colorScheme.surfaceContainer)
+    }
     Row(
         modifier
             .height(TILE_HEIGHT)
             .tap(item.onClick)
-            .clip(TILE_SHAPE)
-            .background(card?.first ?: MaterialTheme.colorScheme.surfaceContainer)
+            .then(tileSurface)
             .padding(start = 12.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -229,8 +244,8 @@ private fun QuietTile(item: LibraryShortcut, modifier: Modifier) {
         }
         Column(Modifier.padding(start = 10.dp)) {
             Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = card?.second ?: Color.Unspecified)
-            Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = card?.second?.copy(alpha = 0.78f) ?: MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                color = card?.second ?: if (matte) com.sonora.ui.theme.SonoraColors.AluminumLight else Color.Unspecified)
+            Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = card?.second?.copy(alpha = 0.78f) ?: if (matte) com.sonora.ui.theme.SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

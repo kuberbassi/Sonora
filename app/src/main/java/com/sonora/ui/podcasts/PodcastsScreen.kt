@@ -72,6 +72,8 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.sonora.ui.theme.AppIcons
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
 
 /** Plays [episodes] from [index] as a queue, each remembered so its place is kept. */
 fun SongActions.playEpisodes(episodes: List<PodcastEpisode>, index: Int, source: String?) {
@@ -173,6 +175,7 @@ fun PodcastsScreen(contentPadding: PaddingValues, actions: SongActions, onOpenSh
             }
             item {
                 // Search's own field: a pill on the raised surface, clear glass in the Poster layout.
+                val matte = !poster && matteMetallicLook()
                 TextField(
                     value = query,
                     onValueChange = { query = it; pick = null },
@@ -184,11 +187,17 @@ fun PodcastsScreen(contentPadding: PaddingValues, actions: SongActions, onOpenSh
                     colors = TextFieldDefaults.colors(
                         focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent,
-                        focusedContainerColor = if (poster) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        unfocusedContainerColor = if (poster) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        focusedContainerColor = if (poster || matte) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = if (poster || matte) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
                     ),
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)
-                        .then(if (poster) Modifier.posterGlass(androidx.compose.foundation.shape.CircleShape) else Modifier),
+                        .then(
+                            when {
+                                poster -> Modifier.posterGlass(androidx.compose.foundation.shape.CircleShape)
+                                matte -> Modifier.gunmetalPanel(androidx.compose.foundation.shape.CircleShape, raised = false)
+                                else -> Modifier
+                            },
+                        ),
                 )
             }
             item {
