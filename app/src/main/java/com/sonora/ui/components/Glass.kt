@@ -471,10 +471,37 @@ fun TopEdgeFrost(modifier: Modifier = Modifier) {
     if (!ui.frostedTopEdge) return
     val haze = LocalHazeState.current
     val page = MaterialTheme.colorScheme.background
+    val matte = com.sonora.ui.theme.matteMetallicLook()
+    val height = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + if (matte) 32.dp else 28.dp
+    if (matte) {
+        // Progressive blur + subtle slate veil so scrolled text melts behind the clock without a flat bar seam at rest.
+        Box(
+            modifier
+                .fillMaxWidth()
+                .height(height)
+                .then(
+                    if (haze == null || ui.reduceBlur) Modifier else Modifier.hazeEffect(haze) {
+                        backgroundColor = Color.Transparent
+                        tints = emptyList()
+                        blurRadius = 22.dp
+                        noiseFactor = 0f
+                        inputScale = HazeInputScale.Fixed(0.5f)
+                        progressive = HazeProgressive.verticalGradient(easing = EaseOutCubic, startIntensity = 1f, endIntensity = 0f)
+                    },
+                )
+                .background(
+                    Brush.verticalGradient(
+                        0f to com.sonora.ui.theme.SonoraColors.SlateDeep.copy(alpha = if (haze == null || ui.reduceBlur) 0.72f else 0.48f),
+                        0.55f to com.sonora.ui.theme.SonoraColors.SlateDeep.copy(alpha = 0.16f),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
+        return
+    }
     // On a washed page the strip takes the wash's top colour, not the flat
     // background, so it agrees with what the page paints under it.
     val edge = LocalPageWash.current?.tint ?: page
-    val height = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 28.dp
     Box(
         modifier
             .fillMaxWidth()
@@ -562,24 +589,24 @@ fun PageHeader(title: String, onBack: (() -> Unit)? = null, actions: (@Composabl
             actions?.invoke()
         }
         val matte = com.sonora.ui.theme.matteMetallicLook()
-        if (matte && !posterLayout()) {
+        if (matte) {
             Box(
                 Modifier
-                    .padding(start = 20.dp, top = 18.dp)
-                    .size(width = 20.dp, height = 2.dp)
-                    .background(com.sonora.ui.theme.SonoraColors.Silver.copy(alpha = 0.78f), CircleShape),
+                    .padding(start = 20.dp, top = 16.dp)
+                    .size(width = 24.dp, height = 2.dp)
+                    .background(com.sonora.ui.theme.SonoraColors.AluminumLight.copy(alpha = 0.65f), CircleShape),
             )
         }
         Text(
             title,
-            // The Poster layout's titles are heavy and set a little tight, as on its pages.
+            // Matte overrides Poster's chunky Black weight to match desktop's editorial Medium display heading.
             style = when {
+                matte -> MaterialTheme.typography.displaySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, letterSpacing = (-0.8).sp)
                 posterLayout() -> MaterialTheme.typography.displaySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Black, letterSpacing = (-0.5).sp)
-                matte -> MaterialTheme.typography.displaySmall.copy(letterSpacing = (-0.4).sp)
                 else -> MaterialTheme.typography.displaySmall
             },
-            color = if (matte && !posterLayout()) com.sonora.ui.theme.SonoraColors.AluminumLight else Color.Unspecified,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = if (matte && !posterLayout()) 8.dp else 20.dp, bottom = 8.dp),
+            color = if (matte) com.sonora.ui.theme.SonoraColors.AluminumLight else Color.Unspecified,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = if (matte) 10.dp else 20.dp, bottom = 8.dp),
         )
     }
 }

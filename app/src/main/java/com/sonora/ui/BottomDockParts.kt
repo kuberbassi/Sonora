@@ -219,7 +219,7 @@ internal fun SearchOrb(selected: Boolean, modifier: Modifier = Modifier, onLongP
             .tipAnchor(recognizeTip)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .dockShadow(CircleShape, soft = com.sonora.ui.theme.expressiveLook())
-            .glass(CircleShape, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh, matteChrome = true)
+            .glass(CircleShape, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh, matteChrome = false)
             .dockHighlight(CircleShape)
             .padding(DOCK_INSET)
             .clip(CircleShape)
@@ -264,7 +264,7 @@ internal fun TabOrb(
             .size(MINI_ROW)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .dockShadow(CircleShape, soft = com.sonora.ui.theme.expressiveLook())
-            .glass(CircleShape, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh, matteChrome = true)
+            .glass(CircleShape, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh, matteChrome = false)
             .dockHighlight(CircleShape)
             .clip(CircleShape)
             .clickable(
@@ -292,14 +292,14 @@ internal fun Modifier.dockHighlight(shape: androidx.compose.ui.graphics.Shape): 
     val matte = com.sonora.ui.theme.matteMetallicLook()
     val light = Color.White.copy(
         alpha = when {
-            matte -> 0.62f
+            matte -> 0.24f
             MaterialTheme.colorScheme.surface.luminance() < 0.5f -> 0.22f
             else -> 0.6f
         },
     )
     return this.border(
         1.dp,
-        Brush.verticalGradient(listOf(light, light.copy(alpha = 0f), light.copy(alpha = if (matte) 0.14f else 0f))),
+        Brush.verticalGradient(listOf(light, light.copy(alpha = 0f), light.copy(alpha = if (matte) 0.10f else 0f))),
         shape,
     )
 }
@@ -329,15 +329,17 @@ internal fun dockInk(): DockInk {
         film = scheme.surfaceContainerHigh, shade = null,
     )
     if (ui.glassStyle == GlassStyle.MATTE) {
+        // Dark smoked gunmetal navigation rail matching desktop `--rail-bg`;
+        // active tab lifts onto brushed aluminium while the mini player above stays the single aluminium instrument.
         return DockInk(
             on = com.sonora.ui.theme.SonoraColors.InkDark,
-            off = com.sonora.ui.theme.SonoraColors.InkMuted,
-            search = com.sonora.ui.theme.SonoraColors.InkDark,
+            off = com.sonora.ui.theme.SonoraColors.TextSecondary,
+            search = com.sonora.ui.theme.SonoraColors.AluminumLight,
             lensTop = com.sonora.ui.theme.SonoraColors.BrushedStop3,
             lensBottom = com.sonora.ui.theme.SonoraColors.BrushedStop4,
-            rimTop = Color.White.copy(alpha = 0.88f),
-            rimBottom = Color.Black.copy(alpha = 0.16f),
-            film = com.sonora.ui.theme.SonoraColors.AluminumBase,
+            rimTop = Color.White.copy(alpha = 0.85f),
+            rimBottom = Color.Black.copy(alpha = 0.18f),
+            film = com.sonora.ui.theme.SonoraColors.GunmetalSolid,
             shade = null,
         )
     }

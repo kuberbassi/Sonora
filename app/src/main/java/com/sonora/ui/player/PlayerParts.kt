@@ -305,7 +305,14 @@ fun PlayerBackdrop(
                                 }
                             }
                         }
-                        Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = com.sonora.ui.components.FULL_COVER_TOP_SHADE), 0.2f to Color.Transparent)))
+                        Box(
+                            Modifier.matchParentSize().background(
+                                Brush.verticalGradient(
+                                    0f to Color.Black.copy(alpha = if (matte) 0.64f else com.sonora.ui.components.FULL_COVER_TOP_SHADE),
+                                    (if (matte) 0.28f else 0.2f) to Color.Transparent,
+                                ),
+                            ),
+                        )
                     }
                 }
             }

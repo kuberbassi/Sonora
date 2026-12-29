@@ -32,7 +32,7 @@ object MetalMotion {
     const val TRACK_SWAP_MS = 260
 }
 
-/** Brushed-slate radial spotlight matching desktop `--shell-bg`. */
+/** Brushed-slate radial spotlight + subtle machined circular arcs matching desktop `--shell-bg` and `.metal-shell-arcs`. */
 fun Modifier.metalCanvas(): Modifier = this.drawBehind {
     drawRect(SonoraColors.CanvasBg)
     val center = Offset(size.width * 0.56f, size.height * 0.10f)
@@ -45,6 +45,34 @@ fun Modifier.metalCanvas(): Modifier = this.drawBehind {
             center = center,
             radius = radius,
         ),
+    )
+    // Sonora's signature layered circular brushed-silver machined arcs (ultra-subtle background motif).
+    val outerR = size.width * 0.72f
+    val outerC = Offset(size.width * 1.06f, size.height * 0.24f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            0f to Color.White.copy(alpha = 0.055f),
+            0.62f to SonoraColors.Silver.copy(alpha = 0.02f),
+            1f to Color.Transparent,
+            center = Offset(outerC.x - outerR * 0.45f, outerC.y - outerR * 0.45f),
+            radius = outerR * 1.35f,
+        ),
+        radius = outerR,
+        center = outerC,
+    )
+    drawCircle(
+        color = SonoraColors.AluminumLight.copy(alpha = 0.11f),
+        radius = outerR,
+        center = outerC,
+        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+    )
+    val innerR = size.width * 0.62f
+    val innerC = Offset(size.width * 1.18f, size.height * 0.34f)
+    drawCircle(
+        color = SonoraColors.AluminumLight.copy(alpha = 0.08f),
+        radius = innerR,
+        center = innerC,
+        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
     )
 }
 

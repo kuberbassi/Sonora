@@ -303,12 +303,12 @@ private fun SwitchPill(label: String, selected: Boolean, glyph: @Composable (Col
     else Modifier.clip(pillShape).background(fill)
     Row(
         modifier.then(pillSurface)
-            .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick).fillMaxHeight().padding(horizontal = 22.dp),
+            .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick).fillMaxHeight().padding(horizontal = if (matte) 15.dp else 22.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (matte) 6.dp else 8.dp),
     ) {
         glyph(content)
-        Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = content)
+        Text(label, style = if (matte) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium, fontWeight = if (matte) FontWeight.Medium else FontWeight.SemiBold, color = content)
     }
 }
 

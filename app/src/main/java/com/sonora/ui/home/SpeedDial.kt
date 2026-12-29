@@ -94,19 +94,46 @@ internal fun SpeedDialSection(
     if (shown.isEmpty()) return
     val pageCount = (shown.size + PER_PAGE - 1) / PER_PAGE
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
+        val matte = com.sonora.ui.theme.matteMetallicLook()
         Row(
             Modifier.fillMaxWidth().clickable(onClickLabel = "Show all", onClick = onOpenAll).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Artwork(avatarUrl, Modifier.size(48.dp), CircleShape, placeholder = ImageVector.vectorResource(AppIcons.Person))
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
+            Artwork(avatarUrl, Modifier.size(if (matte) 40.dp else 48.dp), CircleShape, placeholder = ImageVector.vectorResource(AppIcons.Person))
+            Spacer(Modifier.width(12.dp))
+            Column(if (matte) Modifier else Modifier.weight(1f)) {
                 if (strapline.isNotBlank()) {
-                    Text(com.sonora.ui.theme.tr(strapline), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text(com.sonora.ui.theme.tr(strapline), style = MaterialTheme.typography.labelLarge, color = if (matte) com.sonora.ui.theme.SonoraColors.Titanium else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
-                Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(
+                    title,
+                    style = if (matte) MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium) else MaterialTheme.typography.headlineSmall,
+                    fontWeight = if (matte) FontWeight.Medium else FontWeight.Bold,
+                    color = if (matte) com.sonora.ui.theme.SonoraColors.AluminumLight else Color.Unspecified,
+                    maxLines = 1,
+                )
             }
-            Icon(ImageVector.vectorResource(AppIcons.KeyboardArrowRight), "Show all", Modifier.size(28.dp))
+            if (matte) {
+                // Desktop `.metal-section-rule` gradient hairline extending across to the chevron.
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .padding(horizontal = 14.dp)
+                        .height(1.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to com.sonora.ui.theme.SonoraColors.AluminumBase.copy(alpha = 0.24f),
+                                1f to com.sonora.ui.theme.SonoraColors.AluminumBase.copy(alpha = 0.04f),
+                            ),
+                        ),
+                )
+            }
+            Icon(
+                ImageVector.vectorResource(AppIcons.KeyboardArrowRight),
+                "Show all",
+                Modifier.size(24.dp),
+                tint = if (matte) com.sonora.ui.theme.SonoraColors.Silver else androidx.compose.material3.LocalContentColor.current,
+            )
         }
         // The first tile, when it has a menu, points out the press and hold, once.
         val holdTip = com.sonora.ui.components.rememberTipTarget(

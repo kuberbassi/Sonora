@@ -51,7 +51,10 @@ import androidx.compose.ui.unit.dp
 import com.sonora.data.account.AccountStore
 import com.sonora.data.settings.AppSettings
 import com.sonora.ui.theme.Icon
+import com.sonora.ui.theme.SonoraColors
 import com.sonora.ui.theme.Text
+import com.sonora.ui.theme.gunmetalPanel
+import com.sonora.ui.theme.matteMetallicLook
 
 /** Where the account menu leads, provided once by the app shell for every page's account button. */
 class AccountMenuNav(
@@ -120,6 +123,7 @@ fun AccountMenu(nav: AccountMenuNav, anchor: androidx.compose.ui.geometry.Rect? 
                     // (landscape) screen and over the phone's navigation area. Its
                     // content scrolls when it does not all fit.
                     val cardMaxHeight = maxHeight - (cardTop ?: 0.dp) - 64.dp
+                    val matte = matteMetallicLook()
                     Column(
                         Modifier
                             .then(if (cardTop == null) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)
@@ -128,8 +132,7 @@ fun AccountMenu(nav: AccountMenuNav, anchor: androidx.compose.ui.geometry.Rect? 
                             .fillMaxWidth()
                             .heightIn(max = cardMaxHeight)
                             .shadow(24.dp, AppShapes.extraLarge)
-                            .clip(AppShapes.extraLarge)
-                            .background(card)
+                            .then(if (matte) Modifier.gunmetalPanel(AppShapes.extraLarge, raised = true) else Modifier.clip(AppShapes.extraLarge).background(card))
                             // Taps on the card stay on the card.
                             .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {}
                             .verticalScroll(rememberScrollState())
@@ -138,9 +141,18 @@ fun AccountMenu(nav: AccountMenuNav, anchor: androidx.compose.ui.geometry.Rect? 
                         val active = accounts.firstOrNull { it.active }
                         Text(
                             if (signedIn) "Switch account" else "Account",
-                            style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = if (matte) FontWeight.Medium else FontWeight.SemiBold,
+                            color = if (matte) SonoraColors.AluminumLight else Color.Unspecified,
                             modifier = Modifier.padding(horizontal = 24.dp),
                         )
+                        if (matte) {
+                            androidx.compose.material3.HorizontalDivider(
+                                Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 6.dp),
+                                thickness = 0.75.dp,
+                                color = SonoraColors.SatinOutlineVariant.copy(alpha = 0.8f),
+                            )
+                        }
                         if (active != null && active.email.isNotBlank()) {
                             Text(
                                 active.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,

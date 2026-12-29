@@ -407,15 +407,38 @@ internal fun rememberAppFont(settings: ThemeSettings): FontFamily {
 @Composable
 private fun rememberAppTypography(settings: ThemeSettings): Typography {
     val family = rememberAppFont(settings)
-    return remember(family, settings.textWeight) {
-        fun TextStyle.readable() = copy(fontFamily = family,
-            fontWeight = FontWeight(maxOf(fontWeight?.weight ?: 400, settings.textWeight.minimum)))
+    val matte = matteMetallicLook()
+    return remember(family, settings.textWeight, matte) {
+        fun TextStyle.readable(matteCapWeight: Int? = null, matteTracking: Float? = null): TextStyle {
+            val baseWeight = matteCapWeight ?: (fontWeight?.weight ?: 400)
+            // Keep matte headings refined (desktop Medium 500) unless the user raised minimum text weight beyond Medium.
+            val finalWeight = if (matte && matteCapWeight != null && settings.textWeight.minimum <= 500) {
+                matteCapWeight
+            } else {
+                maxOf(baseWeight, settings.textWeight.minimum)
+            }
+            return copy(
+                fontFamily = family,
+                fontWeight = FontWeight(finalWeight),
+                letterSpacing = if (matte && matteTracking != null) matteTracking.sp else letterSpacing,
+            )
+        }
         AppTypography.run { copy(
-            displayLarge = displayLarge.readable(), displayMedium = displayMedium.readable(), displaySmall = displaySmall.readable(),
-            headlineLarge = headlineLarge.readable(), headlineMedium = headlineMedium.readable(), headlineSmall = headlineSmall.readable(),
-            titleLarge = titleLarge.readable(), titleMedium = titleMedium.readable(), titleSmall = titleSmall.readable(),
-            bodyLarge = bodyLarge.readable(), bodyMedium = bodyMedium.readable(), bodySmall = bodySmall.readable(),
-            labelLarge = labelLarge.readable(), labelMedium = labelMedium.readable(), labelSmall = labelSmall.readable(),
+            displayLarge = displayLarge.readable(500, -1.2f),
+            displayMedium = displayMedium.readable(500, -1.0f),
+            displaySmall = displaySmall.readable(500, -0.8f),
+            headlineLarge = headlineLarge.readable(500, -0.5f),
+            headlineMedium = headlineMedium.readable(500, -0.4f),
+            headlineSmall = headlineSmall.readable(500, -0.25f),
+            titleLarge = titleLarge.readable(500, -0.15f),
+            titleMedium = titleMedium.readable(),
+            titleSmall = titleSmall.readable(),
+            bodyLarge = bodyLarge.readable(),
+            bodyMedium = bodyMedium.readable(),
+            bodySmall = bodySmall.readable(),
+            labelLarge = labelLarge.readable(),
+            labelMedium = labelMedium.readable(),
+            labelSmall = labelSmall.readable(),
         ) }
     }
 }

@@ -193,7 +193,7 @@ internal fun DockPill(
             .fillMaxSize()
             .dockShadow(pill, soft = expressive)
             .lensSource(lensSource)
-            .glass(pill, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh, matteChrome = true)
+            .glass(pill, tint = ink.film ?: MaterialTheme.colorScheme.surfaceContainerHigh, matteChrome = false)
             .dockHighlight(pill)
             .clip(pill)
             .pointerInput(c.tabs.size, folded, slot) {
@@ -310,22 +310,33 @@ internal fun DockPill(
                     ) { placeable.place(inset + slide.roundToInt(), inset) }
                 },
         ) {
-            if (hops) Box(
-                Modifier
-                    .offset { IntOffset((motion.x * slot.toPx()).roundToInt(), 0) }
-                    .width(slot)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        val h = motion.hop
-                        // Gone while it's up in the air as the lens; back as it lands, squashing wide and low.
-                        alpha = lensAlpha * (1f - fold()).coerceIn(0f, 1f) * (1f - h.coerceIn(0f, 1f))
-                        scaleX = 1f - 0.10f * h.coerceAtMost(0f)
-                        scaleY = 1f + 0.14f * h.coerceAtMost(0f)
-                    }
-                    .clip(pill)
-                    .background(Brush.verticalGradient(listOf(softPill.copy(alpha = 0.16f), softPill.copy(alpha = 0.07f))))
-                    .border(1.dp, Brush.verticalGradient(listOf(softPill.copy(alpha = 0.28f), softPill.copy(alpha = 0.04f))), pill),
-            ) else Box(
+            if (hops) {
+                val matte = com.sonora.ui.theme.matteMetallicLook()
+                Box(
+                    Modifier
+                        .offset { IntOffset((motion.x * slot.toPx()).roundToInt(), 0) }
+                        .width(slot)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            val h = motion.hop
+                            // Gone while it's up in the air as the lens; back as it lands, squashing wide and low.
+                            alpha = lensAlpha * (1f - fold()).coerceIn(0f, 1f) * (1f - h.coerceIn(0f, 1f))
+                            scaleX = 1f - 0.10f * h.coerceAtMost(0f)
+                            scaleY = 1f + 0.14f * h.coerceAtMost(0f)
+                        }
+                        .clip(pill)
+                        .background(
+                            if (matte) Brush.verticalGradient(listOf(ink.lensTop, ink.lensBottom))
+                            else Brush.verticalGradient(listOf(softPill.copy(alpha = 0.16f), softPill.copy(alpha = 0.07f))),
+                        )
+                        .border(
+                            1.dp,
+                            if (matte) Brush.verticalGradient(listOf(ink.rimTop, ink.rimBottom))
+                            else Brush.verticalGradient(listOf(softPill.copy(alpha = 0.28f), softPill.copy(alpha = 0.04f))),
+                            pill,
+                        ),
+                )
+            } else Box(
                 Modifier
                     .offset { IntOffset(left().roundToPx(), 0) }
                     .layout { measurable, constraints ->

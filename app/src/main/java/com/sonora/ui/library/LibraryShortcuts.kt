@@ -162,13 +162,28 @@ internal fun LeadTile(
         .height(if (wide) LEAD_HEIGHT_WIDE else LEAD_HEIGHT)
         .tap(item.onClick)
         .then(if (matte) Modifier.gunmetalPanel(LEAD_SHAPE, raised = true) else Modifier.clip(LEAD_SHAPE).background(surface))
-        // The tile's own colour, faint, from its top corner.
-        .then(if (card != null) Modifier else Modifier.background(Brush.linearGradient(listOf(wash.copy(alpha = if (dark) 0.2f else 0.14f), wash.copy(alpha = 0f)))))
+        // Calmer tint in matte mode so tiles read as satin gunmetal instruments instead of muddy neon washes.
+        .then(
+            when {
+                card != null -> Modifier
+                matte -> Modifier.background(Brush.linearGradient(listOf(wash.copy(alpha = 0.06f), Color.Transparent)))
+                else -> Modifier.background(Brush.linearGradient(listOf(wash.copy(alpha = if (dark) 0.2f else 0.14f), wash.copy(alpha = 0f))))
+            },
+        )
         .padding(14.dp)
     val mark = @Composable {
-        Box(Modifier.size(40.dp).clip(if (card != null) androidx.compose.foundation.shape.CircleShape else AppShapes.small)
-            .then(if (card != null) Modifier.background(card.second) else Modifier.background(badge)), Alignment.Center) {
-            Icon(item.icon, null, Modifier.size(22.dp), tint = card?.first ?: onBadge)
+        if (matte) {
+            Box(
+                Modifier.size(38.dp).gunmetalPanel(AppShapes.small, raised = false),
+                Alignment.Center,
+            ) {
+                Icon(item.icon, null, Modifier.size(20.dp), tint = if (tone == 0) SonoraColors.PrismPink else SonoraColors.AluminumLight)
+            }
+        } else {
+            Box(Modifier.size(40.dp).clip(if (card != null) androidx.compose.foundation.shape.CircleShape else AppShapes.small)
+                .then(if (card != null) Modifier.background(card.second) else Modifier.background(badge)), Alignment.Center) {
+                Icon(item.icon, null, Modifier.size(22.dp), tint = card?.first ?: onBadge)
+            }
         }
     }
     val words = @Composable {
@@ -233,7 +248,7 @@ private fun QuietTile(item: LibraryShortcut, modifier: Modifier) {
     }
     Row(
         modifier
-            .height(TILE_HEIGHT)
+            .height(if (matte) 54.dp else TILE_HEIGHT)
             .tap(item.onClick)
             .then(tileSurface)
             .padding(start = 12.dp, end = 8.dp),

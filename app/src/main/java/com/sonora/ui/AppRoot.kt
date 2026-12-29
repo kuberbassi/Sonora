@@ -1112,6 +1112,23 @@ fun AppRoot(vm: PlayerViewModel) {
                     playerOpen = true
                 }
                 if (layout.nav == NavChrome.DOCK) {
+                    if (com.sonora.ui.theme.matteMetallicLook()) {
+                        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(CHROME_TAB_HEIGHT + CHROME_MINI_HEIGHT + navBottom + 56.dp)
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        0f to androidx.compose.ui.graphics.Color.Transparent,
+                                        0.30f to com.sonora.ui.theme.SonoraColors.SlateDeep.copy(alpha = 0.72f),
+                                        0.68f to com.sonora.ui.theme.SonoraColors.SlateDeep.copy(alpha = 0.94f),
+                                        1f to com.sonora.ui.theme.SonoraColors.SlateDeep,
+                                    ),
+                                ),
+                        )
+                    }
                     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
                         starCard()
                         BottomChrome(

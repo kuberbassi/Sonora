@@ -1,6 +1,6 @@
 # Sonora Implementation Tracker
 
-**Last updated:** 2026-12-29 22:42 +0530
+**Last updated:** 2026-12-29 23:23 +0530
 **Current version:** v0.5.1 (latest release tag `v0.5.1`, `a0a76667`)
 **Latest pushed commit:** `df411cc9` (`origin/main`)
 **Renamed from:** `kuberbassi/CODEX_HANDOFF.md` (2026-12-26 01:41 +0530; full history preserved below)
@@ -177,6 +177,25 @@ Sorted by priority and dependency. Status values: `confirmed`, `implemented`, `u
 ## Timestamped Progress Log (2026-12-22 to 2026-12-28)
 
 Updates added since the last archive entry (`6ec0f1b1`, 2026-12-22 18:05 +0530):
+
+### 2026-12-29 23:23 +0530 | Android UI Matt Brushed Metal Phase 5: Device-Screenshot Parity Pass (Pushed to `main` Only)
+- Inspected live `com.sonora.debug` screenshots and `shared_prefs/settings.xml` on `CPH2707` (`pageLayout = "POSTER"`, `glassStyle = "MATTE"`, `font = "OUTFIT"`, `frostedTopEdge = true`), uncovering and fixing 7 visual defects:
+  - `app/src/main/java/com/sonora/ui/components/Glass.kt`: `PageHeader` now prioritizes `matte` over `posterLayout()` (`24.dp x 2.dp` silver rule, `FontWeight.Medium`, `-0.8.sp`, `AluminumLight`); `TopEdgeFrost` removes the solid `#23262C` dark seam across the status bar using `hazeEffect` with `backgroundColor = Color.Transparent` (`22.dp` progressive blur) and a soft `SlateDeep` fade.
+  - `app/src/main/java/com/sonora/ui/theme/MetalSurface.kt`: added subtle layered circular brushed-silver machined arcs inside `metalCanvas()` matching desktop `.metal-shell-arcs`.
+  - `app/src/main/java/com/sonora/ui/BottomDockParts.kt`, `app/src/main/java/com/sonora/ui/BottomDockPill.kt`, `app/src/main/java/com/sonora/ui/AppRoot.kt`: switched `DockPill`, `SearchOrb`, and `TabOrb` from `matteChrome = true` to dark smoked gunmetal (`matteChrome = false`) so the mini player remains the single signature brushed-aluminium instrument; updated `dockInk()` / `dockHighlight()` and the resting `hops` lens branch so the active tab renders as a crisp brushed-silver pill (`InkDark`); added a bottom `SlateDeep` fade scrim behind `BottomChrome` so scrolled text never bleeds between bars.
+  - `app/src/main/java/com/sonora/ui/theme/Theme.kt`: `rememberAppTypography` caps matte display/headline/title weights at `500` (`Medium`, unless user raised `textWeight.minimum` above `500`) with tightened editorial tracking.
+  - `app/src/main/java/com/sonora/ui/components/SettingsComponents.kt`, `app/src/main/java/com/sonora/ui/home/HomeScreen.kt`, `app/src/main/java/com/sonora/ui/search/SearchScreen.kt`, `app/src/main/java/com/sonora/ui/podcasts/PodcastsScreen.kt`: prioritized `matteMetallicLook()` ahead of `posterLayout()` so gunmetal cards, metal rules, uppercase eyebrows, and gunmetal search bars render even when `POSTER` layout is selected; `HomeScreen` signed-out eyebrow reads `SONORA` above `Late night`.
+  - `app/src/main/java/com/sonora/ui/home/SpeedDial.kt`: added desktop `.metal-section-rule` gradient hairline extending next to `Speed dial` with `Medium` heading weight.
+  - `app/src/main/java/com/sonora/ui/explore/ExploreScreen.kt`: desaturated matte `MoodTile` washes into deep slate with `satinRim`.
+  - `app/src/main/java/com/sonora/ui/library/LibraryShortcuts.kt`, `app/src/main/java/com/sonora/ui/library/LibraryHomeCards.kt`: unified matte `LeadTile` icon badges (`Gunmetal` tile + `PrismPink` / `AluminumLight` glyph, calmer `0.06f` wash), tightened `QuietTile` height to `54.dp`, and tightened `SwitchPill` horizontal padding (`15.dp`) / label size.
+  - `app/src/main/java/com/sonora/ui/components/AccountMenu.kt`: styled matte popup with `gunmetalPanel(..., raised = true)` and hairline divider.
+  - `app/src/main/java/com/sonora/ui/player/PlayerParts.kt`: boosted matte `fullCover` top scrim (`0.64f` -> `0f`) so `Playing from ...` stays legible over bright artwork.
+- Verification:
+  - Pre-`TopEdgeFrost`-blur targeted suite: `DockScreenshotTest` `7/7`, `DockNarrowTest` `3/3`, `HomePicksTest` `1/1`, `ExploreBoardTest` `1/1`, `SettingsScreenshotTest` `5/5`, `SourceBarScreenshotTest` `1/1`, `AccountMenuTest` `3/3`, `TabPillTest` `2/2` (`23/23` passed, `0` failed, `0` skipped).
+  - Post-`BottomDockPill` / `HomeScreen` fix: `DockScreenshotTest` `7/7`, `HomePicksTest` `1/1` (`BUILD SUCCESSFUL`).
+  - Final `:app:assembleDebug --offline --no-daemon --console=plain` (including `TopEdgeFrost` progressive blur): `BUILD SUCCESSFUL in 41s`, `ASSEMBLE_EC=0`; `adb install -r` succeeded (`INSTALL_EC=0`, both `com.sonora.debug` and `com.sonora` intact).
+  - Visual phone screenshots verified: `Home` (`SONORA` / `Late night`, arcs, brushed-silver active `Home` pill, single aluminium mini player, zero bottom bleed), `Radio`, `Podcasts`, `Library`, `Search`, `Settings`, and `Player` (`Playing from Daily Mix 1` legible). Final `TopEdgeFrost` progressive blur tweak installed cleanly and pending your visual check while scrolled (device switched to recents before scrolled screenshot).
+  - `git diff --check` exit `0`; `ADDED_EM_DASH_HITS=0`.
 
 ### 2026-12-29 22:42 +0530 | Android UI Matt Brushed Metal Phase 4, SectionHeader Fix & Full Suite (Pushed to `main` Only)
 - Polished secondary pages strictly behind `matteMetallicLook()` (leaving `WrappedScreen` artwork story washes intact):

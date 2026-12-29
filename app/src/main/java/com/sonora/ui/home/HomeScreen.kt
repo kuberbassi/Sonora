@@ -426,7 +426,35 @@ fun HomeScreen(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f)) {
-                            if (com.sonora.ui.components.posterLayout()) {
+                            if (matteMetallicLook()) {
+                                Column {
+                                    Box(
+                                        Modifier
+                                            .size(width = 24.dp, height = 2.dp)
+                                            .background(SonoraColors.AluminumLight.copy(alpha = 0.65f), CircleShape),
+                                    )
+                                    Text(
+                                        if (firstName != null) com.sonora.ui.theme.tr(greeting).uppercase() else "SONORA",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                            letterSpacing = 1.6.sp,
+                                        ),
+                                        color = SonoraColors.Silver,
+                                        modifier = Modifier.padding(top = 10.dp),
+                                    )
+                                    Text(
+                                        firstName ?: com.sonora.ui.theme.tr(greeting),
+                                        style = MaterialTheme.typography.displaySmall.copy(
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                            letterSpacing = (-0.8).sp,
+                                        ),
+                                        color = SonoraColors.AluminumLight,
+                                        maxLines = 2,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                            } else if (com.sonora.ui.components.posterLayout()) {
                                 // The Poster layout: the greeting in spaced capitals over the name, heavy and large.
                                 if (firstName != null) com.sonora.ui.components.PosterCaps(com.sonora.ui.theme.tr(greeting), style = MaterialTheme.typography.labelLarge,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Start)
@@ -437,31 +465,6 @@ fun HomeScreen(
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = if (firstName != null) 6.dp else 0.dp),
                                 )
-                            } else if (matteMetallicLook()) {
-                                Column {
-                                    Box(
-                                        Modifier
-                                            .size(width = 20.dp, height = 2.dp)
-                                            .background(SonoraColors.Silver.copy(alpha = 0.78f), CircleShape),
-                                    )
-                                    Text(
-                                        com.sonora.ui.theme.tr(greeting).uppercase(),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                            letterSpacing = 1.4.sp,
-                                        ),
-                                        color = SonoraColors.Titanium,
-                                        modifier = Modifier.padding(top = 8.dp),
-                                    )
-                                    Text(
-                                        firstName ?: com.sonora.ui.theme.tr(greeting),
-                                        style = MaterialTheme.typography.displaySmall.copy(letterSpacing = (-0.4).sp),
-                                        color = SonoraColors.AluminumLight,
-                                        maxLines = 2,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    )
-                                }
                             } else if (firstName != null) {
                                 Text("${com.sonora.ui.theme.tr(greeting)} · Sonora", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                                 Text(

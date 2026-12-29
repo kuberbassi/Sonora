@@ -209,21 +209,33 @@ fun SearchScreen(
 
     // The Poster layout: a heavy title over the bar, and the bar in clear glass.
     val poster = com.sonora.ui.components.posterLayout()
-    val matte = !poster && matteMetallicLook()
+    val matte = matteMetallicLook()
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-        if (poster && !searching) Text(
-            "Search",
-            style = MaterialTheme.typography.displaySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Black, letterSpacing = (-0.5).sp),
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
-        )
+        if ((poster || matte) && !searching) {
+            if (matte) {
+                Box(
+                    Modifier
+                        .padding(start = 20.dp, top = 16.dp)
+                        .size(width = 24.dp, height = 2.dp)
+                        .background(SonoraColors.AluminumLight.copy(alpha = 0.65f), CircleShape),
+                )
+            }
+            Text(
+                "Search",
+                style = if (matte) MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Medium, letterSpacing = (-0.8).sp)
+                else MaterialTheme.typography.displaySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Black, letterSpacing = (-0.5).sp),
+                color = if (matte) SonoraColors.AluminumLight else Color.Unspecified,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = if (matte) 10.dp else 16.dp, bottom = 4.dp),
+            )
+        }
         TextField(
             value = fieldValue,
             onValueChange = { fieldValue = it; vm.onQueryChange(it.text) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
                 .then(
                     when {
-                        poster -> Modifier.posterGlass(CircleShape)
                         matte -> Modifier.gunmetalPanel(CircleShape, raised = focused)
+                        poster -> Modifier.posterGlass(CircleShape)
                         else -> Modifier
                     },
                 )

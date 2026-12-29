@@ -63,15 +63,6 @@ import com.sonora.ui.theme.satinRim
 /** Small label above a group. */
 @Composable
 fun GroupLabel(text: String, modifier: Modifier = Modifier) {
-    if (posterLayout()) {
-        // The Poster layout's: a hairline across, the name in spaced capitals under it.
-        Column(modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 30.dp, bottom = 8.dp)) {
-            HorizontalDivider(Modifier.padding(bottom = 14.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
-            PosterCaps(com.sonora.ui.theme.tr(text), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Start)
-        }
-        return
-    }
     if (matteMetallicLook()) {
         Row(
             modifier.padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 10.dp),
@@ -95,6 +86,15 @@ fun GroupLabel(text: String, modifier: Modifier = Modifier) {
         }
         return
     }
+    if (posterLayout()) {
+        // The Poster layout's: a hairline across, the name in spaced capitals under it.
+        Column(modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 30.dp, bottom = 8.dp)) {
+            HorizontalDivider(Modifier.padding(bottom = 14.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+            PosterCaps(com.sonora.ui.theme.tr(text), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+        }
+        return
+    }
     Text(
         com.sonora.ui.theme.tr(text),
         style = MaterialTheme.typography.labelLarge,
@@ -107,11 +107,6 @@ fun GroupLabel(text: String, modifier: Modifier = Modifier) {
 /** A rounded card holding rows, with hairline dividers between them. */
 @Composable
 fun GroupCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    // The Poster layout lists its rows straight on the page, with hairlines between, no card.
-    if (posterLayout()) {
-        Column(modifier.fillMaxWidth().padding(horizontal = 8.dp), content = content)
-        return
-    }
     if (matteMetallicLook()) {
         Column(
             modifier
@@ -120,6 +115,11 @@ fun GroupCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
                 .gunmetalPanel(AppShapes.extraLarge, raised = false),
             content = content,
         )
+        return
+    }
+    // The Poster layout lists its rows straight on the page, with hairlines between, no card.
+    if (posterLayout()) {
+        Column(modifier.fillMaxWidth().padding(horizontal = 8.dp), content = content)
         return
     }
     Column(
@@ -138,8 +138,8 @@ fun RowDivider() {
         modifier = Modifier.padding(start = 72.dp),
         thickness = 0.75.dp,
         color = when {
-            posterLayout() -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
             matteMetallicLook() -> SonoraColors.SatinOutlineVariant.copy(alpha = 0.72f)
+            posterLayout() -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
             else -> MaterialTheme.colorScheme.outlineVariant
         },
     )
@@ -380,11 +380,11 @@ fun <T> PillSegmented(options: List<T>, selected: T, label: (T) -> String, onSel
         // The Material look: a pill track with the choice a filled tonal pill (secondary
         // container) that springs over with a little bounce, as Expressive's segmented buttons do.
         val expressive = com.sonora.ui.theme.expressiveLook()
-        val matte = !poster && !expressive && matteMetallicLook()
-        val inner = if (poster || expressive) RoundedCornerShape(percent = 50) else AppShapes.small
+        val matte = !expressive && matteMetallicLook()
+        val inner = if (matte) AppShapes.small else if (poster || expressive) RoundedCornerShape(percent = 50) else AppShapes.small
         val trackMod = when {
-            poster -> Modifier.posterGlass(RoundedCornerShape(percent = 50))
             matte -> Modifier.gunmetalPanel(AppShapes.medium, raised = false)
+            poster -> Modifier.posterGlass(RoundedCornerShape(percent = 50))
             else -> Modifier.clip(if (expressive) RoundedCornerShape(percent = 50) else AppShapes.medium).background(c.surfaceContainerHighest.copy(alpha = 0.7f))
         }
         Box(Modifier.fillMaxWidth().height(height)

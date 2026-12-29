@@ -175,7 +175,7 @@ fun PodcastsScreen(contentPadding: PaddingValues, actions: SongActions, onOpenSh
             }
             item {
                 // Search's own field: a pill on the raised surface, clear glass in the Poster layout.
-                val matte = !poster && matteMetallicLook()
+                val matte = matteMetallicLook()
                 TextField(
                     value = query,
                     onValueChange = { query = it; pick = null },
@@ -193,8 +193,8 @@ fun PodcastsScreen(contentPadding: PaddingValues, actions: SongActions, onOpenSh
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)
                         .then(
                             when {
-                                poster -> Modifier.posterGlass(androidx.compose.foundation.shape.CircleShape)
                                 matte -> Modifier.gunmetalPanel(androidx.compose.foundation.shape.CircleShape, raised = false)
+                                poster -> Modifier.posterGlass(androidx.compose.foundation.shape.CircleShape)
                                 else -> Modifier
                             },
                         ),

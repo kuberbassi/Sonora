@@ -362,18 +362,18 @@ private object MoodCovers {
  */
 @Composable
 private fun MoodTile(mood: MoodGenre, height: androidx.compose.ui.unit.Dp = 104.dp, onClick: () -> Unit) {
+    val matte = matteMetallicLook()
     val hue = (mood.title.hashCode().absoluteValue % 360).toFloat()
-    val colour = Color.hsv(hue, 0.65f, 0.55f)
+    val colour = if (matte) Color.hsv(hue, 0.22f, 0.30f) else Color.hsv(hue, 0.65f, 0.55f)
     var cover by remember(mood) { mutableStateOf(MoodCovers.cached(mood)) }
     LaunchedEffect(mood) { if (cover == null) cover = MoodCovers.load(mood) }
-    val matte = matteMetallicLook()
     Box(
         Modifier
             .fillMaxWidth()
             .height(height)
             .pressable(onClick, shape = AppShapes.large)
             .clip(AppShapes.large)
-            .background(colour)
+            .background(if (matte) SonoraColors.GunmetalSolid else colour)
             .then(if (matte) Modifier.satinRim(AppShapes.large) else Modifier),
     ) {
         AnimatedVisibility(cover != null, enter = fadeIn(tween(500)), modifier = Modifier.matchParentSize()) {
@@ -381,14 +381,22 @@ private fun MoodTile(mood: MoodGenre, height: androidx.compose.ui.unit.Dp = 104.
         }
         Box(
             Modifier.matchParentSize().background(
-                Brush.verticalGradient(listOf(colour.copy(alpha = 0.05f), colour.copy(alpha = 0.55f), colour.copy(alpha = 0.95f))),
+                if (matte) {
+                    Brush.verticalGradient(
+                        0f to SonoraColors.SlateDeep.copy(alpha = 0.22f),
+                        0.55f to colour.copy(alpha = 0.62f),
+                        1f to SonoraColors.SlateDeep.copy(alpha = 0.94f),
+                    )
+                } else {
+                    Brush.verticalGradient(listOf(colour.copy(alpha = 0.05f), colour.copy(alpha = 0.55f), colour.copy(alpha = 0.95f)))
+                },
             ),
         )
         Text(
             mood.title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
+            style = if (matte) MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium) else MaterialTheme.typography.titleLarge,
+            fontWeight = if (matte) FontWeight.Medium else FontWeight.Bold,
+            color = if (matte) SonoraColors.AluminumLight else Color.White,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = 14.dp, end = 14.dp),
